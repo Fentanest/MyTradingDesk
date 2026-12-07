@@ -322,6 +322,95 @@ def validate_contracts() -> None:
             require_string(case.get(key), f"us.cases[{index}].{key}")
         require_boolean(case.get("open"), f"us.cases[{index}].open")
 
+    # 브로커 주문창은 시장 세션과 **다른 축**이다. windows/evaluation_sessions/cases
+    # 는 시장 사실이고, 여기는 브로커 접수 창·원장 주문일자 롤오버다.
+    broker_windows = require_object(
+        us.get("broker_order_windows"), "us.broker_order_windows"
+    )
+    require(
+        set(broker_windows) == {"kiwoom", "kis", "toss", "ls"},
+        "us.broker_order_windows: kiwoom/kis/toss/ls 네 브로커여야 합니다",
+    )
+    policy_keys = {
+        "source",
+        "daytime_enabled",
+        "daytime_start_et_min",
+        "daytime_start_kst_min",
+        "daytime_end_et_min",
+        "premarket_enabled",
+        "regular_enabled",
+        "after_enabled",
+        "after_end_et_min",
+        "after_end_kst_min",
+        "order_date_rollover",
+    }
+    nullable_minutes = (
+        "daytime_start_et_min",
+        "daytime_start_kst_min",
+        "daytime_end_et_min",
+        "after_end_et_min",
+        "after_end_kst_min",
+    )
+    for provider, value in broker_windows.items():
+        where = f"us.broker_order_windows.{provider}"
+        policy = require_object(value, where)
+        require(set(policy) == policy_keys, f"{where}: 필드 집합이 계약과 다릅니다")
+        require_string(policy.get("source"), f"{where}.source")
+        for key in ("daytime_enabled", "premarket_enabled", "regular_enabled", "after_enabled"):
+            require_boolean(policy.get(key), f"{where}.{key}")
+        for key in nullable_minutes:
+            minute = policy.get(key)
+            require(
+                minute is None
+                or (isinstance(minute, int) and not isinstance(minute, bool) and 0 <= minute < 1_440),
+                f"{where}.{key}: null 또는 0~1439 분이어야 합니다",
+            )
+        if policy["daytime_enabled"]:
+            require(
+                isinstance(policy.get("daytime_start_et_min"), int)
+                and isinstance(policy.get("daytime_end_et_min"), int),
+                f"{where}: daytime_enabled 면 시작·종료가 필요합니다",
+            )
+        else:
+            require(
+                policy.get("daytime_start_et_min") is None
+                and policy.get("daytime_end_et_min") is None,
+                f"{where}: daytime 미지원이면 시작·종료는 null 이어야 합니다",
+            )
+        rollover = require_object(policy.get("order_date_rollover"), f"{where}.order_date_rollover")
+        require(
+            rollover.get("mode") in ("et_minute", "et_date"),
+            f"{where}.order_date_rollover.mode: et_minute|et_date",
+        )
+        if rollover["mode"] == "et_minute":
+            minute = rollover.get("rollover_et_min")
+            require(
+                isinstance(minute, int) and not isinstance(minute, bool) and 0 <= minute < 1_440,
+                f"{where}.order_date_rollover.rollover_et_min: 0~1439 분이어야 합니다",
+            )
+        else:
+            require(
+                rollover.get("rollover_et_min") is None,
+                f"{where}.order_date_rollover.rollover_et_min: et_date 면 null",
+            )
+    for index, value in enumerate(
+        require_list(us.get("broker_order_cases"), "us.broker_order_cases")
+    ):
+        where = f"us.broker_order_cases[{index}]"
+        case = require_object(value, where)
+        for key in ("why", "provider", "instant", "phase", "order_date"):
+            require_string(case.get(key), f"{where}.{key}")
+        require_boolean(case.get("open"), f"{where}.open")
+        require(case["provider"] in broker_windows, f"{where}.provider: 미등록 브로커")
+        require(
+            case["phase"] in ("closed", "daytime", "premarket", "regular", "after"),
+            f"{where}.phase: 알 수 없는 세션 코드",
+        )
+        require(
+            len(case["instant"]) >= 20 and case["instant"][10] == "T",
+            f"{where}.instant: RFC3339 시각이어야 합니다",
+        )
+
     market = load_contract("ls-market-event-contract.json")
     require_integer(market.get("version"), "market.version")
     redis = require_object(market.get("redis"), "market.redis")

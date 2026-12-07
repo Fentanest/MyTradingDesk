@@ -289,6 +289,237 @@ func pad2(n int) string {
 	return s
 }
 
+// ── 브로커 주문창 (시장 세션과 **다른 축**) ────────────────────────────
+//
+// 시장 세션(Windows/At)은 **시장 사실**이다 — 체결이 오는 구간. 브로커 주문창은
+// **브로커 정책**이다. 키움은 2026-12-07 시행 미국주식 23시간 30분 거래에서도
+// ET 20:00~20:30 에 정산 공백이 있고(공지 seqid=70), 원장 `ord_dt`/`bus_dt` 는
+// ET 20:30 에 다음 날로 넘어간다(seqid=71). 두 축을 한 표에 섞으면 "세션은
+// 열렸지만 주문은 못 받는" 구간을 표현할 수 없다.
+//
+// 표의 정본은 contracts/us-session-contract.json 의 `broker_order_windows` 이고,
+// 미등록 브로커는 fail-closed(open=false) 다.
+
+// OrderDateRolloverMode 는 원장 주문일자(ord_dt) 롤오버 규칙이다.
+type OrderDateRolloverMode string
+
+const (
+	// OrderDateRolloverETMinute: ET 벽시계 분이 rollover_et_min 이상이면 익일.
+	OrderDateRolloverETMinute OrderDateRolloverMode = "et_minute"
+	// OrderDateRolloverETDate: 롤오버 없이 ET 날짜 그대로.
+	OrderDateRolloverETDate OrderDateRolloverMode = "et_date"
+)
+
+// BrokerOrderRollover 는 주문일자 롤오버 한 줄이다.
+type BrokerOrderRollover struct {
+	Mode          OrderDateRolloverMode `json:"mode"`
+	RolloverETMin *int                  `json:"rollover_et_min"`
+}
+
+// BrokerOrderPolicy 는 브로커별 주문창 정책이다(계약본과 같은 필드 집합).
+type BrokerOrderPolicy struct {
+	Source             string              `json:"source"`
+	DaytimeEnabled     bool                `json:"daytime_enabled"`
+	DaytimeStartETMin  *int                `json:"daytime_start_et_min"`
+	DaytimeStartKSTMin *int                `json:"daytime_start_kst_min"`
+	DaytimeEndETMin    *int                `json:"daytime_end_et_min"`
+	PremarketEnabled   bool                `json:"premarket_enabled"`
+	RegularEnabled     bool                `json:"regular_enabled"`
+	AfterEnabled       bool                `json:"after_enabled"`
+	AfterEndETMin      *int                `json:"after_end_et_min"`
+	AfterEndKSTMin     *int                `json:"after_end_kst_min"`
+	OrderDateRollover  BrokerOrderRollover `json:"order_date_rollover"`
+}
+
+// BrokerOrderWindow 는 한 순간의 브로커 주문창 판정 결과다.
+type BrokerOrderWindow struct {
+	Open      bool
+	Daytime   bool
+	General   bool
+	Phase     Code
+	OrderDate string // YYYY-MM-DD (원장 ord_dt/bus_dt 대사용)
+}
+
+func intPtr(v int) *int { return &v }
+
+// kstZone 은 한국 표준시(UTC+9, 서머타임 없음)다. KIS 주간거래 접수 시작처럼
+// 브로커 운영 시각이 KST 로만 정의된 값의 변환에만 쓴다.
+var kstZone = time.FixedZone("KST", 9*3600)
+
+// BrokerOrderWindows 는 계약본 `broker_order_windows` 의 Go 사본이다.
+// 테스트(contract_test.go)가 같은 JSON 을 읽어 1:1 동치를 강제한다.
+var BrokerOrderWindows = map[string]BrokerOrderPolicy{
+	"kiwoom": {
+		Source:             "kiwoom notice seqid=70 (2026-12-03, effective 2026-12-07) & seqid=71 (2026-12-04)",
+		DaytimeEnabled:     true,
+		DaytimeStartETMin:  intPtr(1230),
+		DaytimeStartKSTMin: nil,
+		DaytimeEndETMin:    intPtr(240),
+		PremarketEnabled:   true,
+		RegularEnabled:     true,
+		AfterEnabled:       true,
+		AfterEndETMin:      intPtr(1200),
+		AfterEndKSTMin:     nil,
+		OrderDateRollover:  BrokerOrderRollover{Mode: OrderDateRolloverETMinute, RolloverETMin: intPtr(1230)},
+	},
+	"kis": {
+		Source:             "kis notice 6caae658-bf12-462b-955a-e44d7770ccab (2026-12-02) & kis-us-reservation-contract.json",
+		DaytimeEnabled:     true,
+		DaytimeStartETMin:  intPtr(1200),
+		DaytimeStartKSTMin: intPtr(600),
+		DaytimeEndETMin:    intPtr(240),
+		PremarketEnabled:   true,
+		RegularEnabled:     true,
+		AfterEnabled:       true,
+		AfterEndETMin:      intPtr(1200),
+		AfterEndKSTMin:     nil,
+		OrderDateRollover:  BrokerOrderRollover{Mode: OrderDateRolloverETDate},
+	},
+	"toss": {
+		Source:             "toss openapi 1.2.32 OrderCreateRequest.timeInForce.DAY",
+		DaytimeEnabled:     true,
+		DaytimeStartETMin:  intPtr(1200),
+		DaytimeStartKSTMin: nil,
+		DaytimeEndETMin:    intPtr(240),
+		PremarketEnabled:   true,
+		RegularEnabled:     true,
+		AfterEnabled:       true,
+		AfterEndETMin:      intPtr(1200),
+		AfterEndKSTMin:     nil,
+		OrderDateRollover:  BrokerOrderRollover{Mode: OrderDateRolloverETDate},
+	},
+	"ls": {
+		Source:             "ls COSAT00301 official spec (daytime unsupported)",
+		DaytimeEnabled:     false,
+		DaytimeStartETMin:  nil,
+		DaytimeStartKSTMin: nil,
+		DaytimeEndETMin:    nil,
+		PremarketEnabled:   true,
+		RegularEnabled:     true,
+		AfterEnabled:       true,
+		AfterEndETMin:      intPtr(1200),
+		AfterEndKSTMin:     nil,
+		OrderDateRollover:  BrokerOrderRollover{Mode: OrderDateRolloverETDate},
+	},
+}
+
+// BrokerOrderPolicyFor 는 브로커 정책을 조회한다. 미등록이면 (zero,false) —
+// 호출부는 fail-closed 로 다뤄야 한다.
+func BrokerOrderPolicyFor(provider string) (BrokerOrderPolicy, bool) {
+	p, ok := BrokerOrderWindows[strings.ToLower(strings.TrimSpace(provider))]
+	return p, ok
+}
+
+// BrokerDaytimeStart 는 거래일 `tradingDateET`(YYYY-MM-DD)의 브로커 주간거래
+// 시작 시각을 절대 시각으로 낸다. ET 시작과 KST 시작 중 **늦은 쪽**이다.
+// 미등록/비활성 브로커면 (zero,false) — 후보 창에 넣지 않는다.
+func BrokerDaytimeStart(provider, tradingDateET string) (time.Time, bool) {
+	p, ok := BrokerOrderPolicyFor(provider)
+	if !ok || !p.DaytimeEnabled || p.DaytimeStartETMin == nil {
+		return time.Time{}, false
+	}
+	day, ok := parseETDate(tradingDateET)
+	if !ok {
+		return time.Time{}, false
+	}
+	// ET 시작은 **전날** 벽시계다(주간거래가 자정을 넘어 이어지므로).
+	prev := day.AddDate(0, 0, -1)
+	start := time.Date(prev.Year(), prev.Month(), prev.Day(), *p.DaytimeStartETMin/60, *p.DaytimeStartETMin%60, 0, 0, nyLoc)
+	if p.DaytimeStartKSTMin != nil {
+		kst := time.Date(day.Year(), day.Month(), day.Day(), *p.DaytimeStartKSTMin/60, *p.DaytimeStartKSTMin%60, 0, 0, kstZone)
+		if kst.After(start) {
+			start = kst
+		}
+	}
+	return start, true
+}
+
+// brokerDaytimeEnd 는 거래일의 주간거래 종료 시각(ET 벽시계)이다.
+func brokerDaytimeEnd(p BrokerOrderPolicy, tradingDateET string) (time.Time, bool) {
+	if p.DaytimeEndETMin == nil {
+		return time.Time{}, false
+	}
+	day, ok := parseETDate(tradingDateET)
+	if !ok {
+		return time.Time{}, false
+	}
+	return time.Date(day.Year(), day.Month(), day.Day(), *p.DaytimeEndETMin/60, *p.DaytimeEndETMin%60, 0, 0, nyLoc), true
+}
+
+// parseETDate 는 계약/전사 경로가 주는 YYYY-MM-DD 와 YYYYMMDD 를 모두 받는다.
+func parseETDate(value string) (time.Time, bool) {
+	for _, layout := range []string{"2006-01-02", "20060102"} {
+		if day, err := time.Parse(layout, value); err == nil {
+			return day, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// BrokerOrderDateAt 는 원장 주문일자(YYYY-MM-DD)다. `et_minute` 롤오버면 ET 분이
+// 임계값 이상일 때 익일, `et_date` 면 ET 날짜 그대로다. 주말 여부와 무관한 순수
+// 날짜 규칙이다(원장 ord_dt/bus_dt 대사용). 미등록 브로커는 ET 날짜를 쓴다.
+func BrokerOrderDateAt(provider string, instant time.Time) string {
+	et := instant.In(nyLoc)
+	date := et
+	if p, ok := BrokerOrderPolicyFor(provider); ok &&
+		p.OrderDateRollover.Mode == OrderDateRolloverETMinute &&
+		p.OrderDateRollover.RolloverETMin != nil &&
+		et.Hour()*60+et.Minute() >= *p.OrderDateRollover.RolloverETMin {
+		date = date.AddDate(0, 0, 1)
+	}
+	return date.Format("2006-01-02")
+}
+
+// BrokerOrderWindowAt 는 `(provider, instant)` 의 브로커 주문창 판정이다.
+// 시장 세션이 닫혔거나 브로커가 그 세션 주문을 받지 않으면 open=false 다.
+func BrokerOrderWindowAt(provider string, instant time.Time) BrokerOrderWindow {
+	session := At(instant)
+	win := BrokerOrderWindow{Phase: Closed, OrderDate: BrokerOrderDateAt(provider, instant)}
+	p, ok := BrokerOrderPolicyFor(provider)
+	if !ok || !session.Open {
+		return win
+	}
+	switch session.Code {
+	case Daytime:
+		if !p.DaytimeEnabled {
+			return win
+		}
+		start, okStart := BrokerDaytimeStart(provider, session.TradingDate)
+		end, okEnd := brokerDaytimeEnd(p, session.TradingDate)
+		if !okStart || !okEnd || instant.Before(start) || !instant.Before(end) {
+			return win
+		}
+		win.Open, win.Daytime, win.Phase = true, true, Daytime
+	case Premarket:
+		if !p.PremarketEnabled {
+			return win
+		}
+		win.Open, win.General, win.Phase = true, true, Premarket
+	case Regular:
+		if !p.RegularEnabled {
+			return win
+		}
+		win.Open, win.General, win.Phase = true, true, Regular
+	case After:
+		if !p.AfterEnabled {
+			return win
+		}
+		et := instant.In(nyLoc)
+		if p.AfterEndETMin != nil && et.Hour()*60+et.Minute() >= *p.AfterEndETMin {
+			return win
+		}
+		if p.AfterEndKSTMin != nil {
+			kst := instant.In(kstZone)
+			if kst.Hour()*60+kst.Minute() >= *p.AfterEndKSTMin {
+				return win
+			}
+		}
+		win.Open, win.General, win.Phase = true, true, After
+	}
+	return win
+}
+
 // ── 선택적 보강(미구현, 자리만 남긴다) ─────────────────────────────────
 //
 // 이 패키지는 **휴장 캘린더 없이도 정확하다.** 라벨링 대상이 "체결"이라 휴장일에는

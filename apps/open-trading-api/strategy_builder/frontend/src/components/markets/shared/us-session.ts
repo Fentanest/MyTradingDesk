@@ -1,4 +1,5 @@
 import reservationContract from "../../../generated/kis-us-reservation-contract.json";
+import usSessionContract from "../../../generated/intraday-evidence/us-session-contract.json";
 
 /**
  * 미장(미국 주식) 세션 판정 — **프론트 단일 진실원**.
@@ -86,6 +87,210 @@ export const US_SESSION_WINDOWS: readonly UsSessionWindow[] = [
 /** 세션 구분이 시각 기준이라는 화면 고지(CLAUDE.md 12). */
 export const US_SESSION_WINDOW_NOTICE =
   "거래 시간은 미국 동부 시각(ET) 기준입니다";
+
+/* ── 브로커 주문창 (시장 세션과 **다른 축**) ─────────────────────────────
+ *
+ * 시장 세션은 시장 사실(체결이 오는 구간)이고, 브로커 주문창은 브로커 정책이다.
+ * 키움은 2026-12-07 시행 미국주식 23시간 30분 거래에서도 ET 20:00~20:30 정산
+ * 공백이 있고(공지 seqid=70), 원장 ord_dt/bus_dt 는 ET 20:30 에 넘어간다
+ * (seqid=71). 표의 정본은 계약본 `broker_order_windows` 이며, 세 구현
+ * (Go/Rust/TS) 테스트가 같은 JSON 을 읽어 1:1 동치를 강제한다.
+ */
+export type UsBrokerOrderRollover = {
+  mode: "et_minute" | "et_date";
+  rollover_et_min: number | null;
+};
+
+export type UsBrokerOrderPolicy = {
+  source: string;
+  daytime_enabled: boolean;
+  daytime_start_et_min: number | null;
+  daytime_start_kst_min: number | null;
+  daytime_end_et_min: number | null;
+  premarket_enabled: boolean;
+  regular_enabled: boolean;
+  after_enabled: boolean;
+  after_end_et_min: number | null;
+  after_end_kst_min: number | null;
+  order_date_rollover: UsBrokerOrderRollover;
+};
+
+export const US_BROKER_ORDER_WINDOWS: Readonly<
+  Record<string, UsBrokerOrderPolicy>
+> = (
+  usSessionContract as unknown as {
+    broker_order_windows: Record<string, UsBrokerOrderPolicy>;
+  }
+).broker_order_windows;
+
+export function usBrokerOrderPolicy(
+  provider: string,
+): UsBrokerOrderPolicy | null {
+  return US_BROKER_ORDER_WINDOWS[provider.trim().toLowerCase()] ?? null;
+}
+
+/** 브로커 주문창 판정 결과. phase 는 시장 세션 코드와 같은 값 집합이다. */
+export type UsBrokerOrderWindow = {
+  open: boolean;
+  daytime: boolean;
+  general: boolean;
+  phase: UsSessionCode;
+  /** 원장 ord_dt/bus_dt 대사용 `YYYY-MM-DD`. */
+  orderDate: string;
+};
+
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/** 거래일(YYYY-MM-DD)의 ET 벽시계 분 → 절대 시각. */
+function etWallClockInstant(
+  tradingDate: string,
+  minuteOfDay: number,
+  dayOffset = 0,
+): Date {
+  const [year, month, day] = tradingDate.split("-").map(Number);
+  const naiveMs = Date.UTC(
+    year,
+    month - 1,
+    day + dayOffset,
+    Math.floor(minuteOfDay / 60),
+    minuteOfDay % 60,
+  );
+  let guess = new Date(naiveMs);
+  // 한 번의 보정으로 충분하지만 DST 경계에서도 수렴하도록 두 번 돈다.
+  for (let i = 0; i < 2; i += 1) {
+    const parts = zonedParts(guess, US_SESSION_TIMEZONE);
+    const asEt = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+    );
+    const offset = asEt - guess.getTime();
+    guess = new Date(naiveMs - offset);
+  }
+  return guess;
+}
+
+/** 거래일(YYYY-MM-DD)의 KST 벽시계 분 → 절대 시각(UTC+9 고정). */
+function kstWallClockInstant(tradingDate: string, minuteOfDay: number): Date {
+  const [year, month, day] = tradingDate.split("-").map(Number);
+  return new Date(
+    Date.UTC(
+      year,
+      month - 1,
+      day,
+      Math.floor(minuteOfDay / 60),
+      minuteOfDay % 60,
+    ) - KST_OFFSET_MS,
+  );
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  return new Date(
+    Date.parse(`${isoDate}T00:00:00Z`) + days * 24 * 60 * 60 * 1000,
+  )
+    .toISOString()
+    .slice(0, 10);
+}
+
+/**
+ * 원장 주문일자(`YYYY-MM-DD`). `et_minute` 롤오버면 ET 분이 임계값 이상일 때
+ * 익일, `et_date` 면 ET 날짜 그대로다. 주말 여부와 무관한 순수 날짜 규칙이다.
+ */
+export function usBrokerOrderDateAt(
+  provider: string,
+  date: Date = new Date(),
+): string {
+  const session = usSessionAt(date);
+  const policy = usBrokerOrderPolicy(provider);
+  const rollover = policy?.order_date_rollover;
+  if (rollover?.mode === "et_minute" && rollover.rollover_et_min !== null) {
+    const et = zonedParts(date, US_SESSION_TIMEZONE);
+    if (et.hour * 60 + et.minute >= rollover.rollover_et_min) {
+      return addDaysIso(session.etDate, 1);
+    }
+  }
+  return session.etDate;
+}
+
+/**
+ * `(provider, 순간)` 의 브로커 주문창 판정. 시장 세션이 닫혔거나 브로커가 그
+ * 세션 주문을 받지 않으면 open=false 다. 미등록 브로커는 fail-closed.
+ */
+export function usBrokerOrderWindowAt(
+  provider: string,
+  date: Date = new Date(),
+): UsBrokerOrderWindow {
+  const session = usSessionAt(date);
+  const orderDate = usBrokerOrderDateAt(provider, date);
+  const closed: UsBrokerOrderWindow = {
+    open: false,
+    daytime: false,
+    general: false,
+    phase: "closed",
+    orderDate,
+  };
+  const policy = usBrokerOrderPolicy(provider);
+  if (!policy || !session.open) return closed;
+
+  if (session.code === "daytime") {
+    if (
+      !policy.daytime_enabled ||
+      policy.daytime_start_et_min === null ||
+      policy.daytime_end_et_min === null
+    ) {
+      return closed;
+    }
+    let start = etWallClockInstant(
+      session.tradingDate,
+      policy.daytime_start_et_min,
+      -1,
+    );
+    if (policy.daytime_start_kst_min !== null) {
+      const kstStart = kstWallClockInstant(
+        session.tradingDate,
+        policy.daytime_start_kst_min,
+      );
+      if (kstStart > start) start = kstStart;
+    }
+    const end = etWallClockInstant(
+      session.tradingDate,
+      policy.daytime_end_et_min,
+    );
+    return date >= start && date < end
+      ? { open: true, daytime: true, general: false, phase: "daytime", orderDate }
+      : closed;
+  }
+
+  if (session.code === "premarket") {
+    return policy.premarket_enabled
+      ? { open: true, daytime: false, general: true, phase: "premarket", orderDate }
+      : closed;
+  }
+  if (session.code === "regular") {
+    return policy.regular_enabled
+      ? { open: true, daytime: false, general: true, phase: "regular", orderDate }
+      : closed;
+  }
+  if (session.code === "after") {
+    if (!policy.after_enabled) return closed;
+    const et = zonedParts(date, US_SESSION_TIMEZONE);
+    if (
+      policy.after_end_et_min !== null &&
+      et.hour * 60 + et.minute >= policy.after_end_et_min
+    ) {
+      return closed;
+    }
+    if (policy.after_end_kst_min !== null) {
+      const kst = zonedParts(date, KR_TIMEZONE);
+      if (kst.hour * 60 + kst.minute >= policy.after_end_kst_min) return closed;
+    }
+    return { open: true, daytime: false, general: true, phase: "after", orderDate };
+  }
+  return closed;
+}
 
 export type UsSession = {
   code: UsSessionCode;
@@ -333,8 +538,12 @@ const KIS_RESERVATION_CUTOFF_BEFORE_REGULAR_MIN = reservationContract.cutoff_bef
 const RESERVATION_ET_CUTOFF_MIN =
   REGULAR_START_MIN - KIS_RESERVATION_CUTOFF_BEFORE_REGULAR_MIN;
 
-export function usOrderWindowAt(date: Date = new Date()): UsOrderWindow {
-  const session = usSessionAt(date);
+export function usOrderWindowAt(
+  date: Date = new Date(),
+  provider: string = "kis",
+): UsOrderWindow {
+  const brokerWindow = usBrokerOrderWindowAt(provider, date);
+  const isKis = provider.trim().toLowerCase() === "kis";
   const kst = zonedParts(date, KR_TIMEZONE);
   const kstMinutes = kst.hour * 60 + kst.minute;
   const et = zonedParts(date, US_SESSION_TIMEZONE);
@@ -354,22 +563,18 @@ export function usOrderWindowAt(date: Date = new Date()): UsOrderWindow {
     etMinutes >= DAYTIME_START_MIN || etMinutes < RESERVATION_ET_CUTOFF_MIN;
 
   const reservationBlocked =
+    isKis &&
     kstMinutes >= KIS_RESERVATION_BLACKOUT_START_KST_MIN &&
     kstMinutes < KIS_RESERVATION_BLACKOUT_END_KST_MIN;
 
   return {
-    // 끝(ET 04:00)은 표에서, 시작(10:00 KST)은 KIS 정책에서.
-    daytime:
-      session.code === "daytime" &&
-      kstMinutes >= KIS_DAYTIME_ORDER_OPEN_KST_MIN,
-    general:
-      session.code === "premarket" ||
-      session.code === "regular" ||
-      session.code === "after",
+    // 창은 전부 브로커 정책(계약본)에서 파생한다 — KIS 도 공용 구조의 한 줄이다.
+    daytime: brokerWindow.daytime,
+    general: brokerWindow.general,
+    // 예약주문은 KIS 전용 규칙이다(타 브로커는 false).
     // 하한(10:00 KST)은 KIS 접수 시작이라 KST 축, 상한은 시장 경계라 ET 축이다.
-    // 두 축을 쓰는 것 자체는 의도이고(위 함수 주석), 각 축이 **닫힌 구간**을
-    // 만들어야 한다는 게 규약이다 — 랩어라운드로 열린 상한은 상한이 아니다.
     reservation:
+      isKis &&
       kstMinutes >= KIS_DAYTIME_ORDER_OPEN_KST_MIN &&
       !reservationBlocked &&
       beforeRegularCutoff,

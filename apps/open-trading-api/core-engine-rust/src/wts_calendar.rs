@@ -614,20 +614,20 @@ mod tests {
             "premarket": {
                 "from": 1795770000,
                 "to": 1795789800,
-                "calendar": "fb0365eae29f16220fdd021fbe72879678a898fe7de16a677aeba751ea17b833",
-                "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c"
+                "calendar": "f61bf0d6c5bc50aa8b59f3456cdc9490f343337364340eb84d6d329bf58bf3e8",
+                "slot": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09"
             },
             "regular": {
                 "from": 1795789800,
                 "to": 1795802400,
-                "calendar": "fb0365eae29f16220fdd021fbe72879678a898fe7de16a677aeba751ea17b833",
-                "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c"
+                "calendar": "f61bf0d6c5bc50aa8b59f3456cdc9490f343337364340eb84d6d329bf58bf3e8",
+                "slot": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09"
             },
             "after": {
                 "from": 1795802400,
                 "to": 1795816800,
-                "calendar": "fb0365eae29f16220fdd021fbe72879678a898fe7de16a677aeba751ea17b833",
-                "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c"
+                "calendar": "f61bf0d6c5bc50aa8b59f3456cdc9490f343337364340eb84d6d329bf58bf3e8",
+                "slot": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09"
             }
         });
         let acquired =
