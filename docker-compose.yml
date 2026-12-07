@@ -361,6 +361,12 @@ services:
         VCS_REF: ${IMAGE_REVISION:-unversioned}
     environment:
       PORT: 2997
+      # /api/ops/deploy-metadata 가 스택 메타데이터를 채우는 값. IMAGE_NAMESPACE·
+      # IMAGE_PULL_POLICY 는 verify-env-contracts 의 compose 보간 금지 대상이라
+      # x-source-images·pull_policy 와 같은 리터럴로 주입한다.
+      IMAGE_NAMESPACE: fentanest
+      IMAGE_TAG: ${IMAGE_TAG:-latest}
+      IMAGE_PULL_POLICY: missing
       WTS_LIVE_ORDERS_ENABLED: ${WTS_LIVE_ORDERS_ENABLED:-false}
       RUST_ENGINE_URL: http://core-engine:2998
       # tradingagents-web API는 WEB_BASE_PATH=/agents 로 내부 마운트한다.
@@ -463,8 +469,6 @@ services:
       CANDLE_UPDATE_AT: ${CANDLE_UPDATE_AT:-20:10}
       CANDLE_UPDATE_AT_KRX: ${CANDLE_UPDATE_AT_KRX:-20:10}
       CANDLE_UPDATE_AT_NXT: ${CANDLE_UPDATE_AT_NXT:-20:30}
-      # watch-bot 신호 평가가 읽는 venue(기본 krx — 공식 정규장).
-      WATCH_BOT_CANDLE_VENUE: ${WATCH_BOT_CANDLE_VENUE:-krx}
       # 한투 앱키·시크릿은 owner 파일(kis-prod-app/kis-prod-sec)로 받는다. env_file(.env)이
       # 같은 이름을 넘기지 않도록 빈 값으로 마스킹한다.
       CORE_ENGINE_CREDENTIALS_DIR: /run/secrets/core-engine

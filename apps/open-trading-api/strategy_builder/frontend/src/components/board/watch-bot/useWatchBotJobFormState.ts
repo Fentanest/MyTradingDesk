@@ -114,6 +114,10 @@ export interface WatchBotJobFormStateValues {
 interface UseWatchBotJobFormStateOptions {
   defaultPositionLimitBasis?: PositionLimitBasis;
   defaultPaperStartingCash?: number;
+  /** 주문 안전: 워크스페이스(env) 전략 금액 한도 기본값. 양수만 강화로 적용된다. */
+  defaultPositionLimitAmount?: number;
+  /** 주문 안전: 워크스페이스(env) 총자산 비중 한도 기본값. 0~100 으로 정규화한다. */
+  defaultPositionLimitRatioPct?: number;
   initialValues?: Partial<WatchBotJobFormStateValues>;
 }
 
@@ -126,6 +130,80 @@ function parseDefaultNumber(rawValue: string | undefined, fallback: number) {
     return fallback;
   }
   return parsed;
+}
+
+const MAX_POSITION_LIMIT_AMOUNT = Number.MAX_SAFE_INTEGER;
+
+/**
+ * 주문 안전 상한 기본값 — 워치봇 투자 상한은 낮추는(강화하는) 방향만 허용한다.
+ * 음수·0·비유한 fallback 은 0(무제한)으로, 양수 fallback 은 소수점 버림·u64 범위로
+ * 정규화한다. 값이 없거나 0 이면 기존과 같이 무제한(0)이다.
+ */
+function normalizePositionLimitAmountFallback(fallback: number): number {
+  if (!Number.isFinite(fallback) || fallback <= 0) {
+    return 0;
+  }
+  return Math.min(MAX_POSITION_LIMIT_AMOUNT, Math.floor(fallback));
+}
+
+function normalizePositionLimitAmount(
+  value: number | undefined,
+  fallback = 0,
+): number {
+  const normalizedFallback = normalizePositionLimitAmountFallback(fallback);
+  if (value == null || !Number.isFinite(value) || value <= 0) {
+    return normalizedFallback;
+  }
+  return Math.min(MAX_POSITION_LIMIT_AMOUNT, Math.floor(value));
+}
+
+/** 비율 fallback 은 0 이상 100 이하로 정규화한다(>100 이 무제한 0 으로 풀리지 않게). */
+function normalizePositionLimitRatioPctFallback(fallback: number): number {
+  if (!Number.isFinite(fallback) || fallback <= 0) {
+    return 0;
+  }
+  return Math.min(100, fallback);
+}
+
+function normalizePositionLimitRatioPct(
+  value: number | undefined,
+  fallback = 0,
+): number {
+  const normalizedFallback = normalizePositionLimitRatioPctFallback(fallback);
+  if (value == null || !Number.isFinite(value) || value <= 0) {
+    return normalizedFallback;
+  }
+  return Math.min(100, value);
+}
+
+export function parseDefaultPositionLimitAmount(
+  rawValue: string | undefined,
+  fallback = 0,
+): number {
+  const normalizedFallback = normalizePositionLimitAmountFallback(fallback);
+  if (rawValue == null || rawValue.trim() === "") {
+    return normalizedFallback;
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return normalizedFallback;
+  }
+  return Math.min(MAX_POSITION_LIMIT_AMOUNT, Math.floor(parsed));
+}
+
+export function parseDefaultPositionLimitRatioPct(
+  rawValue: string | undefined,
+  fallback = 0,
+): number {
+  const normalizedFallback = normalizePositionLimitRatioPctFallback(fallback);
+  if (rawValue == null || rawValue.trim() === "") {
+    return normalizedFallback;
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return normalizedFallback;
+  }
+  return Math.min(100, parsed);
 }
 
 /**
@@ -141,6 +219,20 @@ export const WATCH_BOT_DEFAULT_PAPER_STARTING_CASH = parseDefaultNumber(
   process.env.NEXT_PUBLIC_WATCH_BOT_DEFAULT_PAPER_CASH,
   100_000_000,
 );
+/**
+ * WTS #10: docker-compose/Dockerfile 이 주입하는 워크스페이스 기본 투자 상한.
+ * env 가 없거나 0 이면 무제한(0) — 양수면 새 잡 기본값을 해당 상한으로 낮춘다.
+ */
+export const WATCH_BOT_DEFAULT_POSITION_LIMIT_AMOUNT =
+  parseDefaultPositionLimitAmount(
+    process.env.NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT,
+    0,
+  );
+export const WATCH_BOT_DEFAULT_POSITION_LIMIT_RATIO_PCT =
+  parseDefaultPositionLimitRatioPct(
+    process.env.NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT,
+    0,
+  );
 
 type WatchBotJobFormPatch = Partial<WatchBotJobFormStateValues>;
 
@@ -151,6 +243,8 @@ type WatchBotJobFormAction =
 export function buildInitialFormState({
   defaultPositionLimitBasis = WATCH_BOT_DEFAULT_POSITION_LIMIT_BASIS,
   defaultPaperStartingCash = WATCH_BOT_DEFAULT_PAPER_STARTING_CASH,
+  defaultPositionLimitAmount = WATCH_BOT_DEFAULT_POSITION_LIMIT_AMOUNT,
+  defaultPositionLimitRatioPct = WATCH_BOT_DEFAULT_POSITION_LIMIT_RATIO_PCT,
 }: UseWatchBotJobFormStateOptions = {}): WatchBotJobFormStateValues {
   return {
     jobName: "",
@@ -168,8 +262,14 @@ export function buildInitialFormState({
     sellSizingValue: 0,
     signalTimeframe: "1d",
     positionLimitBasis: defaultPositionLimitBasis,
-    positionLimitAmount: 0,
-    positionLimitRatioPct: 0,
+    // 주문 안전: env 기본 상한은 새 잡 초기값만 강화한다. 저장된 잡의 한도는
+    // watchBotJobConfigToFormValues 가 그대로 복원한다(아래 주석 참고).
+    positionLimitAmount: normalizePositionLimitAmount(
+      defaultPositionLimitAmount,
+    ),
+    positionLimitRatioPct: normalizePositionLimitRatioPct(
+      defaultPositionLimitRatioPct,
+    ),
     // -----------------------------------------------------------------------
     // 안전 기본값 — 서킷브레이커 (신규 생성 폼 초기값에만 적용, 저장된 잡
     // config 는 절대 건드리지 않는다)
@@ -262,6 +362,8 @@ function watchBotJobFormReducer(
 export function useWatchBotJobFormState({
   defaultPositionLimitBasis = WATCH_BOT_DEFAULT_POSITION_LIMIT_BASIS,
   defaultPaperStartingCash = WATCH_BOT_DEFAULT_PAPER_STARTING_CASH,
+  defaultPositionLimitAmount = WATCH_BOT_DEFAULT_POSITION_LIMIT_AMOUNT,
+  defaultPositionLimitRatioPct = WATCH_BOT_DEFAULT_POSITION_LIMIT_RATIO_PCT,
   initialValues,
 }: UseWatchBotJobFormStateOptions = {}) {
   const initialState = useMemo(
@@ -269,10 +371,18 @@ export function useWatchBotJobFormState({
       ...buildInitialFormState({
         defaultPositionLimitBasis,
         defaultPaperStartingCash,
+        defaultPositionLimitAmount,
+        defaultPositionLimitRatioPct,
       }),
       ...initialValues,
     }),
-    [defaultPaperStartingCash, defaultPositionLimitBasis, initialValues],
+    [
+      defaultPaperStartingCash,
+      defaultPositionLimitAmount,
+      defaultPositionLimitBasis,
+      defaultPositionLimitRatioPct,
+      initialValues,
+    ],
   );
   const [state, dispatch] = useReducer(watchBotJobFormReducer, initialState);
 
@@ -288,13 +398,21 @@ export function useWatchBotJobFormState({
           ...buildInitialFormState({
             defaultPositionLimitBasis,
             defaultPaperStartingCash,
+            defaultPositionLimitAmount,
+            defaultPositionLimitRatioPct,
           }),
           ...initialValues,
           ...overrides,
         },
       });
     },
-    [defaultPaperStartingCash, defaultPositionLimitBasis, initialValues],
+    [
+      defaultPaperStartingCash,
+      defaultPositionLimitAmount,
+      defaultPositionLimitBasis,
+      defaultPositionLimitRatioPct,
+      initialValues,
+    ],
   );
 
   const setters = useMemo(

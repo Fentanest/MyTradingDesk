@@ -96,6 +96,81 @@ func TestRegisterOpsDeployMetadataReturnsStackAndServiceRefs(t *testing.T) {
 	}
 }
 
+func fetchDeployMetadataPayload(t *testing.T) map[string]any {
+	t.Helper()
+	app := fiber.New()
+	RegisterOps(app.Group("/api/ops"), &Deps{})
+	req := httptest.NewRequest(http.MethodGet, "/api/ops/deploy-metadata", nil)
+	resp, err := app.Test(req, testWaitLimitMS(t))
+	if err != nil {
+		t.Fatalf("ops deploy-metadata request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode payload failed: %v", err)
+	}
+	return payload
+}
+
+func apiGatewayServiceCommit(payload map[string]any) string {
+	for _, item := range asArray(payload["services"]) {
+		service := asMap(item)
+		if asString(service["service"]) == "api-gateway" {
+			return asString(service["git_commit"])
+		}
+	}
+	return ""
+}
+
+func TestRegisterOpsDeployMetadataFallsBackToImageRevision(t *testing.T) {
+	t.Setenv("GIT_COMMIT", "")
+	t.Setenv("IMAGE_REVISION", "abc1234")
+	t.Setenv("API_GATEWAY_GIT_COMMIT", "")
+
+	payload := fetchDeployMetadataPayload(t)
+	stack := asMap(payload["stack"])
+	if asString(stack["git_commit"]) != "abc1234" {
+		t.Fatalf("expected stack git_commit from IMAGE_REVISION, got %#v", stack)
+	}
+	if commit := apiGatewayServiceCommit(payload); commit != "abc1234" {
+		t.Fatalf("expected api-gateway git_commit from IMAGE_REVISION, got %q", commit)
+	}
+}
+
+func TestRegisterOpsDeployMetadataTreatsUnversionedRevisionAsEmpty(t *testing.T) {
+	t.Setenv("GIT_COMMIT", "")
+	t.Setenv("IMAGE_REVISION", "unversioned")
+	t.Setenv("API_GATEWAY_GIT_COMMIT", "")
+
+	payload := fetchDeployMetadataPayload(t)
+	stack := asMap(payload["stack"])
+	if commit := asString(stack["git_commit"]); commit != "" {
+		t.Fatalf("expected unversioned IMAGE_REVISION mapped to empty commit, got %q", commit)
+	}
+	if commit := apiGatewayServiceCommit(payload); commit != "" {
+		t.Fatalf("expected no service commit for unversioned IMAGE_REVISION, got %q", commit)
+	}
+}
+
+func TestRegisterOpsDeployMetadataExplicitCommitWinsOverImageRevision(t *testing.T) {
+	t.Setenv("GIT_COMMIT", "explicit-sha")
+	t.Setenv("IMAGE_REVISION", "image-sha")
+	t.Setenv("API_GATEWAY_GIT_COMMIT", "")
+
+	payload := fetchDeployMetadataPayload(t)
+	stack := asMap(payload["stack"])
+	if commit := asString(stack["git_commit"]); commit != "explicit-sha" {
+		t.Fatalf("expected explicit GIT_COMMIT to win, got %q", commit)
+	}
+	if commit := apiGatewayServiceCommit(payload); commit != "explicit-sha" {
+		t.Fatalf("expected explicit GIT_COMMIT in service metadata, got %q", commit)
+	}
+}
+
 func TestRegisterOpsWriteAuditReturnsRecentFilteredTimeline(t *testing.T) {
 	t.Parallel()
 

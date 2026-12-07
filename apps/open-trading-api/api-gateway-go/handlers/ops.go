@@ -66,6 +66,12 @@ func RegisterOps(g fiber.Router, d *Deps) {
 		tag := firstNonEmptyString(strings.TrimSpace(os.Getenv("IMAGE_TAG")), "latest")
 		sharedBuildDate := strings.TrimSpace(os.Getenv("BUILD_DATE"))
 		sharedCommit := strings.TrimSpace(os.Getenv("GIT_COMMIT"))
+		if sharedCommit == "" {
+			// 이미지 빌드 시 api-gateway-go/Dockerfile 이 ENV IMAGE_REVISION=${VCS_REF}
+			// 를 주입한다. compose 가 GIT_COMMIT 을 넘기지 않는 배포에서도
+			// /deploy-metadata 가 실제 리비전을 보여주도록 폴백한다.
+			sharedCommit = validDeployRevision(os.Getenv("IMAGE_REVISION"))
+		}
 		sharedDigest := strings.TrimSpace(os.Getenv("IMAGE_DIGEST"))
 
 		services := []deployMetadataService{
@@ -348,6 +354,16 @@ func buildWriteAuditSummary(
 func auditBool(value any) bool {
 	flag, _ := value.(bool)
 	return flag
+}
+
+// validDeployRevision 은 빌드 인자 미주입 표식("unversioned")을 빈 값으로 접는다.
+// 그대로 노출하면 커밋을 모르는 배포가 실제 리비전처럼 보이기 때문이다.
+func validDeployRevision(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "unversioned") {
+		return ""
+	}
+	return trimmed
 }
 
 func firstNonEmptyString(values ...string) string {
