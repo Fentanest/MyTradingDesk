@@ -386,3 +386,91 @@ async fn eight_real_pages_finish_after_the_first_wire_deadline() {
     core.abort();
     provider.abort();
 }
+
+// WTS #101: a canceled `/api/history-cache` request must leave the coordinate
+// owner wait instead of issuing its own provider walk when the owner is later
+// released. The local Axum route and a blocking provider are real; no product
+// fallback is involved.
+#[tokio::test]
+async fn canceled_index_http_request_leaves_the_owner_wait() {
+    use axum::routing::{get, post};
+    use std::sync::atomic::AtomicBool;
+    let root = Scratch::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let open = Arc::new(AtomicBool::new(false));
+    let seen = calls.clone();
+    let gate = open.clone();
+    let (gateway, provider) = serve(Router::new().route(
+        "/internal/candle-ingestion/history-cache/:symbol",
+        get(move || {
+            let seen = seen.clone();
+            let gate = gate.clone();
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                while !gate.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                Json(json!({"rt_cd":"0", "output2":[{
+                    "stck_bsop_date":"20261002",
+                    "bstp_nmix_oprc":"100", "bstp_nmix_hgpr":"101",
+                    "bstp_nmix_lwpr":"99", "bstp_nmix_prpr":"100", "acml_vol":"10"
+                }]}))
+            }
+        }),
+    ))
+    .await;
+    let state = state(&root, gateway);
+    let app = Router::new()
+        .route("/api/history-cache", post(crate::history_cache::api))
+        .with_state(state);
+    let (endpoint, core) = serve(app).await;
+    let mut r = request("kr", "J", "0001", "J");
+    r.key.timeframe = "D".into();
+    r.key.adjusted = true;
+    r.from = "2026-10-02".parse().unwrap();
+    r.to = r.from;
+    r.as_of = "2026-10-03T12:00:00Z".parse().unwrap();
+    let body = json!({"key":r.key, "from":r.from, "to":r.to, "as_of":r.as_of, "min_bars":r.min_bars});
+    let url = format!("{endpoint}/api/history-cache");
+    let a = tokio::spawn({
+        let url = url.clone();
+        let body = body.clone();
+        async move {
+            reqwest::Client::builder().pool_max_idle_per_host(0).build().unwrap()
+                .post(url).json(&body).send().await.unwrap()
+                .error_for_status().unwrap().text().await.unwrap()
+        }
+    });
+    let started = Instant::now();
+    while calls.load(Ordering::SeqCst) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(3), "request A never reached the provider");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // B enters the same coordinate owner wait while A holds the provider.
+    let b = tokio::spawn({
+        let url = url.clone();
+        let body = body.clone();
+        async move {
+            reqwest::Client::builder().pool_max_idle_per_host(0).build().unwrap()
+                .post(url).json(&body).send().await.map(|_| ())
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "B must wait on the owner, not call the provider");
+    assert!(!a.is_finished(), "A is still blocked in the provider");
+    b.abort();
+    let _ = b.await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    open.store(true, Ordering::SeqCst);
+    let first = tokio::time::timeout(Duration::from_secs(3), a).await.unwrap().unwrap();
+    assert!(first.contains("\"bars\""));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "a canceled owner wait must not start its own provider call");
+    let third = reqwest::Client::builder().pool_max_idle_per_host(0).build().unwrap()
+        .post(&url).json(&body).send().await.unwrap()
+        .error_for_status().unwrap().text().await.unwrap();
+    assert!(third.contains("\"bars\""));
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "the next request completes with its own single tail read");
+    core.abort();
+    provider.abort();
+}

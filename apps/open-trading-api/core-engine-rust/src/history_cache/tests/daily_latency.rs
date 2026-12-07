@@ -154,17 +154,109 @@ async fn w9_index_daily_heals_capped_gaps_and_keeps_tail_mismatch_refetch() {
     let healed = read(root.root(), &r, &mut p).await.unwrap();
     assert!(healed.discarded && healed.verified);
     assert_eq!(healed.health, Health::Healthy);
-    assert_eq!(healed.provider_calls, 6, "five capped pages plus the leading closed Sunday");
+    assert_eq!(healed.provider_calls, 7, "one tail overlap page plus five capped pages and the leading closed Sunday");
     assert_eq!(healed.bars.len(), 243);
     assert!(healed.bars.iter().all(|b| b.candle.close == 200.0));
     let warm = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(warm.health, Health::Healthy);
-    assert_eq!(warm.provider_calls, 6, "calendar-independent range includes its unsupplied first date");
+    assert_eq!(warm.provider_calls, 1, "a covered daily prefix fetches only the tail overlap");
     price.store(300, Ordering::SeqCst);
     let changed = read(root.root(), &r, &mut p).await.unwrap();
-    assert_eq!(changed.provider_calls, 6, "full replacement already contains the changed prices");
+    assert_eq!(changed.provider_calls, 7, "a changed tail still needs a complete replacement");
     assert!(changed.discarded && changed.verified);
     assert_eq!(changed.bars.len(), 243);
     assert!(changed.bars.iter().all(|b| b.candle.close == 300.0));
     server.abort();
+}
+
+fn index_daily_request(market: &str) -> Request {
+    let mut r = request("D");
+    r.from = "2025-11-02".parse().unwrap();
+    r.to = "2026-11-02".parse().unwrap();
+    r.as_of = "2026-11-03T12:00:00Z".parse().unwrap();
+    r.min_bars = 1;
+    if market == "kr" {
+        r.key.symbol = "0001".into();
+        r.key.axis = "J".into();
+        r.key.session = "J".into();
+    } else {
+        r.key.market = "us".into();
+        r.key.axis = "SPI".into();
+        r.key.symbol = "SPI@SPX".into();
+        r.key.session = "regular".into();
+    }
+    r
+}
+
+// 9d613058 regression: the removed calendar approval loop had made covered_from
+// a KR-stock-only proof. Every completed daily segment proves the same shared
+// prefix for domestic and overseas indices, while the decd56c2 protections
+// (one full read for old snapshots, no unfinished proof, prefix re-read) stay.
+#[tokio::test]
+async fn daily_prefix_covered_is_shared_by_stock_and_overseas_index() {
+    for market in ["kr", "us"] {
+        let root = FixtureRoot::new();
+        let r = index_daily_request(market);
+        let all = full(root.root(), &r);
+        assert!(all.bars.len() > 200, "{market}: fixture calendar");
+        let recent: Vec<_> = all.bars.values().rev().take(5).rev().copied().collect();
+        // (a) A legacy snapshot without the proof re-reads the whole range once.
+        save(&root.root.join("history-cache"), &root.path(&r.key), &Saved {
+            key: r.key.clone(), bars: recent, pending_before: None, covered_from: None,
+            first_supplied_ts: None, krx_finality_version: 0, received_at: BTreeMap::new(),
+        }).unwrap();
+        let mut p = Fixture::new(vec![Ok(all.clone())]);
+        let seeded = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(seeded.provider_calls, 1, "{market}: legacy snapshot needs one full read");
+        assert_eq!(p.requests[0].from, r.from);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().covered_from, Some(r.from));
+
+        // (b) A completed daily prefix fetches only the tail overlap.
+        let mut p = Fixture::new(vec![Ok(all.clone())]);
+        let warm = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(warm.health, Health::Healthy);
+        assert_eq!(warm.provider_calls, 1, "{market}: warm covered daily cache");
+        assert!(p.requests[0].from > r.from);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().covered_from, Some(r.from));
+
+        // (d) Widening before the proven prefix re-reads it and updates the proof.
+        let mut older = r.clone();
+        older.from = "2025-09-01".parse().unwrap();
+        let mut p = Fixture::new(vec![Ok(full(root.root(), &older))]);
+        let widened = read(root.root(), &older, &mut p).await.unwrap();
+        assert_eq!(widened.health, Health::Healthy);
+        assert_eq!(widened.provider_calls, 1, "{market}: prefix window read once");
+        assert_eq!(p.requests[0].from, older.from);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().covered_from, Some(older.from));
+
+        // (c) Unfinished pages must not record or extend the prefix proof.
+        let mut pending = r.clone();
+        pending.from = "2025-06-01".parse().unwrap();
+        let mut partial = full(root.root(), &pending);
+        partial.pending_before = Some("2025-07-31".parse().unwrap());
+        let mut p = Fixture::new(vec![Ok(partial)]);
+        let unfinished = read(root.root(), &pending, &mut p).await.unwrap();
+        assert!(!unfinished.verified, "{market}: pending page is unverified");
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().covered_from, Some(older.from),
+            "{market}: pending page must not extend covered_from");
+        let mut p = Fixture::new(vec![Ok(full(root.root(), &pending)), Ok(full(root.root(), &pending))]);
+        let recovered = read(root.root(), &pending, &mut p).await.unwrap();
+        assert_eq!(recovered.health, Health::Healthy);
+        assert_eq!(recovered.provider_calls, 2, "{market}: pending prefix is repaired");
+        assert!(p.requests.iter().any(|q| q.from == pending.from));
+
+        let mut failed = pending.clone();
+        failed.from = "2025-03-01".parse().unwrap();
+        let mut broken = full(root.root(), &failed);
+        broken.failure = Some(Failure { health: Health::QueryFailed, reason: "fixture_failure" });
+        let mut p = Fixture::new(vec![Ok(broken)]);
+        read(root.root(), &failed, &mut p).await.unwrap();
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().covered_from, Some(older.from),
+            "{market}: failed page must not extend covered_from");
+        let mut p = Fixture::new(vec![Ok(full(root.root(), &failed))]);
+        let retried = read(root.root(), &failed, &mut p).await.unwrap();
+        assert_eq!(retried.health, Health::Healthy);
+        assert_eq!(p.requests[0].from, failed.from, "{market}: failed proof needs a full re-read");
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().covered_from, Some(failed.from));
+    }
 }

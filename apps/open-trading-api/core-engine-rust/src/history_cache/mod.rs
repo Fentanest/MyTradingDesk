@@ -1062,8 +1062,10 @@ async fn read_owned<P: provider::Provider>(
         .unwrap_or_default();
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
-    let stock_daily = request.key.market == "kr" && !request.key.index() && request.key.timeframe == "D";
-    let prefix_covered = |s: &Saved| stock_daily && s.covered_from.is_some_and(|from| from <= request.from);
+    // 9d613058 regression fix: after the calendar approval loop was removed,
+    // covered_from is the shared prefix proof of every completed daily
+    // segment, not a KR-stock-only flag. Keep it market/index-agnostic.
+    let prefix_covered = |s: &Saved| daily && s.covered_from.is_some_and(|from| from <= request.from);
     let mut query = request.clone();
     if let Some(first) = anchors.last() {
         // On a warm covered range fetch only the tail plus its two overlap bars.
@@ -1263,7 +1265,7 @@ async fn read_owned<P: provider::Provider>(
     }
     response.provider_calls = calls;
     let pending_before = batch.pending_before;
-    let covered_from = if stock_daily && pending_before.is_none() && batch.failure.is_none()
+    let covered_from = if daily && pending_before.is_none() && batch.failure.is_none()
     {
         Some(saved.as_ref().and_then(|s| s.covered_from).map_or(if response.discarded { request.from } else { query.from }, |old| old.min(query.from)))
     } else {

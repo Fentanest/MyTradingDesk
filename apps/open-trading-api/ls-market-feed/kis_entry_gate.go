@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -446,13 +447,19 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	if e == nil || !ok {
 		return nil
 	}
+	code := strings.TrimSpace(toStr(body["MKSC_SHRN_ISCD"]))
+	// The VI sheets (2026-12-01 H0STVIC0/H0NXVIC0/H0UNVIC0) give MKSC_SHRN_ISCD
+	// 9 bytes including ETP_YN, so an intact VI frame can carry a 7-digit ETN
+	// code (Q530083) or no code at all (measured 2026-12-07). The record has no
+	// symbol to attach its event to, but the frame itself is not damaged, so
+	// discard only that record instead of cutting the socket.
+	if isVI && !validKRCode(code) {
+		s.logUnroutableVIFrame(tr, body)
+		return nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	code := strings.TrimSpace(toStr(body["MKSC_SHRN_ISCD"]))
 	if !validKRCode(code) {
-		if isVI {
-			return e.invalidateVILocked(axis, "", "damaged_vi_frame")
-		}
 		return nil
 	}
 	if isVI {
@@ -468,15 +475,18 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 			e.vi[key] = dynamic
 		}
 		// VI_CLS_CODE has no legend in the VI sheets. Y/N follows the KRX MKO
-		// sheet G32 and the 2026-10-14 KRX frames (Y/000000 activation, N/hhmmss
-		// release). Both event clocks must be valid before a release can
-		// change active membership or become a transition in Redis.
+		// sheet G32 and the measured frames: activation carries a trigger clock
+		// and an empty release clock, while every release measured on
+		// 2026-10-14 and 2026-12-07 carries CNTG_VI_HOUR=000000 and its clock in
+		// VI_CNCL_HOUR. A filled trigger is accepted on release only when it is a
+		// valid clock that does not follow the release. Other combinations stay
+		// fail-closed because VI absence on the axis would no longer be a fact.
 		cls := toStr(body["VI_CLS_CODE"])
 		trigger, cancel := toStr(body["CNTG_VI_HOUR"]), toStr(body["VI_CNCL_HOUR"])
-		validTrigger := validKISVIHour(trigger)
-		active := cls == "Y" && (cancel == "" || cancel == "000000")
-		released := cls == "N" && validTrigger && validKISVIHour(cancel) && trigger <= cancel
-		if !validTrigger || (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
+		active := cls == "Y" && validKISVIHour(trigger) && (cancel == "" || cancel == "000000")
+		released := cls == "N" && validKISVIHour(cancel) &&
+			(trigger == "" || trigger == "000000" || (validKISVIHour(trigger) && trigger <= cancel))
+		if (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
 			// Unknown meaning: VI absence on this axis is no longer a fact.
 			return e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
 		}
@@ -615,6 +625,26 @@ func kisPreOpenOrOpenMarketCode(code string) bool {
 	return false
 }
 
+// Unroutable VI records (non-6-digit or empty MKSC_SHRN_ISCD) are expected but
+// rare; keep detailed evidence without flooding the log.
+var kisUnroutableVILogCount atomic.Int64
+
+const kisUnroutableVILogLimit = 50
+
+func (s *Shard) logUnroutableVIFrame(tr string, body map[string]any) {
+	n := kisUnroutableVILogCount.Add(1)
+	if n > kisUnroutableVILogLimit {
+		if n == kisUnroutableVILogLimit+1 {
+			log.Printf("kis shard %d (%s): further VI records without a 6-digit stock code are not logged in detail", s.id, s.keyID)
+		}
+		return
+	}
+	log.Printf("kis shard %d (%s): dropping VI record without a 6-digit stock code: tr=%s BSOP_DATE=%s MKSC_SHRN_ISCD=%q HTS_KOR_ISNM=%q MRKT_DIV_CLS_CODE=%s VI_CLS_CODE=%s VI_CNCL_HOUR=%s CNTG_VI_HOUR=%s VI_KIND_CODE=%s EXCH_CLS_CODE=%s ETP_YN=%s",
+		s.id, s.keyID, tr, toStr(body["BSOP_DATE"]), toStr(body["MKSC_SHRN_ISCD"]), toStr(body["HTS_KOR_ISNM"]),
+		toStr(body["MRKT_DIV_CLS_CODE"]), toStr(body["VI_CLS_CODE"]), toStr(body["VI_CNCL_HOUR"]), toStr(body["CNTG_VI_HOUR"]),
+		toStr(body["VI_KIND_CODE"]), toStr(body["EXCH_CLS_CODE"]), toStr(body["ETP_YN"]))
+}
+
 func validKISHour(v string) bool   { _, err := time.Parse("150405", v); return err == nil }
 func validKISVIHour(v string) bool { return len(v) == 6 && v != "000000" && validKISHour(v) }
 
@@ -687,7 +717,10 @@ func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {
 			if flag := values[offset]; flag != "Y" && flag != "N" {
 				return nil, fmt.Errorf("%s: invalid TRHT_YN in record %d", tr, i+1)
 			}
-		} else if !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
+		} else if !isVI && !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
+			// VI sheets declare a 9-byte MKSC_SHRN_ISCD (ETP_YN included), so an
+			// intact VI record may have no 6-digit code. The record shape is
+			// still verified above; handleKISEntryFrame drops only that record.
 			return nil, fmt.Errorf("%s: safety record with a missing or invalid stock code (%d fields)", tr, len(values))
 		}
 		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr}, body: body})

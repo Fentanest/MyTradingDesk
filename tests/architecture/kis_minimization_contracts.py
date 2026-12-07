@@ -343,7 +343,7 @@ def test_custom_live_root_and_cache_chart_route_precedes_generated_kis_route() -
     generated = "RegisterDomesticStockQuoteGenerated(g, d)"
     assert 0 <= market.index(custom) < market.index(generated)
     assert '"/api/ls/index-quote/"' in index_handler
-    assert normalize_source('fetchIndexChartCache(d, params["FID_INPUT_ISCD"]') in normalize_source(index_handler)
+    assert normalize_source('fetchIndexChartCache(c.UserContext(), d, params["FID_INPUT_ISCD"]') in normalize_source(index_handler)
     # Display observations are intentionally decoded separately from trading
     # bars. Preserve the core-only boundary and validate both arrays.
     display = _read("apps/open-trading-api/api-gateway-go/handlers/market_index_cache.go")
