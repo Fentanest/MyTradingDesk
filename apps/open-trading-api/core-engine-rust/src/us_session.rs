@@ -531,6 +531,9 @@ pub struct OrderDateRollover {
 /// 브로커별 주문창 정책(계약본과 같은 필드 집합).
 #[derive(Debug, Clone, Copy)]
 pub struct BrokerOrderPolicy {
+    // 계약본과 같은 필드 집합을 유지하기 위한 문서 필드. 정책 판정에는 쓰지 않고
+    // 계약 동치 테스트에서만 읽으므로 bin 타깃에서는 dead_code 로 보인다.
+    #[allow(dead_code)]
     pub source: &'static str,
     pub daytime_enabled: bool,
     pub daytime_start_et_min: Option<i32>,
