@@ -290,6 +290,19 @@ func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 			return
 		}
 		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: revision}
+		return
+	}
+	// A representative exists now for this axis/market, so the registration is
+	// actually being sent. Drop the stale "unavailable" diagnostic; the market
+	// stays unconfirmed until a frame arrives.
+	for _, market := range kisSafetyMarkets {
+		key := axis + ":" + market
+		if e.representativeLocked(axis, market) != sub.TrKey {
+			continue
+		}
+		if e.markets[key].Reason == "master_representative_unavailable" {
+			e.markets[key] = unconfirmed("waiting_for_market_operation_frame")
+		}
 	}
 }
 

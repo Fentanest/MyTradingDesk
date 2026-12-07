@@ -182,6 +182,107 @@ func TestD506NXTFailClosedKeepsKRX(t *testing.T) {
 	}
 }
 
+func TestD506NXTCTPF1002RPdnoFormats(t *testing.T) {
+	for _, got := range []string{"000040", "A000040", "00000A000040", "000000000040"} {
+		if !kisCTPF1002RMatchesCode(got, "000040") {
+			t.Fatalf("KIS pdno form %q for 000040 was rejected", got)
+		}
+	}
+	for _, got := range []string{"", "0000400", "00000A999999", "999999"} {
+		if kisCTPF1002RMatchesCode(got, "000040") {
+			t.Fatalf("foreign/empty pdno %q was accepted", got)
+		}
+	}
+
+	server, _ := nxtLoopback(t, func(code string) (int, string) {
+		return http.StatusOK, fmt.Sprintf(
+			`{"rt_cd":"0","output":{"pdno":"00000A%s","cptt_trad_tr_psbl_yn":"Y","nxt_tr_stop_yn":"N"}}`, code)
+	})
+	store := newKISNXTRepresentatives(server.URL)
+	candidates := map[string][]string{"kospi": {"000040"}}
+	if !store.refresh(context.Background(), "20261207", candidates) {
+		t.Fatal("12-digit KIS pdno did not select a representative")
+	}
+	if got := store.code("20261207", "kospi"); got != "000040" {
+		t.Fatalf("representative = %q, want 000040", got)
+	}
+
+	foreign, _ := nxtLoopback(t, func(string) (int, string) {
+		return http.StatusOK, `{"rt_cd":"0","output":{"pdno":"00000A999999","cptt_trad_tr_psbl_yn":"Y","nxt_tr_stop_yn":"N"}}`
+	})
+	mismatch := newKISNXTRepresentatives(foreign.URL)
+	if mismatch.refresh(context.Background(), "20261207", candidates) {
+		t.Fatal("a foreign pdno was accepted as the requested representative")
+	}
+	if got := mismatch.code("20261207", "kospi"); got != "" {
+		t.Fatalf("foreign pdno representative = %q, want fail closed", got)
+	}
+}
+
+func TestD506NXTRefreshDoesNotHoldLockDuringHTTP(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		code := r.URL.Query().Get("PDNO")
+		_, _ = io.WriteString(w, nxtBody(code, "Y", "N"))
+	}))
+	t.Cleanup(server.Close)
+
+	store := newKISNXTRepresentatives(server.URL)
+	done := make(chan bool, 1)
+	go func() {
+		done <- store.refresh(context.Background(), "20261207", map[string][]string{"kospi": {"000040"}})
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh never issued its HTTP lookup")
+	}
+
+	// The HTTP response is still pending. Readers (WS frame/ACK and status) must
+	// not wait on the store lock.
+	readersDone := make(chan struct{})
+	go func() {
+		_ = store.code("20261207", "kospi")
+		store.reject("20261207", "kospi", "000040")
+		close(readersDone)
+	}()
+	select {
+	case <-readersDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("code()/reject() blocked while an HTTP lookup was in flight")
+	}
+
+	close(release)
+	select {
+	case selected := <-done:
+		if !selected {
+			t.Fatal("refresh did not select after the response")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not finish")
+	}
+}
+
+func TestD506PrepareRegistrationClearsUnavailableReason(t *testing.T) {
+	store := newKISNXTRepresentatives("")
+	store.date = "20261207"
+	store.codes = map[string]string{}
+	s := nxtTestShard(t, map[string][]string{"kospi": {"000040"}}, "20261207", store)
+	if state := s.kis.entry.markets["nxt:kospi"]; state.Reason != "master_representative_unavailable" {
+		t.Fatalf("initial NXT state = %+v", state)
+	}
+	store.mu.Lock()
+	store.codes["kospi"] = "000040"
+	store.mu.Unlock()
+	s.prepareKISSafetyRegistration(Sub{"H0NXMKO0", "000040"})
+	if state := s.kis.entry.markets["nxt:kospi"]; state.Reason != "waiting_for_market_operation_frame" || state.State != "unconfirmed" {
+		t.Fatalf("reason was not refreshed for the sent registration: %+v", state)
+	}
+}
+
 func TestD506NXTRotationStaysOnItsAxis(t *testing.T) {
 	var mu sync.Mutex
 	responses := map[string][2]string{

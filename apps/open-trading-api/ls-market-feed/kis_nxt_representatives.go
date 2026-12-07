@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -35,9 +36,11 @@ const (
 )
 
 type kisNXTRepresentatives struct {
-	mu      sync.Mutex
-	baseURL string
-	client  *http.Client
+	// refreshMu serializes background refreshes without holding mu across HTTP.
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	baseURL   string
+	client    *http.Client
 
 	date     string
 	codes    map[string]string          // market -> verified representative
@@ -93,82 +96,95 @@ func (r *kisNXTRepresentatives) reject(date, market, code string) {
 
 // refresh advances one business date's selection. It returns true when at least
 // one market gained a representative, so the caller can wake registrations.
+// refreshMu serializes refreshes; mu is only held while reading or writing state,
+// never across the HTTP lookup, so socket readers/writers never wait on it.
 func (r *kisNXTRepresentatives) refresh(ctx context.Context, date string, catalog map[string][]string) bool {
 	if !r.enabled() || date == "" {
 		return false
 	}
+	r.refreshMu.Lock()
+	defer r.refreshMu.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.date != date {
 		r.date = date
 		r.codes = map[string]string{}
 		r.lookups = map[string]int{}
 		r.rejected = map[string]map[string]bool{}
 	}
+	r.mu.Unlock()
 	changed := false
 	for _, market := range kisSafetyMarkets {
-		if r.codes[market] != "" {
+		if r.code(date, market) != "" {
 			continue
 		}
-		if r.selectMarketLocked(ctx, market, catalog[market]) {
+		if r.selectMarket(ctx, date, market, catalog[market]) {
 			changed = true
 		}
 	}
 	return changed
 }
 
-// selectMarketLocked walks the bounded candidate prefix for one market. It must
-// be called with r.mu held.
-func (r *kisNXTRepresentatives) selectMarketLocked(ctx context.Context, market string, candidates []string) bool {
-	if r.rejected[market] == nil {
-		r.rejected[market] = map[string]bool{}
-	}
+// selectMarket walks the bounded candidate prefix for one market without holding
+// mu during a lookup. Every HTTP call is charged against the daily budget before
+// it starts, so retries stay bounded even if the caller cancels mid-flight.
+func (r *kisNXTRepresentatives) selectMarket(ctx context.Context, date, market string, candidates []string) bool {
 	limit := len(candidates)
 	if limit > kisNXTCandidateLimit {
 		limit = kisNXTCandidateLimit
 	}
 	for i := 0; i < limit; i++ {
 		code := candidates[i]
+		r.mu.Lock()
+		if r.date != date {
+			r.mu.Unlock()
+			return false
+		}
 		if code == "" || r.rejected[market][code] {
+			r.mu.Unlock()
 			continue
 		}
-		eligible, transient := r.lookupLocked(ctx, market, code)
-		if eligible {
-			r.codes[market] = code
-			return true
-		}
-		if transient {
-			// A transient failure for one symbol does not fail the market: the
-			// next candidate may still be verifiable. The symbol is only retired
-			// after its bounded attempts, which lookupLocked already spent.
-			if r.lookups[market] >= kisNXTDailyLookups {
+		r.mu.Unlock()
+
+		for attempt := 0; attempt < kisNXTMaxAttempts; attempt++ {
+			r.mu.Lock()
+			if r.date != date {
+				r.mu.Unlock()
 				return false
 			}
-			continue
+			if r.lookups[market] >= kisNXTDailyLookups {
+				r.mu.Unlock()
+				return false
+			}
+			r.lookups[market]++
+			r.mu.Unlock()
+
+			tradable, stop, err := r.query(ctx, code)
+			if err != nil {
+				// Transient failure: retry the same candidate within its bounded
+				// attempts, then move on. Exhausted candidates are not retired.
+				continue
+			}
+			r.mu.Lock()
+			if r.date != date {
+				r.mu.Unlock()
+				return false
+			}
+			if tradable == "Y" && stop == "N" {
+				if r.codes[market] == "" {
+					r.codes[market] = code
+				}
+				r.mu.Unlock()
+				return true
+			}
+			if r.rejected[market] == nil {
+				r.rejected[market] = map[string]bool{}
+			}
+			r.rejected[market][code] = true
+			r.mu.Unlock()
+			break
 		}
-		r.rejected[market][code] = true
 	}
 	return false
-}
-
-// lookupLocked performs the bounded CTPF1002R lookup for one candidate. It
-// returns eligible when both flags are present and the symbol trades on NXT,
-// and transient when the attempt(s) failed without proving the symbol is
-// ineligible. The lookup budget is charged for every HTTP call.
-func (r *kisNXTRepresentatives) lookupLocked(ctx context.Context, market, code string) (eligible bool, transient bool) {
-	for attempt := 0; attempt < kisNXTMaxAttempts; attempt++ {
-		if r.lookups[market] >= kisNXTDailyLookups {
-			return false, true
-		}
-		r.lookups[market]++
-		tradable, stop, err := r.query(ctx, code)
-		if err != nil {
-			transient = true
-			continue
-		}
-		return tradable == "Y" && stop == "N", false
-	}
-	return false, true
 }
 
 // query calls the gateway's fixed CTPF1002R bridge and validates the response.
@@ -197,14 +213,14 @@ func (r *kisNXTRepresentatives) query(ctx context.Context, code string) (tradabl
 			NxtTrStopYn      string `json:"nxt_tr_stop_yn"`
 		} `json:"output"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body); err != nil {
 		return "", "", err
 	}
 	if strings.TrimSpace(body.RtCd) != "0" {
 		return "", "", fmt.Errorf("CTPF1002R %s: rt_cd=%q", code, body.RtCd)
 	}
-	if got := strings.TrimSpace(body.Output.Pdno); got != code {
-		return "", "", fmt.Errorf("CTPF1002R %s: pdno=%q", code, got)
+	if !kisCTPF1002RMatchesCode(body.Output.Pdno, code) {
+		return "", "", fmt.Errorf("CTPF1002R %s: pdno=%q", code, strings.TrimSpace(body.Output.Pdno))
 	}
 	tradable = strings.TrimSpace(body.Output.CpttTradTrPsblYn)
 	stop = strings.TrimSpace(body.Output.NxtTrStopYn)
@@ -212,6 +228,21 @@ func (r *kisNXTRepresentatives) query(ctx context.Context, code string) (tradabl
 		return "", "", fmt.Errorf("CTPF1002R %s: incomplete NXT flags", code)
 	}
 	return tradable, stop, nil
+}
+
+// kisCTPF1002RMatchesCode accepts the pdno forms KIS actually returns for a
+// 6-digit request. The 2026-12-01 CTPF1002R examples carry the 12-character
+// zero-padded form ("00000A000660"); "A"+code and zero-padded numeric codes are
+// also observed. Anything else, including "" or another symbol, is rejected.
+func kisCTPF1002RMatchesCode(got, code string) bool {
+	if code == "" {
+		return false
+	}
+	switch strings.TrimSpace(got) {
+	case code, "A" + code, "00000A" + code, "000000" + code:
+		return true
+	}
+	return false
 }
 
 // runKISNXTRepresentatives keeps the shared store advancing without blocking the

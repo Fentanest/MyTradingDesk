@@ -148,7 +148,7 @@ func LoadConfig() Config {
 		WriterReceiptDir:    env("LS_FEED_WRITER_RECEIPT_DIR", "/app/data/shared/writer-authority"),
 		IndexObservationDir: env("LS_FEED_INDEX_OBSERVATION_DIR", "/app/data/shared/index-observations"),
 		FillBudgetMode:      strings.ToLower(strings.TrimSpace(env("FEED_FILL_BUDGET_MODE", "legacy"))),
-		GatewayInternalURL:  env("API_GATEWAY_INTERNAL_URL", "http://api-gateway:2997"),
+		GatewayInternalURL:  env("API_GATEWAY_INTERNAL_URL", ""),
 	}
 	cfg.SocketJournalDir = env("LS_FEED_SOCKET_JOURNAL_DIR", filepath.Join(cfg.IndexObservationDir, "socket-journal"))
 	cfg.SocketJournalDays = max(1, envInt("LS_FEED_SOCKET_JOURNAL_DAYS", 60))

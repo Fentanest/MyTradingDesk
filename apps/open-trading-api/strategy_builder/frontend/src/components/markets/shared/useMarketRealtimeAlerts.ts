@@ -106,7 +106,14 @@ export function marketStatusCoordinates(session: string | null | undefined): str
 }
 
 function activeAlertsOf(res: LsMarketStatusResponse): LsMarketStatus[] {
-  return (res.markets ?? []).filter((m) => m.sidecar === "on" || m.circuit === "on");
+  return (res.markets ?? [])
+    .filter((m) => m.sidecar === "on" || m.circuit === "on")
+    // HGetAll map order varies between polls; sort so the chip list (and
+    // sameMarketStatus) is stable for the same set of alerts.
+    .sort((a, b) => {
+      const market = a.market.localeCompare(b.market);
+      return market !== 0 ? market : (a.axis ?? "").localeCompare(b.axis ?? "");
+    });
 }
 
 /** 폴 응답 두 개가 화면에 같은 의미인지 비교한다(경보 칩 + 확인 좌표 + 실패). */
