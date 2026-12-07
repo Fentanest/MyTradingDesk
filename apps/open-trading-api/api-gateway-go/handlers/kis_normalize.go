@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 )
 
 var brokerReadCodePatterns = map[string]*regexp.Regexp{
@@ -23,6 +24,28 @@ var brokerReadCodePatterns = map[string]*regexp.Regexp{
 	"toss":   regexp.MustCompile(`^toss api error: ([A-Z][A-Z0-9_]{0,63})(?: |$)`),
 }
 
+// kisSafeCodePattern is the exact KIS diagnostic code syntax reused from
+// brokerReadCodePatterns["kis"]. Only a whole-string match may cross the log
+// boundary, so message text, account numbers or credentials cannot leak.
+var kisSafeCodePattern = regexp.MustCompile(`^([A-Z]{3}[0-9]{5}|[A-Z]{4}[0-9]{4})$`)
+
+// kisHTTPFailureReason separates a broker rejection carried by a non-2xx
+// response from a transport failure. Out-of-range statuses stay code-shaped but
+// never interpolate an arbitrary number.
+func kisHTTPFailureReason(statusCode int, brokerRejected bool) string {
+	valid := statusCode >= 100 && statusCode <= 599
+	switch {
+	case brokerRejected && valid:
+		return fmt.Sprintf("http_%d_broker_rejected", statusCode)
+	case brokerRejected:
+		return "http_error_broker_rejected"
+	case valid:
+		return fmt.Sprintf("http_%d", statusCode)
+	default:
+		return "http_error"
+	}
+}
+
 // Never log the upstream error itself: it may contain credentials, account
 // identifiers or an entire response. Only known code syntax and fixed reasons
 // cross this diagnostic boundary. broker/TR are constants from read call sites.
@@ -30,25 +53,39 @@ func logBrokerReadFailure(broker, tr string, cause error) {
 	code, reason := "unknown", "read_failed"
 	if cause != nil {
 		message := cause.Error()
-		if pattern := brokerReadCodePatterns[broker]; pattern != nil {
-			if match := pattern.FindStringSubmatch(message); len(match) == 2 {
-				code, reason = match[1], "broker_rejected"
+		var statusErr *kis.StatusError
+		if broker == "kis" && errors.As(cause, &statusErr) {
+			// A non-2xx HTTP response is the broker answering, never a
+			// transport failure.
+			reason = kisHTTPFailureReason(statusErr.StatusCode, false)
+			if match := kisSafeCodePattern.FindStringSubmatch(strings.TrimSpace(statusErr.MsgCD)); len(match) == 2 {
+				code, reason = match[1], kisHTTPFailureReason(statusErr.StatusCode, true)
 			}
-		}
-		if code == "unknown" {
-			switch {
-			case errors.Is(cause, context.DeadlineExceeded):
-				reason = "timeout"
-			case errors.Is(cause, context.Canceled):
-				reason = "cancelled"
-			case strings.Contains(message, "조회 미완료"), strings.Contains(message, "continuation"), strings.Contains(message, "cursor"):
-				reason = "pagination_incomplete"
-			case strings.Contains(message, "schema"), strings.Contains(message, "decode"), message == "조회 실패":
-				reason = "invalid_response"
-			case strings.Contains(message, "credentials"), strings.Contains(message, "config"):
-				reason = "configuration_unavailable"
-			case strings.Contains(message, "request"), strings.Contains(message, "transport"), strings.Contains(message, "status"):
+		} else {
+			if pattern := brokerReadCodePatterns[broker]; pattern != nil {
+				if match := pattern.FindStringSubmatch(message); len(match) == 2 {
+					code, reason = match[1], "broker_rejected"
+				}
+			}
+			var transportErr *kis.TransportError
+			if code == "unknown" && errors.As(cause, &transportErr) {
 				reason = "transport_failed"
+			}
+			if code == "unknown" {
+				switch {
+				case errors.Is(cause, context.DeadlineExceeded):
+					reason = "timeout"
+				case errors.Is(cause, context.Canceled):
+					reason = "cancelled"
+				case strings.Contains(message, "조회 미완료"), strings.Contains(message, "continuation"), strings.Contains(message, "cursor"):
+					reason = "pagination_incomplete"
+				case strings.Contains(message, "schema"), strings.Contains(message, "decode"), message == "조회 실패":
+					reason = "invalid_response"
+				case strings.Contains(message, "credentials"), strings.Contains(message, "config"):
+					reason = "configuration_unavailable"
+				case strings.Contains(message, "request"), strings.Contains(message, "transport"), strings.Contains(message, "status"):
+					reason = "transport_failed"
+				}
 			}
 		}
 	}

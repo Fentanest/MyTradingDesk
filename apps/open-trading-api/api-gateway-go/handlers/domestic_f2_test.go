@@ -2,13 +2,21 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 )
 
 func TestSWP2F2LSContinuation(t *testing.T) {
@@ -145,5 +153,147 @@ func TestSWP2F2KISPendingVenue(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// WTS #106: a non-2xx KIS HTTP response is the broker answering, so its safe
+// msg_cd is reported as such instead of being hidden as transport_failed.
+func TestWTS106KISHTTPStatusClassification(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		msgCD      string
+		wantCode   string
+		wantReason string
+	}{
+		{"valid code", 500, "OPSQ2000", "OPSQ2000", "http_500_broker_rejected"},
+		{"rate limit code", 500, "EGW00201", "EGW00201", "http_500_broker_rejected"},
+		{"sensitive code", 500, "OPSQ2000private-account", "unknown", "http_500"},
+		{"empty code", 500, "", "unknown", "http_500"},
+		{"out-of-range status with code", 0, "OPSQ2000", "OPSQ2000", "http_error_broker_rejected"},
+		{"out-of-range status", 0, "", "unknown", "http_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output.Reset()
+			logBrokerReadFailure("kis", "TTTC8434R", &kis.StatusError{StatusCode: tc.statusCode, RTCD: "1", MsgCD: tc.msgCD})
+			got := output.String()
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, "code="+tc.wantCode+" reason="+tc.wantReason) {
+				t.Fatalf("log=%q, want code=%s reason=%s", got, tc.wantCode, tc.wantReason)
+			}
+			if strings.Contains(got, "transport_failed") || strings.Contains(got, "private-account") {
+				t.Fatalf("HTTP status misclassified or leaked: %q", got)
+			}
+		})
+	}
+}
+
+func TestWTS106KISTransportErrorsStayTransport(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	for _, tc := range []struct {
+		name       string
+		deadline   bool
+		wantReason string
+	}{
+		{"connection error", false, "transport_failed"},
+		{"deadline", true, "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := wts106TransportError(t, tc.deadline)
+			var transportErr *kis.TransportError
+			if !errors.As(err, &transportErr) {
+				t.Fatalf("err=%v, want *kis.TransportError", err)
+			}
+			output.Reset()
+			logBrokerReadFailure("kis", "TTTC8434R", err)
+			got := output.String()
+			if !strings.Contains(got, "code=unknown reason="+tc.wantReason) {
+				t.Fatalf("log=%q, want reason=%s", got, tc.wantReason)
+			}
+		})
+	}
+}
+
+func wts106TransportError(t *testing.T, deadline bool) error {
+	t.Helper()
+	expiresAt := time.Now().In(time.FixedZone("KST", 9*60*60)).Add(time.Hour).Format("2006-01-02 15:04:05")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server cannot hijack")
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if deadline {
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := kis.NewClient(auth.NewManager(&config.Config{MyApp: "wts106-" + t.Name(), MySec: "fixture", ProdUrl: server.URL}))
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_, _, err := client.CallWithHeaders(
+		auth.WithKISOrigin(ctx, "manual"),
+		"alice", "prod", http.MethodGet,
+		"/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100",
+		nil, nil, nil,
+	)
+	if err == nil {
+		t.Fatal("transport failure was not reported")
+	}
+	return err
+}
+
+// The account endpoint must keep its existing 502 and send exactly one physical
+// business call, while the log names the broker rejection.
+func TestWTS106KISOrderAccountHTTP500SingleCallAndDiagnostic(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, time.Now().In(time.FixedZone("KST", 9*60*60)).Add(time.Hour).Format("2006-01-02 15:04:05"))
+			return
+		}
+		calls++
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"OPSQ2000","msg1":"private-account"}`)
+	}))
+	defer upstream.Close()
+	manager := auth.NewManager(&config.Config{MyApp: "wts106-endpoint-" + t.Name(), MySec: "fixture", MyAcctStock: "12345678", MyProd: "01", ProdUrl: upstream.URL})
+	d := &Deps{Auth: manager, KIS: kis.NewClient(manager)}
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error { return (kisBroker{}).OrderAccount(c, d, "prod") })
+	status, body := sweepResponse(t, app, "/")
+	encoded, _ := json.Marshal(body)
+	if status != http.StatusBadGateway {
+		t.Fatalf("status=%d body=%s", status, encoded)
+	}
+	if strings.Contains(string(encoded), "private-account") {
+		t.Fatalf("response leaked broker message: %s", encoded)
+	}
+	if calls != 1 {
+		t.Fatalf("physical business calls=%d, want 1", calls)
+	}
+	want := "broker_read_failed broker=kis tr=TTTC8434R code=OPSQ2000 reason=http_500_broker_rejected"
+	if got := output.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, want) {
+		t.Fatalf("log=%q, want one %q line", got, want)
 	}
 }

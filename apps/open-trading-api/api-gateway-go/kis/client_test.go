@@ -424,3 +424,49 @@ func TestRetiredFinancialTRsNeverAuthenticateOrSend(t *testing.T) {
 		t.Fatalf("outbound calls=%d", calls)
 	}
 }
+
+func TestStatusErrorRetainsBrokerCodeWithoutLeakingBody(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantRTCD  string
+		wantMsgCD string
+	}{
+		{"json", `{"rt_cd":"1","msg_cd":"OPSQ2000","msg1":"sensitive account info"}`, "1", "OPSQ2000"},
+		{"non-json", `upstream unavailable`, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expiresAt := time.Now().In(time.FixedZone("KST", 9*60*60)).Add(time.Hour).Format("2006-01-02 15:04:05")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth2/tokenP" {
+					fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			manager := auth.NewManager(&config.Config{MyApp: "wts106-" + t.Name(), MySec: "fixture", ProdUrl: server.URL})
+			client := NewClient(manager)
+			_, _, err := client.CallWithHeaders(
+				auth.WithKISOrigin(context.Background(), "manual"),
+				"alice", "prod", http.MethodGet,
+				"/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100",
+				nil, nil, nil,
+			)
+			var statusErr *StatusError
+			if !errors.As(err, &statusErr) {
+				t.Fatalf("err=%v, want *StatusError", err)
+			}
+			if statusErr.StatusCode != http.StatusInternalServerError || statusErr.RTCD != tc.wantRTCD || statusErr.MsgCD != tc.wantMsgCD {
+				t.Fatalf("status=%d rt_cd=%q msg_cd=%q", statusErr.StatusCode, statusErr.RTCD, statusErr.MsgCD)
+			}
+			if got := err.Error(); got != "kis status 500" {
+				t.Fatalf("Error()=%q, want compact status text", got)
+			}
+			if strings.Contains(err.Error(), "sensitive") || strings.Contains(err.Error(), "account") {
+				t.Fatalf("response body leaked through Error(): %q", err)
+			}
+		})
+	}
+}
