@@ -658,7 +658,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	if !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to {
 		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")
 	}
-	cached, note := fetchIndexChartCache(d, symbol, period, from, to, now)
+	cached, note := fetchIndexChartCache(c.UserContext(), d, symbol, period, from, to, now)
 	bars, displayOnly := selectIndexHistoryBars(cached)
 	observationKey := marketCacheKey("overseas-index-history", code, timeframe, from, to, strconv.Itoa(count))
 	if note != "" || len(bars) == 0 {
