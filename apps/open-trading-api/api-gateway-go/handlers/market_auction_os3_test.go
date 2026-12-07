@@ -161,17 +161,12 @@ func os3Load(t *testing.T, rdb *redis.Client, sc os3Scenario) {
 	}
 }
 
-// The wall-clock endpoints call time.Now(); keep the fixture day stable.
-func os3WallNow(t *testing.T) time.Time {
-	t.Helper()
-	now := time.Now()
-	if s := now.Sub(os3Midnight(now)); s < 2*time.Minute || s > 24*time.Hour-2*time.Minute {
-		t.Skip("within 2 minutes of KST midnight: trading date would change mid-test")
-	}
-	return now
-}
-func os3Deps(t *testing.T, bus *marketdata.Client, sc os3Scenario) *Deps {
-	return &Deps{DataRoot: t.TempDir(), MarketData: bus, OrderAuthority: &OrderAuthority{Calendar: sc.calendar}}
+// os3FixedClock pins the order-session authority so the fixture day is stable
+// regardless of the host wall clock (including the KST midnight boundary).
+func os3FixedClock(at time.Time) func() time.Time { return func() time.Time { return at } }
+
+func os3Deps(t *testing.T, bus *marketdata.Client, sc os3Scenario, now func() time.Time) *Deps {
+	return &Deps{DataRoot: t.TempDir(), MarketData: bus, OrderAuthority: &OrderAuthority{Calendar: sc.calendar, Now: now}}
 }
 func os3Available(t *testing.T, where string, got AuctionDTO, price, phase string) {
 	t.Helper()
@@ -189,13 +184,13 @@ func TestOS3M12ReadAuctionsRequeriesAuthorityAfterBoundary(t *testing.T) {
 	t.Run("window_start", func(t *testing.T) {
 		sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 		os3Load(t, rdb, sc)
-		got := readAuctions(context.Background(), os3Deps(t, bus, sc), []string{os3Code}, "krx", now)
+		got := readAuctions(context.Background(), os3Deps(t, bus, sc, nil), []string{os3Code}, "krx", now)
 		os3Available(t, "readAuctions", got[0], "71000", "closing_auction")
 	})
 	t.Run("override_leak", func(t *testing.T) {
 		sc := os3OverrideLeak(boundary, boundary.Add(-time.Second))
 		os3Load(t, rdb, sc)
-		got := readAuctions(context.Background(), os3Deps(t, bus, sc), []string{os3Code}, "krx", now)[0]
+		got := readAuctions(context.Background(), os3Deps(t, bus, sc, nil), []string{os3Code}, "krx", now)[0]
 		if got.State != "ended" || got.Reason == nil || *got.Reason != "outside_auction" || got.ExpectedPrice == nil || *got.ExpectedPrice != "71000" || got.Phase == nil || *got.Phase != "opening_auction" || got.SourceTime == nil || *got.SourceTime != sc.fields["source_time"] {
 			t.Fatalf("known end lost received observation: %+v", got)
 		}
@@ -207,25 +202,36 @@ func TestOS3M12ReadAuctionsRequeriesAuthorityAfterBoundary(t *testing.T) {
 
 // poll: market_auction.go marketAuctionIndication -> readAuctions.
 func TestOS3M12PollConsumesBoundaryRequery(t *testing.T) {
-	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
-	now := os3WallNow(t)
-	boundary := now.Truncate(time.Second).Add(-2 * time.Second)
-	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
-	os3Load(t, rdb, sc)
-	app := fiber.New()
-	app.Get("/auction", marketAuctionIndication(os3Deps(t, bus, sc)))
-	resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes="+os3Code+"&market=J", nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name     string
+		boundary time.Time
+	}{
+		{"weekday_close", auctionTestTime("15:20:00")},
+		// A host wall clock near KST midnight used to skip; the injected
+		// authority clock keeps the same boundary window testable at 00:00:30 KST.
+		{"kst_midnight", auctionTestTime("00:00:28")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rdb, bus := os3Redis(t)
+			now := tc.boundary.Add(2 * time.Second)
+			sc := os3WindowStart(tc.boundary, tc.boundary.Add(-time.Second))
+			os3Load(t, rdb, sc)
+			app := fiber.New()
+			app.Get("/auction", marketAuctionIndication(os3Deps(t, bus, sc, os3FixedClock(now))))
+			resp, err := app.Test(httptest.NewRequest("GET", "/auction?codes="+os3Code+"&market=J", nil), testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			var out struct{ Items []AuctionDTO }
+			if resp.StatusCode != 200 || json.Unmarshal(raw, &out) != nil || len(out.Items) != 1 {
+				t.Fatalf("%d %s", resp.StatusCode, raw)
+			}
+			os3Available(t, "poll", out.Items[0], "71000", "closing_auction")
+		})
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	var out struct{ Items []AuctionDTO }
-	if resp.StatusCode != 200 || json.Unmarshal(raw, &out) != nil || len(out.Items) != 1 {
-		t.Fatalf("%d %s", resp.StatusCode, raw)
-	}
-	os3Available(t, "poll", out.Items[0], "71000", "closing_auction")
 }
 
 type os3Event struct {
@@ -257,6 +263,10 @@ func os3Stream(t *testing.T, d *Deps) <-chan os3Event {
 		t.Fatalf("SSE status %d", resp.StatusCode)
 	}
 	events := make(chan os3Event, 16)
+	at := time.Now
+	if d != nil && d.OrderAuthority != nil && d.OrderAuthority.Now != nil {
+		at = d.OrderAuthority.Now
+	}
 	go func() {
 		defer close(events)
 		reader := bufio.NewReader(resp.Body)
@@ -275,7 +285,7 @@ func os3Stream(t *testing.T, d *Deps) <-chan os3Event {
 			case line == "" && name == "auction":
 				var dto AuctionDTO
 				_ = json.Unmarshal([]byte(data), &dto)
-				events <- os3Event{time.Now(), name, dto}
+				events <- os3Event{at(), name, dto}
 				name, data = "", ""
 			case line == "":
 				name, data = "", ""
@@ -307,11 +317,11 @@ func os3Next(t *testing.T, events <-chan os3Event, within time.Duration, what st
 func TestOS3M12SSEInitialConsumesBoundaryRequery(t *testing.T) {
 	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
-	now := os3WallNow(t)
-	boundary := now.Truncate(time.Second).Add(-2 * time.Second)
+	boundary := auctionTestTime("15:20:00")
+	now := boundary.Add(2 * time.Second)
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
-	events := os3Stream(t, os3Deps(t, bus, sc))
+	events := os3Stream(t, os3Deps(t, bus, sc, os3FixedClock(now)))
 	os3Available(t, "SSE initial", os3Next(t, events, testWaitLimit(t), "initial").dto, "71000", "closing_auction")
 }
 
@@ -320,11 +330,13 @@ func TestOS3M12SSEInitialConsumesBoundaryRequery(t *testing.T) {
 func TestOS3M12SSEBoundaryTimerConsumesRequery(t *testing.T) {
 	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
-	now := os3WallNow(t)
-	boundary := now.Truncate(time.Second).Add(2 * time.Second)
-	sc := os3WindowStart(boundary, now)
+	base := auctionTestTime("15:19:58")
+	started := time.Now()
+	clock := func() time.Time { return base.Add(time.Since(started)) }
+	boundary := auctionTestTime("15:20:00")
+	sc := os3WindowStart(boundary, base)
 	os3Load(t, rdb, sc)
-	events := os3Stream(t, os3Deps(t, bus, sc))
+	events := os3Stream(t, os3Deps(t, bus, sc, clock))
 	first := os3Next(t, events, testWaitLimit(t), "initial")
 	if !first.at.Before(boundary) {
 		t.Skipf("initial snapshot not observed before the boundary (slow start): %+v", first)
@@ -360,11 +372,11 @@ func TestOS3M12SSEChangeAndTimerConsumeRequery(t *testing.T) {
 		}, func() {}
 	}
 	t.Cleanup(func() { newAuctionWakeTimer = realTimer })
-	now := os3WallNow(t)
-	boundary := now.Truncate(time.Second).Add(-2 * time.Second)
+	now := auctionTestTime("15:20:02")
+	boundary := auctionTestTime("15:20:00")
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
-	events := os3Stream(t, os3Deps(t, bus, sc))
+	events := os3Stream(t, os3Deps(t, bus, sc, os3FixedClock(now)))
 	os3Next(t, events, testWaitLimit(t), "initial") // asserted by the initial test
 	select {
 	case <-armed:

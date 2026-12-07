@@ -842,6 +842,9 @@ func TestTodayMinuteAcquisitionPartialContinuationCancelExpire(t *testing.T) {
 	app, sessions, now := webSessionFixture(t)
 	*now = time.Now().UTC()
 	cookie := webLogin(t, app, "")
+	// The chart read clock is deterministic: the today window must not depend on
+	// how near the host wall clock is to KST midnight.
+	chartNow := time.Date(2026, 12, 7, 10, 30, 0, 0, kstZone)
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/history-cache/cancel" {
 			fmt.Fprint(w, `{"cancelled":true}`)
@@ -868,10 +871,16 @@ func TestTodayMinuteAcquisitionPartialContinuationCancelExpire(t *testing.T) {
 		if in.DisplayAcquisition.Continuation != token {
 			t.Error("continuation token changed")
 		}
+		// Bars belong to the restored acquisition's own as_of, which is the time
+		// the split read started — not the continuation request's wall clock.
+		asOf, err := time.Parse(time.RFC3339, in.AsOf)
+		if err != nil {
+			t.Errorf("continuation as_of=%q: %v", in.AsOf, err)
+		}
 		bars := []chartCacheBar{
-			p3cBar(now.Add(-6*time.Minute).Unix(), 1, "Closed"),
-			p3cBar(now.Add(-3*time.Minute).Unix(), 1, "Closed"),
-			p3cBar(now.Add(-time.Minute).Unix(), 1, "Closed"),
+			p3cBar(asOf.Add(-6*time.Minute).Unix(), 1, "Closed"),
+			p3cBar(asOf.Add(-3*time.Minute).Unix(), 1, "Closed"),
+			p3cBar(asOf.Add(-time.Minute).Unix(), 1, "Closed"),
 		}
 		a := &chartAcquisition{Contract: "minute_first_page_v1", State: "finished", ID: "today",
 			Revision: 2, Continuation: nil, Authority: authority, Generation: in.DisplayAcquisition.RequestGeneration,
@@ -881,7 +890,7 @@ func TestTodayMinuteAcquisitionPartialContinuationCancelExpire(t *testing.T) {
 	}))
 	defer core.Close()
 	defer expireAcquisitions(t, core.URL)
-	d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+	d := &Deps{WebSessions: sessions, RustEngine: core.URL, OrderAuthority: &OrderAuthority{Now: func() time.Time { return chartNow }}}
 	RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
 	page := func(code, id, continuation string, want int) map[string]any {
 		t.Helper()
@@ -944,6 +953,37 @@ func TestTodayMinuteAcquisitionPartialContinuationCancelExpire(t *testing.T) {
 	if continued != 1 {
 		t.Fatalf("cancel/expiry reached Core: %d continuations", continued)
 	}
+
+	// A split acquisition started before KST midnight and finished after it keeps
+	// the acquisition's own day, window and as_of instead of the review clock's.
+	t.Run("cross_midnight_continuation", func(t *testing.T) {
+		chartNow = time.Date(2026, 12, 7, 23, 59, 55, 0, kstZone)
+		id := minuteID()
+		next := partial(page("051910", id, "", 200))
+		chartNow = time.Date(2026, 12, 8, 0, 0, 5, 0, kstZone)
+		finished := page("051910", id, next, 200)
+		a, _ := finished["chart_acquisition"].(map[string]any)
+		if a["state"] != "finished" {
+			t.Fatalf("continuation after midnight did not finish: %v", finished)
+		}
+		if finished["trading_date"] != "2026-12-07" {
+			t.Fatalf("trading_date followed the review clock: %v", finished["trading_date"])
+		}
+		if finished["as_of"] != "2026-12-07T14:59:55Z" {
+			t.Fatalf("as_of=%v", finished["as_of"])
+		}
+		candles, _ := finished["candles"].([]any)
+		if len(candles) != 3 {
+			t.Fatalf("candles=%d", len(candles))
+		}
+		for _, raw := range candles {
+			candle, _ := raw.(map[string]any)
+			ts, _ := candle["ts"].(float64)
+			if day := time.Unix(int64(ts), 0).In(kstZone).Format("2006-01-02"); day != "2026-12-07" {
+				t.Fatalf("candle left the acquisition day: %s", day)
+			}
+		}
+	})
 }
 
 func TestMinuteAcquisitionRenewsPageWiresAndPreservesOriginal(t *testing.T) {

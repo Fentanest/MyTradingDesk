@@ -498,10 +498,10 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 			var auctionTick <-chan time.Time
 			var resetAuctionTimer func(time.Duration)
 			emitter := auctionEmitter{}
-			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, route.venue, time.Now())) }
+			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, route.venue, lastKnownNow(d))) }
 			auctions := orderbook && !internal && route.market != "us" && auctionEnabled()
 			if auctions {
-				noteDeskAuctionDemand(d, codes, route.venue, time.Now())
+				noteDeskAuctionDemand(d, codes, route.venue, lastKnownNow(d))
 				var stopChanges, stopTimer func()
 				auctionChanges, stopChanges = md.AuctionChanges(ctx, route.venue, codes)
 				defer stopChanges()
@@ -509,7 +509,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 					return
 				}
 				session, _ := md.Session(ctx)
-				auctionTick, resetAuctionTimer, stopTimer = newAuctionWakeTimer(auctionWakeDelay(session, route.venue, time.Now()))
+				auctionTick, resetAuctionTimer, stopTimer = newAuctionWakeTimer(auctionWakeDelay(session, route.venue, lastKnownNow(d)))
 				defer stopTimer()
 			}
 			var seq uint64
@@ -574,7 +574,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 						return
 					}
 					session, _ := md.Session(ctx)
-					resetAuctionTimer(auctionWakeDelay(session, route.venue, time.Now()))
+					resetAuctionTimer(auctionWakeDelay(session, route.venue, lastKnownNow(d)))
 				case <-s.Heartbeat:
 					krxSession = krxQuoteSession{}
 					status, incarnation, err := md.RealtimeBusStatus(ctx)
@@ -591,7 +591,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 						lease.update(d, time.Now(), false)
 					}
 					if auctions {
-						noteDeskAuctionDemand(d, codes, route.venue, time.Now())
+						noteDeskAuctionDemand(d, codes, route.venue, lastKnownNow(d))
 					}
 					readStates()
 					addRealtimeStates(meta, codes, states)
