@@ -67,13 +67,6 @@ function usePolledValue<T>(
   return value;
 }
 
-async function loadActiveMarketStatusAlerts(): Promise<LsMarketStatus[]> {
-  const res = await getLsMarketStatus();
-  return (res.markets ?? []).filter(
-    (m) => m.sidecar === "on" || m.circuit === "on",
-  );
-}
-
 /** 장운영 스냅샷 — 첫 응답 전(loaded=false)과 조회 실패를 구분한다. */
 export type MarketStatusSnapshot = {
   loaded: boolean;
@@ -270,17 +263,8 @@ async function loadActiveVIsByCode(): Promise<ActiveVIs> {
   return { byCode: next, verifiedAxes: new Set(VI_AXES.filter((axis) => !viFeedUnverified(res, axis))) };
 }
 
-const NO_MARKET_STATUS_ALERTS: LsMarketStatus[] = [];
 // 첫 응답 전·조회 실패는 모름 — 모든 축 미검증으로 둔다.
 const NO_ACTIVE_VIS: ActiveVIs = { byCode: new Map<string, LsRealtimeVI>(), verifiedAxes: new Set<string>() };
-
-// Polls the LS feed for market-wide 장운영정보 (사이드카/서킷브레이커). Returns the
-// markets that currently have an active sidecar or circuit breaker. Self-quiet: an
-// empty array means nothing is firing, so the banner stays hidden.
-// enabled=false 면 폴을 끈다(국장 전용 버스 — 미장 화면용 스위치).
-export function useMarketStatusAlerts(pollMs = 10_000, enabled = true): LsMarketStatus[] {
-  return usePolledValue(loadActiveMarketStatusAlerts, NO_MARKET_STATUS_ALERTS, pollMs, enabled);
-}
 
 // Polls the LS feed for currently-active VIs and returns them keyed by 6-digit code,
 // so any stock view can badge a halt with one lookup.

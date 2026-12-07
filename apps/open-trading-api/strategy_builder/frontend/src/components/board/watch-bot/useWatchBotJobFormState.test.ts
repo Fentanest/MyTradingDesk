@@ -15,6 +15,8 @@ import {
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
   isValidHhmm,
+  parseDefaultPositionLimitAmount,
+  parseDefaultPositionLimitRatioPct,
   validateWatchBotJobForm,
   watchBotJobConfigToFormValues,
   type WatchBotJobFormValidationInput,
@@ -639,6 +641,76 @@ test("SPL-S8-UI-F1 same_basis_partial: 부분 지정 저장본은 채우지 않�
     ),
     {},
   );
+});
+
+test("WTS #10: 기본 투자 상한 env 파서는 강화 방향으로만 정규화한다", () => {
+  // 금액: 양수만 적용, 소수점은 내림(상한을 낮추는 방향), u64 범위로 제한.
+  assert.equal(parseDefaultPositionLimitAmount("1000000"), 1_000_000);
+  assert.equal(parseDefaultPositionLimitAmount("1234.9"), 1234);
+  assert.equal(parseDefaultPositionLimitAmount("1e30"), Number.MAX_SAFE_INTEGER);
+  // 0·빈값·공백·음수·비유한은 무제한(0) — 상한을 풀지 않는다.
+  for (const raw of ["0", "", "   ", "-500", "NaN", "Infinity"]) {
+    assert.equal(parseDefaultPositionLimitAmount(raw), 0, raw);
+  }
+  // fallback 자체가 음수/비유한이면 0 으로 방어한다.
+  assert.equal(parseDefaultPositionLimitAmount("x", -1), 0);
+  assert.equal(parseDefaultPositionLimitAmount(undefined, Number.NaN), 0);
+
+  // 비율: 100 초과 입력은 0(무제한)으로 풀리지 않고 100 상한으로 유지한다.
+  assert.equal(parseDefaultPositionLimitRatioPct("12.5"), 12.5);
+  assert.equal(parseDefaultPositionLimitRatioPct("100"), 100);
+  assert.equal(parseDefaultPositionLimitRatioPct("150"), 100);
+  for (const raw of ["0", "", "   ", "-3", "NaN", "Infinity"]) {
+    assert.equal(parseDefaultPositionLimitRatioPct(raw), 0, raw);
+  }
+  assert.equal(parseDefaultPositionLimitRatioPct("x", 150), 100);
+});
+
+test("WTS #10: 새 잡 초기값은 env 상한을 반영하고, 0 으로 풀면 변경으로 노출한다", () => {
+  const defaults = {
+    defaultPositionLimitAmount: 2_000_000,
+    defaultPositionLimitRatioPct: 10,
+  };
+  const state = buildInitialFormState(defaults);
+  assert.equal(state.positionLimitAmount, 2_000_000);
+  assert.equal(state.positionLimitRatioPct, 10);
+  // 같은 env 기준선과 비교하면 미변경 항목이 diff 에 잡히지 않는다.
+  assert.deepEqual(
+    compareWatchBotJobFormValues(buildInitialFormState(defaults), state),
+    [],
+  );
+  // 사용자가 0(무제한)으로 풀면 기본값 대비 변경으로 드러난다.
+  const diff = compareWatchBotJobFormValues(state, {
+    ...state,
+    positionLimitAmount: 0,
+    positionLimitRatioPct: 0,
+  }).map((entry) => entry.key);
+  assert.deepEqual(diff.sort(), ["positionLimitAmount", "positionLimitRatioPct"]);
+  // 옵션으로 들어온 값도 같은 안전 정규화를 거친다.
+  const unsafe = buildInitialFormState({
+    defaultPositionLimitAmount: -1,
+    defaultPositionLimitRatioPct: 150,
+  });
+  assert.equal(unsafe.positionLimitAmount, 0);
+  assert.equal(unsafe.positionLimitRatioPct, 100);
+});
+
+test("WTS #10: 저장된 기존 잡의 더 낮은 상한은 env 기본값이 덮지 않는다", () => {
+  const values = watchBotJobConfigToFormValues(
+    makeConfig({ position_limit_amount: 500_000, position_limit_ratio_pct: 5 }),
+  );
+  assert.equal(values.positionLimitAmount, 500_000);
+  assert.equal(values.positionLimitRatioPct, 5);
+  // env 기본값(2,000,000/10%) 기준선과 비교해도 저장값이 그대로 유지된다.
+  const baseline = buildInitialFormState({
+    defaultPositionLimitAmount: 2_000_000,
+    defaultPositionLimitRatioPct: 10,
+  });
+  const diff = compareWatchBotJobFormValues(baseline, values).map(
+    (entry) => entry.key,
+  );
+  assert.ok(diff.includes("positionLimitAmount"));
+  assert.ok(diff.includes("positionLimitRatioPct"));
 });
 
 test("AU-W-COST: 미입력 비용은 null 로 보내고, 사용자가 넣은 0 은 편집·전송에서 0 으로 남는다", () => {

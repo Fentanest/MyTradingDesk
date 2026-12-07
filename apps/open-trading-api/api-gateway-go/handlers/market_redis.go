@@ -1119,15 +1119,3 @@ func realtimeQuotes(ctx context.Context, d *Deps, market, venue string, codes []
 	}
 	return route.quotes(ctx, d.MarketData)
 }
-
-func realtimeBooks(ctx context.Context, d *Deps, market, venue string, codes []string) (map[string]marketdata.Orderbook, error) {
-	session := ""
-	if market == "us" {
-		session = venue
-	}
-	route, err := realtimeRoute(ctx, d, market, venue, session, codes)
-	if err != nil {
-		return nil, err
-	}
-	return route.books(ctx, d.MarketData)
-}

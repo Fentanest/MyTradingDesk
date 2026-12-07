@@ -225,17 +225,6 @@ def _ensure_corp_codes(*, force_refresh: bool = False) -> dict[str, dict]:
     return cached or {}
 
 
-def refresh_corp_codes_dart(*, force: bool = True) -> str:
-    mapping = _ensure_corp_codes(force_refresh=force)
-    if not mapping:
-        return "<OpenDART corp-code refresh unavailable: no mapping data>"
-    return (
-        "## OpenDART corp-code cache refresh\n"
-        f"- Entries loaded: {len(mapping)}\n"
-        f"- Refresh policy: daily refresh, stale-cache fallback enabled\n"
-    )
-
-
 def _resolve_corp_meta(ticker: str) -> dict | None:
     stock_code = _stock_code_from_ticker(ticker)
     if not stock_code:
