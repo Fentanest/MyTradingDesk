@@ -1260,10 +1260,10 @@ export function getAuctionIndication(codes: string[], market: SessionQuoteMarket
 
 // Keep the server calendar window and cache continuity without claiming the
 // retired store/feed evidence envelope.
-export async function getTodayHistoryCacheMinutes(stockCode: string, market: SessionQuoteMarket, options?: ApiRequestOptions, startedAt?: number) {
+export async function getTodayHistoryCacheMinutes(stockCode: string, market: SessionQuoteMarket, options?: ApiRequestOptions, startedAt?: number, acquisition?: import("./minute-control").MinuteRead) {
   type Wire=MinuteCandlesResponse & { trading_date: string; as_of: string; continuity?: {ts: number; state: string}[] | null }
     & Partial<Pick<TodayMinuteResponse, "window" | "execution_windows" | "window_status" | "coverage_status">>;
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${new URLSearchParams({market,period:"3m",window:"today"})}`;
   const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,requestOptions);
-  return readMinuteHistory(url,options,startedAt,read);
+  return readMinuteHistory(url,options,startedAt,read,acquisition);
 }

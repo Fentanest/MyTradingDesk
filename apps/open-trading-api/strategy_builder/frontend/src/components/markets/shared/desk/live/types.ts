@@ -715,6 +715,8 @@ export type DeskOrderNotice = {
 export type DeskDomainPatch = {
   quoteError?: string;
   retainOrders?: boolean;
+  /** 분할 획득 상태 — `candles`/`intraday` 공용 continuation 루프가 읽는다. */
+  acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
   overlay: DeskLiveOverlay;
   /** 일부 섹션의 실데이터가 비었을 때 그 사유(상태 칩 title 노출). */
   partialNote?: string;
