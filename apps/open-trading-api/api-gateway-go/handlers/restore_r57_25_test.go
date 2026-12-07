@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +42,7 @@ func TestIndexBarValidationFollowsContractZeroVolumeRangeExemption(t *testing.T)
 				_ = json.NewEncoder(w).Encode(out)
 			}))
 			defer server.Close()
-			out, note := fetchIndexChartCache(&Deps{RustEngine: server.URL}, "0001", "5m", "20261020", "20261020", now)
+			out, note := fetchIndexChartCache(context.Background(), &Deps{RustEngine: server.URL}, "0001", "5m", "20261020", "20261020", now)
 			if tc.accepted && (note != "" || len(out.DisplayBars) != 1 || out.DisplayBars[0].Candle.High != tc.high) {
 				t.Fatalf("contract-allowed bar was dropped or altered: %+v note=%q", out.DisplayBars, note)
 			}

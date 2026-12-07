@@ -5,6 +5,7 @@ package handlers
 // removes unverified bars and its trading consumers must retain that contract.
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -18,8 +19,11 @@ type indexDisplayCache struct {
 	DisplayBars []chartCacheBar `json:"display_bars"`
 }
 
-func fetchIndexChartCache(d *Deps, code, period, from, to string, now time.Time) (indexDisplayCache, string) {
+func fetchIndexChartCache(ctx context.Context, d *Deps, code, period, from, to string, now time.Time) (indexDisplayCache, string) {
 	var out indexDisplayCache
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if d == nil || d.RustEngine == "" {
 		return out, "core-engine unavailable"
 	}
@@ -46,7 +50,7 @@ func fetchIndexChartCache(d *Deps, code, period, from, to string, now time.Time)
 		"key": key, "from": start.Format("2006-01-02"), "to": end.Format("2006-01-02"),
 		"as_of": asOf, "min_bars": 1,
 	})
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {
 		return out, "index cache request failed"
 	}
