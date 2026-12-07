@@ -204,3 +204,45 @@ test("W94 interest row text is stable across stored_only, full, 30s polls and ch
   assert.match(quoteSourceLabel(live, "us", "regular") ?? "", /^마지막 체결/);
   assert.equal(formatSecondaryQuoteLabel(live?.secondaryObservation, "us", price), null);
 });
+
+test("W94 r2 동일 응답 재적용은 store emit(리렌더)을 만들지 않는다", () => {
+  const store = createQuoteOnlyStore();
+  store.reset(KEY, 30_000);
+  const fresh = () => response([
+    observed(),
+    quote({ symbol: "NVDA", secondary_observation: { session: "after", price: null, quoted_at: null, status: "absent" } }),
+    quote({ symbol: "MSFT", secondary_observation: { session: "after", price: null, quoted_at: null, price_date: "2026-12-03", status: "stale" } }),
+  ]);
+  applyDisplayQuoteBootstrap(store, fresh(), "us", CONTEXT, KEY);
+  let emits = 0;
+  const unsubscribe = store.subscribe(() => { emits += 1; });
+  const before = store.getSnapshot();
+  for (let poll = 0; poll < 5; poll += 1) applyDisplayQuoteBootstrap(store, fresh(), "us", CONTEXT, KEY);
+  unsubscribe();
+  assert.equal(emits, 0, "같은 값의 30초 폴은 store 를 다시 발행하면 안 된다");
+  assert.equal(store.getSnapshot(), before, "스냅샷 참조도 그대로여야 한다");
+});
+
+test("W94 r2 지연된 과거 종가는 최신 실시간 값에 보조 관측을 붙이지 않는다", () => {
+  const store = createQuoteOnlyStore();
+  store.reset(KEY, 30_000);
+  const frame: DeskLiveQuoteFrame = {
+    code: "AAPL", price: 350.2, change: 1.2, changeRate: 0.34, tradeVolume: 3, accVolume: 50,
+    open: 349, high: 351, low: 348, strength: null, tradeTime: "10:05:00", ts: Date.now(), axis: "regular",
+    tradeTs: Math.floor(Date.parse("2026-12-07T15:05:00Z") / 1000), tradingDate: "2026-12-07", priceBasis: null,
+  };
+  store.apply([frame], "regular", "open", Date.now());
+  assert.equal(store.getSnapshot().displayByCode?.AAPL?.price, 350.2);
+
+  // 2026-12-04 종가(+애프터 관측)가 늦게 도착해도 2026-12-07 실시간 값을 덮지 않는다.
+  const delayed = toLastKnownQuoteSnapshot(observed(), "us");
+  assert.ok(delayed?.secondaryObservation);
+  store.applySnapshots([delayed!], "regular", "open", KEY);
+  const display = store.getSnapshot().displayByCode?.AAPL;
+  const latest = store.getSnapshot().byCode.AAPL;
+  assert.equal(display?.price, 350.2);
+  assert.equal(display?.source, "ls_sse");
+  assert.equal(display?.secondaryObservation, undefined, "실시간 값에 과거 보조 관측이 붙으면 안 된다");
+  assert.equal(latest?.price, 350.2);
+  assert.equal(latest?.secondaryObservation, undefined);
+});

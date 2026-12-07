@@ -161,6 +161,9 @@ export function mergeSecondaryObservation(
  const prev=current?.secondaryObservation;
  if(!next)return prev&&current&&candidate.priceDate===current.priceDate&&candidate.source===current.source?prev:undefined;
  if(!prev)return next;
+ // 값이 같으면 새 객체를 만들지 않는다 — 30초 폴마다 동일한 응답이 와도
+ // store emit/리렌더가 발생하지 않도록 항상 이전 참조를 그대로 돌려준다.
+ if(sameSecondaryObservation(prev,next))return prev;
  if(candidate.priceDate>current!.priceDate)return next;
  if(candidate.priceDate<current!.priceDate)return prev;
  if(prev.status==='observed'){
@@ -172,6 +175,17 @@ export function mergeSecondaryObservation(
   return next.status==='stale'?next:prev;
  }
  return next;
+}
+
+/** 보조 관측 값 동등성 — 참조가 달라도 필드가 같으면 같은 관측이다. */
+export function sameSecondaryObservation(
+ a:DeskSecondaryQuoteObservation|null|undefined,
+ b:DeskSecondaryQuoteObservation|null|undefined,
+):boolean{
+ if(a===b)return true;
+ if(!a||!b)return false;
+ return a.session===b.session&&a.price===b.price&&a.priceDate===b.priceDate&&
+  a.quotedAt===b.quotedAt&&a.source===b.source&&a.status===b.status;
 }
 
 /** 후보 객체에 병합 결과를 얹는다. 변화가 없으면 원래 참조를 그대로 돌려준다. */

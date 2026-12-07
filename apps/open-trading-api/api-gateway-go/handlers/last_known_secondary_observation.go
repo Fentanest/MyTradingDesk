@@ -44,7 +44,13 @@ func lastKnownAttachSecondaryObservation(
 	market, axis string,
 	now time.Time,
 ) {
-	if selected == nil || market != "us" || axis != "regular" {
+	if selected == nil {
+		return
+	}
+	// A value restored from a cache may carry an earlier companion; clear it
+	// first so no path can leak a stale observation into a new answer.
+	selected.SecondaryObservation = nil
+	if market != "us" || axis != "regular" {
 		return
 	}
 	if selected.Price == nil || selected.PriceDate == "" {

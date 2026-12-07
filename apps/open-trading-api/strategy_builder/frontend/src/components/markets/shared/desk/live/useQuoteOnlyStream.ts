@@ -411,15 +411,21 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
           display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
-        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,authority())){
+        const adopted=!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,authority());
+        if(adopted){
           const next = withQuoteAxisProof(withQuoteReference(candidate, displayed), displayed);
           display[candidate.code] = { ...next, ...(displayed && sameQuoteObservation(displayed, candidate) ? quoteBasis(displayed) : {}), kind: "snapshot", ts: 0 };
           displayChanged = true;
         }
         // 같은 종가를 유지하는 동안 보조 관측 줄이 사라지거나 되살아나지 않게
-        // 병합한다. 관측이 실제로 바뀐 경우에만 표시 상태를 다시 발행한다.
+        // 병합한다. 단, 채택되지 않은 후보(지연 도착한 과거 종가)가 최신 실시간
+        // 값(ls_sse/live_tick)에 과거 관측을 붙이면 안 된다 — 같은 관측일 때만
+        // 병합하고, 실시간 값은 자기 관측만 유지한다.
         const kept=display[candidate.code];
-        const secondary=mergeSecondaryObservation(referenceDisplay,candidate);
+        const preserves=adopted||(displayed?sameQuoteObservation(kept,candidate):false);
+        const secondary=preserves
+          ?mergeSecondaryObservation(referenceDisplay,candidate)
+          :kept.secondaryObservation;
         if(kept.secondaryObservation!==secondary){
           display[candidate.code]={...kept,secondaryObservation:secondary};
           displayChanged = true;
@@ -429,7 +435,8 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
         const mergedBasis = current && sameQuoteObservation(current, candidate) ? withUpdatedQuoteBasis(current, candidate) : undefined;
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) {
           const next = mergedBasis && mergedBasis !== current ? mergedBasis : current;
-          const nextSecondary = mergeSecondaryObservation(current, candidate);
+          const mergeable=sameQuoteObservation(current,candidate)&&current.kind!=="live_tick"&&current.source!=="ls_sse";
+          const nextSecondary = mergeable ? mergeSecondaryObservation(current, candidate) : current.secondaryObservation;
           if (next !== current || nextSecondary !== current.secondaryObservation) {
             latest[candidate.code] = nextSecondary === next.secondaryObservation ? next : { ...next, secondaryObservation: nextSecondary };
             accepted += 1;

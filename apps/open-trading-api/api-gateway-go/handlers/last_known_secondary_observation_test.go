@@ -215,3 +215,27 @@ func TestW94USAfterCompanionIsByteIdenticalAcrossStages(t *testing.T) {
 
 func strPtrW94(value string) *string { return &value }
 func boolPtrW94(value bool) *bool    { return &value }
+
+// A cached/earlier companion must never leak into an answer that no longer
+// qualifies (open axis, other market): the attach entry point clears it first.
+func TestW94SecondaryObservationClearedOnEveryPath(t *testing.T) {
+	now := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	stale := &lastKnownSecondaryObservationDTO{Session: "after", Status: "stale"}
+	open := true
+	openSession := w94USClose("2026-12-04")
+	openSession.RequestedAxisOpen = &open
+	openSession.SecondaryObservation = stale
+	if got := w94Attach(t, w94USDeps(), openSession, nil, nil, "us", "regular", now); got.SecondaryObservation != nil {
+		t.Fatalf("an open axis kept an old companion: %+v", got.SecondaryObservation)
+	}
+	snapshot := lastKnownPriceDTO{Market: "us", QuoteAxis: "regular", Price: strPtrFloatW94(10), Source: "feed_snapshot", PriceDate: "2026-12-04", SecondaryObservation: stale}
+	if got := w94Attach(t, w94USDeps(), snapshot, nil, nil, "us", "regular", now); got.SecondaryObservation != nil {
+		t.Fatalf("a stored snapshot kept an old companion: %+v", got.SecondaryObservation)
+	}
+	kr := lastKnownPriceDTO{Market: "kr", QuoteAxis: "krx", Price: strPtrFloatW94(10), Source: "daily_close", PriceDate: "2026-12-04", SecondaryObservation: stale}
+	if got := w94Attach(t, w94USDeps(), kr, nil, nil, "kr", "krx", now); got.SecondaryObservation != nil {
+		t.Fatalf("a KR answer kept an old companion: %+v", got.SecondaryObservation)
+	}
+}
+
+func strPtrFloatW94(value float64) *float64 { return &value }
