@@ -754,7 +754,10 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       metadata: {tradingDate:response.trading_date,stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
     };
   }));
-  const patch = buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support,
+  // The today-minute sparkline never owns overlay.aftermarketSupport: its generic
+  // contracts_pending answer would overwrite the daily chart's real state and blink
+  // the notice every minute (WTS #104). Only the daily chart sets it.
+  const patch = buildTodaySeriesPatch({points,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
       coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"},
     partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined});

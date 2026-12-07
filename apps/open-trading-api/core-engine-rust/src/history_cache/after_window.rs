@@ -67,6 +67,11 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     }
     let request = Request { key: key.clone(), from: day, to: day, as_of: input.as_of, min_bars: 1 };
     let mut response = Response::new(&request);
+    if input.as_of.timestamp() < lo {
+        // The requested window has not opened yet at as_of; no trade can exist
+        // in [lo, hi) yet, and an unstarted window is never a provider failure.
+        return Ok(response.fail(Health::NoTrade, "window_no_trade_so_far"));
+    }
     // Share acquisition + publication order with ALL producers of this native key.
     // No global lock is held across a provider wait.
     let native_key = Key { timeframe: "1m".into(), ..key.clone() };

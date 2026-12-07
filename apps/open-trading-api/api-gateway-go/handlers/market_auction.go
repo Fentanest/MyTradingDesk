@@ -85,10 +85,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	if !enabled {
 		return fail("unavailable", "disabled")
 	}
-	if venue == "nxt" {
-		return fail("unavailable", "unverified_key_format")
-	}
-	if venue != "krx" && venue != "unified" {
+	if venue != "krx" && venue != "nxt" && venue != "unified" {
 		return fail("unavailable", "unsupported_venue")
 	}
 	var authority struct {
@@ -132,6 +129,17 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	}
 	if f["symbol"] != code || f["venue"] != venue {
 		return fail("unavailable", "axis_mismatch")
+	}
+	// Judge by the provider frame and the session windows, never the venue name.
+	// An axis with no call-auction window (NXT) or a frame whose HOUR_CLS_CODE
+	// says "no expected execution" must not surface a stale observation.
+	if known && len(windows) == 0 {
+		return fail("ended", "outside_auction")
+	}
+	switch f["hour_cls_code"] {
+	case "", "A", "B", "C", "D":
+	default:
+		return fail("ended", "outside_auction")
 	}
 	out.Phase = auctionString(f["phase"])
 	if f["state"] != "available" {
