@@ -65,6 +65,9 @@ type ContractBrokerPolicy = {
   order_date_rollover: {
     mode: "et_minute" | "et_date";
     rollover_et_min: number | null;
+    effective_from: string | null;
+    legacy_mode: "et_minute" | "et_date" | null;
+    legacy_rollover_et_min: number | null;
   };
 };
 
@@ -400,18 +403,26 @@ test("키움 주문창은 EST/EDT 모두 ET 20:00~20:30 공백을 차단한다",
     general: boolean;
     orderDate: string;
   }> = [
-    // EST 2026-12-07 (정산 공백은 KST 10:00~10:30)
+    // 시행 전(legacy, trading_date < 2026-12-07): 구 규칙 ET 20:00 롤오버.
+    { at: "2026-12-03T19:59:59-05:00", daytime: false, general: true, orderDate: "2026-12-03" },
+    { at: "2026-12-03T20:00:00-05:00", daytime: false, general: false, orderDate: "2026-12-04" },
+    { at: "2026-12-03T20:15:00-05:00", daytime: false, general: false, orderDate: "2026-12-04" },
+    { at: "2026-10-20T20:01:00-04:00", daytime: false, general: false, orderDate: "2026-10-21" },
+    // 시행 첫날 — trading_date=2026-12-07 이라 20:15 는 당일, 20:30 부터 익일.
+    { at: "2026-12-06T20:15:00-05:00", daytime: false, general: false, orderDate: "2026-12-06" },
+    { at: "2026-12-06T20:30:00-05:00", daytime: true, general: false, orderDate: "2026-12-07" },
+    // 시행 후 EST 2026-12-07 (정산 공백은 KST 10:00~10:30): 신 규칙 ET 20:30.
     { at: "2026-12-07T19:59:59-05:00", daytime: false, general: true, orderDate: "2026-12-07" },
     { at: "2026-12-07T20:00:00-05:00", daytime: false, general: false, orderDate: "2026-12-07" },
     { at: "2026-12-07T20:29:59-05:00", daytime: false, general: false, orderDate: "2026-12-07" },
     { at: "2026-12-07T20:30:00-05:00", daytime: true, general: false, orderDate: "2026-12-08" },
     { at: "2026-12-08T00:01:00-05:00", daytime: true, general: false, orderDate: "2026-12-08" },
-    // EDT 2026-08-06 (정산 공백은 KST 09:00~09:30)
-    { at: "2026-08-06T19:59:59-04:00", daytime: false, general: true, orderDate: "2026-08-06" },
-    { at: "2026-08-06T20:00:00-04:00", daytime: false, general: false, orderDate: "2026-08-06" },
-    { at: "2026-08-06T20:29:59-04:00", daytime: false, general: false, orderDate: "2026-08-06" },
-    { at: "2026-08-06T20:30:00-04:00", daytime: true, general: false, orderDate: "2026-08-07" },
-    { at: "2026-08-07T00:01:00-04:00", daytime: true, general: false, orderDate: "2026-08-07" },
+    // 시행 후 EDT 2027-08-05 (정산 공백은 KST 09:00~09:30): 신 규칙 ET 20:30.
+    { at: "2027-08-05T19:59:59-04:00", daytime: false, general: true, orderDate: "2027-08-05" },
+    { at: "2027-08-05T20:00:00-04:00", daytime: false, general: false, orderDate: "2027-08-05" },
+    { at: "2027-08-05T20:29:59-04:00", daytime: false, general: false, orderDate: "2027-08-05" },
+    { at: "2027-08-05T20:30:00-04:00", daytime: true, general: false, orderDate: "2027-08-06" },
+    { at: "2027-08-06T00:01:00-04:00", daytime: true, general: false, orderDate: "2027-08-06" },
   ];
   for (const row of rows) {
     const at = new Date(row.at);

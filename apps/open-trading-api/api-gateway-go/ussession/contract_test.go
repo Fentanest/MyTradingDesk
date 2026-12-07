@@ -232,6 +232,13 @@ func equalIntPtr(a, b *int) bool {
 	return *a == *b
 }
 
+func equalStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // 브로커 주문창 표가 계약본과 **전 필드** 1:1 인가. 시장 세션(windows/cases)과
 // 별도 축이므로, 계약본을 고치고 한 구현만 남겨 두면 여기서 잡힌다.
 func TestBrokerOrderWindowsMatchContract(t *testing.T) {
@@ -261,7 +268,10 @@ func TestBrokerOrderWindowsMatchContract(t *testing.T) {
 			!equalIntPtr(got.AfterEndETMin, want.AfterEndETMin) ||
 			!equalIntPtr(got.AfterEndKSTMin, want.AfterEndKSTMin) ||
 			got.OrderDateRollover.Mode != want.OrderDateRollover.Mode ||
-			!equalIntPtr(got.OrderDateRollover.RolloverETMin, want.OrderDateRollover.RolloverETMin) {
+			!equalIntPtr(got.OrderDateRollover.RolloverETMin, want.OrderDateRollover.RolloverETMin) ||
+			!equalStringPtr(got.OrderDateRollover.EffectiveFrom, want.OrderDateRollover.EffectiveFrom) ||
+			got.OrderDateRollover.LegacyMode != want.OrderDateRollover.LegacyMode ||
+			!equalIntPtr(got.OrderDateRollover.LegacyRolloverETMin, want.OrderDateRollover.LegacyRolloverETMin) {
 			t.Fatalf("%s 정책이 계약본과 다르다: got %+v, want %+v", provider, got, want)
 		}
 	}
