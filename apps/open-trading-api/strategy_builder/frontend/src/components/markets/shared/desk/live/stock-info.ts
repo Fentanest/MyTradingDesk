@@ -58,6 +58,7 @@ import {
   type ContextMarket,
 } from "./context-panel";
 import type { DeskDomainPatch } from "./types";
+import { collectFinancialSourceBadges } from "../DeskFinancialSourceBadges";
 
 type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[number];
 
@@ -304,6 +305,18 @@ function disclosureRatioRows(panel: ContextPanelResponse | null): DeskStockInfo[
   });
 }
 
+/** 요약 재무가 실제로 쓰는 연간 그룹의 출처 배지. */
+function summaryFinancialSourceBadges(panel: ContextPanelResponse | null): string[] {
+  if (!panel) return [];
+  const ids = ["income_annual"];
+  if (groupById(panel, "disclosure_ratios_annual")) ids.push("disclosure_ratios_annual");
+  else ids.push("growth_annual", "profitability_annual");
+  const groups = ids
+    .map((id) => groupById(panel, id))
+    .filter((group): group is HistoryGroup => group != null);
+  return collectFinancialSourceBadges(groups);
+}
+
 function disclosureRatioBasis(panel: ContextPanelResponse | null): string {
   const basis = panel ? groupById(panel, "disclosure_ratios_annual")?.ratio_basis : undefined;
   if (!basis) return `공시 재무비율 · ${!panel || panel.status === "failed" ? "조회 실패" : "기준 자료 없음"} · -는 계산 불가`;
@@ -545,10 +558,12 @@ export async function fetchContextStockInfo(
   const reportsPanel = settledPanel(reportsResult, CONTEXT_PANEL_LABELS.reports, notes);
   const financialsPanel = settledPanel(financialsResult, CONTEXT_PANEL_LABELS.financials, notes);
 
+  const financialSourceBadges = summaryFinancialSourceBadges(financialsPanel);
   const stockInfo: DeskStockInfo = {
     facts: overview ? buildFacts(overview, market) : [],
     financials: [...(financialsPanel ? buildSummaryFinancials(financialsPanel, market) : []), ...disclosureRatioRows(financialsPanel)],
     financialRatioBasis: disclosureRatioBasis(financialsPanel),
+    ...(financialSourceBadges.length > 0 ? { financialSourceBadges } : {}),
     filings: official ? buildFilings(official) : [],
     reports: reportsPanel
       ? market === "kr"

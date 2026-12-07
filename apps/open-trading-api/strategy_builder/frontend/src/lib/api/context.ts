@@ -91,6 +91,14 @@ export interface ContextPanelMeta {
     unit_label?: string;
     periods: string[];
     note?: string;
+    source_diagnostics?: {
+      canonical_source?: string;
+      source_badge?: string;
+      reason?: string;
+      not_yet_filed?: boolean;
+      unconfirmed?: boolean;
+      outage?: boolean;
+    };
     series: Array<{
       label: string;
       source_metric?: string;

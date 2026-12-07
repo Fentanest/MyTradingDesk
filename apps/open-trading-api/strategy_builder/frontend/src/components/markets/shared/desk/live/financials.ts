@@ -35,6 +35,7 @@ import type {
   DeskStatementTable,
 } from "../types";
 import type { DeskDomainPatch } from "./types";
+import { collectFinancialSourceBadges } from "../DeskFinancialSourceBadges";
 
 type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[number];
 type HistoryRow = HistoryGroup["series"][number];
@@ -189,7 +190,7 @@ export async function fetchContextFinancials(
 ): Promise<DeskDomainPatch> {
   const panel = await loadContextPanel(market, ticker, "financials", signal);
   const meta = panel.meta;
-  const history = meta?.statement_history_groups ?? [];
+  const history = meta?.statement_history_groups ?? panel.statement_history_groups ?? [];
   if (history.length === 0) {
     if (panel.status === "failed") throw new Error("재무 조회 실패");
   }
@@ -250,6 +251,7 @@ export async function fetchContextFinancials(
 
     const periodicity = PERIODICITY[gran];
     const statementPeriod = STATEMENT_PERIOD[gran];
+    const sourceBadges = collectFinancialSourceBadges(groups);
     granularities.push(statementPeriod);
 
     // ── 비율 3그룹 (수익성/성장성/안정성) ─ 소스 category 그대로.
@@ -325,10 +327,14 @@ export async function fetchContextFinancials(
       "자본변동표": snapshot(/자본변동/),
       "현금흐름표": cashflow ? historyTable(cashflow) : snapshot(/현금흐름|Cash Flow/i),
     };
-    byPeriod[statementPeriod] = { statements };
+    byPeriod[statementPeriod] = {
+      statements,
+      ...(sourceBadges.length > 0 ? { sourceBadges } : {}),
+    };
 
     // ── 5개년: 연간 income 하이라이트 시계열.
     if (gran === "annual" && income) {
+      const fiveYearBadges = collectFinancialSourceBadges([income]);
       fiveYear = {
         years: periods,
         series: (income.series ?? []).map((row) => ({
@@ -337,6 +343,7 @@ export async function fetchContextFinancials(
           failedPeriods: income.failed_periods,
           values: slice(row.values).map((v) => (v == null ? null : Number((v * scale.factor).toFixed(2)))),
         })),
+        ...(fiveYearBadges.length > 0 ? { sourceBadges: fiveYearBadges } : {}),
       };
     }
   }
