@@ -221,6 +221,15 @@ func TestRT3GatewayThreeAxisConsumers(t *testing.T) {
 				t.Fatalf("book snapshot: %s %v %v", event, snap, err)
 			}
 			assert(snap["orderbook"].(map[string]any)["ask_prices"].([]any)[0], want+1, "book snapshot")
+			// FEED_AUCTION_INDICATION defaults on, so the orderbook stream
+			// emits its initial auction snapshot right after the quote snapshot.
+			event, auction, err := sse.next()
+			if err != nil || event != "auction" {
+				t.Fatalf("book auction snapshot: %s %v %v", event, auction, err)
+			}
+			if auction["symbol"] != rt3Code || auction["venue"] != tc.axis {
+				t.Fatalf("book auction snapshot: %v", auction)
+			}
 			pipe = rdb.TxPipeline()
 			pipe.Publish(ctx, bookTopic, rt3JSON(rt3Book(tc.axis, tc.price+3)))
 			pipe.Publish(ctx, topic, rt3JSON(rt3Trade(tc.axis, tc.price+2, rt3Now)))
