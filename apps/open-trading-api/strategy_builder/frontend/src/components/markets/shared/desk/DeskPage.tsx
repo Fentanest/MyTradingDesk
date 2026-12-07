@@ -49,6 +49,7 @@
  */
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
+import { usBlueOceanQuoteNotice } from "@/components/markets/shared/us-blueocean-notice";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Bot, Globe2, Moon, Search, Settings, Sun } from "@/generated/frontend-shared/ui/icons";
@@ -175,6 +176,7 @@ export default function DeskPage({
     authority,
     krSupplementText,
     liveSessionId,
+    clockMs,
     activeSession,
     overlay,
     live,
@@ -262,6 +264,13 @@ export default function DeskPage({
   const aftermarketNote = isKrDesk
     ? aftermarketSupportMessage(session, overlay.aftermarketSupport)
     : null;
+  // 키움 블루오션 시세 미제공 구간 안내 — 미장 전용, 표시 전용. 구간 밖·비대상
+  // 종목이면 null 이라 상단바에 공간을 차지하지 않는다. 데스크 시계(기존 1초
+  // tick)를 쓰며 새 타이머를 만들지 않는다.
+  const blueOceanNotice =
+    !isKrDesk && clockMs > 0
+      ? usBlueOceanQuoteNotice(selected, new Date(clockMs))
+      : null;
   const activeVIs = useActiveVIs(undefined, isKrDesk);
   const marketAlerts = useMarketStatusAlerts(undefined, isKrDesk);
 
@@ -453,6 +462,16 @@ export default function DeskPage({
               style={{ flex: "none", whiteSpace: "nowrap" }}
             >
               {aftermarketNote}
+            </span>
+          ) : null}
+          {blueOceanNotice ? (
+            <span
+              className="ds-badge ds-badge--muted"
+              data-testid="us-blueocean-quote-notice"
+              title={blueOceanNotice.detail}
+              style={{ flex: "none", whiteSpace: "nowrap" }}
+            >
+              {blueOceanNotice.shortLabel}
             </span>
           ) : null}
           {/* 시장 경보 배너(사이드카/서킷) — 국장 전용, 경보 없으면 자기침묵

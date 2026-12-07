@@ -55,6 +55,7 @@ import {
   type OrderRoute,
 } from "@/components/markets/shared/overseas-market-utils";
 import { usSessionAt } from "@/components/markets/shared/us-session";
+import { usBlueOceanQuoteNotice } from "@/components/markets/shared/us-blueocean-notice";
 import {
   normalizeOverseasExchangeCode,
   orderExchangeForOverseasMarket,
@@ -335,6 +336,8 @@ export type DeskOrderController = {
   quantityPending: boolean;
   state: OrderState;
   market: MarketId;
+  /** 정규화된 현재 종목코드 — 안내 배지가 종목을 판정할 때 쓴다. */
+  code: string;
   session: string;
   provider: ExecutionBrokerProvider;
   providerLabel: string;
@@ -1216,6 +1219,7 @@ export function useDeskOrderController({
       buyableError: buyableEligible && state.buyableErrorKey === buyableDisplayKey ? state.buyableError : null,
       usReference: currentReference, usCapability: currentCapability },
     market,
+    code,
     session,
     provider,
     providerLabel,
@@ -1308,6 +1312,12 @@ export function DeskTradePanel({
       : !state.dryRun && !state.confirmLive ? "실전 주문 동의 또는 주문 점검을 선택해 주세요" : null
     : controller.submitDisabledReason;
   const shownReason = !state.quantityTouched && displayReason?.includes("수량을 초과") ? null : (displayReason ? orderUserReason(displayReason, true) : null);
+  // 표시 전용 보조 안내 — 주문 차단(disabledReason/submitDisabledReason)에는
+  // 절대 넣지 않는다. 구간 밖·비대상 종목이면 null 이라 아무것도 그리지 않는다.
+  const blueOceanNotice =
+    controller.market === "us" && state.clockMs > 0
+      ? usBlueOceanQuoteNotice(controller.code, new Date(state.clockMs))
+      : null;
   return (
     <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
@@ -1370,6 +1380,11 @@ export function DeskTradePanel({
           <label className="ds-row ds-data-sm"><input type="checkbox" checked={state.confirmLive} onChange={(event) => controller.setConfirmLive(event.target.checked)} /> 실전 주문 동의</label>
         </div>
         {controller.market === "us" && controller.sessionPolicy && !controller.sessionPolicy.enabled ? <div className="ds-ob-note">현재 세션 주문 불가</div> : null}
+        {blueOceanNotice ? (
+          <div className="ds-ob-note" data-testid="trade-panel-blueocean-notice" title={blueOceanNotice.detail}>
+            {blueOceanNotice.shortLabel}
+          </div>
+        ) : null}
         {controller.selectSuggestedProvider ? <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" onClick={controller.selectSuggestedProvider}>한국투자증권으로 전환</button> : null}
         {controller.market === "us" && state.usReference?.holiday === null ? <div className="ds-row"><span className="ds-ob-note">장 달력 확인 실패</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={controller.retryReference}>장 달력 다시 조회</button></div> : null}
         {state.side === "BUY" && displayBuyable?.estimated ? <div className="ds-ob-note">계산한 수량 · 주문 가능 여부는 증권사에서 확인</div> : null}
