@@ -536,12 +536,21 @@ func (f *Feed) startShards(ctx context.Context) error {
 	}
 	if f.cfg.Enabled() {
 		if err := f.wsSessions.EnsureBoot(ctx); err != nil {
+			if ctx.Err() == nil && !hasIndexObservationOwner(f.getShards()) {
+				f.indexObservations.MarkOwnerSocketAbsent()
+			}
 			return err
 		}
 	}
 	shards, desk, err := f.buildShards(ctx)
 	if err != nil {
+		if ctx.Err() == nil && !hasIndexObservationOwner(f.getShards()) {
+			f.indexObservations.MarkOwnerSocketAbsent()
+		}
 		return err
+	}
+	if f.indexObservations != nil && !hasIndexObservationOwner(shards) {
+		f.indexObservations.MarkOwnerSocketAbsent()
 	}
 	// LS slots are independent of mixed-provider shard IDs. Bind them before
 	// publishing the immutable generation to status readers or starting Run.
@@ -709,6 +718,9 @@ func (f *Feed) connectInitialShards(
 			f.lastSuccessAt.Store(time.Now().UTC().Format(time.RFC3339Nano))
 			f.setInitState("streaming", nil)
 			return nil
+		}
+		if ctx.Err() == nil && !hasIndexObservationOwner(f.getShards()) {
+			f.indexObservations.MarkOwnerSocketAbsent()
 		}
 		if ctx.Err() != nil {
 			f.setInitState("stopped", ctx.Err())
