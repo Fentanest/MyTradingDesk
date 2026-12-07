@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
 type orderVenueState = SessionVenueProjection
@@ -81,7 +82,8 @@ func containsVenue(venues []string, venue string) bool {
 }
 
 func (a *OrderAuthority) Capability(provider, profile, market, code, action, intent string) OrderCapability {
-	p := a.Session(market, a.now())
+	now := a.now()
+	p := a.Session(market, now)
 	r := OrderCapability{BrokerCapabilities: brokerFor(provider).Capabilities(), Broker: provider, Profile: profile, StockCode: code, Action: action, Intent: intent,
 		RoutingMode: brokerFor(provider).Capabilities().RoutingMode, AllowedVenues: []string{}, NxtMembership: "Unknown", OrderSessionProjection: p}
 	if market == "kr" {
@@ -119,6 +121,11 @@ func (a *OrderAuthority) Capability(provider, profile, market, code, action, int
 		r.SupportedOrderTypes = []string{"limit"}
 		if p.Venues["regular"].State == "KnownOpen" {
 			r.SupportedOrderTypes = overseasOrderTypes(provider, r.SessionPhase, action)
+			// 시장 세션은 열렸지만 브로커 주문창이 닫힌 구간(키움 ET 20:00~20:30
+			// 정산 공백 등)은 화면·서버가 같은 사유로 막는다.
+			if !ussession.BrokerOrderWindowAt(provider, now).Open {
+				r.BlockReason = "broker_order_window_closed"
+			}
 		}
 	}
 	r.VenueOrderTypes = map[string][]string{}

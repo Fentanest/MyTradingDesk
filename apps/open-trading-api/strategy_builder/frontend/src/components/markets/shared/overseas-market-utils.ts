@@ -269,9 +269,12 @@ export function noticeTrIdForMode(mode: string) {
  * 축이다: 세션은 시장 사실(체결이 오는 구간), 주문 창은 브로커 정책이다.
  * 예로 ET 20:00~21:00 은 세션상 주간거래지만 KIS 접수는 아직 열리지 않는다.
  */
-export function describeUsSession(date = new Date()): UsSessionState {
+export function describeUsSession(
+  date = new Date(),
+  provider = "kis",
+): UsSessionState {
   const session = usSessionAt(date);
-  const orderWindow = usOrderWindowAt(date);
+  const orderWindow = usOrderWindowAt(date, provider);
 
   if (session.code === "closed") {
     return {
@@ -287,6 +290,20 @@ export function describeUsSession(date = new Date()): UsSessionState {
 
   const daytime = session.code === "daytime";
   const tradable = daytime ? orderWindow.daytime : orderWindow.general;
+  if (
+    provider.trim().toLowerCase() === "kiwoom" &&
+    session.code === "daytime" &&
+    !orderWindow.daytime
+  ) {
+    return {
+      code: session.code,
+      label: "미국 주간거래",
+      description:
+        "키움 미국주식 정산·전환 구간(20:00~20:30 ET)에는 주문을 접수할 수 없습니다.",
+      routeHint: "/api/overseas-stock/order/daytime-order",
+      tradable: false,
+    };
+  }
   const description = `ET ${session.etRange} · ${US_SESSION_WINDOW_NOTICE}`;
 
   return {
@@ -305,15 +322,24 @@ export function describeUsOrderCapabilities(
   date = new Date(),
   // 모의 분기를 없애면서 쓰지 않게 됐다. 호출부가 많아 시그니처는 유지한다.
   _mode: string = "prod",
+  provider = "kis",
 ): UsOrderCapabilities {
   // 창 계산은 usOrderWindowAt 한 곳뿐. 시장 경계(프리/정규/애프터/야간의 끝)는
   // ET 표에서, KIS 운영 시각(예약주문 블랙아웃·주간거래 접수 시작)은 KST 에서
   // 나온다 — 그 분리 근거는 us-session.ts 주석에 있다.
   const { daytime, general, reservation, reservationBlocked } =
-    usOrderWindowAt(date);
+    usOrderWindowAt(date, provider);
+  const session = usSessionAt(date);
 
   let note = "현재 시간 기준으로 가능한 미국 주문 경로를 표시합니다.";
-  if (reservationBlocked) {
+  if (
+    provider.trim().toLowerCase() === "kiwoom" &&
+    session.code === "daytime" &&
+    !daytime
+  ) {
+    note =
+      "키움 미국주식 정산·전환 구간(20:00~20:30 ET)에는 주문을 접수할 수 없습니다.";
+  } else if (reservationBlocked) {
     note = "16:30~16:45 KST 전후는 시스템 정산으로 예약주문이 제한됩니다.";
   } else if (daytime) {
     note = "미국 주간거래 시간에는 주간 주문을 우선 사용합니다.";

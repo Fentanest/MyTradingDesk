@@ -764,14 +764,13 @@ fn intent_order_date(timestamp: &str, market: &str, provider: &str) -> String {
     let epoch = parsed.timestamp();
     if market == "us" {
         let session = crate::us_session::at(epoch);
-        // Kiwoom ust21150 rolls ord_dt after the after-market, not at midnight.
-        // Compare both sides in the broker's ledger date; keep the intent timestamp.
-        return if provider.eq_ignore_ascii_case("kiwoom") {
-            session.trading_date
-        } else {
-            session.et_date
+        // 키움 ust21150 ord_dt 는 자정이 아니라 ET 20:30(정산 종료 후)에 다음
+        // 날로 넘어간다(공지 seqid=71). 원장 대사일은 브로커 정책에서 나온다.
+        if let Some(date) = crate::us_session::broker_order_date_yyyymmdd(provider, epoch) {
+            return date;
         }
-        .replace('-', "");
+        // 미등록 provider 만 ET 날짜 폴백.
+        return session.et_date.replace('-', "");
     }
     DateTime::<Utc>::from_timestamp(epoch.saturating_add(9 * 3600), 0)
         .map(|value| value.format("%Y%m%d").to_string())
@@ -868,11 +867,25 @@ mod tests {
 
     #[test]
     fn swp4_kiwoom_daytime_matches_broker_date_before_and_after_midnight() {
+        // EDT · EST 모두: 키움 ord_dt 는 ET 20:30 에만 넘어간다. 20:00~20:29:59 는
+        // 정산 공백이지만 원장 날짜는 **당일**이다(종전 버그는 익일이었다).
         for (stamp, date) in [
-            ("2026-10-20T19:59:00-04:00", "20261020"),
-            ("2026-10-20T20:01:00-04:00", "20261021"),
+            ("2026-10-20T19:59:59-04:00", "20261020"),
+            ("2026-10-20T20:00:00-04:00", "20261020"),
+            ("2026-10-20T20:29:59-04:00", "20261020"),
+            ("2026-10-20T20:30:00-04:00", "20261021"),
             ("2026-10-21T00:01:00-04:00", "20261021"),
+            ("2026-12-07T19:59:59-05:00", "20261207"),
+            ("2026-12-07T20:00:00-05:00", "20261207"),
+            ("2026-12-07T20:29:59-05:00", "20261207"),
+            ("2026-12-07T20:30:00-05:00", "20261208"),
+            ("2026-12-08T00:01:00-05:00", "20261208"),
         ] {
+            assert_eq!(
+                intent_order_date(stamp, "us", "kiwoom"),
+                date,
+                "kiwoom {stamp}"
+            );
             let mut fill = intent("12345");
             fill.provider = "kiwoom".into();
             fill.stock_code = "AAPL".into();
@@ -894,14 +907,23 @@ mod tests {
                     &[order.clone()],
                     "us"
                 ),
-                1
+                1,
+                "bind {stamp}"
             );
             assert!(matching_order_history(&fill, &[order]).is_some());
         }
-        assert_eq!(
-            intent_order_date("2026-10-20T20:01:00-04:00", "us", "ls"),
-            "20261020"
-        );
+        // 다른 브로커는 ET 날짜 그대로다(20:01·20:35 모두 당일).
+        for provider in ["ls", "kis", "toss"] {
+            for at in [
+                "2026-10-20T20:01:00-04:00",
+                "2026-10-20T20:35:00-04:00",
+                "2026-12-07T20:01:00-05:00",
+                "2026-12-07T20:35:00-05:00",
+            ] {
+                let want = at[..10].replace('-', "");
+                assert_eq!(intent_order_date(at, "us", provider), want, "{provider} {at}");
+            }
+        }
         assert!(order_identity("", "141", "AAPL").is_none());
     }
 

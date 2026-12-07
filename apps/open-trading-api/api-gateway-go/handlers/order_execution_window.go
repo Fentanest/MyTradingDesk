@@ -75,6 +75,15 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 }
 
 func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, op orderguard.Operation, now time.Time) (*orderguard.ExecutionWindow, error) {
+	// 시장 세션과 브로커 주문창은 다른 축이다. 미등록 브로커는 fail-closed.
+	var usPolicy ussession.BrokerOrderPolicy
+	if market == "us" {
+		p, ok := ussession.BrokerOrderPolicyFor(provider)
+		if !ok {
+			return nil, orderguard.SessionUnavailable()
+		}
+		usPolicy = p
+	}
 	reader := a.Calendar
 	if source, ok := reader.(interface {
 		sessionSnapshot() (LiveCalendarReader, error)
@@ -124,6 +133,24 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 			}
 			if market == "us" && phase != v.Phase {
 				return
+			}
+			// 브로커 주간거래 시작(키움 20:30 ET 등)으로 후보 창을 클리핑한다.
+			// 클리핑 후 빈 창이면 버린다 — SelectExecutionWindow 가 닫힌 구간에서
+			// SessionUnavailable 을 내 fail-closed 로 막힌다.
+			if market == "us" && strings.HasPrefix(code, "daytime") {
+				if !usPolicy.DaytimeEnabled {
+					return
+				}
+				brokerStart, ok := ussession.BrokerDaytimeStart(provider, p.MarketTradingDate)
+				if !ok {
+					return
+				}
+				if start.Before(brokerStart) {
+					start = brokerStart
+				}
+				if !start.Before(end) {
+					return
+				}
 			}
 			if orderWindowPhaseAllowed(provider, market, axis, kind, code) {
 				windows = append(windows, orderguard.ExecutionWindow{StartUTC: start.Unix(), EndUTC: end.Unix()})
@@ -202,10 +229,22 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 		if strings.HasPrefix(phase, "daytime_") {
 			phase = "daytime"
 		}
-		if !overseasPolicy(provider, phase).Enabled {
+		policy, ok := ussession.BrokerOrderPolicyFor(provider)
+		if !ok {
 			return false
 		}
-		return phase == "daytime" || phase == "premarket" || phase == "regular" || phase == "after"
+		switch phase {
+		case "daytime":
+			return policy.DaytimeEnabled
+		case "premarket":
+			return policy.PremarketEnabled
+		case "regular":
+			return policy.RegularEnabled
+		case "after":
+			return policy.AfterEnabled
+		default:
+			return false
+		}
 	}
 	switch provider {
 	case "kis":

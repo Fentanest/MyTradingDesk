@@ -12,6 +12,10 @@ import (
 // 읽으므로, 한쪽 시간표만 바뀌면 반대쪽 테스트가 깨진다 — 그게 이 파일의 목적이다.
 const contractRelPath = "../../contracts/us-session-contract.json"
 
+// 브로커 주문창은 시장 세션과 다른 축이라 별도 형제 계약 파일이 정본이다.
+// (계약 파일 패턴은 kis-us-reservation-contract.json 과 같다.)
+const brokerContractRelPath = "../../contracts/us-broker-order-window-contract.json"
+
 type contractWindow struct {
 	Code     string `json:"code"`
 	Label    string `json:"label"`
@@ -35,6 +39,23 @@ type contractFile struct {
 	Cases    []contractCase   `json:"cases"`
 }
 
+type brokerContractFile struct {
+	Version            int                          `json:"version"`
+	Timezone           string                       `json:"timezone"`
+	Extends            string                       `json:"extends"`
+	BrokerOrderWindows map[string]BrokerOrderPolicy `json:"broker_order_windows"`
+	BrokerOrderCases   []contractBrokerCase         `json:"broker_order_cases"`
+}
+
+type contractBrokerCase struct {
+	Why       string `json:"why"`
+	Provider  string `json:"provider"`
+	Instant   string `json:"instant"`
+	Open      bool   `json:"open"`
+	Phase     string `json:"phase"`
+	OrderDate string `json:"order_date"`
+}
+
 func loadContract(t *testing.T) contractFile {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Clean(contractRelPath))
@@ -48,6 +69,22 @@ func loadContract(t *testing.T) contractFile {
 	}
 	if len(f.Windows) == 0 || len(f.Cases) == 0 {
 		t.Fatal("계약본이 비어 있다")
+	}
+	return f
+}
+
+func loadBrokerContract(t *testing.T) brokerContractFile {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Clean(brokerContractRelPath))
+	if err != nil {
+		t.Fatalf("브로커 주문창 계약본을 읽지 못했다(%s): %v", brokerContractRelPath, err)
+	}
+	var f brokerContractFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("브로커 주문창 계약본 JSON 파싱 실패: %v", err)
+	}
+	if len(f.BrokerOrderWindows) == 0 || len(f.BrokerOrderCases) == 0 {
+		t.Fatal("브로커 주문창 계약본이 비어 있다")
 	}
 	return f
 }
@@ -185,5 +222,85 @@ func TestParseAcceptsDeskTabIDs(t *testing.T) {
 	}
 	if DeskID(Premarket) != "pre" || DeskID(Regular) != "regular" || DeskID(After) != "after" {
 		t.Fatal("데스크 탭 id 매핑이 깨졌다")
+	}
+}
+
+func equalIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// 브로커 주문창 표가 계약본과 **전 필드** 1:1 인가. 시장 세션(windows/cases)과
+// 별도 축이므로, 계약본을 고치고 한 구현만 남겨 두면 여기서 잡힌다.
+func TestBrokerOrderWindowsMatchContract(t *testing.T) {
+	f := loadBrokerContract(t)
+	if f.Version != 1 || f.Timezone != ZoneName || f.Extends != "us-session-contract.json" {
+		t.Fatalf("브로커 계약 헤더 = v%d %q extends %q", f.Version, f.Timezone, f.Extends)
+	}
+	if len(f.BrokerOrderWindows) != 4 {
+		t.Fatalf("계약본 broker_order_windows = %d개, want 4", len(f.BrokerOrderWindows))
+	}
+	if len(BrokerOrderWindows) != len(f.BrokerOrderWindows) {
+		t.Fatalf("Go 표 = %d개, 계약본 %d개", len(BrokerOrderWindows), len(f.BrokerOrderWindows))
+	}
+	for provider, want := range f.BrokerOrderWindows {
+		got, ok := BrokerOrderPolicyFor(provider)
+		if !ok {
+			t.Fatalf("%s: Go 표에 없다", provider)
+		}
+		if got.Source != want.Source ||
+			got.DaytimeEnabled != want.DaytimeEnabled ||
+			!equalIntPtr(got.DaytimeStartETMin, want.DaytimeStartETMin) ||
+			!equalIntPtr(got.DaytimeStartKSTMin, want.DaytimeStartKSTMin) ||
+			!equalIntPtr(got.DaytimeEndETMin, want.DaytimeEndETMin) ||
+			got.PremarketEnabled != want.PremarketEnabled ||
+			got.RegularEnabled != want.RegularEnabled ||
+			got.AfterEnabled != want.AfterEnabled ||
+			!equalIntPtr(got.AfterEndETMin, want.AfterEndETMin) ||
+			!equalIntPtr(got.AfterEndKSTMin, want.AfterEndKSTMin) ||
+			got.OrderDateRollover.Mode != want.OrderDateRollover.Mode ||
+			!equalIntPtr(got.OrderDateRollover.RolloverETMin, want.OrderDateRollover.RolloverETMin) {
+			t.Fatalf("%s 정책이 계약본과 다르다: got %+v, want %+v", provider, got, want)
+		}
+	}
+	if _, ok := BrokerOrderPolicyFor("unknown"); ok {
+		t.Fatal("미등록 브로커가 정책을 얻었다 — fail-closed 여야 한다")
+	}
+}
+
+// 계약본의 브로커 주문 경계 케이스를 **고정 시각 주입**으로 전수 검증한다.
+func TestBrokerOrderCases(t *testing.T) {
+	f := loadBrokerContract(t)
+	if len(f.BrokerOrderCases) == 0 {
+		t.Fatal("계약본 broker_order_cases 가 비어 있다")
+	}
+	for _, tc := range f.BrokerOrderCases {
+		t.Run(tc.Why, func(t *testing.T) {
+			instant, err := time.Parse(time.RFC3339, tc.Instant)
+			if err != nil {
+				t.Fatalf("instant 파싱 실패 %q: %v", tc.Instant, err)
+			}
+			got := BrokerOrderWindowAt(tc.Provider, instant)
+			if got.Open != tc.Open {
+				t.Fatalf("open = %v, want %v (%+v)", got.Open, tc.Open, got)
+			}
+			if string(got.Phase) != tc.Phase {
+				t.Fatalf("phase = %q, want %q", got.Phase, tc.Phase)
+			}
+			if got.OrderDate != tc.OrderDate {
+				t.Fatalf("order_date = %q, want %q", got.OrderDate, tc.OrderDate)
+			}
+			if got.Daytime != (tc.Phase == "daytime") {
+				t.Fatalf("daytime = %v, phase %q", got.Daytime, tc.Phase)
+			}
+			if got.General != (tc.Phase == "premarket" || tc.Phase == "regular" || tc.Phase == "after") {
+				t.Fatalf("general = %v, phase %q", got.General, tc.Phase)
+			}
+			if date := BrokerOrderDateAt(tc.Provider, instant); date != tc.OrderDate {
+				t.Fatalf("BrokerOrderDateAt = %q, want %q", date, tc.OrderDate)
+			}
+		})
 	}
 }

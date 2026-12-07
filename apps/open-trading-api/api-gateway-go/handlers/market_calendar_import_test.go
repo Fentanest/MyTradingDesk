@@ -273,10 +273,15 @@ func testMcalUSOrdinaryOrderWindows(t *testing.T, replay mcalReplay) {
 		entry := mcalReplayRow(replay.published[key].Row, replay).Entry
 		authority := &OrderAuthority{Calendar: wtsCalendarSnapshot{key: entry}}
 		for _, provider := range []string{"kis", "kiwoom", "toss", "ls"} {
+			// 키움 주간거래는 ET 20:30 부터다(seqid=70). 다른 브로커는 20:00.
+			daytimeStart := -240
+			if provider == "kiwoom" {
+				daytimeStart = -210
+			}
 			for _, tc := range []struct{ minute, start, end int }{
-				{-210, -240, 240}, // 20:30 ET, before Nasdaq overnight starts
-				{120, -240, 240},
-				{237, -240, 240}, // 03:57 ET, after Nasdaq overnight ends
+				{-210, daytimeStart, 240}, // 20:30 ET, before Nasdaq overnight starts
+				{120, daytimeStart, 240},
+				{237, daytimeStart, 240}, // 03:57 ET, after Nasdaq overnight ends
 				{240, 240, 570},
 				{570, 570, 960},
 				{960, 960, 1200},
@@ -293,6 +298,11 @@ func testMcalUSOrdinaryOrderWindows(t *testing.T, replay mcalReplay) {
 					t.Fatalf("%s %s: got %+v, %v; want [%s,%s)", provider, at(tc.minute), window, err, at(tc.start), at(tc.end))
 				}
 			}
+		}
+		// 키움은 ET 20:15(정산 공백)에 어떤 후보 창도 선택되지 않아야 한다.
+		at := date.Add(-225 * time.Minute) // 20:15 ET
+		if window, err := authority.executionWindow("kiwoom", "us", "", "00", orderguard.New, at); err == nil {
+			t.Fatalf("%s %s: kiwoom gap admitted: %+v", key[2], at, window)
 		}
 	}
 }
