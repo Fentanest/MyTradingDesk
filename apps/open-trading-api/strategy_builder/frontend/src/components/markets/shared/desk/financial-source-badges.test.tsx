@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { DeskFinancials, DeskFinancialSeries, DeskStatementKind, DeskStatementTable } from "../types";
-import { DeskFinancialsPanel } from "../DeskFinancialsPanel";
-import { DeskStockInfoPanel } from "../DeskFeaturePanels";
-import { fetchContextFinancials } from "./financials";
-import { fetchContextStockInfo } from "./stock-info";
+import type { DeskFinancials, DeskFinancialSeries, DeskStatementKind, DeskStatementTable } from "./types";
+import { DeskFinancialsPanel } from "./DeskFinancialsPanel";
+import { DeskStockInfoPanel } from "./DeskFeaturePanels";
+import { fetchContextFinancials } from "./live/financials";
+import { fetchContextStockInfo } from "./live/stock-info";
 
 const EMPTY_AXIS = { periods: [], groups: [] };
 
