@@ -82,7 +82,9 @@ type kisEntryState struct {
 	pending       map[Sub][]uint64 // SUBSCRIBE replies in send order
 	mu            sync.Mutex
 	date          string
-	candidates    map[string][]string
+	candidates    map[string][]string                     // per-shard rotation cursors (KRX-owned)
+	catalog       map[string][]string                     // original sorted catalog (NXT input)
+	nxt           *kisNXTRepresentatives                  // shared verified NXT representatives
 	vi            map[string]marketdata.EntryConfirmation // axis
 	markets       map[string]marketdata.EntryConfirmation // axis:market
 	snapshots     map[string]map[string]string            // axis:market
@@ -127,12 +129,28 @@ func kisMarketCandidates(symbols []Symbol) map[string][]string {
 func newKISEntryState(candidates map[string][]string) *kisEntryState {
 	// Each shard rotates its own representatives under its entry mutex.
 	owned := make(map[string][]string, len(candidates))
+	catalog := make(map[string][]string, len(candidates))
 	for market, codes := range candidates {
 		owned[market] = append([]string(nil), codes...)
+		catalog[market] = append([]string(nil), codes...)
 	}
-	return &kisEntryState{candidates: owned, registrations: map[Sub]uint64{}, pending: map[Sub][]uint64{}, vi: map[string]marketdata.EntryConfirmation{},
+	return &kisEntryState{candidates: owned, catalog: catalog, registrations: map[Sub]uint64{}, pending: map[Sub][]uint64{}, vi: map[string]marketdata.EntryConfirmation{},
 		markets: map[string]marketdata.EntryConfirmation{}, snapshots: map[string]map[string]string{},
 		reRegisterAxes: map[string]bool{}, lastReRegister: map[string]time.Time{}, reRegisterCooldown: kisVIReRegisterCooldown}
+}
+
+// representativeLocked returns the live subscription code for one axis and
+// market. KRX keeps its rotating catalog cursor; NXT and unified use the shared
+// verified NXT representative ("" means no verified code, so do not subscribe).
+// Caller holds e.mu.
+func (e *kisEntryState) representativeLocked(axis, market string) string {
+	if axis == "krx" {
+		if codes := e.candidates[market]; len(codes) > 0 {
+			return codes[0]
+		}
+		return ""
+	}
+	return e.nxt.code(e.date, market)
 }
 
 func unconfirmed(reason string) marketdata.EntryConfirmation {
@@ -188,7 +206,7 @@ func (e *kisEntryState) resetConfirmationLocked(date string) {
 		for _, market := range kisSafetyMarkets {
 			key := a.axis + ":" + market
 			e.markets[key] = unconfirmed("waiting_for_market_operation_frame")
-			if len(e.candidates[market]) == 0 {
+			if e.representativeLocked(a.axis, market) == "" {
 				e.markets[key] = unconfirmed("master_representative_unavailable")
 			}
 			if date == "" {
@@ -328,8 +346,8 @@ func (s *Shard) kisSafetySubscriptions() []Sub {
 			subs = append(subs, Sub{a.viTR, e.date})
 		}
 		for _, market := range kisSafetyMarkets {
-			if codes := e.candidates[market]; len(codes) > 0 {
-				subs = append(subs, Sub{a.marketTR, codes[0]})
+			if code := e.representativeLocked(a.axis, market); code != "" {
+				subs = append(subs, Sub{a.marketTR, code})
 			}
 		}
 	}
@@ -487,7 +505,7 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 		return
 	}
 	for _, market := range kisSafetyMarkets {
-		if codes := e.candidates[market]; len(codes) > 0 && codes[0] == key {
+		if e.representativeLocked(axis, market) == key {
 			confirmation := unconfirmed("registration_refused:" + rsp)
 			confirmation.RegistrationRevision = revision
 			e.markets[axis+":"+market] = confirmation
@@ -594,8 +612,8 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		return nil
 	}
 	market := ""
-	for m, codes := range e.candidates {
-		if len(codes) > 0 && codes[0] == code {
+	for _, m := range kisSafetyMarkets {
+		if rep := e.representativeLocked(axis, m); rep != "" && rep == code {
 			market = m
 		}
 	}
@@ -660,11 +678,18 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		e.markets[key] = unconfirmed(reason)
 	}
 	if toStr(body["TRHT_YN"]) == "Y" || toStr(body["ISCD_STAT_CLS_CODE"]) == "58" {
-		// Pick the next eligible master row and release the old registration on
-		// every axis. Keep the market halt latched while awaiting the replacement.
-		e.candidates[market] = e.candidates[market][1:]
-		for _, a := range kisSafetyAxes {
-			e.markets[a.axis+":"+market] = unconfirmed("representative_replaced_waiting_for_state")
+		// Retire only the axis that emitted the halt. KRX rotates its own cursor;
+		// NXT/unified reject the verified representative so the next refresh picks
+		// a different NXT-tradable code, leaving the other axes untouched.
+		if axis == "krx" {
+			if len(e.candidates[market]) > 0 {
+				e.candidates[market] = e.candidates[market][1:]
+			}
+			e.markets["krx:"+market] = unconfirmed("representative_replaced_waiting_for_state")
+		} else {
+			e.nxt.reject(e.date, market, code)
+			e.markets["nxt:"+market] = unconfirmed("representative_replaced_waiting_for_state")
+			e.markets["unified:"+market] = unconfirmed("representative_replaced_waiting_for_state")
 		}
 		s.wakeRegistrations()
 	}

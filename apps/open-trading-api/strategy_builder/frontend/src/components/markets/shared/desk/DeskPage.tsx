@@ -91,7 +91,8 @@ import { US_SESSION_WINDOW_NOTICE } from "@/components/markets/shared/us-session
 import {
   useActiveVIs,
   viUnverifiedFor,
-  useMarketStatusAlerts,
+  useMarketStatus,
+  marketStatusUnverifiedFor,
 } from "@/components/markets/shared/useMarketRealtimeAlerts";
 import { MarketStatusBanner } from "@/components/markets/shared/MarketStatusBanner";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
@@ -272,7 +273,9 @@ export default function DeskPage({
       ? usBlueOceanQuoteNotice(selected, new Date(clockMs))
       : null;
   const activeVIs = useActiveVIs(undefined, isKrDesk);
-  const marketAlerts = useMarketStatusAlerts(undefined, isKrDesk);
+  // 장운영 폴은 데스크가 한 번만 소유한다(배너·모바일 공용) — 중복 폴 금지.
+  const marketStatus = useMarketStatus(undefined, isKrDesk);
+  const marketUnverified = isKrDesk && marketStatusUnverifiedFor(marketStatus, session);
 
   return (
     <div ref={displayRef} className="ds-root ds-desk-page-scope" data-theme={theme} data-market={P.id}>
@@ -284,7 +287,8 @@ export default function DeskPage({
           otherMarketHref={otherMarketHref}
           activeVIs={activeVIs.byCode}
           viUnverified={isKrDesk && viUnverifiedFor(activeVIs, session)}
-          marketAlerts={marketAlerts}
+          marketAlerts={marketStatus.alerts}
+          marketUnverified={marketUnverified}
           tabs={tabsFor(P.hasFlow, "mobile")}
           onOpenSettings={() => setSettingsOpen(true)}
         />
@@ -477,7 +481,7 @@ export default function DeskPage({
           {/* 시장 경보 배너(사이드카/서킷) — 국장 전용, 경보 없으면 자기침묵
               (null)이라 고정 높이 non-wrap 상단바에서도 공간을 차지하지 않는다.
               폴 산물은 위 최상위 훅에서 내려준다(배너 내부 중복 폴 없음). */}
-          {isKrDesk ? <MarketStatusBanner alerts={marketAlerts} /> : null}
+          {isKrDesk ? <MarketStatusBanner alerts={marketStatus.alerts} unverified={marketUnverified} /> : null}
           {/* 실데이터 상태 칩 — hover title과 클릭/터치 펼침이 같은 문자열을 쓴다. */}
           <div style={{ position: "relative", flex: "none" }}>
             <button

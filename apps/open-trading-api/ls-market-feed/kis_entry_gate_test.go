@@ -23,6 +23,7 @@ func p3jShard(t *testing.T) (*Shard, *RedisBus) {
 		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261005"}
 	}
 	s.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930", "000660"}, "kosdaq": {"035900"}})
+	seedKISNXT(s.kis.entry, "20261005", "005930", "035900")
 	s.resetKISEntry(s.kisBusinessDate())
 	return s, bus
 }
@@ -269,15 +270,20 @@ func TestP8U25ObservedCatalogRegistersAndReplacesRepresentatives(t *testing.T) {
 	}
 	s, _ := p3jShard(t)
 	s.kis.entry = newKISEntryState(candidates)
+	seedKISNXT(s.kis.entry, "20261014", "000660", "086520")
 	s.resetKISEntry("20261014")
-	wantFor := func(kospi, kosdaq string) []Sub {
+	wantFor := func(krxKospi, krxKosdaq string) []Sub {
 		want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"}, {"H0STVIC0", "20261014"}}
-		for _, a := range kisSafetyAxes {
-			for _, code := range []string{kospi, kosdaq} {
-				if code != "" {
-					want = append(want, Sub{a.marketTR, code})
-				}
+		for _, code := range []string{krxKospi, krxKosdaq} {
+			if code != "" {
+				want = append(want, Sub{"H0STMKO0", code})
 			}
+		}
+		for _, code := range []string{"000660", "086520"} {
+			want = append(want, Sub{"H0NXMKO0", code})
+		}
+		for _, code := range []string{"000660", "086520"} {
+			want = append(want, Sub{"H0UNMKO0", code})
 		}
 		return want
 	}
@@ -388,6 +394,7 @@ func TestP3JF1ConcurrentShardRepresentatives(t *testing.T) {
 	for i := range shards {
 		shards[i], _ = p3jShard(t)
 		shards[i].kis.entry = newKISEntryState(candidates)
+		seedKISNXT(shards[i].kis.entry, "20261005", codes[0], "")
 		shards[i].resetKISEntry("20261005")
 	}
 	start := make(chan struct{})
@@ -413,7 +420,7 @@ func TestP3JF1ConcurrentShardRepresentatives(t *testing.T) {
 		t.Fatal("shard mutated shared catalog candidates")
 	}
 	last := codes[len(codes)-1]
-	want := []Sub{{"H0STVIC0", "20261005"}, {"H0STMKO0", last}, {"H0NXMKO0", last}, {"H0UNMKO0", last}}
+	want := []Sub{{"H0STVIC0", "20261005"}, {"H0STMKO0", last}, {"H0NXMKO0", codes[0]}, {"H0UNMKO0", codes[0]}}
 	for _, s := range shards {
 		if subs := s.kisSafetySubscriptions(); !reflect.DeepEqual(subs, want) {
 			t.Fatalf("session failed to rotate independently: %v", subs)

@@ -67,6 +67,7 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: today}
 	}
 	kis.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930"}, "kosdaq": {"035900"}})
+	seedKISNXT(kis.kis.entry, today, "005930", "035900")
 	kis.resetKISEntry(kis.kisBusinessDate())
 	frames, _, err := kis.decodeKIS([]byte("0|" + kisMarketTR + "|001|005930^N^^397^^^^^N^N^"))
 	if err != nil || len(frames) != 1 {

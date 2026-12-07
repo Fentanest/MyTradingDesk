@@ -109,6 +109,7 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	lookup := newDemandLookup(symbols, nil)
 	s := kisTestShard(nil, false)
 	s.kis.entry = newKISEntryState(map[string][]string{"kospi": {symbols[0].Shcode}, "kosdaq": {symbols[1].Shcode}})
+	seedKISNXT(s.kis.entry, "20261201", symbols[0].Shcode, symbols[1].Shcode)
 	s.resetKISEntry("20261201")
 	ls := sessionSpec{Key: "ls:0", Budget: 200}
 	var demands []demandRow

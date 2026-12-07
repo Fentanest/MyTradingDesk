@@ -449,6 +449,9 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 	// of this physical session order; LS carries overflow and US symbols.
 	kisKeys := map[string]kisKey{}
 	kisCandidates := kisMarketCandidates(symbols)
+	// One verified NXT representative store per shard generation, shared by all
+	// KIS sessions (D506). It never blocks the socket loops; the worker fills it.
+	kisNXT := newKISNXTRepresentatives(f.cfg.GatewayInternalURL)
 	orderKeyWanted := f.cfg.FillBudgetMode != "f2" && LoadKISOrderKeyWanted(f.cfg.BotDemandPath)
 	f.kisOrderKeyWanted.Store(orderKeyWanted)
 	for _, key := range f.cfg.KISKeys {
@@ -494,6 +497,7 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 				worker.marketByCode[symbol.Shcode] = symbol.Market
 			}
 			worker.kis.entry = newKISEntryState(kisCandidates)
+			worker.kis.entry.nxt = kisNXT
 		} else {
 			worker = NewShard(id, f.cfg, tokens[session.Spec.Key], nil, f.bus, f.sessionLabel, false)
 			worker.keyID = session.Spec.Key
@@ -826,6 +830,7 @@ func (f *Feed) run(parent context.Context) error {
 	}
 	go f.watchlistTicker(ctx)
 	go f.reconnectScheduler(ctx)
+	go f.runKISNXTRepresentatives(ctx)
 	<-ctx.Done()
 	return nil
 }

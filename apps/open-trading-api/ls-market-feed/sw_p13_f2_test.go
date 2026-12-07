@@ -55,6 +55,7 @@ func swP13F2FullFeed(t *testing.T) (*Feed, *Shard, *Shard, []Symbol, []string, d
 	ls.keyID = orderKeyID
 	kis := NewKISShard(1, cfg, kisKey{ID: kisOrderKeyID, SharedWithOrder: true}, nil, nil, nil, nil, nil)
 	kis.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930"}, "kosdaq": {"035900"}})
+	seedKISNXT(kis.kis.entry, "20261020", "005930", "035900")
 	kis.resetKISEntry("20261020")
 	feed := newFeed(cfg, nil, kstZone)
 	shards := []*Shard{ls, kis}
