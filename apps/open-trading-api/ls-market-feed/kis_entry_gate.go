@@ -450,12 +450,29 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	code := strings.TrimSpace(toStr(body["MKSC_SHRN_ISCD"]))
 	// The VI sheets (2026-12-01 H0STVIC0/H0NXVIC0/H0UNVIC0) give MKSC_SHRN_ISCD
 	// 9 bytes including ETP_YN, so an intact VI frame can carry a 7-digit ETN
-	// code (Q530083) or no code at all (measured 2026-12-07). The record has no
-	// symbol to attach its event to, but the frame itself is not damaged, so
-	// discard only that record instead of cutting the socket.
-	if isVI && !validKRCode(code) {
-		s.logUnroutableVIFrame(tr, body)
-		return nil
+	// code (Q530083 -> 530083) or no identifiable code at all (measured
+	// 2026-12-07). The frame itself is not damaged, so never cut the socket.
+	// A record we cannot route still means some stock's VI state is unknown on
+	// this axis: fail that axis closed until its next registration ACK instead
+	// of silently trusting the previous REST "no VI" cache.
+	if isVI {
+		normalized, ok := normalizeKISVICode(code)
+		if !ok {
+			s.logUnroutableVIFrame(tr, body)
+			e.mu.Lock()
+			for key, c := range e.vi {
+				if key == axis || strings.HasPrefix(key, axis+":") {
+					e.vi[key] = marketdata.EntryConfirmation{
+						State:                "unconfirmed",
+						Reason:               kisVIUnidentifiedReason,
+						RegistrationRevision: c.RegistrationRevision,
+					}
+				}
+			}
+			e.mu.Unlock()
+			return nil
+		}
+		code = normalized
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -625,8 +642,12 @@ func kisPreOpenOrOpenMarketCode(code string) bool {
 	return false
 }
 
-// Unroutable VI records (non-6-digit or empty MKSC_SHRN_ISCD) are expected but
-// rare; keep detailed evidence without flooding the log.
+// kisVIUnidentifiedReason fails an axis closed when a VI record carries no
+// symbol we can route, so the gateway must not reuse a prior REST "no VI".
+const kisVIUnidentifiedReason = "unidentified_vi_record"
+
+// Unroutable VI records (unidentified MKSC_SHRN_ISCD) are expected but rare;
+// keep detailed evidence without flooding the log.
 var kisUnroutableVILogCount atomic.Int64
 
 const kisUnroutableVILogLimit = 50
@@ -639,7 +660,7 @@ func (s *Shard) logUnroutableVIFrame(tr string, body map[string]any) {
 		}
 		return
 	}
-	log.Printf("kis shard %d (%s): dropping VI record without a 6-digit stock code: tr=%s BSOP_DATE=%s MKSC_SHRN_ISCD=%q HTS_KOR_ISNM=%q MRKT_DIV_CLS_CODE=%s VI_CLS_CODE=%s VI_CNCL_HOUR=%s CNTG_VI_HOUR=%s VI_KIND_CODE=%s EXCH_CLS_CODE=%s ETP_YN=%s",
+	log.Printf("kis shard %d (%s): unidentified VI record fails its axis closed: tr=%s BSOP_DATE=%s MKSC_SHRN_ISCD=%q HTS_KOR_ISNM=%q MRKT_DIV_CLS_CODE=%s VI_CLS_CODE=%s VI_CNCL_HOUR=%s CNTG_VI_HOUR=%s VI_KIND_CODE=%s EXCH_CLS_CODE=%s ETP_YN=%s",
 		s.id, s.keyID, tr, toStr(body["BSOP_DATE"]), toStr(body["MKSC_SHRN_ISCD"]), toStr(body["HTS_KOR_ISNM"]),
 		toStr(body["MRKT_DIV_CLS_CODE"]), toStr(body["VI_CLS_CODE"]), toStr(body["VI_CNCL_HOUR"]), toStr(body["CNTG_VI_HOUR"]),
 		toStr(body["VI_KIND_CODE"]), toStr(body["EXCH_CLS_CODE"]), toStr(body["ETP_YN"]))
@@ -658,6 +679,30 @@ func validKRCode(v string) bool {
 		}
 	}
 	return true
+}
+
+// normalizeKISVICode maps a VI record's MKSC_SHRN_ISCD to the six-character
+// catalog code. KIS prefixes ETNs with Q ("Q530083"); the core master collector
+// (master.rs) and the gateway order-code normalizer (market_support.go) strip
+// the same prefix, so a VI event for an ETN routes to the code the desk orders.
+func normalizeKISVICode(raw string) (string, bool) {
+	code := strings.TrimSpace(raw)
+	if len(code) == 7 && (code[0] == 'Q' || code[0] == 'q') {
+		digits := true
+		for i := 1; i < len(code); i++ {
+			if code[i] < '0' || code[i] > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return code[1:], true
+		}
+	}
+	if validKRCode(code) {
+		return code, true
+	}
+	return "", false
 }
 
 func applyKISMarketCode(snap map[string]string, code string) {
