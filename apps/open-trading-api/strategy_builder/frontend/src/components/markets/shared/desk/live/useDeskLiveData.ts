@@ -1049,7 +1049,8 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          const minuteStartedAt = domain === "candles" && !context.chartValidation ? context.minuteStartedAt : undefined;
+          const minuteStartedAt = (domain === "candles" && !context.chartValidation) || (adapter.market === "kr" && domain === "intraday")
+            ? context.minuteStartedAt : undefined;
           const pageCurrent = (signal: AbortSignal) => {
             const current = makeCtx();
             return scopeCurrent() && !signal.aborted && responseStillCurrent(
@@ -1060,13 +1061,26 @@ export function useDeskLiveData({
             context.minuteAcquisition?.cancel();
             return {overlay:{}, retainOverlay:true};
           };
+          const finalizeIntraday = async (initial: DeskDomainPatch, signal: AbortSignal) => {
+            let patch = lastRecordedIntradayPatch(initial,[],adapter.rules.timeZone);
+            if (!patch.overlay.intraday?.points?.length && adapter.fetchSparkSeed) {
+              const recorded = await adapter.fetchSparkSeed({...context,signal,codes:[context.code]});
+              const seed = recorded.seeds[context.code];
+              if (seed) {
+                const rows = await getDeskHistorySeries({code:context.code,market:adapter.market,session:context.session,exchange:context.exchange,timeframe:"3m",before:seed.endTs/1000+180,beforeTradingDate:seed.date},{signal});
+                patch = lastRecordedIntradayPatch(patch,rows.officialCandles,adapter.rules.timeZone);
+              }
+            }
+            return patch;
+          };
+          const patchAcquisition = (patch: DeskDomainPatch) => patch.acquisition ?? patch.overlay.candleAuthority?.acquisition;
           const read = async () => {
             if (minuteStartedAt != null) {
               context.minuteAcquisition = createMinuteAcquisition(controller.signal, minuteStartedAt, generation);
               let currentPatch = await withDeskRequestTimeout(controller.signal, signal => fetcher({...context, signal}),
                 Math.max(0, DESK_HTTP_TIMEOUT_MS - (performance.now() - minuteStartedAt)));
               let pages = 1;
-              while (currentPatch.overlay.candleAuthority?.acquisition?.state === "partial") {
+              while (patchAcquisition(currentPatch)?.state === "partial") {
                 if (!pageCurrent(controller.signal)) return discardMinute();
                 const hasRows = !!currentPatch.overlay.candles?.length;
                 partialApplied = partialApplied || hasRows;
@@ -1081,20 +1095,14 @@ export function useDeskLiveData({
                 }, DESK_HTTP_TIMEOUT_MS);
                 pages++;
               }
+              if (domain === "intraday" && !currentPatch.retainOverlay) {
+                currentPatch = await finalizeIntraday(currentPatch, controller.signal);
+              }
               return currentPatch;
             }
             return withDeskRequestTimeout(controller.signal, async signal => {
-              let initial = await fetcher({...context, signal});
-              if (domain === "intraday") initial = lastRecordedIntradayPatch(initial,[],adapter.rules.timeZone);
-              if (domain === "intraday" && !initial.overlay.intraday?.points?.length && adapter.fetchSparkSeed) {
-                const recorded = await adapter.fetchSparkSeed({...context,signal,codes:[context.code]});
-                const seed = recorded.seeds[context.code];
-                if (seed) {
-                  const rows = await getDeskHistorySeries({code:context.code,market:adapter.market,session:context.session,exchange:context.exchange,timeframe:"3m",before:seed.endTs/1000+180,beforeTradingDate:seed.date},{signal});
-                  return lastRecordedIntradayPatch(initial,rows.officialCandles,adapter.rules.timeZone);
-                }
-              }
-              return initial;
+              const initial = await fetcher({...context, signal});
+              return domain === "intraday" ? finalizeIntraday(initial, signal) : initial;
             }, deskDomainTimeoutMs(adapter.market, domain));
           };
           let patch = await (domain === "candles" && context.minuteSource ? context.minuteSource.trackMain(context, read) : read());

@@ -833,6 +833,119 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 	}
 }
 
+// WTS #103: the today 3m read enters the same first-page acquisition as the
+// screen minute tab. A date-less partial page must continue, the finished page
+// must keep its today fields, and cancel/expiry keep their existing status.
+func TestTodayMinuteAcquisitionPartialContinuationCancelExpire(t *testing.T) {
+	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	var continued int
+	app, sessions, now := webSessionFixture(t)
+	*now = time.Now().UTC()
+	cookie := webLogin(t, app, "")
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/history-cache/cancel" {
+			fmt.Fprint(w, `{"cancelled":true}`)
+			return
+		}
+		var in chartSeriesRequest
+		if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+			in.Control == nil || in.DisplayAcquisition == nil || in.Key.Market != "kr" || in.Key.Axis != "NX" || in.Key.Timeframe != "3m" {
+			t.Error("unexpected today acquisition request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		wire := in.DisplayAcquisition.AcquisitionControl
+		authority := wire.Started / 60000 * 60000
+		if in.DisplayAcquisition.Continuation == "" {
+			a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "today",
+				Revision: 1, Continuation: func() *string { return &token }(), Authority: authority,
+				Generation: in.DisplayAcquisition.RequestGeneration, Deadline: wire.Deadline, Calls: 1, Rows: json.RawMessage(`[]`)}
+			json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+				Health: "unverified", Bars: []chartCacheBar{}, ProviderCalls: 1, Acquisition: a})
+			return
+		}
+		continued++
+		if in.DisplayAcquisition.Continuation != token {
+			t.Error("continuation token changed")
+		}
+		bars := []chartCacheBar{
+			p3cBar(now.Add(-6*time.Minute).Unix(), 1, "Closed"),
+			p3cBar(now.Add(-3*time.Minute).Unix(), 1, "Closed"),
+			p3cBar(now.Add(-time.Minute).Unix(), 1, "Closed"),
+		}
+		a := &chartAcquisition{Contract: "minute_first_page_v1", State: "finished", ID: "today",
+			Revision: 2, Continuation: nil, Authority: authority, Generation: in.DisplayAcquisition.RequestGeneration,
+			Deadline: wire.Deadline, Calls: 2, Complete: true, PaginationComplete: true, Rows: json.RawMessage(`[]`)}
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+			Health: "healthy", Verified: true, Bars: bars, ProviderCalls: 2, Acquisition: a})
+	}))
+	defer core.Close()
+	defer expireAcquisitions(t, core.URL)
+	d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+	RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+	page := func(code, id, continuation string, want int) map[string]any {
+		t.Helper()
+		values := url.Values{"market": {"NX"}, "period": {"3m"}, "window": {"today"},
+			"acquisition": {"first_page_v1"}, "request_generation": {"1"}, "request_id": {id}}
+		if continuation != "" {
+			values.Set("continuation", continuation)
+		}
+		res := webDo(t, app, webRequest("GET", "/api/markets/realtime/minute-candles/"+code+"?"+values.Encode(), "", cookie), want)
+		defer res.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	partial := func(body map[string]any) string {
+		t.Helper()
+		a, ok := body["chart_acquisition"].(map[string]any)
+		if !ok || a["state"] != "partial" || body["empty_kind"] != "acquisition_partial" || body["empty_reason"] != "불러오는 중" {
+			t.Fatalf("partial page contract: %v", body)
+		}
+		if _, present := body["trading_date"]; present {
+			t.Fatalf("partial page fabricated a trading date: %v", body)
+		}
+		token, _ := a["continuation"].(string)
+		return token
+	}
+
+	// Finished: partial -> continuation -> finished keeps the today window.
+	id := minuteID()
+	next := partial(page("005930", id, "", 200))
+	if next != token {
+		t.Fatalf("continuation token=%q", next)
+	}
+	finished := page("005930", id, next, 200)
+	a := finished["chart_acquisition"].(map[string]any)
+	if a["state"] != "finished" || continued != 1 {
+		t.Fatalf("continuation did not finish: %v continued=%d", finished, continued)
+	}
+	if finished["trading_date"] == nil || finished["as_of"] == nil || finished["window"] == nil ||
+		finished["execution_windows"] == nil || len(finished["candles"].([]any)) != 3 {
+		t.Fatalf("finished today payload lost its window: %v", finished)
+	}
+
+	// Cancel after the first page: the continuation can no longer be admitted.
+	expireAcquisitions(t, core.URL)
+	cancelID := minuteID()
+	cancelToken := partial(page("000660", cancelID, "", 200))
+	raw, _ := json.Marshal(minuteInput{RequestID: cancelID})
+	webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
+	page("000660", cancelID, cancelToken, 410)
+
+	// Expiry after the first page: the idle acquisition is pruned before the next page.
+	expireAcquisitions(t, core.URL)
+	expireID := minuteID()
+	expireToken := partial(page("035420", expireID, "", 200))
+	*now = now.Add(41 * time.Second)
+	page("035420", expireID, expireToken, 410)
+	if continued != 1 {
+		t.Fatalf("cancel/expiry reached Core: %d continuations", continued)
+	}
+}
+
 func TestMinuteAcquisitionRenewsPageWiresAndPreservesOriginal(t *testing.T) {
 	app, sessions, now := webSessionFixture(t)
 	*now = time.Now().UTC()

@@ -11,7 +11,9 @@ import ts from "typescript";
 import { decodeTodayMinute } from "../../../../../lib/api/today-minute";
 import { todayIntradayPatch, todayPlot, TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch, retainLastIntraday } from "./today-intraday";
 import { responseStillCurrent } from "./chart-check";
-import { withDeskRequestTimeout, deskDomainTimeoutMs } from "./request-timeout";
+import { withDeskRequestTimeout, deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS } from "./request-timeout";
+import { createMinuteAcquisition } from "@/lib/api/minute-control";
+import { HistoryBackfillPending } from "./history-backfill";
 import { krDeskLiveAdapter } from "./kr";
 import { DeskIntradayPanel, intradayVolumeBarWidth } from "../DeskFeaturePanels";
 import type { MarketPresentation } from "../types";
@@ -133,9 +135,9 @@ test("N13 U11 actual hook runner drops midnight and stale context replies",async
  const timers=new Map<number,()=>void>();let timer=0;
  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
- const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","lastRecordedIntradayPatch","retainLastIntraday","setOverlay",js+";return runDomain;");
+ const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","createMinuteAcquisition","DESK_HTTP_TIMEOUT_MS","lastRecordedIntradayPatch","retainLastIntraday","setOverlay",js+";return runDomain;");
  const runner=create(domainScopeSession, (f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
-  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,lastRecordedIntradayPatch,retainLastIntraday,(update:any)=>{held=update(held)});
+  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,createMinuteAcquisition,DESK_HTTP_TIMEOUT_MS,lastRecordedIntradayPatch,retainLastIntraday,(update:any)=>{held=update(held)});
  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});
  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -195,4 +197,119 @@ test('unconfirmed session attribution does not remove received price/volume from
  const patch=buildTodaySeriesPatch({points:[{t:'10:00',value:100,volume:10,attribution:'unconfirmed'},{t:'10:03',value:110,volume:20,attribution:'unconfirmed'}]});
  assert.equal(patch.overlay.intraday?.vwap,(100*10+110*20)/30);
  assert.equal(buildTodaySeriesPatch({points:[{t:'10:00',value:100,volume:null,attribution:'unconfirmed'}]}).overlay.intraday?.vwap,null);
+});
+
+/* WTS #103 — today 3m follows the shared first-page acquisition loop. */
+function todayAcquisitionRunner() {
+  const source=readFileSync(new URL("./useDeskLiveData.ts",import.meta.url),"utf8");
+  const start=source.indexOf("  const runDomain = useCallback(");
+  const end=source.indexOf("\n  // 정식 경로",start);
+  assert.ok(start>0&&end>start);
+  const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  let context={code:"005930",session:"NX",timeframe:"3m"};
+  const applied:{domain:string;patch:any}[]=[], failures:unknown[]=[];
+  const browser={
+    setTimeout:(fn:()=>void,ms?:number)=>setTimeout(fn,ms) as unknown as number,
+    clearTimeout:(id:number)=>clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+    setInterval:()=>1, clearInterval:()=>{},
+    requestAnimationFrame:(fn:()=>void)=>setImmediate(fn) as unknown as number,
+    addEventListener:()=>{}, removeEventListener:()=>{},
+  };
+  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
+  const deps={
+    domainScopeSession, useCallback:(f:unknown)=>f, adapter:krDeskLiveAdapter,
+    apply:(domain:string,patch:any)=>applied.push({domain,patch}),
+    fail:(_domain:string,error:unknown)=>failures.push(error),
+    makeCtx:()=>({...context}), TodayResponseFence, responseStillCurrent, performance,
+    window:browser, document:doc, HIDDEN_VISIBILITY_STATE:"hidden",
+    requestScope:{get current(){return {identity:context.code,session:context.session,
+      chartIdentity:context.timeframe,executionIdentity:"fixture",flowActive:true};}},
+    deskDomainTimeoutMs, withDeskRequestTimeout, createMinuteAcquisition, DESK_HTTP_TIMEOUT_MS,
+    lastRecordedIntradayPatch, retainLastIntraday, setOverlay:()=>{}, HistoryBackfillPending,
+    getDeskHistorySeries:async()=>({officialCandles:[]}),
+    errorMessage:(e:unknown)=>e instanceof Error?e.message:String(e),
+    consumedMinuteIntent:{current:undefined}, hasDisplayedCandlesRef:{current:false},
+  };
+  const runner=new Function(...Object.keys(deps),js+";return runDomain;")(...Object.values(deps)) as
+    (domain:string,fetcher:unknown)=>()=>void;
+  return {runner, applied, failures, setContext:(next:typeof context)=>{context=next;}};
+}
+const flushTasks=async()=>{for(let i=0;i<200;i++)await new Promise<void>(r=>setTimeout(r,1));};
+function todayWire() {
+  const at=Date.now(), base=Math.floor(at/1000)-600;
+  const tradingDate=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(at));
+  const acquisition={contract:"minute_first_page_v1",acquisition_id:"acq",request_generation:1,
+    api_authority_before:base,provider_calls_total:2,complete:true,pagination_complete:true,display_rows:[]};
+  return {
+    at, tradingDate,
+    partial:{candles:[],cache_verified:false,empty_kind:"acquisition_partial",empty_reason:"불러오는 중",error:"",
+      chart_acquisition:{...acquisition,state:"partial",revision:1,continuation:"c".repeat(64),
+        provider_calls_total:1,complete:false,pagination_complete:false,deadline_ms:Math.floor(performance.now())+20000}},
+    finished:{source:"history-cache:KIS",venue:"nxt",period:"3m",trading_date:tradingDate,as_of:new Date(at).toISOString(),
+      window:{start_ts:base-3600,end_ts:base+3600},execution_windows:[],window_status:"partial",coverage_status:"partial",
+      continuity:null,empty_kind:"",empty_reason:"",error:"",
+      candles:[{ts:base,o:70000,h:70100,l:69900,c:70050,v:10},{ts:base+180,o:70050,h:70150,l:70000,c:70100,v:11}],
+      chart_acquisition:{...acquisition,state:"finished",revision:2,continuation:null,
+        deadline_ms:Math.floor(performance.now())+20000}},
+  };
+}
+
+test("WTS103 KR intraday follows partial -> continuation -> finished without polluting candleAuthority",async()=>{
+  const wire=todayWire();
+  const h=todayAcquisitionRunner();
+  const calls:string[]=[];
+  const original=globalThis.fetch;
+  try{
+    globalThis.fetch=(async(input:RequestInfo|URL)=>{
+      const url=String(input);calls.push(url);
+      if(calls.length===1){
+        assert.match(url,/acquisition=first_page_v1/);assert.match(url,/request_generation=1/);assert.match(url,/request_id=/);
+        assert.doesNotMatch(url,/continuation=/);
+        return Response.json(wire.partial);
+      }
+      assert.match(url,new RegExp(`continuation=${"c".repeat(64)}`));
+      return Response.json(wire.finished);
+    }) as typeof fetch;
+    const cleanup=h.runner("intraday",krDeskLiveAdapter.fetchIntraday);
+    await flushTasks();cleanup();
+    assert.deepEqual(h.failures,[]);
+    assert.equal(calls.length,2,"a partial page must be continued, not failed");
+    assert.equal(h.applied.length,1);
+    const patch=h.applied[0].patch;
+    assert.equal(patch.overlay.intraday?.points?.length,2);
+    assert.equal(patch.overlay.intraday?.today?.tradingDate,wire.tradingDate);
+    assert.equal(patch.overlay.candleAuthority,undefined,"intraday must not own the chart candle authority");
+    assert.equal(patch.acquisition?.state,"finished");
+  }finally{globalThis.fetch=original;}
+});
+
+test("WTS103 KR intraday discards a page that arrives after the symbol changes",async()=>{
+  const wire=todayWire();
+  const h=todayAcquisitionRunner();
+  const calls:string[]=[];
+  const original=globalThis.fetch;
+  try{
+    globalThis.fetch=(async(input:RequestInfo|URL)=>{
+      const url=String(input);calls.push(url);
+      if(calls.length===1)return Response.json(wire.partial);
+      h.setContext({code:"000660",session:"NX",timeframe:"3m"});
+      return Response.json(wire.finished);
+    }) as typeof fetch;
+    const cleanup=h.runner("intraday",krDeskLiveAdapter.fetchIntraday);
+    await flushTasks();cleanup();
+    assert.deepEqual(h.failures,[]);
+    assert.equal(calls.length,2);
+    assert.equal(h.applied.length,0,"a page for the previous symbol cannot replace the current view");
+  }finally{globalThis.fetch=original;}
+});
+
+test("WTS103 finished today page without trading_date/as_of is still rejected",async()=>{
+  const wire=todayWire();
+  const original=globalThis.fetch;
+  try{
+    globalThis.fetch=(async()=>Response.json({...wire.finished,trading_date:undefined,as_of:undefined})) as typeof fetch;
+    const acquisition={cancel:()=>{},read:(url:string,options:unknown,read:(u:string,o:unknown)=>Promise<unknown>)=>read(url,options)};
+    await assert.rejects(krDeskLiveAdapter.fetchIntraday!({code:"005930",session:"NX",timeframe:"3m",
+      minuteStartedAt:performance.now(),minuteAcquisition:acquisition} as never),/당일 분봉 거래일·기준시각 확인 불가/);
+  }finally{globalThis.fetch=original;}
 });

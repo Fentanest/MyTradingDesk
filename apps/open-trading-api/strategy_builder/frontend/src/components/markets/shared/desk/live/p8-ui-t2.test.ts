@@ -5,7 +5,8 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { responseStillCurrent } from "./chart-check";
-import { withDeskRequestTimeout, deskDomainTimeoutMs } from "./request-timeout";
+import { withDeskRequestTimeout, deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS } from "./request-timeout";
+import { createMinuteAcquisition } from "@/lib/api/minute-control";
 import { toLastKnownQuoteSnapshot } from "./stream";
 import { lastRecordedIntradayPatch } from "./today-intraday";
 import { HistoryBackfillPending } from "./history-backfill";
@@ -16,7 +17,7 @@ function runnerHarness(market: "kr" | "us" = "us") {
  const start = source.indexOf("  const runDomain = useCallback(");
  const end = source.indexOf("\n  // 정식 경로", start);
  const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
- const create = new Function("domainScopeSession", "useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "deskDomainTimeoutMs", "withDeskRequestTimeout", "requestScope", "lastRecordedIntradayPatch", "HistoryBackfillPending", js + ";return runDomain;");
+ const create = new Function("domainScopeSession", "useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "deskDomainTimeoutMs", "withDeskRequestTimeout", "createMinuteAcquisition", "DESK_HTTP_TIMEOUT_MS", "requestScope", "lastRecordedIntradayPatch", "HistoryBackfillPending", js + ";return runDomain;");
  let context = { code: "AAPL", session: "", timeframe: "D" };
  const applied: string[] = [], failed: string[] = [];
  const browser = { setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
@@ -24,6 +25,7 @@ function runnerHarness(market: "kr" | "us" = "us") {
  const run = create(domainScopeSession, (f: unknown) => f, { market, rules: market === "kr" ? KR_RULES : US_RULES, intervals: {} },
   (domain: string) => applied.push(domain), (domain: string) => failed.push(domain), () => ({ ...context }), class {}, responseStillCurrent, performance, browser, doc, "hidden",
   deskDomainTimeoutMs, (signal: AbortSignal, request: (signal: AbortSignal) => Promise<unknown>) => withDeskRequestTimeout(signal, request, 15),
+  createMinuteAcquisition, DESK_HTTP_TIMEOUT_MS,
   { get current() { return { identity: context.code, session: context.session, chartIdentity: context.timeframe, executionIdentity: "fixture" }; } }, lastRecordedIntradayPatch, HistoryBackfillPending);
  return { run, applied, failed, setContext: (next: typeof context) => { context = next; } };
 }

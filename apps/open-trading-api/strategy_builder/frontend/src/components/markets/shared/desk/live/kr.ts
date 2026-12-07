@@ -716,7 +716,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ...shared, ...context,
     candles: projectMinuteDisplay({ rows: received.filter(row => formatKstYmd(new Date(row.time*1000)) === context.trading_date.replaceAll("-", "")),
       minutes:3, asOf:Date.parse(context.as_of)/1000 }).official.map(bar => ({ts:bar.time,o:bar.open,h:bar.high,l:bar.low,c:bar.close,v:bar.volume})) as MinuteCandlesResponse["candles"],
-  } : await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal }, ctx.minuteStartedAt);
+  } : await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal }, ctx.minuteStartedAt, ctx.minuteAcquisition);
   // 응답이 요청과 다른 종목을 밝히면 이 종목의 당일 봉으로 쓰지 않는다(필드 생략은 허용).
   const identityCode = typeof response.stock_code === "string"
     ? response.stock_code
@@ -725,6 +725,11 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     throw new Error("당일 분봉 응답 종목 불일치");
   }
   if (response.error) throw new Error(response.error);
+  // 진행 중 페이지는 거래일·기준시각을 생략할 수 있다 — 예외 없이 다음 continuation 쪽으로 넘긴다.
+  if (response.chart_acquisition?.state === "partial") {
+    return { overlay: {}, retainOverlay: true, acquisition: response.chart_acquisition,
+      partialNote: response.empty_reason || "불러오는 중" };
+  }
   // A response without its server date/time cannot describe today's window.
   // Reject it before the late-response fence, which deliberately retains newer data.
   if (typeof response.trading_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(response.trading_date)
@@ -749,10 +754,11 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       metadata: {tradingDate:response.trading_date,stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
     };
   }));
-  return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support,
+  const patch = buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
       coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"},
     partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined});
+  return response.chart_acquisition ? { ...patch, acquisition: response.chart_acquisition } : patch;
 }
 
 /**
