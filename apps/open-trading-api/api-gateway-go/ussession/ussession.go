@@ -312,9 +312,17 @@ const (
 )
 
 // BrokerOrderRollover 는 주문일자 롤오버 한 줄이다.
+//
+// effective_from(YYYY-MM-DD)부터는 mode/rollover_et_min(신 규칙)을, 그 이전
+// 거래일에는 legacy_mode/legacy_rollover_et_min(구 규칙)을 쓴다. 비교 기준은
+// **session.trading_date** 다 — 시행 첫날 아침(ET 전날 20:15)부터 신 규칙이
+// 적용되어야 과거 대사 창이 하루 어긋나지 않는다.
 type BrokerOrderRollover struct {
-	Mode          OrderDateRolloverMode `json:"mode"`
-	RolloverETMin *int                  `json:"rollover_et_min"`
+	Mode                OrderDateRolloverMode `json:"mode"`
+	RolloverETMin       *int                  `json:"rollover_et_min"`
+	EffectiveFrom       *string               `json:"effective_from"`
+	LegacyMode          OrderDateRolloverMode `json:"legacy_mode"`
+	LegacyRolloverETMin *int                  `json:"legacy_rollover_et_min"`
 }
 
 // BrokerOrderPolicy 는 브로커별 주문창 정책이다(계약본과 같은 필드 집합).
@@ -343,6 +351,8 @@ type BrokerOrderWindow struct {
 
 func intPtr(v int) *int { return &v }
 
+func stringPtr(v string) *string { return &v }
+
 // kstZone 은 한국 표준시(UTC+9, 서머타임 없음)다. KIS 주간거래 접수 시작처럼
 // 브로커 운영 시각이 KST 로만 정의된 값의 변환에만 쓴다.
 var kstZone = time.FixedZone("KST", 9*3600)
@@ -361,7 +371,13 @@ var BrokerOrderWindows = map[string]BrokerOrderPolicy{
 		AfterEnabled:       true,
 		AfterEndETMin:      intPtr(1200),
 		AfterEndKSTMin:     nil,
-		OrderDateRollover:  BrokerOrderRollover{Mode: OrderDateRolloverETMinute, RolloverETMin: intPtr(1230)},
+		OrderDateRollover: BrokerOrderRollover{
+			Mode:                OrderDateRolloverETMinute,
+			RolloverETMin:       intPtr(1230),
+			EffectiveFrom:       stringPtr("2026-12-07"),
+			LegacyMode:          OrderDateRolloverETMinute,
+			LegacyRolloverETMin: intPtr(1200),
+		},
 	},
 	"kis": {
 		Source:             "kis notice 6caae658-bf12-462b-955a-e44d7770ccab (2026-12-02) & kis-us-reservation-contract.json",
@@ -460,14 +476,28 @@ func parseETDate(value string) (time.Time, bool) {
 // BrokerOrderDateAt 는 원장 주문일자(YYYY-MM-DD)다. `et_minute` 롤오버면 ET 분이
 // 임계값 이상일 때 익일, `et_date` 면 ET 날짜 그대로다. 주말 여부와 무관한 순수
 // 날짜 규칙이다(원장 ord_dt/bus_dt 대사용). 미등록 브로커는 ET 날짜를 쓴다.
+//
+// 시행일(effective_from) 분기: **session.trading_date** 가 effective_from 보다
+// 이전이면 legacy_mode/legacy_rollover_et_min(구 규칙), 이상이면
+// mode/rollover_et_min(신 규칙)을 쓴다. et_date 로 비교하면 시행 첫날 아침
+// (ET 전날 20:15)이 아직 구 규칙으로 남아 대사 날짜가 하루 어긋난다.
 func BrokerOrderDateAt(provider string, instant time.Time) string {
 	et := instant.In(nyLoc)
+	session := At(instant)
 	date := et
-	if p, ok := BrokerOrderPolicyFor(provider); ok &&
-		p.OrderDateRollover.Mode == OrderDateRolloverETMinute &&
-		p.OrderDateRollover.RolloverETMin != nil &&
-		et.Hour()*60+et.Minute() >= *p.OrderDateRollover.RolloverETMin {
-		date = date.AddDate(0, 0, 1)
+	if p, ok := BrokerOrderPolicyFor(provider); ok {
+		rollover := p.OrderDateRollover
+		mode := rollover.Mode
+		minute := rollover.RolloverETMin
+		if rollover.EffectiveFrom != nil && session.TradingDate < *rollover.EffectiveFrom {
+			mode = rollover.LegacyMode
+			minute = rollover.LegacyRolloverETMin
+		}
+		if mode == OrderDateRolloverETMinute &&
+			minute != nil &&
+			et.Hour()*60+et.Minute() >= *minute {
+			date = date.AddDate(0, 0, 1)
+		}
 	}
 	return date.Format("2006-01-02")
 }

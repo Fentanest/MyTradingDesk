@@ -99,6 +99,9 @@ export const US_SESSION_WINDOW_NOTICE =
 export type UsBrokerOrderRollover = {
   mode: "et_minute" | "et_date";
   rollover_et_min: number | null;
+  effective_from: string | null;
+  legacy_mode: "et_minute" | "et_date" | null;
+  legacy_rollover_et_min: number | null;
 };
 
 export type UsBrokerOrderPolicy = {
@@ -198,6 +201,10 @@ function addDaysIso(isoDate: string, days: number): string {
 /**
  * 원장 주문일자(`YYYY-MM-DD`). `et_minute` 롤오버면 ET 분이 임계값 이상일 때
  * 익일, `et_date` 면 ET 날짜 그대로다. 주말 여부와 무관한 순수 날짜 규칙이다.
+ *
+ * 시행일 분기는 `etDate` 가 아니라 **`session.tradingDate`** 로 판정한다.
+ * 시행 첫날 아침(ET 전날 20:15, tradingDate=시행일)부터 신 규칙이어야 과거
+ * 대사 창이 하루 어긋나지 않는다.
  */
 export function usBrokerOrderDateAt(
   provider: string,
@@ -206,10 +213,19 @@ export function usBrokerOrderDateAt(
   const session = usSessionAt(date);
   const policy = usBrokerOrderPolicy(provider);
   const rollover = policy?.order_date_rollover;
-  if (rollover?.mode === "et_minute" && rollover.rollover_et_min !== null) {
-    const et = zonedParts(date, US_SESSION_TIMEZONE);
-    if (et.hour * 60 + et.minute >= rollover.rollover_et_min) {
-      return addDaysIso(session.etDate, 1);
+  if (rollover) {
+    const useLegacy =
+      rollover.effective_from !== null &&
+      session.tradingDate < rollover.effective_from;
+    const mode = useLegacy ? rollover.legacy_mode : rollover.mode;
+    const minute = useLegacy
+      ? rollover.legacy_rollover_et_min
+      : rollover.rollover_et_min;
+    if (mode === "et_minute" && minute !== null) {
+      const et = zonedParts(date, US_SESSION_TIMEZONE);
+      if (et.hour * 60 + et.minute >= minute) {
+        return addDaysIso(session.etDate, 1);
+      }
     }
   }
   return session.etDate;
