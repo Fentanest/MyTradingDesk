@@ -561,6 +561,70 @@ fn kr_and_us_share_the_public_wire_fixture_shape() {
     }
 }
 
+#[test]
+fn us_boundary_handoff_uses_the_next_session_within_the_horizon() {
+    let temp = Temp::new();
+    temp.publish(vec![crate::candle_expectations::tests::entry(
+        "us",
+        "regular",
+        day("2026-09-14"),
+        CalendarState::RuleProjectedOpen,
+    )]);
+    let root = temp.0.to_str().unwrap();
+    let at = epoch("2026-09-14T03:59:45-04:00"); // 15s before premarket
+    let answer = evaluate_us(root, "NAS", at, || {});
+    assert_eq!(answer.state, "open");
+    assert_eq!(answer.active_session.as_deref(), Some("daytime"));
+    let boundary = epoch("2026-09-14T04:00:00-04:00");
+    assert_eq!(answer.valid_until, boundary);
+    let next = answer.next_authority.as_ref().expect("boundary handoff");
+    assert_eq!(next.state, "open");
+    assert_eq!(next.active_session.as_deref(), Some("premarket"));
+    assert_eq!(next.as_of, boundary);
+    assert!(next.valid_until > next.as_of);
+    assert_eq!(next.valid_until, at + 30);
+    assert_eq!(next.next_authority, None);
+    // Serialized only when attached, and always after the known fields.
+    let text = serde_json::to_string(&answer).unwrap();
+    assert!(text.contains("\"next_authority\":"));
+    assert!(text.find("\"next_authority\":").unwrap() > text.find("\"authority_generation\":").unwrap());
+
+    // Far from a boundary the response keeps the exact previous shape.
+    let middle = evaluate_us(root, "NAS", epoch("2026-09-14T10:00:00-04:00"), || {});
+    assert!(middle.next_authority.is_none());
+    assert!(!serde_json::to_string(&middle)
+        .unwrap()
+        .contains("next_authority"));
+}
+
+#[test]
+fn kr_boundary_handoff_reuses_the_contract_and_skips_unknown_next() {
+    let temp = Temp::new();
+    let date = "2026-09-14";
+    temp.publish(vec![kr_entry("krx", date, CalendarState::RuleProjectedOpen)]);
+    let at = epoch(&format!("{date}T08:59:45+09:00"));
+    let answer = temp.at("KRX", &format!("{date}T08:59:45+09:00"));
+    assert_eq!(answer.active_session.as_deref(), Some("opening_auction"));
+    let boundary = epoch(&format!("{date}T09:00:00+09:00"));
+    assert_eq!(answer.valid_until, boundary);
+    let next = answer.next_authority.as_ref().expect("kr boundary handoff");
+    assert_eq!(next.state, "open");
+    assert_eq!(next.active_session.as_deref(), Some("regular"));
+    assert_eq!(next.as_of, boundary);
+    assert_eq!(next.valid_until, at + 30);
+    assert_eq!(next.slot_generation, answer.slot_generation);
+    assert_eq!(next.next_authority, None);
+    // The calendar day ends at midnight; the next day has no evidence, so the
+    // answer stays fail-closed instead of inventing a section.
+    let midnight = temp.at("KRX", &format!("{date}T23:59:45+09:00"));
+    assert_eq!(midnight.state, "closed");
+    assert_eq!(
+        midnight.valid_until,
+        epoch(&format!("{date}T23:59:59+09:00")) + 1
+    );
+    assert!(midnight.next_authority.is_none());
+}
+
 #[tokio::test]
 async fn shared_route_selects_market_and_rejects_unknowns() {
     let temp = Temp::new();

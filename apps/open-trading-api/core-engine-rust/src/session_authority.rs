@@ -44,6 +44,12 @@ pub(crate) struct Authority {
     pub slot_generation: Option<String>,
     pub calendar_generation: Option<String>,
     pub authority_generation: Option<String>,
+    /// Display-only handoff for the session/calendar boundary that cut
+    /// `valid_until`. Orders must never be promoted through this field: the
+    /// client keeps the order authority fail-closed until a fresh server
+    /// response arrives. Omitted when no boundary is within the 30s horizon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_authority: Option<Box<Authority>>,
 }
 
 impl Authority {
@@ -73,6 +79,7 @@ impl Authority {
             slot_generation: None,
             calendar_generation: None,
             authority_generation: None,
+            next_authority: None,
         }
     }
 }
@@ -227,22 +234,48 @@ pub(crate) fn evaluate_us(
     at: i64,
     after_decision: impl FnOnce(),
 ) -> Authority {
-    let mut answer = Authority::empty(exchange, at, "unknown", "calendar_unverified");
-    let Some(instant) = DateTime::from_timestamp(at, 0) else {
+    if DateTime::from_timestamp(at, 0).is_none() {
         return Authority::empty(exchange, at, "unavailable", "invalid_clock");
-    };
+    }
     // Candidate date comes from the existing timetable; it is not calendar proof.
     let candidate = crate::us_session::at(at).trading_date;
-    let Ok(date) = NaiveDate::parse_from_str(&candidate, "%Y-%m-%d") else {
-        return answer;
-    };
-    // The date changes at the contract's previous-day window start, not midnight.
+    if NaiveDate::parse_from_str(&candidate, "%Y-%m-%d").is_err() {
+        return Authority::empty(exchange, at, "unknown", "calendar_unverified");
+    }
     let snapshot = match live_snapshot::load(root) {
         Ok(s) => s,
         Err(_) => {
             return Authority::empty(exchange, at, "unavailable", "calendar_snapshot_unavailable")
         }
     };
+    // One immutable snapshot evaluates both the current instant and, when the
+    // answer was cut by a boundary inside the 30s horizon, that boundary.
+    let mut answer = evaluate_us_with_snapshot(&snapshot, exchange, at);
+    attach_next_authority(&mut answer, at, |boundary| {
+        evaluate_us_with_snapshot(&snapshot, exchange, boundary)
+    });
+    after_decision();
+    if !snapshot.is_current().unwrap_or(false) {
+        return Authority::empty(exchange, at, "unknown", "calendar_generation_changed");
+    }
+    answer
+}
+
+/// Evaluate one US instant against an already-loaded immutable snapshot.
+fn evaluate_us_with_snapshot(
+    snapshot: &live_snapshot::LiveSnapshot,
+    exchange: &str,
+    at: i64,
+) -> Authority {
+    let mut answer = Authority::empty(exchange, at, "unknown", "calendar_unverified");
+    if DateTime::from_timestamp(at, 0).is_none() {
+        return Authority::empty(exchange, at, "unavailable", "invalid_clock");
+    }
+    let candidate = crate::us_session::at(at).trading_date;
+    let Ok(date) = NaiveDate::parse_from_str(&candidate, "%Y-%m-%d") else {
+        return answer;
+    };
+    // The date changes at the contract's previous-day window start, not midnight.
     if let Some(d) = snapshot
         .contract
         .axes
@@ -273,7 +306,7 @@ pub(crate) fn evaluate_us(
         }
         let active = applied
             .iter()
-            .find(|w| w.start <= instant.timestamp() && at < w.end);
+            .find(|w| w.start <= at && at < w.end);
         if active.is_none() {
             let mut code = crate::us_session::at(at).code;
             // An ended regular window leaves after-session authority to its own evidence.
@@ -351,14 +384,36 @@ pub(crate) fn evaluate_us(
         answer = Authority::empty(exchange, at, "unknown", "calendar_evidence_invalid");
         answer.valid_until = deadline;
     }
-    after_decision();
-    if !snapshot.is_current().unwrap_or(false) {
-        return Authority::empty(exchange, at, "unknown", "calendar_generation_changed");
-    }
     if answer.slot_generation.is_none() {
         answer.slot_generation = Some(snapshot.contract.sha256.clone());
     }
     answer
+}
+
+/// Attach the boundary authority only when the answer was cut by an edge inside
+/// the 30-second trust horizon. Display may cross the boundary with this value;
+/// orders never use it (the client stays fail-closed until a fresh response).
+fn attach_next_authority(answer: &mut Authority, at: i64, evaluate: impl FnOnce(i64) -> Authority) {
+    if !matches!(answer.state.as_str(), "open" | "closed") {
+        return;
+    }
+    let boundary = answer.valid_until;
+    if boundary <= at || boundary >= at.saturating_add(30) {
+        return;
+    }
+    let mut next = evaluate(boundary);
+    if !matches!(next.state.as_str(), "open" | "closed")
+        || next.as_of != boundary
+        || next.next_authority.is_some()
+    {
+        return;
+    }
+    // The whole response may never trust beyond `at + 30`.
+    next.valid_until = next.valid_until.min(at.saturating_add(30));
+    if next.valid_until <= next.as_of {
+        return;
+    }
+    answer.next_authority = Some(Box::new(next));
 }
 
 // ---------------------------------------------------------------------------
@@ -566,20 +621,17 @@ pub(crate) fn evaluate_kr(
     at: i64,
     after_decision: impl FnOnce(),
 ) -> Authority {
-    let mut answer = Authority::empty_market("kr", exchange, at, "unknown", "calendar_unverified");
     let Some(instant) = DateTime::from_timestamp(at, 0) else {
         return Authority::empty_market("kr", exchange, at, "unavailable", "invalid_clock");
     };
     let date = instant.with_timezone(&Seoul).date_naive();
-    let Ok(midnight) = Seoul
+    if Seoul
         .from_local_datetime(&date.and_hms_opt(0, 0, 0).expect("midnight"))
         .single()
-        .context("ambiguous_domestic_midnight")
-    else {
+        .is_none()
+    {
         return Authority::empty_market("kr", exchange, at, "unavailable", "invalid_clock");
-    };
-    let day_end = midnight.timestamp().saturating_add(86_400);
-    answer.valid_until = answer.valid_until.min(day_end);
+    }
     let (contract, contract_hash) = match load_kr_contract() {
         Ok(value) => value,
         Err(_) => {
@@ -598,6 +650,45 @@ pub(crate) fn evaluate_kr(
             )
         }
     };
+    if !matches!(exchange, "KRX" | "NXT" | "UN") {
+        return Authority::empty_market("kr", exchange, at, "unavailable", "unsupported_exchange");
+    }
+    // One immutable contract/snapshot evaluates both the current instant and,
+    // when the answer was cut by a boundary inside the 30s horizon, that boundary.
+    let mut answer = evaluate_kr_with_snapshot(&contract, &contract_hash, &snapshot, exchange, at);
+    attach_next_authority(&mut answer, at, |boundary| {
+        evaluate_kr_with_snapshot(&contract, &contract_hash, &snapshot, exchange, boundary)
+    });
+    after_decision();
+    if !snapshot.is_current().unwrap_or(false) {
+        return Authority::empty_market("kr", exchange, at, "unknown", "calendar_generation_changed");
+    }
+    answer
+}
+
+/// Evaluate one domestic instant against the same checked contract, contract
+/// hash and immutable calendar snapshot.
+fn evaluate_kr_with_snapshot(
+    contract: &KrContract,
+    contract_hash: &str,
+    snapshot: &live_snapshot::LiveSnapshot,
+    exchange: &str,
+    at: i64,
+) -> Authority {
+    let mut answer = Authority::empty_market("kr", exchange, at, "unknown", "calendar_unverified");
+    let Some(instant) = DateTime::from_timestamp(at, 0) else {
+        return Authority::empty_market("kr", exchange, at, "unavailable", "invalid_clock");
+    };
+    let date = instant.with_timezone(&Seoul).date_naive();
+    let Ok(midnight) = Seoul
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).expect("midnight"))
+        .single()
+        .context("ambiguous_domestic_midnight")
+    else {
+        return Authority::empty_market("kr", exchange, at, "unavailable", "invalid_clock");
+    };
+    let day_end = midnight.timestamp().saturating_add(86_400);
+    answer.valid_until = answer.valid_until.min(day_end);
     let axes: &[&str] = match exchange {
         "KRX" => &["krx"],
         "NXT" => &["nxt"],
@@ -702,11 +793,11 @@ pub(crate) fn evaluate_kr(
             ]));
         }
         if exchange == "UN" && all_open {
-            applied = kr_desk_windows(&contract, date)?;
+            applied = kr_desk_windows(contract, date)?;
         } else {
             for (axis, entry) in &entries {
                 if entry.state.is_open() {
-                    applied.extend(kr_axis_windows(&contract, axis, entry, date)?);
+                    applied.extend(kr_axis_windows(contract, axis, entry, date)?);
                 }
             }
         }
@@ -748,7 +839,7 @@ pub(crate) fn evaluate_kr(
             answer.active_session = Some(window.code);
             answer.session_start_ts = Some(midnight.timestamp().saturating_add(window.start));
         }
-        answer.slot_generation = Some(contract_hash.clone());
+        answer.slot_generation = Some(contract_hash.to_string());
         answer.calendar_generation = Some(
             intraday_generation::hash(&json!([
                 "n15-b1-calendar.v1",
@@ -798,12 +889,8 @@ pub(crate) fn evaluate_kr(
         }
         answer.valid_until = deadline;
     }
-    after_decision();
-    if !snapshot.is_current().unwrap_or(false) {
-        return Authority::empty_market("kr", exchange, at, "unknown", "calendar_generation_changed");
-    }
     if answer.slot_generation.is_none() {
-        answer.slot_generation = Some(contract_hash);
+        answer.slot_generation = Some(contract_hash.to_string());
     }
     answer
 }
