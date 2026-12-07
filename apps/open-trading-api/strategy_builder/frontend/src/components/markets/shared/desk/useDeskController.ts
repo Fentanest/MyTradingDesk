@@ -337,6 +337,9 @@ export function useDeskController(
     overlay.candleAxis == null;
 
   const quoteStreamFresh = live.quoteStreamAlive;
+  // 연결 배지 전용 — 3초 체결 신선도가 아니라 12초 파이프 생존(하트비트)이다.
+  // 주문가·평가·차트·폴 게이트는 위 `quoteStreamFresh` 를 그대로 쓴다.
+  const quoteStreamConnected = live.quotePipeAlive !== undefined ? live.quotePipeAlive : quoteStreamFresh;
   // 데이터 신선도 — 폴 재개·실패 상태에 사용하고 사다리는 원천 수신 시각으로 고른다.
   const bookStreamFresh = live.bookStreamAlive;
   // 파이프 생존과 호가 신선도는 별개다. 배지는 신선도/수신 멎음/단절을 구분한다.
@@ -683,6 +686,7 @@ export function useDeskController(
     quoteSlot,
     listSlot,
     quoteStreamFresh,
+    quoteStreamConnected,
     askLevels,
     bidLevels,
     orderbookMeta,

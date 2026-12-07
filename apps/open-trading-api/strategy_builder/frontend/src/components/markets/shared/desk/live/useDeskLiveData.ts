@@ -153,6 +153,22 @@ export const ORDERBOOK_STREAM_FRESHNESS_MS = 2_000;
  */
 export const ORDERBOOK_PIPE_FRESHNESS_MS = 12_000;
 
+/**
+ * 시세 **파이프** 생존 판정 창(ms) — `QUOTE_STREAM_FRESHNESS_MS`(3초, 데이터
+ * 신선도)와 다른 질문에 답한다. 값은 호가 파이프와 같은 게이트웨이 하트비트
+ * 주기에서 유도한다(`sseHeartbeatInterval` 5초 × 2 + 여유 2초).
+ *
+ * | 질문 | 근거 |
+ * | --- | --- |
+ * | 주문가·평가·차트·REST 폴을 멈춰도 되나 | 데이터 신선도 `quoteAt` (3초) |
+ * | 시세 스트림이 붙어 있나(연결 배지) | 파이프 생존 `quotePipeAt` (이 값) |
+ *
+ * 프리마켓은 14종목 합산 체결 공백이 3초를 넘는 구간이 생긴다(12/07 G2 실측:
+ * `실시간 연결됨 ↔ 최근 조회` 1~2초 깜빡임). 하트비트는 그 공백에도 파이프
+ * 생존을 증명하므로 연결 배지만 이 값으로 판정한다.
+ */
+export const QUOTE_PIPE_FRESHNESS_MS = ORDERBOOK_PIPE_FRESHNESS_MS;
+
 /** 파이프가 죽어 있는 동안 피드 상태를 다시 묻는 주기(ms). 살아나면 멈춘다. */
 const FEED_STATUS_PROBE_MS = 30_000;
 
@@ -341,8 +357,8 @@ function describeFeedStatus(res: RealtimeFeedStatus): string {
     : "실시간 연결 일부 끊김";
 }
 
-type StreamAlive = { quote: boolean; book: boolean; bookPipe: boolean };
-const DEAD_STREAMS: StreamAlive = { quote: false, book: false, bookPipe: false };
+type StreamAlive = { quote: boolean; quotePipe: boolean; book: boolean; bookPipe: boolean };
+const DEAD_STREAMS: StreamAlive = { quote: false, quotePipe: false, book: false, bookPipe: false };
 
 /**
  * 체결통보 1건을 주문 목록에 병합한다(orderNo 기준 — 과제 1/5 이 깐 식별자).
@@ -753,6 +769,8 @@ export function useDeskLiveData({
   //    있는 동안 바닥 주기가 영원히 갱신돼 폴이 다시는 돌지 않는다.
   const freshRef = useRef({
     quoteAt: 0,
+    quotePipeAt: 0,
+    quoteFrameSeen: false,
     bookAt: null as number | null,
     bookPipeAt: 0,
     quotePollAt: 0,
@@ -1298,6 +1316,15 @@ export function useDeskLiveData({
   const streamReady = ready && pageVisible;
   const orderbookStreamSession = resolveDeskOrderbookStreamSession(market, session, usAuthority);
   const orderbookStreamReady = streamReady && Boolean(adapter.openOrderbookStream) && orderbookStreamSession != null;
+  // 세션·종목·스트림 가용성이 바뀌면 시세 파이프 생존 스탬프를 깨끗이 지운다.
+  // 주간거래·휴장·세션 전환에서 이전 세션의 파이프 생존이 새 세션 연결 배지로
+  // 새면 안 된다. 데이터 신선도(`quote`)/파이프(`quotePipe`) 둘 다 즉시 false.
+  useLayoutEffect(() => {
+    freshRef.current.quoteAt = 0;
+    freshRef.current.quotePipeAt = 0;
+    freshRef.current.quoteFrameSeen = false;
+    setStreamAlive(prev => prev.quote || prev.quotePipe ? { ...prev, quote: false, quotePipe: false } : prev);
+  }, [identity, session, streamReady]);
   const flowReady = ready && flowActive;
   // The selected today panel owns an independent read. A hidden chart cannot
   // acknowledge display while this tab is open; waiting for it strands loading.
@@ -1372,14 +1399,19 @@ export function useDeskLiveData({
     const id = window.setInterval(() => {
       const now = Date.now();
       const quote = now - freshRef.current.quoteAt < QUOTE_STREAM_FRESHNESS_MS;
+      // 파이프 생존은 **본문 프레임을 한 번이라도 받은 뒤**에만 의미가 있다 —
+      // 체결 0건 세션(주간거래 BlueOcean 등)은 하트비트만으로 참이 되면 안 된다.
+      const quotePipe = freshRef.current.quoteFrameSeen &&
+        now - freshRef.current.quotePipeAt < QUOTE_PIPE_FRESHNESS_MS;
       const book = orderbookStreamReady && freshRef.current.bookAt != null &&
         performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
       const bookPipe = orderbookStreamReady &&
         now - freshRef.current.bookPipeAt < ORDERBOOK_PIPE_FRESHNESS_MS;
       setStreamAlive((prev) =>
-        prev.quote === quote && prev.book === book && prev.bookPipe === bookPipe
+        prev.quote === quote && prev.quotePipe === quotePipe &&
+        prev.book === book && prev.bookPipe === bookPipe
           ? prev
-          : { quote, book, bookPipe },
+          : { quote, quotePipe, book, bookPipe },
       );
     }, STREAM_ALIVE_TICK_MS);
     return () => window.clearInterval(id);
@@ -1561,6 +1593,8 @@ export function useDeskLiveData({
       if (frames.length === 0) return;
       const now = Date.now();
       freshRef.current.quoteAt = now;
+      freshRef.current.quotePipeAt = now;
+      freshRef.current.quoteFrameSeen = true;
 
       const contextKey = streamContextRef.current;
       const selected = selectedCodeRef.current;
@@ -1638,6 +1672,12 @@ export function useDeskLiveData({
     // A disconnection is not a reconnection. Keep periodic API checks running
     // until a real quote frame proves that the stream has returned.
     quoteDisconnectedRef.current = true;
+    // 파이프 생존과 데이터 신선도를 즉시 해제한다 — 12초 타임아웃을 기다리지
+    // 않고 연결 끊김을 화면에 바로 반영한다(끊김 숨기기 금지).
+    freshRef.current.quoteAt = 0;
+    freshRef.current.quotePipeAt = 0;
+    freshRef.current.quoteFrameSeen = false;
+    setStreamAlive(prev => prev.quote || prev.quotePipe ? { ...prev, quote: false, quotePipe: false } : prev);
     setStatus((prev) => ({
       ...prev,
       quote: { ...prev.quote, error },
@@ -1646,6 +1686,20 @@ export function useDeskLiveData({
           ? { ...prev.tape, error }
           : { origin: "sample", error },
     }));
+  }, []);
+
+  // 파이프 생존 신호(하트비트/본문 프레임) — `quoteAt`(3초 데이터 신선도)과
+  // `quoteFrameSeen` 은 건드리지 않는다. 따라서 체결 0건 세션은 하트비트만으로
+  // `실시간 연결됨` 이 되지 않고, 주문/폴 보호 임계도 연장되지 않는다.
+  const handleQuoteHeartbeat = useCallback(() => {
+    freshRef.current.quotePipeAt = Date.now();
+  }, []);
+  // SSE 첫 onerror — 즉시 파이프 생존 해제. 재연결 프레임이 다시 살린다.
+  const handleQuoteDisconnect = useCallback(() => {
+    freshRef.current.quoteAt = 0;
+    freshRef.current.quotePipeAt = 0;
+    freshRef.current.quoteFrameSeen = false;
+    setStreamAlive(prev => prev.quote || prev.quotePipe ? { ...prev, quote: false, quotePipe: false } : prev);
   }, []);
 
   // 데스크와 포트폴리오가 같은 quote-only owner를 쓴다. 데스크는 선택/축과
@@ -1666,6 +1720,8 @@ export function useDeskLiveData({
     onFrames: applyQuoteFrames,
     onRawFrames: applyRawQuoteFrames,
     onDown: handleQuoteDown,
+    onHeartbeat: handleQuoteHeartbeat,
+    onDisconnect: handleQuoteDisconnect,
   });
 
   // ── 스파크라인 백필 ───────────────────────────────────────────────────
@@ -2238,8 +2294,14 @@ export function useDeskLiveData({
     applyNoticeStatus,
   ]);
 
-  const live = useMemo<DeskLiveSnapshot>(
-    () => ({
+  const live = useMemo<DeskLiveSnapshot>(() => {
+    // 피드 자체의 단절/폐장은 게이트웨이 5초 `subscription` 이벤트로 온다 —
+    // 이때는 이 브라우저 파이프가 붙어 있어도 연결 배지를 실시간으로 두지 않는다.
+    const quoteFeedDown = Object.values(quoteStream.states ?? {}).some(
+      (state) => state.subscription_state === "feed_disconnected" ||
+        state.subscription_state === "closed_session",
+    );
+    return {
       ...liveState,
       // 현재 문맥 키의 안내를 렌더 시점에 고른다 — 문맥이 바뀐 첫 렌더에도 이전 문맥 안내가 보이거나 비지 않는다.
       tapeNote: tapeNoteOf(liveState.tapeNotes, streamContextKey),
@@ -2253,6 +2315,8 @@ export function useDeskLiveData({
       // 숨김 cleanup 직후에도 이전 freshness state가 잠깐 남을 수 있으므로 화면에는
       // 즉시 false를 노출한다. 복귀 후 새 프레임/heartbeat가 다시 살린다.
       quoteStreamAlive: pageVisible && streamAlive.quote,
+      // 연결 배지 전용 — 3초 체결 공백이 아니라 12초 파이프 생존과 피드 상태로 판정한다.
+      quotePipeAlive: pageVisible && streamAlive.quotePipe && !quoteFeedDown,
       // 2초 프레임 공백은 보조 조회 조건이며 배지의 장애 증거가 아니다.
       bookStreamAlive: orderbookStreamReady && streamAlive.book,
       // 파이프 생존 + 실제 첫 수신 + 보조 조회 시각/내용의 대조로 배지를 정한다.
@@ -2262,25 +2326,24 @@ export function useDeskLiveData({
       quoteLookupError: quoteLookupErrorFor(quoteStream, selectedCode),
       pendingCloseCodes: quoteStream.pendingCloseCodes,
       ticks,
-    }),
-    [
-      liveState,
-      streamContextKey,
-      quoteStream.byCode,
-      quoteStream.states,
-      quoteStream.displayByCode,
-      quoteStream.error,
-      quoteStream.errorCodes,
-      quoteStream.pendingCloseCodes,
-      selectedCode,
-      streamAlive,
-      ticks,
-      sparkNote,
-      pageVisible,
-      orderbookStreamReady,
-      bookPipeNote,
-    ],
-  );
+    };
+  }, [
+    liveState,
+    streamContextKey,
+    quoteStream.byCode,
+    quoteStream.states,
+    quoteStream.displayByCode,
+    quoteStream.error,
+    quoteStream.errorCodes,
+    quoteStream.pendingCloseCodes,
+    selectedCode,
+    streamAlive,
+    ticks,
+    sparkNote,
+    pageVisible,
+    orderbookStreamReady,
+    bookPipeNote,
+  ]);
 
   const displayedOverlay = useMemo(() => ({
     ...overlay, watchlist, ...(market === "kr" && !flowReady ? { flow: undefined, peers: undefined } : {}),
