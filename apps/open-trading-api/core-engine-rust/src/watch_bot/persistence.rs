@@ -579,13 +579,6 @@ fn workspace_persistence_value(workspace: &WatchBotWorkspaceFile) -> serde_json:
     // present in an older checkpoint.
     let mut value = serde_json::to_value(workspace)?;
     for job in value["jobs"].as_array_mut().into_iter().flatten() {
-        // Rollback compatibility only: the previous core reads this key, so a
-        // rollback keeps the user's VI protection on. API responses and new
-        // requests use `block_buy_on_vi` only. Remove this mirror in a separate
-        // release after the previous version leaves the rollback set.
-        if let Some(on) = job["config"]["block_buy_on_vi"].as_bool() {
-            job["config"]["block_buy_on_market_halt"] = Value::Bool(on);
-        }
         for row in job["stocks"].as_array_mut().into_iter().flatten() {
             omit_protection_text(row);
         }
@@ -2439,7 +2432,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_jobs_mirror_vi_option_to_previous_key_for_rollback() {
+    fn persisted_jobs_write_vi_option_only_under_canonical_key() {
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         for (id, on) in [("on", true), ("off", false)] {
             workspace.jobs.push(serde_json::from_value(serde_json::json!({
@@ -2447,10 +2440,12 @@ mod tests {
             })).unwrap());
         }
         let saved = workspace_persistence_value(&workspace).unwrap();
-        // The previous core reads `block_buy_on_market_halt` (default false).
-        assert_eq!(saved["jobs"][0]["config"]["block_buy_on_market_halt"], true);
-        assert_eq!(saved["jobs"][1]["config"]["block_buy_on_market_halt"], false);
-        // API responses keep the new key only.
+        // #89: the legacy rollback mirror is gone; only the canonical key is written.
+        assert!(saved["jobs"][0]["config"].get("block_buy_on_market_halt").is_none());
+        assert!(saved["jobs"][1]["config"].get("block_buy_on_market_halt").is_none());
+        assert_eq!(saved["jobs"][0]["config"]["block_buy_on_vi"], true);
+        assert_eq!(saved["jobs"][1]["config"]["block_buy_on_vi"], false);
+        // API responses already keep the new key only.
         let api = serde_json::to_value(&workspace.jobs[0]).unwrap();
         assert!(api["config"].get("block_buy_on_market_halt").is_none());
     }
@@ -2474,6 +2469,7 @@ mod tests {
             for key in ["vi_block_migrated_from_market_halt", "block_buy_on_vi"] {
                 raw["jobs"][0]["config"].as_object_mut().unwrap().remove(key);
             }
+            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(true);
             std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
             let before: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
             assert!(before.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt);
@@ -2485,7 +2481,6 @@ mod tests {
             save_workspace_delta(root.to_str().unwrap(), &before, &mut after)
                 .unwrap_or_else(|error| panic!("migrated={migrated}: {error}"));
             let saved = load_workspace_value(&path).unwrap();
-            assert_eq!(saved["jobs"][0]["config"]["block_buy_on_market_halt"], true);
             let reloaded: WatchBotWorkspaceFile = serde_json::from_value(saved).unwrap();
             assert!(reloaded.jobs[0].config.vi_guard.block_buy_on_vi);
             assert_eq!(reloaded.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt, migrated);
@@ -2493,74 +2488,58 @@ mod tests {
     }
 
     #[test]
-    fn previous_version_edit_during_rollback_is_followed_when_new_version_returns() {
-        // (saved by this version, legacy key after previous-version edit)
-        for (saved_on, edited_to) in [(true, true), (false, true), (true, false)] {
-            let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
-            workspace.jobs.push(serde_json::from_value(serde_json::json!({
-                "config": {"id": "j", "name": "j", "strategy_name": "fixture",
-                    "block_buy_on_vi": saved_on},
-            })).unwrap());
-            let mut raw = workspace_persistence_value(&workspace).unwrap();
-            // The previous version's incremental save sets only its own key.
-            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(edited_to);
-            let reloaded: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
-            let guard = &reloaded.jobs[0].config.vi_guard;
-            assert_eq!(guard.block_buy_on_vi, edited_to, "{saved_on}->{edited_to}");
-            // This version always saves marker=false and a saved marker wins
-            // (so a later save re-reads equal); the notice is not raised here.
-            assert!(!guard.vi_block_migrated_from_market_halt);
-        }
-    }
-
-    #[test]
-    fn save_after_reading_rolled_back_edit_rereads_same_value() {
-        // (stale new key, legacy key edited by the previous version, saved marker,
-        //  edit: 0 rename, 1 option off, 2 option on, 3 marker true state)
-        for (stale, legacy, marker, edit) in [
-            (false, true, false, 0), (true, false, false, 1), (false, true, false, 2),
-            (false, true, true, 0), (true, false, true, 3), (false, true, false, 1),
-        ] {
-            let test_temp = isolated_path("rollback-edit-save");
+    fn legacy_mirror_checkpoint_delta_edit_keeps_canonical_value_then_compacts_away() {
+        for (initial, inverted) in [(true, false), (false, true)] {
+            let test_temp = isolated_path("legacy-mirror-delta");
             let root = test_temp.path().join("data");
-            let mut first = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
-            first.jobs.push(serde_json::from_value(serde_json::json!({
+            let root_str = root.to_str().unwrap();
+            let mut seeded = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            seeded.jobs.push(serde_json::from_value(serde_json::json!({
                 "config": {"id": "j", "name": "j", "strategy_name": "fixture",
-                    "block_buy_on_vi": stale, "vi_block_migrated_from_market_halt": marker},
+                    "block_buy_on_vi": initial},
             })).unwrap());
-            save_workspace_file(root.to_str().unwrap(), &first).unwrap();
+            save_workspace_file(root_str, &seeded).unwrap();
             let path = workspace_file_path(
-                root.to_str().unwrap(), "operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+                root_str, "operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
             );
+            // Recreate a checkpoint written by #84: both keys carry one value.
             let mut raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(legacy);
+            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(initial);
             std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
 
-            let before: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
-            assert_eq!(before.jobs[0].config.vi_guard.block_buy_on_vi, legacy);
+            let mut before: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
+            assert_eq!(before.jobs[0].config.vi_guard.block_buy_on_vi, initial);
             let mut after = before.clone();
             after.job_revision_clock += 1;
-            let guard = &mut after.jobs[0].config.vi_guard;
-            match edit {
-                0 => after.jobs[0].config.name = "renamed".into(),
-                1 | 2 => {
-                    guard.block_buy_on_vi = edit == 2;
-                    guard.vi_block_migrated_from_market_halt = false;
-                }
-                _ => after.jobs[0].config.name = "marker-true".into(),
-            }
-            save_workspace_delta(root.to_str().unwrap(), &before, &mut after)
-                .unwrap_or_else(|error| panic!("{stale}/{legacy}/{marker}/{edit}: {error}"));
-            let reread: WatchBotWorkspaceFile =
+            after.jobs[0].config.vi_guard.block_buy_on_vi = inverted;
+            save_workspace_delta(root_str, &before, &mut after)
+                .unwrap_or_else(|error| panic!("{initial}->{inverted} first delta: {error}"));
+
+            // A second delta (rename) must still accept the chain.
+            before = after.clone();
+            after = before.clone();
+            after.job_revision_clock += 1;
+            after.jobs[0].config.name = "renamed".into();
+            save_workspace_delta(root_str, &before, &mut after)
+                .unwrap_or_else(|error| panic!("{initial}->{inverted} second delta: {error}"));
+
+            // The stale legacy value in the base must not undo the canonical save.
+            let reloaded: WatchBotWorkspaceFile =
                 serde_json::from_value(load_workspace_value(&path).unwrap()).unwrap();
             assert_eq!(
-                workspace_persistence_value(&reread).unwrap(),
-                workspace_persistence_value(&after).unwrap(),
-                "{stale}/{legacy}/{marker}/{edit}"
+                reloaded.jobs[0].config.vi_guard.block_buy_on_vi, inverted,
+                "{initial}->{inverted}"
             );
-            if edit == 0 || edit == 3 {
-                assert_eq!(reread.jobs[0].config.vi_guard.block_buy_on_vi, legacy);
-            }
+            assert_eq!(reloaded.jobs[0].config.name, "renamed");
+
+            // A full checkpoint drops the retired legacy key.
+            save_workspace_file(root_str, &reloaded).unwrap();
+            let compacted: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(
+                compacted["jobs"][0]["config"].get("block_buy_on_market_halt").is_none(),
+                "{initial}->{inverted}"
+            );
+            assert_eq!(compacted["jobs"][0]["config"]["block_buy_on_vi"], inverted);
         }
     }
 
