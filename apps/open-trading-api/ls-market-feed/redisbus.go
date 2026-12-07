@@ -955,7 +955,11 @@ end
 
 local date, incomingTime, origin = ARGV[3], ARGV[4], ARGV[6]
 local activates = ARGV[5] == 'true'
-if not knownTime(incomingTime) or (not activates and (not knownTime(origin) or origin > incomingTime)) then
+-- Measured KIS releases carry CNTG_VI_HOUR=000000, so an empty or zero origin
+-- is "no origin", not a damaged clock; only a filled origin must parse and must
+-- not follow the release clock.
+local hasOrigin = origin ~= '' and origin ~= '000000'
+if not knownTime(incomingTime) or (not activates and hasOrigin and (not knownTime(origin) or origin > incomingTime)) then
   return redis.error_reply('invalid KIS VI event times')
 end
 local latest, valid = readRow(KEYS[2], ARGV[2])
@@ -970,12 +974,13 @@ if latest and knownTime(latest.vi_time) then
 end
 
 -- Older rows can lack the ordered event tombstone. Protect their active
--- membership using the original activation and the release's matching origin.
+-- membership using the original activation and the release's matching origin
+-- (when the broker filled one; measured releases send 000000).
 local function canChange(active)
   if not active or active.source ~= 'kis' then return true end
   if active.business_date ~= date then return active.business_date < date end
   if not knownTime(active.vi_time) then return activates end
-  return incomingTime > active.vi_time and (activates or origin >= active.vi_time)
+  return incomingTime > active.vi_time and (activates or not hasOrigin or origin >= active.vi_time)
 end
 local active, activeValid = readRow(KEYS[1], ARGV[1])
 if not activeValid then return redis.error_reply('invalid stored KIS VI activation ' .. ARGV[1]) end
