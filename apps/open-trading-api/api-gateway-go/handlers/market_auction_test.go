@@ -148,8 +148,12 @@ func TestAuctionNXTAndUnifiedNonAuctionClearValues(t *testing.T) {
 
 func TestN13U10PollOffCapabilityAndNoDemand(t *testing.T) {
 	t.Setenv("FEED_AUCTION_INDICATION", "")
+	if !auctionEnabled() || len(auctionCapabilities()) != 1 {
+		t.Fatal("unset must default on")
+	}
+	t.Setenv("FEED_AUCTION_INDICATION", "invalid")
 	if auctionEnabled() || len(auctionCapabilities()) != 0 {
-		t.Fatal("default must be off")
+		t.Fatal("unknown value must fail closed off")
 	}
 	t.Setenv("FEED_AUCTION_INDICATION", "off")
 	d := &Deps{DataRoot: t.TempDir()}
