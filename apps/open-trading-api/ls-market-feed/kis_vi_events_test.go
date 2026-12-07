@@ -840,7 +840,7 @@ func TestIssue105KISSameSocketVIFailClosedAndRecover(t *testing.T) {
 	s.domesticSession = func() SessionState {
 		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
 	}
-	s.regInterval = 50 * time.Millisecond
+	s.regInterval = 500 * time.Millisecond
 	s.resetKISEntry(date)
 
 	feed := &Feed{}
@@ -891,6 +891,9 @@ func TestIssue105KISSameSocketVIFailClosedAndRecover(t *testing.T) {
 	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "2" {
 		t.Fatalf("expected KRX VI UNSUB, got tr=%s key=%s type=%s", tr, k, trType)
 	}
+	// The real KIS UNSUBSCRIBE reply (msg_cd OPSP0003) must be routed as a
+	// release: it neither consumes the pending revision nor changes VI state.
+	sendKISVI(t, peer, `{"header":{"tr_id":"`+kisVITR+`","tr_key":"`+date+`"},"body":{"rt_cd":"0","msg_cd":"OPSP0003","msg1":"UNSUBSCRIBE SUCCESS"}}`)
 	if c := krx(); c.State != "unconfirmed" || c.Reason != kisVIUnidentifiedReason || c.RegistrationAckAt != 0 || c.RegistrationRevision != rev1 {
 		t.Fatalf("krx VI across the UNSUB gap = %+v", c)
 	}
@@ -904,6 +907,12 @@ func TestIssue105KISSameSocketVIFailClosedAndRecover(t *testing.T) {
 	}
 	if c := krx(); c.State != "unconfirmed" || c.Reason != "waiting_for_registration_ack" || c.RegistrationAckAt != 0 || c.RegistrationRevision <= rev1 {
 		t.Fatalf("krx VI after re-registration SUB = %+v", c)
+	}
+	s.kis.entry.mu.Lock()
+	pending := len(s.kis.entry.pending[Sub{kisVITR, date}])
+	s.kis.entry.mu.Unlock()
+	if pending != 1 {
+		t.Fatalf("UNSUB reply polluted the pending queue: %d entries, want only the new revision", pending)
 	}
 
 	// The new ACK restores candidate verification on the same socket.
@@ -998,14 +1007,19 @@ func TestIssue105KISLateRegistrationACKCannotRecover(t *testing.T) {
 	}
 
 	// A second unidentified record arrives before that ACK. The late ACK for the
-	// first re-registration must be dropped as a revision mismatch.
+	// first re-registration must be dropped as a revision mismatch. Send the ACK
+	// first and only then a normal record, so the reader has processed the ACK
+	// before the LastReceivedAt sync becomes observable (FIFO on one socket).
 	sendKISVI(t, peer, record(""))
-	sendKISVI(t, peer, record("000660")) // syncs the reader after the late ACK
 	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	sendKISVI(t, peer, record("000660"))
 	for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
 		if krx().LastReceivedAt > 0 {
 			break
 		}
+	}
+	if krx().LastReceivedAt == 0 {
+		t.Fatalf("normal record never synced the reader after the late ACK: %+v", krx())
 	}
 	if c := krx(); c.State != "unconfirmed" || c.Reason != kisVIUnidentifiedReason || c.RegistrationAckAt != 0 {
 		t.Fatalf("late ACK restored the axis: %+v", c)
@@ -1042,7 +1056,7 @@ func TestIssue105KISNXTVIReRegisterKeepsOtherAxesIsolated(t *testing.T) {
 	s.domesticSession = func() SessionState {
 		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
 	}
-	s.regInterval = 50 * time.Millisecond
+	s.regInterval = 500 * time.Millisecond
 	s.resetKISEntry(date)
 	symbol := Symbol{Shcode: code, Market: "kospi"}
 	s.setPlannedRegistrations(sessionPlan{
