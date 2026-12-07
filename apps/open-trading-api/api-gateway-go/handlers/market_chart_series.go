@@ -195,8 +195,13 @@ func storeChartSeriesResult(ctx context.Context, d *Deps, in chartSeriesRequest,
 	}
 }
 
+// chartSeriesNow is the clock for response-time verification. A response can
+// arrive on the far side of a minute boundary that the request started before;
+// the future-bar checks must use receipt time, not the request's start time.
+var chartSeriesNow = time.Now
+
 func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (out chartCacheResponse, failure string) {
-	started := time.Now()
+	started := chartSeriesNow()
 	defer func() {
 		if (failure == "" || failure == "조회 취소") && out.Health != "query_failed" && (out.Acquisition == nil || out.Acquisition.State != "failed") {
 			return
@@ -260,6 +265,11 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		}
 	}
 	previous := int64(0)
+	elapsed := chartSeriesNow().Sub(started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	verifyNow := now.Add(elapsed)
 	minute := strings.HasSuffix(in.Key.Timeframe, "m")
 	first, _ := time.Parse("2006-01-02", in.From)
 	last, _ := time.Parse("2006-01-02", in.To)
@@ -267,9 +277,9 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		c := bar.Candle
 		at := time.Unix(c.Ts, 0)
 		date := chartPeriodDate(at.UTC(), in.Key.Timeframe)
-		future := at.UTC().Format("2006-01-02") > policy.minuteDate(now)
+		future := at.UTC().Format("2006-01-02") > policy.minuteDate(verifyNow)
 		if minute {
-			date, future = policy.minuteDate(at), c.Ts > now.Unix()
+			date, future = policy.minuteDate(at), c.Ts > verifyNow.Unix()
 		}
 		// Desk days/to are resolved by core; the transport from/to are placeholders.
 		if c.Ts <= previous || future || (in.Desk == nil && (date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe))) ||
@@ -277,13 +287,13 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
 			c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Volume < 0 ||
 			(c.Volume > 0 && (c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close)) ||
-			(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
+			(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > verifyNow.Unix()) {
 			return chartCacheResponse{}, "봉 확인 실패"
 		}
 		if minute && bar.QuotedAt != nil {
 			quoted, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
 			width, parseErr := time.ParseDuration(in.Key.Timeframe)
-			if err != nil || parseErr != nil || quoted.Before(at) || !quoted.Before(at.Add(width)) || quoted.After(now) {
+			if err != nil || parseErr != nil || quoted.Before(at) || !quoted.Before(at.Add(width)) || quoted.After(verifyNow) {
 				return chartCacheResponse{}, "체결 시각 확인 실패"
 			}
 		}
