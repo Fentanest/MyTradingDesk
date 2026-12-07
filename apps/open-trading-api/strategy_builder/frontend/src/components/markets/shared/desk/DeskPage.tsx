@@ -197,6 +197,7 @@ export default function DeskPage({
     quoteSlot,
     listSlot,
     quoteStreamFresh,
+    quoteStreamConnected,
     askLevels,
     bidLevels,
     orderbookMeta,
@@ -486,14 +487,14 @@ export default function DeskPage({
           <div style={{ position: "relative", flex: "none" }}>
             <button
               type="button"
-              className={`ds-badge ds-direction-info ds-desk-live-status ${quoteStreamFresh ? "ds-badge--up" : "ds-badge--muted"}`}
+              className={`ds-badge ds-direction-info ds-desk-live-status ${quoteStreamConnected ? "ds-badge--up" : "ds-badge--muted"}`}
               title="시세 연결 및 조회 상태"
               aria-expanded={dataStatusOpen}
               aria-controls="desk-live-data-status"
               onClick={() => setDataStatusOpen((open) => !open)}
               style={{ cursor: "pointer" }}
             >
-              {quoteStreamFresh ? "실시간 연결됨" : liveDomains.length > 0 ? "최근 조회" : "연결 대기"}
+              {quoteStreamConnected ? "실시간 연결됨" : liveDomains.length > 0 ? "최근 조회" : "연결 대기"}
               {lastSync ? ` · ${lastSync}` : ""}
             </button>
             {slot("account").phase === "failed" && merged.account ? (
@@ -509,7 +510,7 @@ export default function DeskPage({
                 className="ds-card ds-data-sm"
                 style={{ position: "absolute", zIndex: 80, top: "calc(100% + 6px)", left: 0, minWidth: 330, maxWidth: "min(560px, 80vw)", maxHeight: 360, overflow: "auto", margin: 0, padding: 12, whiteSpace: "pre-wrap" }}
               >
-                시세 {quoteStreamFresh ? "실시간" : livePrice != null ? "마지막 조회" : "미조회"} · 호가 {orderbookMeta?.connected ? "실시간" : orderbookMeta ? "마지막 호가" : "미조회"}
+                시세 {quoteStreamConnected ? "실시간" : livePrice != null ? "마지막 조회" : "미조회"} · 호가 {orderbookMeta?.connected ? "실시간" : orderbookMeta ? "마지막 호가" : "미조회"}
               </pre>
             ) : null}
           </div>

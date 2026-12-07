@@ -610,6 +610,15 @@ export type DeskLiveSnapshot = {
    * (소비자가 직접 `Date.now() - quoteFrameAt` 을 계산하면 렌더가 불순해진다.)
    */
   quoteStreamAlive: boolean;
+  /**
+   * 시세 SSE **파이프**가 붙어 있나 — 3초 체결 신선도(`quoteStreamAlive`)와 다른
+   * 질문이다. 프리마켓처럼 종목 합산 체결 공백이 잦은 구간에도 게이트웨이
+   * 하트비트(`event: hb`, 5초)와 본문 프레임으로 생존을 증명한다. 연결 배지는
+   * 이 값을, 주문가·평가·차트·폴 게이트는 `quoteStreamAlive` 를 계속 쓴다.
+   *
+   * optional: 기존 mock 하네스 호환. `useDeskLiveData` 는 항상 boolean 을 낸다.
+   */
+  quotePipeAlive?: boolean;
   bookStreamAlive: boolean;
   /**
    * 호가 SSE **파이프**가 살아 있나 — 수신 멎음/연결 단절의 구분 근거다.
@@ -828,6 +837,15 @@ export type DeskLiveAdapter = {
     onDown: (error: string) => void,
     onSnapshot?: (frames: DeskLiveQuoteFrame[]) => void,
     onStates?: (states: DeskRealtimeStates) => void,
+    /**
+     * **파이프가 살아 있다**는 신호 — 하트비트 `hb` 와 본문 프레임(축·구독상태·
+     * 스냅샷·유효 틱)마다 부른다. `onFrames`(체결 데이터 신선도)와 갈라 두는
+     * 이유는 호가 `onAlive` 와 같다: 조용한 프리마켓에서 3초 넘는 체결 공백이
+     * 연결 끊김으로 오독되지 않게 한다. `onopen` 헤더는 근거로 쓰지 않는다.
+     */
+    onHeartbeat?: () => void,
+    /** SSE 첫 `onerror` — 즉시 파이프 생존을 해제한다(끊김 숨기기 금지). */
+    onDisconnect?: () => void,
   ) => () => void;
   /**
    * 사이드바 스파크라인 백필 — 구독 목록 **전 종목 1콜**(규칙 7). 반환은

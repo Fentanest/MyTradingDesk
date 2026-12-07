@@ -558,6 +558,8 @@ export function useQuoteOnlyStream({
   onFrames,
   onRawFrames,
   onDown,
+  onHeartbeat,
+  onDisconnect,
 }: {
   market: MarketId;
   session: DeskLiveSession;
@@ -575,6 +577,10 @@ export function useQuoteOnlyStream({
   /** Raw self-described frames before the current-session quote filter. */
   onRawFrames?: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void;
   onDown?: (error: string) => void;
+  /** 파이프 생존 신호 — 체결 프레임이 끊겨도 하트비트로 갱신된다. */
+  onHeartbeat?: () => void;
+  /** SSE 첫 `onerror` — 파이프 생존 즉시 해제. */
+  onDisconnect?: () => void;
 }): QuoteOnlySnapshot {
   const codesKey = Array.from(new Set(codes.filter(Boolean))).sort().join(",");
   const currentContext = quoteAxisContext(market, session, usAuthority);
@@ -694,6 +700,8 @@ export function useQuoteOnlyStream({
           })), approvedAxis, inferredAxisState, connectionKey, true);
         },
         (states) => { if (!stopped()) store.applyStates(states, connectionKey); },
+        () => { if (!stopped()) onHeartbeat?.(); },
+        () => { if (!stopped()) onDisconnect?.(); },
       );
     }
     const refresh = window.setInterval(() => {
@@ -719,6 +727,8 @@ export function useQuoteOnlyStream({
     onDown,
     onFrames,
     onRawFrames,
+    onHeartbeat,
+    onDisconnect,
     openStream,
     pageVisible,
     selectedCode,

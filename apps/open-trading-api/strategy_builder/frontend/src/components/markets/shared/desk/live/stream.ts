@@ -450,7 +450,7 @@ export function createDeskQuoteStream(
     expectedAxisOf?: (ctx: DeskLiveStreamContext) => DeskLiveAxis | null;
   },
 ): NonNullable<DeskLiveAdapter["openQuoteStream"]> {
-  return (ctx, onFrames, onDown, onSnapshot, onStates) => openLsQuoteStream({
+  return (ctx, onFrames, onDown, onSnapshot, onStates, onHeartbeat, onDisconnect) => openLsQuoteStream({
     ...config,
     codes: quoteStreamCodes(ctx, config.normalizeCode),
     market: config.marketOf?.(ctx),
@@ -461,6 +461,8 @@ export function createDeskQuoteStream(
     onStates,
     onFrames,
     onDown,
+    onHeartbeat,
+    onDisconnect,
   });
 }
 
@@ -531,12 +533,17 @@ export function openLsQuoteStream(opts: {
   onSnapshot?: (frames: DeskLiveQuoteFrame[]) => void;
   onStates?: (states: DeskRealtimeStates) => void;
   onDown: (error: string) => void;
+  /** 파이프 생존 신호 — `hb` 와 본문 프레임마다(데이터 신선도와 별개). */
+  onHeartbeat?: () => void;
+  /** SSE 첫 `onerror` — 파이프 생존 즉시 해제. */
+  onDisconnect?: () => void;
 } & LsQuoteFrameOptions): () => void {
   if (opts.codes.length === 0) {
     opts.onDown("구독 종목이 없어 시세 스트림을 열지 않습니다");
     return () => {};
   }
   const codes = new Set(opts.codes);
+  const heartbeat = () => opts.onHeartbeat?.();
   const buffer = createFlushBuffer<DeskLiveQuoteFrame>((batch) =>
     opts.onFrames(batch, nowTimeLabel()),
   );
@@ -549,6 +556,7 @@ export function openLsQuoteStream(opts: {
       [symbol, unconfirmed.has(symbol) ? { ...state, tradeUnconfirmed: true } : state])));
   };
   const meta = (data: string) => {
+    heartbeat();
     try { updateStates(JSON.parse(data)); } catch { /* malformed frame */ }
   };
   const expectedAxis = opts.expectedAxis ?? null;
@@ -570,6 +578,7 @@ export function openLsQuoteStream(opts: {
         return;
       }
       if (!frame) return;
+      heartbeat();
       unconfirmed.delete(code);
       updateStates(raw, code);
       buffer.push(frame);
@@ -579,10 +588,12 @@ export function openLsQuoteStream(opts: {
     onOpen: () => { lastSeq = 0; },
     onMessage: tick,
     events: {
+      hb: heartbeat,
       tick,
       axis: meta,
       subscription: meta,
       snapshot: (data) => {
+        heartbeat();
         try {
           const raw = JSON.parse(data) as RealtimeStreamStates & { code: string; quote?: LsTickFrame };
           if (!codes.has(raw.code)) return;
@@ -594,6 +605,7 @@ export function openLsQuoteStream(opts: {
       },
     },
     onDown: opts.onDown,
+    onDisconnect: opts.onDisconnect,
     labels: {
       rejected: "시세 스트림 거절됨 — 폴링으로 복귀",
       retrying: "시세 스트림 재연결 중 — 폴링으로 복귀",

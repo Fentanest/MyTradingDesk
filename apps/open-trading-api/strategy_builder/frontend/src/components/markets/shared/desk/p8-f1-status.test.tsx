@@ -60,7 +60,7 @@ test("P8-T4-F1: 잔고 성공 뒤 재조회 실패는 이전 잔고와 마지막
     n.openingElement.attributes.getText(page).includes('aria-controls="desk-live-data-status"'));
   assert.ok(ts.isJsxElement(button.parent));
   const html = execute(`return ${button.parent.getText(page)};`, {
-    liveDomains: ["quote"], quoteStreamFresh: true, lastSync: "11:33:00", dataStatusOpen: false,
+    liveDomains: ["quote"], quoteStreamFresh: true, quoteStreamConnected: true, lastSync: "11:33:00", dataStatusOpen: false,
     setDataStatusOpen() {}, controller: { status }, merged: { account },
     slot: () => ({ phase: status.account.origin === "sample" ? "failed" : "live" }),
   }) as React.ReactElement;
