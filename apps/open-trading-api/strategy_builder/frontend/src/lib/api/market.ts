@@ -547,6 +547,20 @@ export type LastKnownPriceAxis =
   | "after";
 
 /**
+ * 보조 관측(현재는 미장 정규장 종가 옆 애프터마켓 마지막 값). 표시 전용이며
+ * 주문·평가·차트 입력이 아니다. `status !== "observed"` 면 값은 null 이고
+ * 화면은 값을 지어내지 않고 `-` 로 표기한다.
+ */
+export type LastKnownSecondaryObservation = {
+  session: LastKnownPriceAxis;
+  price: number | null;
+  price_date?: string;
+  quoted_at: string | null;
+  source?: string;
+  status: "observed" | "absent" | "stale";
+};
+
+/**
  * `include_stale=true`의 표시 전용 계약. 이 객체는 주문·차트 틱이 아니라
  * 데스크 현재가 readout을 콜드 부트스트랩하는 데만 사용한다.
  */
@@ -587,6 +601,8 @@ export type LastKnownPriceQuote = {
   high?: number;
   low?: number;
   volume?: number;
+  /** 표시 전용 보조 관측. 서버가 없으면 필드 자체가 없다. */
+  secondary_observation?: LastKnownSecondaryObservation;
 };
 
 export type LastKnownPricesResponse = {
@@ -614,6 +630,25 @@ function lastKnownDate(value: unknown): value is string {
 function lastKnownAxis(value: unknown): value is LastKnownPriceAxis {
   return value === "krx" || value === "nxt" || value === "unified" ||
     value === "daytime" || value === "premarket" || value === "regular" || value === "after";
+}
+
+/** 보조 관측 계약 — observed 는 값·시각·거래일이 모두 있어야 하고,
+ * absent/stale 은 값을 실으면 안 된다(값 지어내기 금지). */
+function lastKnownSecondaryObservation(value: unknown): value is LastKnownSecondaryObservation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  if (!lastKnownAxis(raw.session)) return false;
+  if (raw.status !== "observed" && raw.status !== "absent" && raw.status !== "stale") return false;
+  if (raw.source !== undefined && typeof raw.source !== "string") return false;
+  if (raw.price_date !== undefined && (typeof raw.price_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.price_date) ||
+    !Number.isFinite(Date.parse(raw.price_date + "T00:00:00Z")) ||
+    new Date(raw.price_date + "T00:00:00Z").toISOString().slice(0, 10) !== raw.price_date)) return false;
+  if (raw.status === "observed") {
+    return typeof raw.price === "number" && Number.isFinite(raw.price) && raw.price > 0 &&
+      typeof raw.quoted_at === "string" && raw.quoted_at.length > 0 && Number.isFinite(Date.parse(raw.quoted_at)) &&
+      raw.price_date !== undefined;
+  }
+  return raw.price === null && raw.quoted_at === null;
 }
 
 export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
@@ -659,7 +694,8 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       (quote.cache_observed_at !== undefined && !lastKnownTimestamp(quote.cache_observed_at)) ||
       (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||
       (quote.basis_end !== undefined && !lastKnownTimestamp(quote.basis_end)) ||
-      (quote.basis_session !== undefined && typeof quote.basis_session !== "string")
+      (quote.basis_session !== undefined && typeof quote.basis_session !== "string") ||
+      (quote.secondary_observation !== undefined && !lastKnownSecondaryObservation(quote.secondary_observation))
     ) {
       throw new Error(`마지막 체결 응답 ${index}번 항목의 11필드 계약이 손상되었습니다`);
     }

@@ -1,4 +1,4 @@
-import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
+import type {DeskLiveAxis,DeskLiveQuoteSnapshot,DeskSecondaryQuoteObservation} from './types';
 import {usSessionAt} from '@/components/markets/shared/us-session';
 import {formatApiDate} from '@/lib/markets/domestic-market-time';
 import {krDeskSessionForExchange, type SessionAuthority} from '@/lib/api/session-authority';
@@ -136,4 +136,63 @@ export function withQuoteReference(price:DeskLiveQuoteSnapshot,reference?:DeskLi
  const previous=basis.previousClose!=null&&Number.isFinite(basis.previousClose)&&basis.previousClose>0?basis.previousClose:null;
  const change=previous==null?null:price.price-previous;
  return {...price,referenceTradingDate:basis.referenceTradingDate,previousClose:previous,previousCloseDate:basis.previousCloseDate,change,changeRate:change!=null&&previous?change/previous*100:null};
+}
+
+/**
+ * 표시 전용 보조 관측(애프터 마지막 값)의 배경 갱신 병합.
+ *
+ * 같은 값·같은 날짜의 daily_close 가 stored_only → 정식 조회 → 30초 폴 →
+ * 차트 관측으로 계속 덮여도 관측 줄이 사라지거나 되살아나지 않게 한다.
+ * 실시간 체결(kind==="live_tick")에는 보조 관측을 싣지 않는다 — 현재가는
+ * 순수 실시간이고, 보조 줄은 정규장 종가를 보여 주는 동안에만 의미가 있다.
+ *
+ * - 후보에 관측이 없고 현재에 있으면, 같은 거래일·같은 출처의 종가가 유지되는
+ *   동안(폴·차트가 관측 필드를 모르는 응답으로 덮은 경우) 현재 관측을 보존한다.
+ * - 둘 다 있으면 새 거래일은 즉시 채택하고, 같은 거래일에서는 observed 끼리
+ *   더 최신(또는 같은) 시각을 유지해 역행을 막는다. 현재 observed 를 일시적
+ *   absent 로 지우지 않되, 서버가 stale(창 밖 근거)이라 판정하면 채택한다.
+ */
+export function mergeSecondaryObservation(
+ current:DeskLiveQuoteSnapshot|null|undefined,
+ candidate:DeskLiveQuoteSnapshot,
+):DeskSecondaryQuoteObservation|undefined{
+ const next=candidate.secondaryObservation;
+ if(candidate.kind==='live_tick')return undefined;
+ const prev=current?.secondaryObservation;
+ if(!next)return prev&&current&&candidate.priceDate===current.priceDate&&candidate.source===current.source?prev:undefined;
+ if(!prev)return next;
+ // 값이 같으면 새 객체를 만들지 않는다 — 30초 폴마다 동일한 응답이 와도
+ // store emit/리렌더가 발생하지 않도록 항상 이전 참조를 그대로 돌려준다.
+ if(sameSecondaryObservation(prev,next))return prev;
+ if(candidate.priceDate>current!.priceDate)return next;
+ if(candidate.priceDate<current!.priceDate)return prev;
+ if(prev.status==='observed'){
+  if(next.status==='observed'){
+   if(next.quotedAt==null)return prev;
+   if(prev.quotedAt==null)return next;
+   return next.quotedAt>=prev.quotedAt?next:prev;
+  }
+  return next.status==='stale'?next:prev;
+ }
+ return next;
+}
+
+/** 보조 관측 값 동등성 — 참조가 달라도 필드가 같으면 같은 관측이다. */
+export function sameSecondaryObservation(
+ a:DeskSecondaryQuoteObservation|null|undefined,
+ b:DeskSecondaryQuoteObservation|null|undefined,
+):boolean{
+ if(a===b)return true;
+ if(!a||!b)return false;
+ return a.session===b.session&&a.price===b.price&&a.priceDate===b.priceDate&&
+  a.quotedAt===b.quotedAt&&a.source===b.source&&a.status===b.status;
+}
+
+/** 후보 객체에 병합 결과를 얹는다. 변화가 없으면 원래 참조를 그대로 돌려준다. */
+export function withMergedSecondaryObservation<T extends DeskLiveQuoteSnapshot>(
+ candidate:T,current:DeskLiveQuoteSnapshot|null|undefined,
+):T{
+ const merged=mergeSecondaryObservation(current,candidate);
+ if(merged===candidate.secondaryObservation)return candidate;
+ return {...candidate,secondaryObservation:merged};
 }

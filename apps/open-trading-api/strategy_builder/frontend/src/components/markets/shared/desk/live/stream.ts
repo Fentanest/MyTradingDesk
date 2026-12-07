@@ -80,6 +80,8 @@ export function toLastKnownQuoteSnapshot(
   if (!rules.lastKnownCodeAccepted(raw.symbol)) return null;
   const code = market === "kr" ? normalizeDomesticStockCode(raw.symbol) : symbol;
   if (!axis || !code) return null;
+  const secondary = raw.secondary_observation;
+  const secondarySession = secondary ? rules.lastKnownAxis(secondary.session) : null;
   return {
     kind: raw.kind,
     code,
@@ -110,6 +112,14 @@ export function toLastKnownQuoteSnapshot(
     ...(raw.cache_observed_at ? {cacheObservedAt:lastKnownEpoch(raw.cache_observed_at)} : {}),
     ...(Number.isFinite(raw.previous_close) ? {previousClose:raw.previous_close} : {}),
     ...(raw.basis_start ? {basisStart:lastKnownEpoch(raw.basis_start),basisEnd:lastKnownEpoch(raw.basis_end??null),basisSession:raw.basis_session} : {}),
+    ...(secondary && secondarySession ? { secondaryObservation: {
+      session: secondarySession,
+      price: secondary.price,
+      priceDate: secondary.price_date ?? "",
+      quotedAt: lastKnownEpoch(secondary.quoted_at),
+      ...(secondary.source ? { source: secondary.source } : {}),
+      status: secondary.status,
+    } } : {}),
   };
 }
 

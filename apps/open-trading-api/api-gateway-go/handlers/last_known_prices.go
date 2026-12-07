@@ -56,6 +56,9 @@ type lastKnownPriceDTO struct {
 	Volume                      *float64 `json:"volume,omitempty"`
 	DisplayOnly                 bool     `json:"display_only"`
 	QueryFailed                 bool     `json:"query_failed"`
+	// Display-only US after-hours companion to a regular daily close. Omitted
+	// for KR and while the requested axis is live, so existing bytes stay.
+	SecondaryObservation *lastKnownSecondaryObservationDTO `json:"secondary_observation,omitempty"`
 }
 
 func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
@@ -972,6 +975,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
+	// Recompute from the current stored/live after facts every time, including
+	// when the selected close came from the closed-display cache. The cache
+	// therefore never freezes an absent/stale companion into a later answer.
+	lastKnownAttachSecondaryObservation(d, selected, records, liveValue, market, axis, now)
 	if state.dailyFinalityReason != "" && !lastKnownDailyLookupFailed(dailyCloseReason) &&
 		(dailyCloseReason != regularClosePending || state.dailyFinalityReason != dailyFinalityPending) {
 		dailyCloseReason = state.dailyFinalityReason

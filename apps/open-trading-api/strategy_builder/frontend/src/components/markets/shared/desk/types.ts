@@ -33,6 +33,8 @@ export type DeskInstrument = {
   /** Retained list values are display-only after a session change. */
   quoteDisplayOnly?: boolean;
   quoteLabel?: string;
+  /** 공용 보조 관측 문구(`애프터 마지막 243.12 · 12-04 19:59:58 ET`). 표시 전용. */
+  secondaryQuoteLabel?: string;
   sparkLabel?: string;
   /**
    * 사이드바 스파크라인이 그릴 **실측 체결가 꼬리**(오래된 값이 앞).

@@ -1,10 +1,10 @@
 import type {DeskInstrument,MarketId} from '../types';
-import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
+import type {DeskLiveAxis,DeskLiveQuoteSnapshot,DeskSecondaryQuoteObservation} from './types';
 import type {SessionAuthority} from '@/lib/api/session-authority';
 import {toKrQuoteFrame} from './kr';
 import {toUsQuoteFrame} from './us';
 import {QUOTE_LOOKUP_FAILED_STORED,quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
-import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference,withQuoteAxisProof} from './quote-observation';
+import {preferQuoteObservation,quoteFallbackAllowed,withMergedSecondaryObservation,withQuoteReference,withQuoteAxisProof} from './quote-observation';
 import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
 
@@ -46,6 +46,9 @@ export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,i
   if(preferred??quoteSnapshotAfter(candidate,chosen,state))chosen=candidate;
  }
  if(chosen)chosen=withQuoteAxisProof(withQuoteReference(chosen,live),live);
+ // 배경 폴·차트 관측이 종가를 덮어도 같은 종가가 유지되는 동안 보조 관측 줄을
+ // 잃지 않는다(실시간 체결이면 병합 규칙이 스스로 비운다).
+ if(chosen)chosen=withMergedSecondaryObservation(chosen,live??null);
  return chosen&&live?.requestedAxis===axis?{...chosen,requestedAxis:axis,requestedAxisOpen:live.requestedAxisOpen,requestedAxisDate:live.requestedAxisDate}:chosen;
 }
 export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,code:string,axis:DeskLiveAxis|null,reference?:DeskLiveQuoteSnapshot|null,market:MarketId='kr'):DeskLiveQuoteSnapshot|null {
@@ -88,4 +91,32 @@ export function quoteLookupNotice(lookupError:string|null|undefined,displayed:Pi
  if(!lookupError)return null;
  if(displayed&&Number.isFinite(displayed.price)&&displayed.price>0)return '시세 조회 실패';
  return lookupError===QUOTE_LOOKUP_FAILED_STORED?'시세 조회 지연':lookupError;
+}
+
+const SECONDARY_SESSION_LABELS:Partial<Record<DeskLiveAxis,string>>={
+ after:"애프터 마지막",premarket:"프리마켓 마지막",daytime:"주간 마지막",regular:"정규장 마지막",
+};
+const SECONDARY_ZONE_LABELS:Record<string,string>={ "America/New_York":"ET", "Asia/Seoul":"KST" };
+
+/**
+ * 공용 보조 관측 문구. 값이 없거나 낡았으면 값을 지어내지 않고 `-` 로 끝난다.
+ * 시장 분기는 라벨 맵·타임존 두 표뿐이고, 국장·미장 모두 이 한 함수를 쓴다.
+ * 예) `애프터 마지막 243.12 · 12-04 19:59:58 ET`
+ */
+export function formatSecondaryQuoteLabel(
+ obs:DeskSecondaryQuoteObservation|null|undefined,
+ market:MarketId,
+ formatPrice:(v:number)=>string,
+):string|null{
+ if(!obs)return null;
+ const label=SECONDARY_SESSION_LABELS[obs.session];
+ if(!label)return null;
+ if(obs.status!=="observed"||obs.price==null||!Number.isFinite(obs.price)||obs.price<=0||obs.quotedAt==null){
+  return `${label} · -`;
+ }
+ const zone=marketRulesFor(market).timeZone;
+ const parts=new Intl.DateTimeFormat("en-US",{timeZone:zone,month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date(obs.quotedAt));
+ const part=(name:string)=>parts.find(p=>p.type===name)?.value??"";
+ const stamp=`${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
+ return `${label} ${formatPrice(obs.price)} · ${stamp} ${SECONDARY_ZONE_LABELS[zone]??zone}`;
 }
