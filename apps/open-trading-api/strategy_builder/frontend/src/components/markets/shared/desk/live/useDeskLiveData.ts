@@ -1096,7 +1096,8 @@ export function useDeskLiveData({
                 pages++;
               }
               if (domain === "intraday" && !currentPatch.retainOverlay) {
-                currentPatch = await finalizeIntraday(currentPatch, controller.signal);
+                currentPatch = await withDeskRequestTimeout(controller.signal,
+                  signal => finalizeIntraday(currentPatch, signal), DESK_HTTP_TIMEOUT_MS);
               }
               return currentPatch;
             }

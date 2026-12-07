@@ -200,7 +200,8 @@ test('unconfirmed session attribution does not remove received price/volume from
 });
 
 /* WTS #103 — today 3m follows the shared first-page acquisition loop. */
-function todayAcquisitionRunner() {
+function todayAcquisitionRunner(adapter: typeof krDeskLiveAdapter = krDeskLiveAdapter,
+  overrides: Record<string, unknown> = {}) {
   const source=readFileSync(new URL("./useDeskLiveData.ts",import.meta.url),"utf8");
   const start=source.indexOf("  const runDomain = useCallback(");
   const end=source.indexOf("\n  // 정식 경로",start);
@@ -217,7 +218,7 @@ function todayAcquisitionRunner() {
   };
   const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
   const deps={
-    domainScopeSession, useCallback:(f:unknown)=>f, adapter:krDeskLiveAdapter,
+    domainScopeSession, useCallback:(f:unknown)=>f, adapter,
     apply:(domain:string,patch:any)=>applied.push({domain,patch}),
     fail:(_domain:string,error:unknown)=>failures.push(error),
     makeCtx:()=>({...context}), TodayResponseFence, responseStillCurrent, performance,
@@ -229,6 +230,7 @@ function todayAcquisitionRunner() {
     getDeskHistorySeries:async()=>({officialCandles:[]}),
     errorMessage:(e:unknown)=>e instanceof Error?e.message:String(e),
     consumedMinuteIntent:{current:undefined}, hasDisplayedCandlesRef:{current:false},
+    ...overrides,
   };
   const runner=new Function(...Object.keys(deps),js+";return runDomain;")(...Object.values(deps)) as
     (domain:string,fetcher:unknown)=>()=>void;
@@ -249,6 +251,11 @@ function todayWire() {
       window:{start_ts:base-3600,end_ts:base+3600},execution_windows:[],window_status:"partial",coverage_status:"partial",
       continuity:null,empty_kind:"",empty_reason:"",error:"",
       candles:[{ts:base,o:70000,h:70100,l:69900,c:70050,v:10},{ts:base+180,o:70050,h:70150,l:70000,c:70100,v:11}],
+      chart_acquisition:{...acquisition,state:"finished",revision:2,continuation:null,
+        deadline_ms:Math.floor(performance.now())+20000}},
+    emptyDay:{source:"history-cache:KIS",venue:"nxt",period:"3m",trading_date:tradingDate,as_of:new Date(at).toISOString(),
+      window:{start_ts:null,end_ts:null},execution_windows:[],window_status:"closed_day",coverage_status:"unavailable",
+      continuity:null,empty_kind:"",empty_reason:"",error:"",candles:[],
       chart_acquisition:{...acquisition,state:"finished",revision:2,continuation:null,
         deadline_ms:Math.floor(performance.now())+20000}},
   };
@@ -311,5 +318,67 @@ test("WTS103 finished today page without trading_date/as_of is still rejected",a
     const acquisition={cancel:()=>{},read:(url:string,options:unknown,read:(u:string,o:unknown)=>Promise<unknown>)=>read(url,options)};
     await assert.rejects(krDeskLiveAdapter.fetchIntraday!({code:"005930",session:"NX",timeframe:"3m",
       minuteStartedAt:performance.now(),minuteAcquisition:acquisition} as never),/당일 분봉 거래일·기준시각 확인 불가/);
+  }finally{globalThis.fetch=original;}
+});
+
+test("WTS103 cancel after the partial page posts the control and drops the continuation",async()=>{
+  const wire=todayWire();
+  const h=todayAcquisitionRunner();
+  const gets:string[]=[];const cancels:{url:string;body:any}[]=[];
+  let releaseSecond!:(r:Response)=>void;
+  const second=new Promise<Response>(r=>{releaseSecond=r;});
+  const original=globalThis.fetch;
+  try{
+    globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const url=String(input);
+      if(url.includes("/api/markets/realtime/minute-candles/cancel")){
+        cancels.push({url,body:JSON.parse(String(init?.body))});
+        return Response.json({state:"cancelled",gate_closed:true,core_ack:true});
+      }
+      gets.push(url);
+      return gets.length===1?Response.json(wire.partial):second;
+    }) as typeof fetch;
+    const cleanup=h.runner("intraday",krDeskLiveAdapter.fetchIntraday);
+    for(let i=0;i<200&&gets.length<2;i++)await new Promise<void>(r=>setTimeout(r,1));
+    assert.equal(gets.length,2,"the continuation was dispatched before the switch");
+    h.setContext({code:"000660",session:"NX",timeframe:"3m"});
+    cleanup();
+    releaseSecond(Response.json(wire.finished));
+    await flushTasks();
+    assert.equal(cancels.length,1,"the tab switch must cancel the in-flight acquisition");
+    assert.equal(cancels[0].body.request_id,new URL(gets[0],"http://desk.local").searchParams.get("request_id"));
+    assert.equal(h.applied.length,0,"the continuation for the previous symbol is discarded");
+    assert.deepEqual(h.failures,[]);
+  }finally{globalThis.fetch=original;}
+});
+
+test("WTS103 empty today finalize stays inside the request budget and times out when delayed",async()=>{
+  const wire=todayWire();
+  const budgets:number[]=[];
+  const bounded=(signal:AbortSignal,request:(s:AbortSignal)=>Promise<unknown>,budget:number)=>{
+    budgets.push(budget);
+    return withDeskRequestTimeout(signal,request,budgets.length===3?10:budget);
+  };
+  const adapter={...krDeskLiveAdapter,fetchSparkSeed:async()=>{
+    await new Promise<void>(r=>setTimeout(r,60));
+    return {seeds:{}};
+  }};
+  const h=todayAcquisitionRunner(adapter as typeof krDeskLiveAdapter,{withDeskRequestTimeout:bounded});
+  const calls:string[]=[];
+  const original=globalThis.fetch;
+  try{
+    globalThis.fetch=(async(input:RequestInfo|URL)=>{
+      const url=String(input);calls.push(url);
+      return Response.json(calls.length===1?wire.partial:wire.emptyDay);
+    }) as typeof fetch;
+    const cleanup=h.runner("intraday",adapter.fetchIntraday);
+    for(let i=0;i<200&&h.failures.length===0;i++)await new Promise<void>(r=>setTimeout(r,1));
+    cleanup();
+    assert.equal(calls.length,2);
+    assert.equal(budgets.length,3);
+    assert.equal(budgets[2],DESK_HTTP_TIMEOUT_MS,"finalize asks for the shared 20s page budget");
+    assert.equal(h.failures.length,1,"a delayed spark seed fallback must not hold inFlight forever");
+    assert.match(String((h.failures[0] as Error).message),/10ms 안에 완료되지 않았습니다/);
+    assert.equal(h.applied.length,0);
   }finally{globalThis.fetch=original;}
 });
