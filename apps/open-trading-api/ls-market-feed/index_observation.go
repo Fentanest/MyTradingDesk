@@ -1702,13 +1702,30 @@ func (c *indexObservationCollector) MarkOwnerSocketAbsent() {
 		return
 	}
 	c.mu.Lock()
+	alreadyAbsent := c.lastError == "owner_socket_absent"
 	c.lastError = "owner_socket_absent"
-	c.failures++
 	for _, target := range c.targets {
 		target.lastError = "owner_socket_absent"
 	}
+	if !alreadyAbsent {
+		c.failures++
+	}
 	c.mu.Unlock()
-	log.Printf("TERMINAL WARNING: index observation owner socket absent; existing feed paths continue")
+	if !alreadyAbsent {
+		log.Printf("TERMINAL WARNING: index observation owner socket absent; existing feed paths continue")
+	}
+}
+
+// hasIndexObservationOwner reports whether a live LS system shard still owns
+// the index observation sidecar. A rebuild failure while such a shard remains
+// is not an owner-absent event.
+func hasIndexObservationOwner(shards []*Shard) bool {
+	for _, shard := range shards {
+		if shard != nil && shard.system && !shard.isKIS() && shard.indexObservations != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func copyTicksForCodes(records []indexObservationTick, codes map[string]bool) []indexObservationTick {

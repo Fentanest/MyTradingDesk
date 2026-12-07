@@ -987,6 +987,9 @@ func (s *Shard) serve(ctx context.Context) (serveErr error) {
 	defer func() {
 		if conn == nil {
 			s.journalConnectFailed(ctx, start, serveErr)
+			if ctx.Err() == nil && s.system && s.indexObservations != nil {
+				s.indexObservations.MarkOwnerSocketAbsent()
+			}
 		}
 	}()
 	var transport *handshakeCapture

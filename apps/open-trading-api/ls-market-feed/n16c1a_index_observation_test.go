@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1103,5 +1105,118 @@ func TestIndexObservationBeforeMidnightAdvancesToNearestNextDate(t *testing.T) {
 	}
 	if r[2].TradingDate == nil || *r[2].TradingDate != "20260922" || r[2].Contaminated || r[2].Volume != "2" || c.targets["001"].lastTradingDate != "20260922" || c.targets["001"].lastVolume != 2 {
 		t.Fatalf("next-day state did not advance: %#v", r[2])
+	}
+}
+
+func n16c1aClosedWSURL(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return "ws://" + addr
+}
+
+func TestN16C1A_InitialShardFailureMarksOwnerSocketAbsentOnce(t *testing.T) {
+	now := time.Date(2026, 9, 21, 9, 0, 0, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	f := newFeed(Config{}, nil, time.UTC)
+	f.indexObservations = c
+	attempts := 0
+	var failuresAfterFirst, failuresAfterSecond uint64
+	err := f.connectInitialShards(context.Background(), func(context.Context) error {
+		attempts++
+		if attempts == 2 {
+			failuresAfterFirst = c.Health([]string{"001"})["observation_failures"].(uint64)
+		}
+		if attempts == 3 {
+			failuresAfterSecond = c.Health([]string{"001"})["observation_failures"].(uint64)
+		}
+		if attempts < 3 {
+			return &coordinatorHTTPError{Path: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity}
+		}
+		return &coordinatorConfigError{message: "synthetic structural failure"}
+	}, time.Millisecond, time.Millisecond)
+	if err == nil {
+		t.Fatal("structural failure unexpectedly succeeded")
+	}
+	health := c.Health([]string{"001"})
+	targets := health["index_observation_targets"].([]map[string]any)
+	if health["observation_status"] != "degraded" || health["observation_last_error_class"] != "owner_socket_absent" ||
+		health["observation_failures"].(uint64) != 1 || failuresAfterFirst != 1 || failuresAfterSecond != 1 ||
+		len(targets) != 1 || targets[0]["last_error_class"] != "owner_socket_absent" {
+		t.Fatalf("owner-absent state was not recorded idempotently: health=%#v first=%d second=%d", health, failuresAfterFirst, failuresAfterSecond)
+	}
+	if got := feedHealthStatus(true, feedCounters{shards: 1, connected: 1}); got != "ok" {
+		t.Fatalf("index owner absence changed existing feed health: %s", got)
+	}
+}
+
+func TestN16C1A_RebuildFailureWithLiveOwnerDoesNotMarkAbsent(t *testing.T) {
+	now := time.Date(2026, 9, 21, 9, 0, 0, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	f := newFeed(Config{}, nil, time.UTC)
+	f.indexObservations = c
+	owner := NewShard(0, Config{Subscribe: []string{"trade"}, FeedMode: "krx"}, "token", nil, nil, func() string { return "본장" }, true)
+	owner.indexObservations = c
+	shards := []*Shard{owner}
+	f.shards.Store(&shards)
+	err := f.connectInitialShards(context.Background(), func(context.Context) error {
+		return &coordinatorConfigError{message: "synthetic rebuild failure"}
+	}, time.Millisecond, time.Millisecond)
+	if err == nil {
+		t.Fatal("structural failure unexpectedly succeeded")
+	}
+	if health := c.Health([]string{"001"}); health["observation_failures"].(uint64) != 0 || health["observation_last_error_class"] == "owner_socket_absent" {
+		t.Fatalf("live owner shard was reported absent: %#v", health)
+	}
+}
+
+func TestN16C1A_OwnerSocketDialFailureClearsOnGenerationAndRecounts(t *testing.T) {
+	now := time.Date(2026, 9, 21, 9, 0, 0, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	shard := NewShard(0, Config{WSURL: n16c1aClosedWSURL(t), Subscribe: []string{"trade"}, FeedMode: "krx"}, "token", nil, nil, func() string { return "본장" }, true)
+	shard.indexObservations = c
+	ctx := context.Background()
+	if err := shard.serve(ctx); err == nil {
+		t.Fatal("dial to a closed local port unexpectedly succeeded")
+	}
+	health := c.Health([]string{"001"})
+	if health["observation_last_error_class"] != "owner_socket_absent" || health["observation_failures"].(uint64) != 1 {
+		t.Fatalf("owner socket dial failure was not recorded: %#v", health)
+	}
+	c.BeginGeneration(0, 2)
+	if health := c.Health([]string{"001"}); health["observation_last_error_class"] == "owner_socket_absent" {
+		t.Fatalf("generation start did not clear owner absence: %#v", health)
+	}
+	if err := shard.serve(ctx); err == nil {
+		t.Fatal("second dial to a closed local port unexpectedly succeeded")
+	}
+	if health := c.Health([]string{"001"}); health["observation_last_error_class"] != "owner_socket_absent" || health["observation_failures"].(uint64) != 2 {
+		t.Fatalf("second owner-absent failure was not recounted: %#v", health)
+	}
+}
+
+func TestN16C1A_OwnerAbsentNotMarkedForNonOwnerOrCanceledContext(t *testing.T) {
+	now := time.Date(2026, 9, 21, 9, 0, 0, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	nonOwner := NewShard(0, Config{WSURL: n16c1aClosedWSURL(t), Subscribe: []string{"trade"}, FeedMode: "krx"}, "token", nil, nil, func() string { return "본장" }, false)
+	nonOwner.indexObservations = c
+	if err := nonOwner.serve(context.Background()); err == nil {
+		t.Fatal("non-owner dial to a closed local port unexpectedly succeeded")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	owner := NewShard(0, Config{WSURL: n16c1aClosedWSURL(t), Subscribe: []string{"trade"}, FeedMode: "krx"}, "token", nil, nil, func() string { return "본장" }, true)
+	owner.indexObservations = c
+	if err := owner.serve(canceled); err == nil {
+		t.Fatal("canceled owner dial unexpectedly succeeded")
+	}
+	if health := c.Health([]string{"001"}); health["observation_failures"].(uint64) != 0 {
+		t.Fatalf("non-owner or canceled serve marked the owner absent: %#v", health)
 	}
 }
