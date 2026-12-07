@@ -213,7 +213,12 @@ export function useDeskController(
       }
     };
     const tick = () => {
-      if (market === "us") setClockMs(Date.now());
+      // 미장 안내 판정은 분 단위([20:30, 21:00) ET)다. 초(秒)까지 갱신하면
+      // DeskPage 전체가 매초 리렌더되므로, 분이 바뀔 때만 상태를 올린다.
+      if (market === "us") {
+        const minuteMs = Math.floor(Date.now() / 60_000) * 60_000;
+        setClockMs((prev) => (prev === minuteMs ? prev : minuteMs));
+      }
       const now = performance.now();
       const current = authorityLifetime.value();
       if (inFlight) {
