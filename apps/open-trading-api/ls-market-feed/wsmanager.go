@@ -669,8 +669,11 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if s.isKIS() {
 			s.retireKISSafetyRegistration(sub)
 		}
+		kisAuctionRelease := s.auction.enabled && isKISDomesticQuoteTR(sub.TrCd)
 		if auctionIndicationTRs[sub.TrCd] {
 			s.retireAuction(ctx, sub, "demand_released")
+		} else if kisAuctionRelease {
+			s.retireAuction(ctx, sub, "unsubscribed")
 		}
 		if s.bus != nil && s.bus.observations != nil {
 			s.bus.observations.EndSubscription(s.id, 0, sub, time.Now())
@@ -682,7 +685,7 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if s.handoffs != nil {
 			s.handoffs.release(s, sub)
 		}
-		if auctionIndicationTRs[sub.TrCd] {
+		if auctionIndicationTRs[sub.TrCd] || kisAuctionRelease {
 			select {
 			case <-ctx.Done():
 				return nil
@@ -1771,6 +1774,11 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		return nil
 	}
 	if writerTR(trCd) && code != "" {
+		if s.isKIS() {
+			// Expected-execution fields share this quote registration; the
+			// auction lifecycle publishes them under their own keys.
+			s.handleKISAuctionFrame(ctx, generation, trCd, header, body, now)
+		}
 		trade := tradeTRs[trCd]
 		axis := registrationAxis(trCd, frameMarket)
 		mode := axis

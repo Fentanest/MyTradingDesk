@@ -835,6 +835,26 @@ func (s *Shard) kisFrameFromRecord(trID string, r map[string]string) (kisFrame, 
 		}
 		set(prefix+"totofferrem", "TOTAL_ASKP_RSQN")
 		set(prefix+"totbidrem", "TOTAL_BIDP_RSQN")
+		// Expected-execution fields ride on the same quote frame; the auction
+		// lifecycle publishes them under their own keys (never the orderbook).
+		set("hour_cls_code", "HOUR_CLS_CODE")
+		set("yeprice", "ANTC_CNPR")
+		set("yevolume", "ANTC_CNQN") // 예상 체결량, NOT the cumulative ANTC_VOL.
+		set("jnilchange", "ANTC_CNTG_VRSS")
+		set("jnilysign", "ANTC_CNTG_VRSS_SIGN")
+		set("jnilydrate", "ANTC_CNTG_PRDY_CTRT")
+		set("yofferho0", "ASKP1")
+		set("ybidho0", "BIDP1")
+		set("yofferrem0", "ASKP_RSQN1")
+		set("ybidrem0", "BIDP_RSQN1")
+		if trID == kisDomesticQuoteTR {
+			switch r["ANTC_EXCH_CLS_CODE"] {
+			case "1":
+				body["exchname"] = "KRX"
+			case "2":
+				body["exchname"] = "NXT"
+			}
+		}
 	case kisOverseasTradeTR, kisOverseasQuoteTR:
 		symbol, ok := s.kisOverseasSymbol(r["SYMB"])
 		if !ok {

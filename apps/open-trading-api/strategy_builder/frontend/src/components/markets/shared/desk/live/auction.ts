@@ -18,13 +18,16 @@ const decimal = (value: string | null | undefined, positive: boolean): number | 
 };
 export function auctionPresentation(row: AuctionIndication | null | undefined, code: string, market: string) {
   const current = decodeAuction(row, code, market as SessionQuoteMarket);
-  const phase = current?.venue !== "nxt" ? current?.phase : null;
+  const phase = current?.phase ?? null;
   const price = current?.state === "available" ? decimal(current.expected_price, true) : null;
   const volume = current?.state === "available" ? decimal(current.expected_volume, false) : null;
+  // A ended/invalidated row has no current auction, so its phase note must not
+  // survive (NXT/unified outside the auction window).
+  const noteVisible = current != null && current.state !== "ended" && current.state !== "invalidated";
   return {
     expectedPrice: price != null && volume != null ? price : null,
     expectedVolume: price != null && volume != null ? volume : null,
-    auctionNote: phase === "opening_auction" ? "시가 단일가 접수 중" : phase === "closing_auction" ? "종가 단일가 접수 중" : null,
+    auctionNote: noteVisible ? (phase === "opening_auction" ? "시가 단일가 접수 중" : phase === "closing_auction" ? "종가 단일가 접수 중" : null) : null,
   };
 }
 

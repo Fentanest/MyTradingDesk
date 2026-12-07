@@ -518,6 +518,39 @@ func (s *Shard) auctionFrame(ctx context.Context, generation uint64, tr string, 
 	return true
 }
 
+// handleKISAuctionFrame reuses the LS activation lifecycle for the KIS domestic
+// quote streams. A frame whose HOUR_CLS_CODE is an expected-execution code opens
+// an activation if none is active for this generation and then publishes through
+// auctionFrame; any other code retires an active one immediately (09:00
+// transition). The orderbook path is untouched: auction writes are separate keys
+// and never synthesize md:orderbook.
+func (s *Shard) handleKISAuctionFrame(ctx context.Context, generation uint64, tr string, header, body map[string]any, now time.Time) {
+	if !s.auction.enabled || !isKISDomesticQuoteTR(tr) {
+		return
+	}
+	sub := Sub{tr, toStr(header["tr_key"])}
+	switch strings.TrimSpace(toStr(body["hour_cls_code"])) {
+	case "A", "B", "C", "D":
+		s.auction.mu.Lock()
+		v := s.auction.active[sub]
+		active := v != nil && v.Generation == generation
+		s.auction.mu.Unlock()
+		if !active {
+			if err := s.beginAuction(ctx, sub, generation, now); err != nil {
+				return
+			}
+		}
+		s.auctionFrame(ctx, generation, tr, header, body, now)
+	default:
+		s.auction.mu.Lock()
+		active := s.auction.active[sub] != nil
+		s.auction.mu.Unlock()
+		if active {
+			s.retireAuction(ctx, sub, "outside_auction")
+		}
+	}
+}
+
 // Heartbeat ownership and diagnose missing frames independently of the calendar.
 func (s *Shard) maintainAuctions(ctx context.Context, now time.Time) {
 	a := &s.auction

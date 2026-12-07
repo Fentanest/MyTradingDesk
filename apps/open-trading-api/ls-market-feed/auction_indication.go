@@ -53,15 +53,25 @@ func auctionIndicationTopic(venue, code string) string {
 
 func auctionVenue(tr string) string {
 	switch tr {
-	case auctionKOSPITr, auctionKOSDAQTr:
+	case auctionKOSPITr, auctionKOSDAQTr, kisKRXQuoteTR:
 		return "krx"
-	case auctionNXTTr:
+	case auctionNXTTr, kisNXTQuoteTR:
 		return "nxt"
-	case auctionUnifiedTr:
+	case auctionUnifiedTr, kisDomesticQuoteTR:
 		return "unified"
 	default:
 		return "unknown"
 	}
+}
+
+// isKISDomesticQuoteTR names the three KIS domestic quote streams whose frames
+// also carry the expected-execution (HOUR_CLS_CODE) fields.
+func isKISDomesticQuoteTR(tr string) bool {
+	switch tr {
+	case kisKRXQuoteTR, kisNXTQuoteTR, kisDomesticQuoteTR:
+		return true
+	}
+	return false
 }
 
 // normalizeAuctionIndication owns only fields in the four official realtime
@@ -76,6 +86,7 @@ func normalizeAuctionIndication(tr, code, sourceKey string, body map[string]any,
 		"source_tr":             tr,
 		"source_key":            sourceKey,
 		"hotime":                toStr(body["hotime"]),
+		"hour_cls_code":         toStr(body["hour_cls_code"]),
 		"expected_price":        toStr(body["yeprice"]),
 		"expected_volume":       toStr(body["yevolume"]),
 		"change_sign":           toStr(body["jnilysign"]),
