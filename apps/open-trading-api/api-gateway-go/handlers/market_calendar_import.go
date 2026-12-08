@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	mcalBaseURL      = "https://raw.githubusercontent.com/Fentanest/WorklazyTools/market-calendar-data/public/v1/"
+	mcalBaseURL      = "https://raw.githubusercontent.com/Fentanest/WorklazyTools/market-calendar-data/public/v2/"
 	mcalMaxFileBytes = 64 << 20
 )
 
@@ -170,7 +170,9 @@ func mcalParseManifest(raw []byte) (mcalManifest, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return m, err
 	}
-	if m.SchemaVersion != 1 || m.GenerationID == "" || len(m.Files) == 0 {
+	// 1 = archived v1 bundle replay, 2 = library/rules/cross-check v2 bundle.
+	// Any other value (0, 3, ...) is a different manifest contract.
+	if (m.SchemaVersion != 1 && m.SchemaVersion != 2) || m.GenerationID == "" || len(m.Files) == 0 {
 		return m, fmt.Errorf("mcal_manifest_schema")
 	}
 	for _, f := range m.Files {
