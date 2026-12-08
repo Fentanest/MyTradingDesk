@@ -255,7 +255,7 @@ fn index_daily_result(period: &'static str) -> ChartResult {
         live_leg_outcome: "bars".into(),
         ..Default::default()
     };
-    finalize_current_bar_authority(&mut prov, &candles, period, None, now);
+    finalize_current_bar_authority(&mut prov, &candles, "SPI@SPX", period, None, now);
     ChartResult {
         fetch: OverseasChartFetch {
             tr: "t3518".into(),

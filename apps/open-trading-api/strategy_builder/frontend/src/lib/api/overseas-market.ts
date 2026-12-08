@@ -603,7 +603,7 @@ interface OverseasLsChartRawBar {
   amount?: number;
   /** 이 행만의 provenance. typed quote 보정은 `quote_seed`. */
   origin?: string;
-  finality?: "forming" | "final";
+  finality?: "forming" | "provisional" | "final";
   capture_coverage?: "complete" | "partial";
 }
 
@@ -781,7 +781,7 @@ export interface OverseasLsChartBar {
   volume: number;
   amount: number;
   origin?: string;
-  finality?: "forming" | "final";
+  finality?: "forming" | "provisional" | "final";
   captureCoverage?: "complete" | "partial";
 }
 
@@ -1673,7 +1673,7 @@ async function fetchOverseasLsChart(args: {
       volume: toNumber(raw.v),
       amount: toNumber(raw.amount),
       origin: String(raw.origin ?? ""),
-      finality: raw.finality === "forming" ? "forming" : raw.finality === "final" ? "final" : undefined,
+      finality: raw.finality === "forming" ? "forming" : raw.finality === "provisional" ? "provisional" : raw.finality === "final" ? "final" : undefined,
       captureCoverage:
         raw.capture_coverage === "complete" || raw.capture_coverage === "partial"
           ? raw.capture_coverage

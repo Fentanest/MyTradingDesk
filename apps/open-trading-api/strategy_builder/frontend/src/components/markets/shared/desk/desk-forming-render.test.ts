@@ -394,3 +394,18 @@ test("RF-PROVISIONAL: 국장 일봉에서 미확정(unsettled) 마지막 봉이 
   const settled = deskFormingRender({ rows: rows.map(row => ({ ...row, unsettled: false })), forming: null, timeframe: "D", theme: "light" as never, market: "kr" });
   assert.equal(settled.indicatorBasis.includesUnsettled, false);
 });
+
+test("S4b: US provisional 봉도 국장과 같은 경로로 지표 잠정·거래량 muted 로 렌더된다", () => {
+  const rows = official(30).map((row, index) =>
+    index === 29 ? { ...row, provisional: true } : row);
+  const out = deskFormingRender({ rows, forming: null, timeframe: "D", theme: "light", market: "us" });
+  assert.equal(out.indicatorBasis.includesUnsettled, true);
+  assert.equal(
+    out.volumes.at(-1)!.color,
+    withAlpha(TRADING_VIEW_THEMES.light.muted, 0.45),
+    "정산 전 거래량은 확정 봉 색으로 그리지 않는다",
+  );
+  assert.equal(out.volumes[0].color, undefined);
+  const settled = deskFormingRender({ rows: official(30), forming: null, timeframe: "D", theme: "light", market: "us" });
+  assert.equal(settled.indicatorBasis.includesUnsettled, false);
+});

@@ -319,3 +319,35 @@ func TestOverseasChartPeriodSecondsMatchesThePeriodToken(t *testing.T) {
 		}
 	}
 }
+
+// S4b: US 주식 D/W/M/Y 응답에 `finality:"provisional"` 봉이 하나라도 있으면
+// `to=` 가 과거라 `settled` 등급이 잡혀도 게이트웨이 캐시는 익일 평일 09:30 ET
+// (`retry_at`)을 넘지 못한다. 봉별 finality 는 본문에 그대로 보존된다.
+func TestOverseasChartProvisionalCandleClampsDailyCacheAndKeepsFinality(t *testing.T) {
+	base := etTime(t, "2026-12-07", 20, 0)
+	retry := etTime(t, "2026-12-08", 9, 30)
+	for _, period := range []string{"D", "W", "M", "Y"} {
+		res := &overseasChartEngineResponse{
+			CurrentBarState: "present",
+			RetryAt:         retry.Format(time.RFC3339),
+			Candles: []overseasChartEngineCandle{
+				{Ts: base.Unix(), Close: 101, Finality: "provisional"},
+				{Ts: base.Unix() - 86400, Close: 100, Finality: "final"},
+			},
+		}
+		// `to=` 를 어제로 두어 정지(settled) 등급이 잡히는 경우도 포함한다.
+		plan := overseasChartCachePlanFor(period, "20261206", res, base)
+		fresh, stale := overseasChartCacheDeadlines(period, plan, res, base)
+		if fresh.After(retry) || stale.After(retry) {
+			t.Fatalf("%s: fresh=%v stale=%v retry=%v (tier=%s)", period, fresh, stale, retry, plan.Tier)
+		}
+		payload := renderOverseasChartPayload(res)
+		candles, ok := payload["candles"].([]overseasChartCandle)
+		if !ok || len(candles) != 2 {
+			t.Fatalf("%s: candles=%T %v", period, payload["candles"], payload["candles"])
+		}
+		if candles[0].Finality != "provisional" || candles[1].Finality != "final" {
+			t.Fatalf("%s: finality dropped: %+v", period, candles)
+		}
+	}
+}

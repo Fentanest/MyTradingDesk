@@ -27,6 +27,7 @@ import test from "node:test";
 import { clearSharedExecutionReads } from "@/lib/api/client";
 
 import {
+  toDeskCandles,
   usDeskLiveAdapter,
   usFrameAxis,
   usFrameTradeTs,
@@ -1264,4 +1265,20 @@ test("period candles return without index reads; RS failure stays in the common 
   assert.equal(patch?.rsNote, "지수 조회 실패");
   assert.equal(mergeDeskRelativeStrength(primary.overlay, patch).candles, primary.overlay.candles);
   assert.ok(calls.some(c => c.url.includes("index-series")));
+});
+
+test("S4b: finality provisional 은 provisional 로 매핑되고 지난 봉에 unsettled 를 세우지 않는다", () => {
+  const bar = (startTs: number, finality: "provisional" | "final") => ({
+    startTs, endTs: startTs + 86_400,
+    localDate: "20261207", localTime: "", localTimeEnd: "",
+    tradingDate: "2026-12-07", serverSession: "",
+    open: 100, high: 101, low: 99, close: 100, volume: 10, amount: 1000,
+    origin: "", finality, captureCoverage: "complete" as const,
+  });
+  const candles = toDeskCandles([bar(100, "provisional"), bar(200, "final")] as never, 200);
+  assert.equal(candles[0].provisional, true);
+  assert.equal(candles[0].unsettled, undefined);
+  assert.equal(candles[0].finality, "provisional");
+  assert.equal(candles[1].provisional, undefined);
+  assert.equal(candles[1].unsettled, true, "현재 진행 중 봉만 unsettled 다");
 });

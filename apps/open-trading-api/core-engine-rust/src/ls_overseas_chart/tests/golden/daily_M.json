@@ -5,6 +5,7 @@
     {
       "amount": 2002.0,
       "close": 103.0,
+      "finality": "final",
       "high": 104.0,
       "local_date": "20260930",
       "local_time": "",
@@ -18,6 +19,7 @@
     {
       "amount": 2001.0,
       "close": 102.0,
+      "finality": "final",
       "high": 103.0,
       "local_date": "20261031",
       "local_time": "",
@@ -31,6 +33,7 @@
     {
       "amount": 2000.0,
       "close": 101.0,
+      "finality": "final",
       "high": 102.0,
       "local_date": "20261128",
       "local_time": "",

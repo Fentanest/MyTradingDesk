@@ -212,8 +212,15 @@ export function buildDeskTechnical(
     : 0;
   const vol20 = Math.sqrt(variance) * Math.sqrt(252) * 100;
 
-  const lastVolume = daily[daily.length - 1]?.volume ?? 0;
-  const vol20Series = movingAverage(daily.map((c) => c.volume), 20);
+  const lastBar = daily[daily.length - 1];
+  const lastVolume = lastBar?.volume ?? 0;
+  const lastVolumeProvisional = lastBar?.provisional === true;
+  const lastVolumeUnsettled = lastBar?.unsettled === true;
+  // 정산 전(provisional) 또는 진행 중(unsettled) 마지막 봉의 부분 거래량이
+  // 20일 평균을 끌어내리지 않게 직전 확정 봉까지로 계산한다.
+  const settledVolumeRows =
+    lastVolumeProvisional || lastVolumeUnsettled ? daily.slice(0, -1) : daily;
+  const vol20Series = movingAverage(settledVolumeRows.map((c) => c.volume), 20);
   const avgVolume20 = latestDefinedNumber(vol20Series);
   const volumeRatio = avgVolume20 > 0 ? (lastVolume / avgVolume20) * 100 : 0;
 
@@ -257,8 +264,8 @@ export function buildDeskTechnical(
         { label: "20일 변동성", value: fmtPct(vol20), role: "연율화" },
       ]},
       { title: "거래량", caption: "수급 체력 확인", rows: [
-        { label: "거래량", value: `${presentation.qty(lastVolume)}주`, role: "최근 봉 기준" },
-        { label: "20일 평균 거래량", value: `${presentation.qty(Math.round(avgVolume20))}주`, role: daily.at(-1)?.unsettled ? "하루 전체 기준" : `평균 대비 ${Math.round(volumeRatio)}%` },
+        { label: "거래량", value: `${presentation.qty(lastVolume)}주`, role: lastVolumeProvisional ? "잠정(정산 전)" : lastVolumeUnsettled ? "진행 중 봉 기준" : "최근 봉 기준" },
+        { label: "20일 평균 거래량", value: `${presentation.qty(Math.round(avgVolume20))}주`, role: lastVolumeProvisional ? "잠정(정산 전) · 직전 확정 봉 기준" : lastVolumeUnsettled ? "하루 전체 기준" : `평균 대비 ${Math.round(volumeRatio)}%` },
       ]},
     ],
   };

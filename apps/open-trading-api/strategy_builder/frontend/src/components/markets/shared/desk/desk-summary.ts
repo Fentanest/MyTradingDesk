@@ -27,11 +27,12 @@ export function deskSummary(
     ];
   } else if (timeframe === 'D' && !tiles?.length && overlay.candles?.length) {
     const bar = overlay.candles.at(-1)!;
+    const provisional = bar.provisional === true || bar.unsettled === true;
     tiles = [
       { label: '시가 · 일봉', value: price(bar.open) },
       { label: '고가 · 일봉', value: price(bar.high), tone: 'ds-up' },
       { label: '저가 · 일봉', value: price(bar.low), tone: 'ds-down' },
-      { label: '거래량 · 일봉', value: quantity(bar.volume) },
+      { label: provisional ? '거래량 · 일봉 (잠정)' : '거래량 · 일봉', value: quantity(bar.volume) },
     ] as DeskTile[];
   }
   const facts = overlay.stockInfo?.facts.filter(fact =>

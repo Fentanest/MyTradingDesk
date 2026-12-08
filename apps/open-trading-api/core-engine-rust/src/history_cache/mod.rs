@@ -19,6 +19,7 @@ mod ownership;
 pub(crate) use ownership::{log_epoch_reservation_failure_once, reserve_observation_epoch};
 pub(crate) mod control;
 mod finality;
+pub(crate) use finality::us_stock_storage_settled_at;
 pub(crate) mod display_acquisition;
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,15 @@ pub(crate) fn lock_owner_tests() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// 지수 심볼 판정의 단일 목록. `Key::index()` 와 차트 렌더/캐시 경계가 같은
+/// 목록을 쓰도록 여기 한 곳에 둔다.
+pub(crate) fn is_index_symbol(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "0001" | "1001" | "2001" | "SPI@SPX" | "NAS@IXIC" | "DJI@DJI" | "USI@SOXX"
+    )
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Key {
@@ -75,10 +85,7 @@ impl Key {
         self.market == "us" && self.timeframe == "Y" && self.index()
     }
     pub(crate) fn index(&self) -> bool {
-        matches!(
-            self.symbol.as_str(),
-            "0001" | "1001" | "2001" | "SPI@SPX" | "NAS@IXIC" | "DJI@DJI" | "USI@SOXX"
-        )
+        is_index_symbol(&self.symbol)
     }
     pub(crate) fn all_sessions(&self) -> bool {
         self.market == "us" && self.session == "all" && self.timeframe.ends_with('m') && !self.index()

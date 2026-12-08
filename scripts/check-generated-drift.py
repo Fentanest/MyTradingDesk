@@ -20,8 +20,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OPEN_API_ROOT = REPO_ROOT / "apps/open-trading-api"
@@ -463,6 +465,107 @@ def validate_contracts() -> None:
             f"{where}.instant: RFC3339 시각이어야 합니다",
         )
 
+    # US 일봉 저장·확정 경계 공용 계약(WTS·BT 바이트 동일). cases 16건을
+    # America/New_York 벽시계로 교차 계산해 계약 숫자가 실제 정산 경계와 같은지
+    # 검증한다 — 표만 보고 표를 검증하지 않는다.
+    settlement = load_contract("us-daily-settlement-contract.json")
+    require_integer(settlement.get("version"), "settlement.version")
+    require(settlement["version"] == 1, "settlement.version: 1이어야 합니다")
+    require(
+        settlement.get("timezone") == "America/New_York",
+        "settlement.timezone: America/New_York",
+    )
+    require(
+        settlement.get("extends") == "us-session-contract.json",
+        "settlement.extends: us-session-contract.json",
+    )
+    require(settlement.get("provider") == "LS", "settlement.provider: LS")
+    require(settlement.get("tr") == "g3204", "settlement.tr: g3204")
+    require(settlement.get("market") == "us", "settlement.market: us")
+    require(settlement.get("asset_class") == "equity", "settlement.asset_class: equity")
+    require(
+        settlement.get("periods") == ["D", "W", "M", "Y"],
+        "settlement.periods: D/W/M/Y",
+    )
+    policy = require_object(
+        settlement.get("us_equity_daily_storage_settlement"),
+        "settlement.us_equity_daily_storage_settlement",
+    )
+    require(policy.get("mode") == "next_weekday_et_hhmm", "settlement.mode")
+    require(policy.get("hour") == 9 and policy.get("minute") == 30, "settlement.hour/minute")
+    require(policy.get("et_minute_of_day") == 570, "settlement.et_minute_of_day")
+    require(policy.get("et_wall_clock") == "09:30:00", "settlement.et_wall_clock")
+    require(policy.get("calendar_independent") is True, "settlement.calendar_independent")
+    recovery = require_object(
+        policy.get("holiday_unsettled_recovery"),
+        "settlement.holiday_unsettled_recovery",
+    )
+    for key in ("bt", "wts"):
+        require_string(recovery.get(key), f"settlement.holiday_unsettled_recovery.{key}")
+
+    ny = ZoneInfo("America/New_York")
+
+    def next_weekday(value: date) -> date:
+        return value + timedelta(days={0: 1, 1: 1, 2: 1, 3: 1, 4: 3, 5: 2, 6: 1}[value.weekday()])
+
+    def bucket_end(value: date, period: str) -> date:
+        if period == "D":
+            return value
+        if period == "W":
+            return value - timedelta(days=value.weekday()) + timedelta(days=4)
+        if period == "M":
+            first_next = (value.replace(day=1) + timedelta(days=32)).replace(day=1)
+            last = first_next - timedelta(days=1)
+        elif period == "Y":
+            last = date(value.year, 12, 31)
+        else:
+            raise ContractError(f"settlement: 알 수 없는 period {period!r}")
+        while last.weekday() >= 5:
+            last -= timedelta(days=1)
+        return last
+
+    cases = require_list(settlement.get("cases"), "settlement.cases")
+    require(len(cases) == 16, "settlement.cases: 16건이어야 합니다")
+    seen_ids: set[str] = set()
+    for index, value in enumerate(cases):
+        where = f"settlement.cases[{index}]"
+        case = require_object(value, where)
+        for key in (
+            "id", "bar_date", "period", "bucket_end",
+            "settled_at_et", "received_at_et",
+        ):
+            require_string(case.get(key), f"{where}.{key}")
+        for key in ("settled_at_ts", "received_at_ts"):
+            require_integer(case.get(key), f"{where}.{key}")
+        require_boolean(case.get("settled"), f"{where}.settled")
+        require(case["id"] not in seen_ids, f"{where}.id: 중복 {case['id']!r}")
+        seen_ids.add(case["id"])
+        require(case["period"] in ("D", "W", "M", "Y"), f"{where}.period")
+        bar_date = date.fromisoformat(case["bar_date"])
+        expected_bucket_end = bucket_end(bar_date, case["period"])
+        require(
+            expected_bucket_end.isoformat() == case["bucket_end"],
+            f"{where}.bucket_end: {expected_bucket_end.isoformat()} 이어야 합니다",
+        )
+        settled_local = datetime.combine(next_weekday(expected_bucket_end), time(9, 30), tzinfo=ny)
+        require(
+            int(settled_local.timestamp()) == case["settled_at_ts"],
+            f"{where}.settled_at_ts: {int(settled_local.timestamp())} 이어야 합니다",
+        )
+        require(
+            settled_local.isoformat(timespec="seconds") == case["settled_at_et"],
+            f"{where}.settled_at_et: {settled_local.isoformat(timespec='seconds')} 이어야 합니다",
+        )
+        received_local = datetime.fromisoformat(case["received_at_et"])
+        require(
+            int(received_local.timestamp()) == case["received_at_ts"],
+            f"{where}.received_at_ts: received_at_et 와 다릅니다",
+        )
+        require(
+            (case["received_at_ts"] >= case["settled_at_ts"]) == case["settled"],
+            f"{where}.settled: 수신 시각과 settled 플래그가 다릅니다",
+        )
+
     market = load_contract("ls-market-event-contract.json")
     require_integer(market.get("version"), "market.version")
     redis = require_object(market.get("redis"), "market.redis")
@@ -529,7 +632,8 @@ def validate_contracts() -> None:
 
     print(
         "Validated contract schemas: domestic-session-contract.json, "
-        "us-session-contract.json, ls-market-event-contract.json"
+        "us-session-contract.json, us-daily-settlement-contract.json, "
+        "ls-market-event-contract.json"
     )
 
 

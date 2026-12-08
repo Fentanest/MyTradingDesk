@@ -159,7 +159,9 @@ const CACHE_MAX_BARS: usize = 2_000_000;
 ///             실제 요청 거래일만 스토어 필수 범위/응답 범위로 삼는다.
 /// `v9n15dfix` = 제한된 provider leg의 거래일 경계·완료일 검증을 추가하고, 범위 밖
 ///                응답을 시장 무자료와 분리한다.
-const BAR_LABEL_CACHE_TOKEN: &str = "v11ls";
+/// `v12ls` = US 주식 D/W/M/Y 봉별 `finality`(forming/provisional/final)가 붙었다.
+///            봉별 finality 가 없는 구 캐시 본문과 섞이지 않게 세대를 올린다.
+const BAR_LABEL_CACHE_TOKEN: &str = "v12ls";
 
 
 struct CacheEntry {
