@@ -244,9 +244,13 @@ struct Provenance {
     provider_finality: String,
     /// Acquisition time for the provider row/seed represented by the proof.
     provider_captured_at: String,
-    /// `retry_at`이 단순 TTL이 아니라 16:00/20:00 ET 권위 전환 경계인가.
+    /// `retry_at`이 단순 TTL이 아니라 16:00 ET 권위 전환 경계인가.
     /// 직렬화하지 않는 내부 표식이며, stale 캐시도 그 경계에서 끊는 데 쓴다.
     authority_boundary_retry: bool,
+    /// US 주식 D/W/M/Y 미정산 봉의 가장 이른 저장 정산 경계(epoch sec). 응답
+    /// `retry_at` 보다 길게 잡힌 stale 캐시를 이 경계에서 끊는 내부 전용 상한이다.
+    /// `retry_at` 자체를 앞당기지 않으므로 장중 정상 TTL·stale 폴백을 깎지 않는다.
+    storage_settlement_cap: Option<i64>,
 }
 
 /// **캐시 키별** 단일 비행 잠금. 잠금을 잡은 뒤 캐시를 **다시** 확인하므로, 같은 키를
@@ -914,6 +918,12 @@ fn insert_cache(
             fresh_expires_at = fresh_expires_at.min(retry);
             stale_expires_at = stale_expires_at.min(retry);
         }
+    }
+    if let Some(cap) = data.prov.storage_settlement_cap {
+        let cap = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(cap.max(0) as u64);
+        fresh_expires_at = fresh_expires_at.min(cap);
+        stale_expires_at = stale_expires_at.min(cap);
     }
     let over = |c: &std::collections::HashMap<String, CacheEntry>| {
         c.len() >= CACHE_MAX_ENTRIES || cached_bars(c) >= CACHE_MAX_BARS

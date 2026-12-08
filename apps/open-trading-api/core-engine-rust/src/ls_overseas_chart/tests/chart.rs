@@ -1701,10 +1701,13 @@
     #[test]
     fn us_daily_stock_bar_is_provisional_until_next_weekday_open() {
         let _serial = lock_chart_cache();
-        for (now_text, want_finality, want_retry) in [
-            ("2026-12-07T01:06:00Z", "provisional", Some("2026-12-08T14:30:00Z")),
-            ("2026-12-08T14:29:59Z", "provisional", Some("2026-12-08T14:30:00Z")),
-            ("2026-12-08T14:30:00Z", "final", None),
+        for (now_text, want_finality, want_cap, want_boundary_flag) in [
+            // 월요일 20:06 EST(= 2026-12-08T01:06Z) — 비-현재 12/07 봉은 아직 미정산.
+            ("2026-12-08T01:06:00Z", "provisional", Some("2026-12-08T14:30:00Z"), false),
+            // 09:29:59 의 next_regular_open 은 분 단위 탐색이라 09:30:59 로 잡혀
+            // 정산 경계보다 늦다 — 이때만 16:00식 권위 표식이 함께 선다.
+            ("2026-12-08T14:29:59Z", "provisional", Some("2026-12-08T14:30:00Z"), true),
+            ("2026-12-08T14:30:00Z", "final", None, false),
         ] {
             let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
             let mut result = fetch_with(vec![settlement_bar("20261207")]);
@@ -1713,31 +1716,58 @@
             );
             let body = render_at(now, "AAPL", "82", "D", None, None, 5000, &result, false, None);
             assert_eq!(body["candles"][0]["finality"], want_finality, "{now_text}");
-            match want_retry {
-                Some(retry) => {
-                    // 상한 절단이다 — 기본 TTL 이 더 짧으면 그대로 두고, 절대
-                    // 정산 경계를 넘지 않는 것만 보장한다.
+            match want_cap {
+                Some(cap) => {
+                    let cap = chrono::DateTime::parse_from_rfc3339(cap).unwrap().timestamp();
+                    assert_eq!(result.prov.storage_settlement_cap, Some(cap), "{now_text}");
                     let retry_at = chrono::DateTime::parse_from_rfc3339(&result.prov.retry_at)
                         .unwrap()
                         .timestamp();
-                    let boundary =
-                        chrono::DateTime::parse_from_rfc3339(retry).unwrap().timestamp();
-                    assert!(retry_at <= boundary, "{now_text}: {retry_at} > {boundary}");
-                    assert!(result.prov.authority_boundary_retry, "{now_text}");
+                    assert!(retry_at <= cap, "{now_text}: {retry_at} > {cap}");
+                    assert_eq!(
+                        result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                    );
                 }
-                None => assert!(!result.prov.authority_boundary_retry, "{now_text}"),
+                None => {
+                    assert_eq!(result.prov.storage_settlement_cap, None, "{now_text}");
+                    assert_eq!(
+                        result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                    );
+                }
             }
         }
+
+        // 2026-12-08T01:06Z 는 월요일 20:06 EST 다. 현재 거래일(화 12/08) 봉이
+        // 없으므로 `not_expected` 이고, 12/07 봉은 아직 provisional 이다.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T01:06:00Z")
+            .unwrap()
+            .timestamp();
+        let mut result = fetch_with(vec![settlement_bar("20261207")]);
+        finalize_current_bar_authority(
+            &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
+        );
+        assert_eq!(result.prov.current_bar_state, "not_expected");
+        assert_eq!(
+            result.prov.storage_settlement_cap,
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-08T14:30:00Z")
+                    .unwrap()
+                    .timestamp()
+            )
+        );
     }
 
     #[test]
     fn friday_daily_bar_stays_provisional_through_weekend_until_monday_open() {
         let _serial = lock_chart_cache();
-        for (now_text, want) in [
-            ("2026-12-05T14:30:00Z", "provisional"),
-            ("2026-12-06T14:30:00Z", "provisional"),
-            ("2026-12-07T14:29:59Z", "provisional"),
-            ("2026-12-07T14:30:00Z", "final"),
+        let cap = chrono::DateTime::parse_from_rfc3339("2026-12-07T14:30:00Z")
+            .unwrap()
+            .timestamp();
+        for (now_text, want, want_boundary_flag) in [
+            ("2026-12-05T14:30:00Z", "provisional", false),
+            ("2026-12-06T14:30:00Z", "provisional", false),
+            ("2026-12-07T14:29:59Z", "provisional", true),
+            ("2026-12-07T14:30:00Z", "final", false),
         ] {
             let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
             let mut result = fetch_with(vec![settlement_bar("20261204")]);
@@ -1747,24 +1777,32 @@
             let body = render_at(now, "AAPL", "82", "D", None, None, 5000, &result, false, None);
             assert_eq!(body["candles"][0]["finality"], want, "{now_text}");
             if want == "provisional" {
+                assert_eq!(result.prov.storage_settlement_cap, Some(cap), "{now_text}");
                 let retry_at = chrono::DateTime::parse_from_rfc3339(&result.prov.retry_at)
                     .unwrap()
                     .timestamp();
-                let boundary = chrono::DateTime::parse_from_rfc3339("2026-12-07T14:30:00Z")
-                    .unwrap()
-                    .timestamp();
-                assert!(retry_at <= boundary, "{now_text}: {retry_at} > {boundary}");
-                assert!(result.prov.authority_boundary_retry, "{now_text}");
+                assert!(retry_at <= cap, "{now_text}: {retry_at} > {cap}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
+            } else {
+                assert_eq!(result.prov.storage_settlement_cap, None, "{now_text}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
             }
         }
     }
 
     #[test]
-    fn weekly_unsettled_bar_is_provisional_and_retry_is_capped() {
+    fn weekly_unsettled_bar_is_provisional_and_capped_at_settlement() {
         let _serial = lock_chart_cache();
-        for (now_text, want) in [
-            ("2026-12-14T13:00:00Z", "provisional"),
-            ("2026-12-14T14:30:00Z", "final"),
+        let cap = chrono::DateTime::parse_from_rfc3339("2026-12-14T14:30:00Z")
+            .unwrap()
+            .timestamp();
+        for (now_text, want, want_boundary_flag) in [
+            ("2026-12-14T13:00:00Z", "provisional", false),
+            ("2026-12-14T14:30:00Z", "final", false),
         ] {
             let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
             let mut result = fetch_with(vec![settlement_bar("20261207")]);
@@ -1774,39 +1812,52 @@
             let body = render_at(now, "AAPL", "82", "W", None, None, 5000, &result, false, None);
             assert_eq!(body["candles"][0]["finality"], want, "{now_text}");
             if want == "provisional" {
+                assert_eq!(result.prov.storage_settlement_cap, Some(cap), "{now_text}");
                 let retry_at = chrono::DateTime::parse_from_rfc3339(&result.prov.retry_at)
                     .unwrap()
                     .timestamp();
-                let boundary = chrono::DateTime::parse_from_rfc3339("2026-12-14T14:30:00Z")
-                    .unwrap()
-                    .timestamp();
-                assert!(retry_at <= boundary, "{now_text}: {retry_at} > {boundary}");
-                assert!(result.prov.authority_boundary_retry, "{now_text}");
+                assert!(retry_at <= cap, "{now_text}: {retry_at} > {cap}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
+            } else {
+                assert_eq!(result.prov.storage_settlement_cap, None, "{now_text}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
             }
         }
     }
 
     #[test]
-    fn unsettled_daily_cache_never_crosses_storage_settlement() {
+    fn unsettled_daily_cache_keeps_stale_ttl_but_never_crosses_storage_settlement() {
         let _serial = lock_chart_cache();
         reset_cache_for_test();
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-07T01:06:00Z")
+        // `insert_cache` 는 실제 `SystemTime::now()` 를 쓰므로, 상한도 그 기준의
+        // 미래(2시간)로 둔다. 장중 정상 retry(now + DAILY_TTL=10분)가 상한보다
+        // 짧은 경우에도 stale 폴백(24시간)이 10분으로 붕괴하지 않아야 한다.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .timestamp();
-        let mut result = fetch_with(vec![settlement_bar("20261207")]);
-        finalize_current_bar_authority(
-            &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
-        );
+            .as_secs() as i64;
+        let cap = now + 2 * 3600;
+        let mut result = fetch_with(Vec::new());
+        result.prov.current_bar_state = "present".into();
+        result.prov.retry_at = rfc3339_epoch(now + DAILY_TTL.as_secs() as i64);
+        result.prov.authority_boundary_retry = false;
+        result.prov.storage_settlement_cap = Some(cap);
         store_cache("storage-bound", Arc::new(result), DAILY_TTL, DAILY_STALE);
-        let limit = chrono::DateTime::parse_from_rfc3339("2026-12-08T14:30:00Z")
-            .unwrap()
-            .timestamp() as u64;
-        let limit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(limit);
+        let cap = std::time::UNIX_EPOCH + std::time::Duration::from_secs(cap as u64);
         {
             let cache = CHART_CACHE.lock().unwrap();
             let entry = cache.get("storage-bound").unwrap();
-            assert!(entry.fresh_expires_at <= limit);
-            assert!(entry.stale_expires_at <= limit);
+            assert!(!entry.data.prov.authority_boundary_retry);
+            assert!(entry.fresh_expires_at <= cap);
+            assert!(entry.stale_expires_at <= cap);
+            assert!(
+                entry.stale_expires_at > entry.fresh_expires_at,
+                "DAILY_STALE must not collapse to the intraday retry"
+            );
         }
         reset_cache_for_test();
     }

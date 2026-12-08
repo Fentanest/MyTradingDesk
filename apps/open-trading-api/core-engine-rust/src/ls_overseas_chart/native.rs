@@ -522,6 +522,7 @@ pub(super) fn finalize_current_bar_authority(
         prov.provider_captured_at = prov.state_as_of.clone();
     }
     prov.authority_boundary_retry = false;
+    prov.storage_settlement_cap = None;
     if current_view.state == "seeded" {
         prov.current_bar_source = "quote_seed".to_string();
         let (retry, boundary) = daily_authority_retry(now, DAILY_TTL);
@@ -566,13 +567,17 @@ pub(super) fn finalize_current_bar_authority(
             .filter(|settled_at| *settled_at > now)
             .min();
         if let Some(settled_at) = earliest_unsettled {
+            // 이 값은 `retry_at` 과 별개로 캐시 상한에만 쓴다. 장중 정상 응답의
+            // `retry_at`(now + DAILY_TTL)은 그대로 두어 stale 폴백(DAILY_STALE)을
+            // 10분으로 붕괴시키지 않는다.
+            prov.storage_settlement_cap = Some(settled_at);
             let current_retry = chrono::DateTime::parse_from_rfc3339(&prov.retry_at)
                 .ok()
                 .map(|value| value.timestamp());
             if current_retry.is_none_or(|retry| retry > settled_at) {
                 prov.retry_at = rfc3339_epoch(settled_at);
+                prov.authority_boundary_retry = true;
             }
-            prov.authority_boundary_retry = true;
         }
     }
 }
