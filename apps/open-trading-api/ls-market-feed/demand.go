@@ -80,6 +80,11 @@ type demandInputs struct {
 	botLive       map[string]bool      // subscription identity -> live
 	pins          map[string]string    // user moves: identity -> ls:<n> (F1 A1)
 	desk          map[string]time.Time // lowest-priority, expiring desk demand
+	// auction is the desk expected-execution demand a KIS court auction needs:
+	// kr:CODE|krx|unified entries that are unexpired and inside the venue's
+	// current call-auction window (auctionInputs). Only the identity list feeds
+	// the signature; a TTL renewal must not re-plan.
+	auction map[string]time.Time
 	// v2 is the schema-2 bot demand, one row per subscription identity at its
 	// highest tier (nil = schema 1: the legacy live/watchlist/dry ordering).
 	v2           []demandRow
@@ -115,6 +120,12 @@ func (in demandInputs) signature() string {
 	}
 	sort.Strings(desk)
 	parts = append(parts, "desk="+strings.Join(desk, ","))
+	auction := make([]string, 0, len(in.auction))
+	for key := range in.auction {
+		auction = append(auction, key)
+	}
+	sort.Strings(auction)
+	parts = append(parts, "auction="+strings.Join(auction, ","))
 	rows := make([]string, 0, len(in.v2))
 	for _, row := range in.v2 {
 		rows = append(rows, row.tuple().String()+":"+strings.Join(sortedCopy(row.OrderbookAxes), ",")+":"+strings.Join(sortedCopy(row.VIAxes), ","))
