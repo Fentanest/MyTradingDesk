@@ -101,7 +101,6 @@ type kisEntryState struct {
 	// and the same socket re-registers it.
 	ackPending map[Sub]time.Time
 	ackTimeout time.Duration
-	now        func() time.Time
 }
 
 // kisVIReRegisterCooldown bounds same-socket VI recovery to one round per axis
@@ -113,14 +112,6 @@ const kisVIReRegisterCooldown = 2 * time.Second
 // ACK before the same socket re-registers it. The registration pacer keeps
 // ACKs well inside this window when the gateway is healthy.
 const kisVIAckTimeout = 10 * time.Second
-
-// currentTime returns the state clock (tests may inject one), else wall time.
-func (e *kisEntryState) currentTime() time.Time {
-	if e.now != nil {
-		return e.now()
-	}
-	return time.Now()
-}
 
 // kisVIKeyForSub returns the e.vi key for a VI subscription, matching the key
 // prepareKISSafetyRegistration installs: the axis for the measured date key,
@@ -275,12 +266,12 @@ func (s *Shard) takeKISVIReRegisterAxes(now time.Time) (due []string, nextWait t
 	if e == nil {
 		return nil, 0, false
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	timeout := e.ackTimeout
 	if timeout <= 0 {
 		timeout = kisVIAckTimeout
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	for sub, sentAt := range e.ackPending {
 		if e.registrations[sub] == 0 {
 			continue
@@ -335,12 +326,12 @@ func (s *Shard) nextKISVIWake(now time.Time) (time.Duration, bool) {
 	if e == nil {
 		return 0, false
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	timeout := e.ackTimeout
 	if timeout <= 0 {
 		timeout = kisVIAckTimeout
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	cooldown := e.reRegisterCooldown
 	if cooldown <= 0 {
 		cooldown = kisVIReRegisterCooldown
@@ -397,7 +388,7 @@ func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 			return
 		}
 		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: revision}
-		e.ackPending[sub] = e.currentTime()
+		e.ackPending[sub] = time.Now()
 		return
 	}
 	// A representative exists now for this axis/market, so the registration is
@@ -634,11 +625,11 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 			return
 		}
 	}
-	// A current-revision reply — success or explicit refusal — settles the ACK
-	// wait. A refusal stays registration_refused:<msg_cd> and is not retried.
-	delete(e.ackPending, sub)
 	if vi {
 		if axis != "krx" && validKRCode(key) && revision != 0 {
+			// A current-revision reply — success or explicit refusal — settles
+			// this VI registration's ACK wait.
+			delete(e.ackPending, sub)
 			confirmation := unconfirmed("registration_refused:" + rsp)
 			if rsp == registerOK && e.date != "" {
 				confirmation = confirmedAt(now, "registration_ack_on_live_socket")
@@ -647,9 +638,13 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 			e.vi[axis+":"+key] = confirmation
 			return
 		}
+		// A transient empty business date discards this ACK without confirming
+		// the axis; keep ackPending so the timeout re-registers once the date is
+		// known again instead of stranding waiting_for_registration_ack.
 		if !kisMeasuredVIAxes[axis] || key != e.date || key != s.kisBusinessDate() || revision == 0 {
 			return
 		}
+		delete(e.ackPending, sub)
 		confirmation := unconfirmed("registration_refused:" + rsp)
 		if rsp == registerOK {
 			confirmation = unconfirmed(marketdata.KRXVIWaitingForSnapshot)
