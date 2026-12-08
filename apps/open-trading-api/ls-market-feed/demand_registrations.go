@@ -360,7 +360,9 @@ func planRealtimeRegistrations(lookup demandLookup, in demandInputs, kinds []str
 		}
 		logical[key] = true
 		id := symbolIdentityKey(d.Symbol)
-		wantedSymbols[id] = true
+		if t.Tier != tierDeskAuction {
+			wantedSymbols[id] = true
+		}
 		pin := in.pins[id]
 		placed := false
 		for pass := 0; pass < 3 && !placed; pass++ {
@@ -405,6 +407,9 @@ func planRealtimeRegistrations(lookup demandLookup, in demandInputs, kinds []str
 			if pass == 0 && pin != "" && !placed {
 				plan.PinnedMissed = append(plan.PinnedMissed, id)
 			}
+		}
+		if placed {
+			wantedSymbols[id] = true // a best-effort auction row counts only when it fit
 		}
 		if !placed {
 			if t.Tier == tierDeskAuction {

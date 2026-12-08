@@ -120,10 +120,10 @@ func (in demandInputs) signature() string {
 	}
 	sort.Strings(desk)
 	parts = append(parts, "desk="+strings.Join(desk, ","))
-	auction := make([]string, 0, len(in.auction))
-	for key := range in.auction {
-		auction = append(auction, key)
-	}
+	// Only the planned top auctionSlots entries matter: a TTL renewal of the
+	// same selection must not re-plan, but replacing a member of the selection
+	// (a sixth entry overtaking one) must.
+	auction := selectAuctionDemand(in.auction)
 	sort.Strings(auction)
 	parts = append(parts, "auction="+strings.Join(auction, ","))
 	rows := make([]string, 0, len(in.v2))

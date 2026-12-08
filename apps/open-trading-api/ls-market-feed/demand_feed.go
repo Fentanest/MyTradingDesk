@@ -74,8 +74,13 @@ func (f *Feed) loadDemandInputs() demandInputs {
 }
 
 func (f *Feed) readDemandInputs(multiAxis bool) demandInputs {
+	return f.readDemandInputsAt(multiAxis, time.Now())
+}
+
+// readDemandInputsAt is readDemandInputs with the demand clock injected so a
+// test can pin the trading date and the auction window deterministically.
+func (f *Feed) readDemandInputsAt(multiAxis bool, now time.Time) demandInputs {
 	bot := f.currentBotDemand(multiAxis)
-	now := time.Now()
 	in := demandInputs{
 		watchDomestic: LoadDomesticWatchlistCodes(f.cfg.WatchlistRoot),
 		watchOverseas: LoadOverseasWatchlistSymbols(f.cfg.WatchlistRoot),
@@ -547,13 +552,17 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 			var auction map[string]time.Time
 			if f.cfg.AuctionIndication {
 				auction = loadAuctionDemand(f.auctionDemandPath(), now)
-				for _, shard := range f.getShards() {
-					if shard != nil {
-						shard.setAuctionDemand(auction)
-					}
-				}
 			}
 			if !now.Before(nextRead) {
+				if f.cfg.AuctionIndication {
+					// LS YS3/YK3/UYS selection keeps its slower poll; KIS shards
+					// take the demand through in.auction below and must not wake.
+					for _, shard := range f.getShards() {
+						if shard != nil && !shard.isKIS() {
+							shard.setAuctionDemand(auction)
+						}
+					}
+				}
 				f.applyKISDaytime(now)
 				if f.cfg.FillBudgetMode != "f2" {
 					f.applyKISOrderKeyYield(ctx, LoadKISOrderKeyWanted(f.cfg.BotDemandPath))
