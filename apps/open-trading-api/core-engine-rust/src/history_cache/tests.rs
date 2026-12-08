@@ -8,6 +8,7 @@ mod daily_latency;
 mod golden;
 mod structure;
 mod kr_daily_finality;
+mod daily_anchor;
 mod page_deadline;
 mod minute_resume;
 mod first_minute;

@@ -1054,10 +1054,19 @@ async fn read_owned<P: provider::Provider>(
                 (request.from..=request.to).contains(&d)))
             .map(|c| observed_bar(request, *c)).collect::<Result<_>>()?;
     }
+    // An unsettled D row cannot prove overlap: its close/volume still changes
+    // until settlement, and a row stored intraday keeps a pre-settlement
+    // receipt. Comparing either would discard the whole snapshot on every
+    // request. Select only D rows that are closed by both clocks (#112).
+    // Minute overlap keeps its forming-prefix rule (WTS-502-R2) and W/M/Y keep
+    // their post-boundary re-receipt contract, so the settlement rule is D-only.
     let anchors = saved
         .as_ref()
         .map(|s| s.bars.iter().rev()
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
+            .filter(|c| !daily || bar_timing(&request.key, c.ts).is_ok_and(|(_, settled_at)|
+                settled_at <= request.as_of.timestamp()
+                    && s.received_at.get(&c.ts).is_none_or(|at| at.timestamp() >= settled_at)))
             .take(PLANNING_ANCHORS).copied().collect::<Vec<_>>())
         .unwrap_or_default();
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
