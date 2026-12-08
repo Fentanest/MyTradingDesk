@@ -81,3 +81,25 @@ func TestN58VIStatusWaitsForOccupiedHistoryBudget(t *testing.T) {
 		t.Fatalf("physical requests while PROD lease held = %d", got)
 	}
 }
+
+func TestWTS106VIStatusLedgerRateLimitEGW00215Budget(t *testing.T) {
+	t.Setenv("KIS_COLLECTION_RPS", "20")
+	var sends, tokens atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			tokens.Add(1)
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, time.Now().In(time.FixedZone("KST", 9*3600)).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
+			return
+		}
+		sends.Add(1)
+		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"EGW00215"}`)
+	}))
+	defer server.Close()
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture", ProdUrl: server.URL}))
+	if _, err := c.VIStatusSnapshot(context.Background(), "J", "005930"); !errors.Is(err, ErrVIStatusBudget) {
+		t.Fatalf("VIStatusSnapshot error = %v, want ErrVIStatusBudget", err)
+	}
+	if sends.Load() != 1 || tokens.Load() != 1 {
+		t.Fatalf("physical sends=%d token requests=%d, want 1 each", sends.Load(), tokens.Load())
+	}
+}

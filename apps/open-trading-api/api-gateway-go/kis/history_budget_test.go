@@ -101,7 +101,7 @@ func TestMK4PhysicalCredentialsExactTuplesAndOneAttempt(t *testing.T) {
 	if len(keys) != before {
 		t.Fatal("rejected request physically sent")
 	}
-	for _, code := range []string{"EGW00201", "EGW00123"} {
+	for _, code := range []string{"EGW00201", "EGW00215", "EGW00123"} {
 		reply = `{"rt_cd":"1","msg_cd":"` + code + `"}`
 		before := len(keys)
 		if err := call("history_cache", mk4KR, "FHKST03010100", kr, nil, nil); err == nil {
