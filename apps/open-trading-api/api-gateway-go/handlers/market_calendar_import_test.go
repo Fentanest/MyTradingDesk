@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -415,6 +416,114 @@ func mutateMcalUSField(t *testing.T, raw []byte, field, value string) []byte {
 	}
 	t.Fatal("missing Nasdaq 20261207 in fixture")
 	return nil
+}
+
+func mcalV2Manifest(yearRaw []byte, checked string) []byte {
+	return []byte(fmt.Sprintf(`{"schema_version":2,"generation_id":"v2-gen","library_versions":{"krx":"2026.12"},"cross_check":{"status":"agree"},"files":[{"path":"calendar-2026.json","year":2026,"sha256":%q}],"scopes":[{"venue":"krx","year":2026,"included":true,"basis":"library_rules","last_checked_at":%q,"validity":"valid"}]}`, calendarHash(yearRaw), checked))
+}
+
+// v2 manifest(library_versions/cross_check/basis, no evidence_generation or
+// unpublished fields) and a v2 row without `sources` must receive, convert and
+// replay. The reader's independent replay re-parses the archived bytes.
+func TestMcalV2ManifestAndSourcelessRowsReplay(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 1, 0, 0, time.UTC)
+	checked := now.Add(-time.Hour).UTC().Format(time.RFC3339)
+	year := []byte(`[{"date":"20261005","venue":"krx","status":"closed","sessions":[]}]`)
+	served := map[string][]byte{"manifest.json": mcalV2Manifest(year, checked), "calendar-2026.json": year}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(served[r.URL.Path[1:]]) }))
+	defer srv.Close()
+	root := t.TempDir()
+	m := newMcalImporter(filepath.Join(root, "shared/market-calendar-import"))
+	m.base = srv.URL + "/"
+	if err := m.run(context.Background(), now); err != nil {
+		t.Fatalf("v2 receive: %v", err)
+	}
+	b, err := loadMcalBundle(m.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Manifest.SchemaVersion != 2 || len(b.Years[2026]) != 1 {
+		t.Fatalf("v2 bundle not stored: %+v %+v", b.Manifest, b.Years)
+	}
+	c, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &mcalEvidence{ManifestSHA256: b.Pointer.ManifestSHA256, ConverterVersion: mcalConverterVersion, GenerationID: b.Pointer.GenerationID, ReceivedAt: b.Pointer.ReceivedAt}
+	replay, err := mcalLoadReplay(root, c, p, now, now, map[string]os.FileInfo{})
+	if err != nil {
+		t.Fatalf("v2 replay: %v", err)
+	}
+	got := replay.published[[3]string{"kr", "krx", "20261005"}]
+	if got.Row.Status != "closed" || got.Row.Entry.State != calendarConfirmedClosed || got.Row.Entry.Proof.Import.SourceGrades["krx"] != "library_rules" {
+		t.Fatalf("v2 replay result: %+v (%s)", got.Row.Entry, got.Reason)
+	}
+	if got := mcalReplayRow(got.Row, replay); !mcalAdmitted(got.Entry) {
+		t.Fatalf("v2 row not admitted on replay: %+v", got)
+	}
+}
+
+func TestMcalV1ArchivedBundleStillReplays(t *testing.T) {
+	root := t.TempDir()
+	now := mcalPastAt("2026-10-19T00:00:00Z")
+	mcalF3Bundle(t, root, []mcalRow{mcalTestRow("krx", "20261005", "closed")}, now.Add(-time.Hour), now)
+	b, err := loadMcalBundle(filepath.Join(root, "shared/market-calendar-import"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Manifest.SchemaVersion != 1 {
+		t.Fatalf("v1 manifest lost: %+v", b.Manifest)
+	}
+	c, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &mcalEvidence{ManifestSHA256: b.Pointer.ManifestSHA256, ConverterVersion: mcalConverterVersion, GenerationID: b.Pointer.GenerationID, ReceivedAt: b.Pointer.ReceivedAt}
+	replay, err := mcalLoadReplay(root, c, p, now, now, map[string]os.FileInfo{})
+	if err != nil {
+		t.Fatalf("v1 replay: %v", err)
+	}
+	got := replay.published[[3]string{"kr", "krx", "20261005"}]
+	if got.Row.Entry.State != calendarConfirmedClosed || !mcalAdmitted(mcalReplayRow(got.Row, replay).Entry) {
+		t.Fatalf("v1 archived bundle rejected: %+v", got)
+	}
+}
+
+func TestMcalManifestSchemaVersions(t *testing.T) {
+	year := []byte(`[{"date":"20261005","venue":"krx","status":"closed","sessions":[]}]`)
+	checked := "2026-12-04T08:00:00Z"
+	if _, err := mcalParseManifest(mcalV2Manifest(year, checked)); err != nil {
+		t.Fatalf("schema 2 rejected: %v", err)
+	}
+	manifest := func(version int) []byte {
+		return []byte(fmt.Sprintf(`{"schema_version":%d,"generation_id":"g","files":[{"path":"calendar-2026.json","year":2026,"sha256":%q}],"scopes":[]}`, version, calendarHash(year)))
+	}
+	if _, err := mcalParseManifest(manifest(1)); err != nil {
+		t.Fatalf("schema 1 rejected: %v", err)
+	}
+	for _, version := range []int{0, 3} {
+		if _, err := mcalParseManifest(manifest(version)); err == nil {
+			t.Fatalf("schema %d accepted", version)
+		}
+	}
+}
+
+// v2 US held without `unpublished`/`unpublished_evidence` must not promote the
+// published NYSE row for Nasdaq; the day stays unverified (fail-closed).
+func TestMcalV2USHeldWithoutUnpublishedFailsClosed(t *testing.T) {
+	checked := "2026-12-30T00:00:00Z"
+	rows := []mcalRow{
+		mcalTestRow("nyse", "20261201", "open", et("09:30:00", "16:00:00")),
+		mcalTestRow("nasdaq", "20261201", "open", et("09:30:00", "16:00:00")),
+	}
+	b, f := mcalTestBundle(2026, rows,
+		validScope("nyse", 2026, checked),
+		mcalScope{Venue: "nasdaq", Year: 2026, Included: true, Validity: "held", LastCheckedAt: checked, Basis: "library_rules"})
+	b.Manifest.SchemaVersion = 2
+	out := mcalTestConvert(t, b, f)[[3]string{"us", "regular", "20261201"}]
+	if out.Row.Entry.State != calendarUnverified || !strings.Contains(out.Reason, "nasdaq") {
+		t.Fatalf("v2 held nasdaq promoted: %+v (%s)", out.Row.Entry, out.Reason)
+	}
 }
 
 func TestMcalShadowCompareKinds(t *testing.T) {

@@ -148,3 +148,22 @@ and preserves the prior projection. 2026 onward remains import-only.
 The new envelope requires matching F1 readers; a P2 reader alone cannot admit it.
 Previous images and their matching public evidence are required to restore the old
 producer. See deployment-runbook.md, CALIMP P3, for the pre-shipment gates. — Codx
+
+## Public calendar import v2 (2026-12-08)
+
+The public import source moves to `public/v2/`. Both readers accept manifest
+`schema_version` `1` (retained v1 bundles replayed from disk) and `2` (library,
+rules and cross-check v2 bundles); `0`, `3` and every other value stay rejected.
+
+v2 rows omit `sources`. Their manifests omit `evidence_generation`,
+`unpublished`, `unpublished_evidence`, `annual_evidence` and
+`source_manifest_sha256`, and add `library_versions`, `cross_check` and
+`scopes[].basis` (`historical_seed` or `library_rules`). A US `held` scope
+without `unpublished`/`unpublished_evidence` keeps the day `unverified`
+(fail-closed); no NYSE-only promotion is inferred from the missing fields.
+
+Replay proof is unchanged: immutable bundle manifest, year-file and raw row
+bytes are re-hashed, the projection is recomputed with `scope.basis` recorded in
+`source_grades`, and `stale`, `held` and seven-day expiry still block admission.
+
+— DeepSeek

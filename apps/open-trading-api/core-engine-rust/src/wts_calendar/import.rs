@@ -219,7 +219,11 @@ impl Reader {
             bail!("mcal manifest hash")
         }
         let manifest: Value = serde_json::from_slice(&raw)?;
-        if manifest["schema_version"] != 1 || text(&manifest, "generation_id").is_empty() {
+        // Integer 1 (archived v1 replay) or 2 (library/rules v2) only; floats,
+        // strings, 0 and 3 are different contracts and stay rejected.
+        if !matches!(manifest["schema_version"].as_u64(), Some(1 | 2))
+            || text(&manifest, "generation_id").is_empty()
+        {
             bail!("mcal manifest schema")
         }
         let received = serde_json::from_slice(&self.read(base.join("received.json"))?)?;
@@ -806,6 +810,15 @@ mod tests {
         include_str!("../../../contracts/fixtures/market-calendar-import/us-overnight-2026.json");
 
     fn us_overnight_archive(raw: &str, now: DateTime<Utc>) -> crate::test_temp::TestTempDir {
+        us_overnight_archive_with(raw, now, 1, None)
+    }
+
+    fn us_overnight_archive_with(
+        raw: &str,
+        now: DateTime<Utc>,
+        schema_version: u64,
+        basis: Option<&str>,
+    ) -> crate::test_temp::TestTempDir {
         let temp = crate::test_temp::TestTempDir::new("wts-us-overnight");
         let shared = temp.path().join("shared");
         let archive = shared.join("market-calendar-import");
@@ -815,17 +828,25 @@ mod tests {
         let scopes: Vec<_> = ["nyse", "nasdaq"]
             .into_iter()
             .map(|venue| {
-                serde_json::json!({
+                let mut scope = serde_json::json!({
                     "venue": venue, "year": 2026, "included": true, "validity": "valid",
                     "last_checked_at": published,
-                })
+                });
+                if let Some(basis) = basis {
+                    scope["basis"] = basis.into();
+                }
+                scope
             })
             .collect();
-        let manifest = serde_json::to_vec(&serde_json::json!({
-            "schema_version": 1, "generation_id": generation, "scopes": scopes,
+        let mut manifest_value = serde_json::json!({
+            "schema_version": schema_version, "generation_id": generation, "scopes": scopes,
             "files": [{"year": 2026, "path": "calendar-2026.json", "sha256": file_hash}],
-        }))
-        .unwrap();
+        });
+        if schema_version == 2 {
+            manifest_value["library_versions"] = serde_json::json!({"nyse": "2026.12"});
+            manifest_value["cross_check"] = serde_json::json!({"status": "agree"});
+        }
+        let manifest = serde_json::to_vec(&manifest_value).unwrap();
         let manifest_hash = hash(&manifest);
         let bundle = archive.join("bundles").join(&manifest_hash);
         fs::create_dir_all(&bundle).unwrap();
@@ -884,6 +905,14 @@ mod tests {
                     file_sha256: file_hash.clone(),
                     converter_version: "mcal-convert-v1".into(),
                     received_at: published.clone(),
+                    source_grades: basis
+                        .map(|basis| {
+                            ["nyse", "nasdaq"]
+                                .map(|venue| (venue.to_owned(), basis.to_owned()))
+                                .into_iter()
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     ..Evidence::default()
                 });
                 proof.source_refs = ["nyse", "nasdaq"]
@@ -941,6 +970,60 @@ mod tests {
         )
         .unwrap();
         temp
+    }
+
+    fn without_sources(raw: &str) -> String {
+        let mut rows: Vec<Value> = serde_json::from_str(raw).unwrap();
+        for row in &mut rows {
+            row.as_object_mut().unwrap().remove("sources");
+        }
+        serde_json::to_string(&rows).unwrap()
+    }
+
+    fn archive_manifest_key(temp: &crate::test_temp::TestTempDir) -> String {
+        let raw = fs::read(temp.path().join("shared/wts-calendar.json")).unwrap();
+        let doc: Document = serde_json::from_slice(&raw).unwrap();
+        doc.entries[0]
+            .entry
+            .proof
+            .import
+            .as_ref()
+            .unwrap()
+            .manifest_sha256
+            .clone()
+    }
+
+    #[test]
+    fn v2_bundle_without_sources_replays_and_records_library_grades() {
+        let now = at("2026-12-04T09:01:00Z").unwrap();
+        let raw = without_sources(US_OVERNIGHT);
+        assert!(!raw.contains("\"sources\""));
+        let temp = us_overnight_archive_with(&raw, now, 2, Some("library_rules"));
+        let snapshot = super::super::load_at(temp.path().to_str().unwrap(), now).unwrap();
+        for date in ["20261204", "20261207"] {
+            let entry = snapshot.entry("us", "regular", date).unwrap();
+            assert!(ordinary(&entry), "{date}: {entry:?}");
+            let expected: BTreeMap<_, _> = [("nasdaq", "library_rules"), ("nyse", "library_rules")]
+                .map(|(venue, basis)| (venue.to_owned(), basis.to_owned()))
+                .into_iter()
+                .collect();
+            assert_eq!(entry.proof.import.unwrap().source_grades, expected);
+        }
+    }
+
+    #[test]
+    fn bundle_accepts_only_integer_schema_versions_one_and_two() {
+        let now = at("2026-12-04T09:01:00Z").unwrap();
+        for (version, accepted) in [(1, true), (2, true), (3, false)] {
+            let temp = us_overnight_archive_with(US_OVERNIGHT, now, version, None);
+            let key = archive_manifest_key(&temp);
+            let mut reader = Reader::default();
+            assert_eq!(
+                reader.bundle(temp.path().to_str().unwrap(), &key).is_ok(),
+                accepted,
+                "schema {version}"
+            );
+        }
     }
 
     #[test]
@@ -1235,6 +1318,10 @@ mod tests {
     }
 
     fn replay_unpublished_scope(nasdaq: Value) -> Day {
+        replay_unpublished_scope_with_schema(nasdaq, 1)
+    }
+
+    fn replay_unpublished_scope_with_schema(nasdaq: Value, schema_version: u64) -> Day {
         let root = calendar_contract::contract_dir().join("fixtures/market-calendar-import");
         let doc: Document =
             serde_json::from_slice(&fs::read(root.join("shared/wts-calendar.json")).unwrap())
@@ -1253,6 +1340,7 @@ mod tests {
         let key = proof.import.as_ref().unwrap().manifest_sha256.clone();
         let mut reader = Reader::default();
         let mut bundle = reader.bundle(root.to_str().unwrap(), &key).unwrap();
+        bundle.manifest["schema_version"] = Value::from(schema_version);
         *bundle.manifest["scopes"]
             .as_array_mut()
             .unwrap()
@@ -1286,6 +1374,18 @@ mod tests {
             day.entry.proof.source_refs,
             ["mcal:calendar-2026.json#nyse/20261005"]
         );
+    }
+    #[test]
+    fn v2_us_held_without_unpublished_fields_remains_unverified() {
+        let day = replay_unpublished_scope_with_schema(
+            serde_json::json!({
+                "venue": "nasdaq", "year": 2026, "validity": "held",
+                "included": true, "last_checked_at": "2026-10-18T12:00:00Z"
+            }),
+            2,
+        );
+        assert_eq!(day.status, "unknown");
+        assert_eq!(day.entry.state, CalendarState::Unverified);
     }
     #[test]
     fn missing_unpublished_fields_remains_unverified() {
