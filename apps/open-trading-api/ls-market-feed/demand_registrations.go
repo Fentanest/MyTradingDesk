@@ -76,6 +76,10 @@ func unionDemandAxes(left, right []string) []string {
 const (
 	tierDeskSelected = "desk_active_selected"
 	tierDeskSidebar  = "desk_active_sidebar"
+	// tierDeskAuction is the best-effort desk expected-execution demand. Every
+	// other tier keeps its claim on the KIS budget first; a skip is silent
+	// because the desk indication is not required data.
+	tierDeskAuction = "desk_auction"
 )
 
 type plannedRegistration struct {
@@ -96,6 +100,11 @@ type registrationDemand struct {
 func (d registrationDemand) subscription(spec sessionSpec) (Sub, bool) {
 	axis, channel := d.Tuple.Axis, d.Tuple.Channel
 	if spec.NoticeOnly || (spec.isKIS() && d.Tuple.Market != "kr") {
+		return Sub{}, false
+	}
+	// Only a KIS domestic quote stream carries HOUR_CLS_CODE/ANTC_CNPR; the LS
+	// desk auction has its own YS3/YK3/UYS registrations (auctionSubscriptions).
+	if d.Tuple.Tier == tierDeskAuction && !spec.isKIS() {
 		return Sub{}, false
 	}
 	if channel == "vi" {
@@ -294,7 +303,30 @@ func planRealtimeRegistrations(lookup demandLookup, in demandInputs, kinds []str
 		market, code, _ := strings.Cut(id, ":")
 		addDesk(market, code, defaultAxis, tierDeskSelected, true)
 	}
-	rank := map[string]int{tierLiveRequired: 0, tierDryRequired: 1, tierDeskSelected: 2, tierDeskSidebar: 3, tierWatchlist: 4, tierNonRequiredHolding: 5}
+	// Desk expected-execution demand rides on the KIS domestic quote stream
+	// (H0STASP0/H0UNASP0). LS keeps its own YS3/YK3/UYS path, so these rows are
+	// only produced when a KIS session exists and can only be placed on one.
+	hasKIS := false
+	for _, spec := range specs {
+		if spec.isKIS() {
+			hasKIS = true
+			break
+		}
+	}
+	if hasKIS && len(in.auction) > 0 {
+		for _, key := range selectAuctionDemand(in.auction) {
+			code, venue, ok := strings.Cut(key, "|")
+			if !ok {
+				continue
+			}
+			symbol, found := lookup.domestic[normalizeDomesticCode(strings.TrimPrefix(code, "kr:"))]
+			if !found {
+				continue // best-effort: the master owns the domestic symbol set
+			}
+			add(symbol, demandTuple{Market: "kr", Tier: tierDeskAuction}, venue, "orderbook")
+		}
+	}
+	rank := map[string]int{tierLiveRequired: 0, tierDryRequired: 1, tierDeskSelected: 2, tierDeskSidebar: 3, tierWatchlist: 4, tierNonRequiredHolding: 5, tierDeskAuction: 6}
 	axisRank := map[string]int{}
 	for i, axis := range axes {
 		axisRank[axis] = i
@@ -328,7 +360,9 @@ func planRealtimeRegistrations(lookup demandLookup, in demandInputs, kinds []str
 		}
 		logical[key] = true
 		id := symbolIdentityKey(d.Symbol)
-		wantedSymbols[id] = true
+		if t.Tier != tierDeskAuction {
+			wantedSymbols[id] = true
+		}
 		pin := in.pins[id]
 		placed := false
 		for pass := 0; pass < 3 && !placed; pass++ {
@@ -374,7 +408,13 @@ func planRealtimeRegistrations(lookup demandLookup, in demandInputs, kinds []str
 				plan.PinnedMissed = append(plan.PinnedMissed, id)
 			}
 		}
+		if placed {
+			wantedSymbols[id] = true // a best-effort auction row counts only when it fit
+		}
 		if !placed {
+			if t.Tier == tierDeskAuction {
+				continue // best-effort desk indication: never an overflow alarm
+			}
 			plan.OverflowTuples = append(plan.OverflowTuples, t)
 			if t.Channel == "trade" && !seenOverflow[id] {
 				seenOverflow[id] = true

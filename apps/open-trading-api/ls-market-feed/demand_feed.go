@@ -74,8 +74,14 @@ func (f *Feed) loadDemandInputs() demandInputs {
 }
 
 func (f *Feed) readDemandInputs(multiAxis bool) demandInputs {
+	return f.readDemandInputsAt(multiAxis, time.Now())
+}
+
+// readDemandInputsAt is readDemandInputs with the demand clock injected so a
+// test can pin the trading date and the auction window deterministically.
+func (f *Feed) readDemandInputsAt(multiAxis bool, now time.Time) demandInputs {
 	bot := f.currentBotDemand(multiAxis)
-	return demandInputs{
+	in := demandInputs{
 		watchDomestic: LoadDomesticWatchlistCodes(f.cfg.WatchlistRoot),
 		watchOverseas: LoadOverseasWatchlistSymbols(f.cfg.WatchlistRoot),
 		botDomestic:   bot.Domestic,
@@ -83,8 +89,18 @@ func (f *Feed) readDemandInputs(multiAxis bool) demandInputs {
 		botLive:       bot.Live,
 		v2:            bot.V2,
 		pins:          LoadAssignments(f.cfg.AssignmentPath),
-		desk:          LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, time.Now()),
+		desk:          LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, now),
 	}
+	if f.cfg.AuctionIndication {
+		in.auction = auctionInputs(f.sessionState(), loadAuctionDemand(f.auctionDemandPath(), now), now)
+	}
+	return in
+}
+
+// auctionDemandPath is the gateway's desk expected-execution demand file, next
+// to the desk orderbook demand (market_auction.go noteDeskAuctionDemand).
+func (f *Feed) auctionDemandPath() string {
+	return filepath.Join(filepath.Dir(f.cfg.DeskDemandPath), "desk-auction-demand.json")
 }
 
 // currentBotDemand reads the bot demand file. A valid file replaces the kept
@@ -533,11 +549,16 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-tick:
+			var auction map[string]time.Time
+			if f.cfg.AuctionIndication {
+				auction = loadAuctionDemand(f.auctionDemandPath(), now)
+			}
 			if !now.Before(nextRead) {
 				if f.cfg.AuctionIndication {
-					auction := loadAuctionDemand(filepath.Join(filepath.Dir(f.cfg.DeskDemandPath), "desk-auction-demand.json"), now)
+					// LS YS3/YK3/UYS selection keeps its slower poll; KIS shards
+					// take the demand through in.auction below and must not wake.
 					for _, shard := range f.getShards() {
-						if shard != nil {
+						if shard != nil && !shard.isKIS() {
 							shard.setAuctionDemand(auction)
 						}
 					}
@@ -550,6 +571,13 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 				nextRead = now.Add(interval)
 			}
 			in.desk, in.leases = desk.update(f.cfg.DeskDemandPath, now)
+			// Re-filter every tick: the KIS book must appear with the window and
+			// be released by the signature change at its end, not only on the
+			// slower input poll.
+			in.auction = nil
+			if f.cfg.AuctionIndication {
+				in.auction = auctionInputs(f.sessionState(), auction, now)
+			}
 			in.activeAxes = activeDemandAxes(f.sessionState())
 			next := in.signature()
 			if current, _ := f.demand.signature.Load().(string); next != current {

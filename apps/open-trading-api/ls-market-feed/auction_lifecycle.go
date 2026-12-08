@@ -147,6 +147,52 @@ func loadAuctionDemand(path string, now time.Time) map[string]time.Time {
 	return out
 }
 
+// auctionInputs narrows the gateway's desk expected-execution demand to what a
+// KIS domestic quote session can carry: kr:<code>|krx or |unified entries that
+// are unexpired and inside that venue's current call-auction window. NXT is
+// excluded (no verified product window) and so is every entry outside its
+// window. Because the demand signature carries only these identities, a window
+// ending or a TTL expiry drops the key and releases the KIS book immediately.
+func auctionInputs(session SessionState, demand map[string]time.Time, now time.Time) map[string]time.Time {
+	var out map[string]time.Time
+	for key, until := range demand {
+		if !until.After(now) {
+			continue
+		}
+		code, venue, ok := strings.Cut(key, "|")
+		if !ok || !strings.HasPrefix(code, "kr:") || (venue != "krx" && venue != "unified") {
+			continue
+		}
+		if _, open := auctionCurrentWindow(session, venue, now); !open {
+			continue
+		}
+		if out == nil {
+			out = map[string]time.Time{}
+		}
+		out[key] = until
+	}
+	return out
+}
+
+// selectAuctionDemand orders the filtered desk auction demand for the KIS
+// planner: latest expiry first, ties by entry key, capped at auctionSlots.
+func selectAuctionDemand(demand map[string]time.Time) []string {
+	keys := make([]string, 0, len(demand))
+	for key := range demand {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if demand[keys[i]].Equal(demand[keys[j]]) {
+			return keys[i] < keys[j]
+		}
+		return demand[keys[i]].After(demand[keys[j]])
+	})
+	if len(keys) > auctionSlots {
+		keys = keys[:auctionSlots]
+	}
+	return keys
+}
+
 func (s *Shard) pickAuctionSubscriptions(demand map[string]time.Time) []Sub {
 	if !s.auction.enabled || s.isKIS() {
 		return nil
