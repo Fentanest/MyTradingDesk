@@ -225,7 +225,7 @@ export type DeskCandle = {
   /** 확정 대기 표식; 현재 거래 기간/라이브 덧칠 권위와 별개. */
   provisional?: boolean;
   /** N9 서버 권위 분봉의 형성/마감 상태. */
-  finality?: "forming" | "final";
+  finality?: "forming" | "provisional" | "final";
   /** 서버 수신이 버킷 시작부터 연속이었는지. finality와 독립이다. */
   captureCoverage?: "complete" | "partial";
   /** 서버가 판정한 거래일. 브라우저 로컬 달력으로 복원하지 않는다. */
@@ -236,7 +236,7 @@ export type DeskCandle = {
   marketSession?: "daytime" | "premarket" | "regular" | "after" | null;
   attribution?: "confirmed" | "unconfirmed";
   attributionReason?: string;
-  evidenceState?: "final" | "forming" | "no_trade" | "unavailable" | "conflict";
+  evidenceState?: "final" | "forming" | "provisional" | "no_trade" | "unavailable" | "conflict";
   evidenceReason?: string;
   /** Adapter-owned session identity for the common minute display projection. */
   displaySession?: string;

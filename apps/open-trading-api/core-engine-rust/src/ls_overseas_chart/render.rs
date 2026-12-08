@@ -117,6 +117,23 @@ pub(super) fn render_at(
                 // g3203/store rows are provider-backed server authority. This
                 // field is intentionally independent from finality (N9-1).
                 row["capture_coverage"] = json!("complete");
+            } else if !crate::history_cache::is_index_symbol(symbol) {
+                // US 주식 D/W/M/Y 도 봉마다 확정 여부를 싣는다. 지수는 저장
+                // 확정 계약 대상이 아니라 `finality` 를 붙이지 않는다(기존 wire 유지).
+                // S4a 인계: 지금은 `fetch_period_observation` 직접 응답이라 수신
+                // 시각을 `now` 로 판정한다. `history_cache::fetch` 로 전환하면
+                // 반드시 행별 `Bar.bar_observed_at`(`None` 이면 fail-closed
+                // `"provisional"`)을 `storage_settled_at` 과 비교해야 한다 —
+                // 이 `now` 비교를 그대로 두면 오래된 잠정 봉이 확정으로 승격된다.
+                let current = Some(c.ts) == prov.current_bar_ts;
+                row["finality"] = json!(if current && !prov.current_bar_finality.is_empty() {
+                    prov.current_bar_finality.as_str()
+                } else {
+                    match crate::history_cache::us_stock_storage_settled_at(period, c.ts) {
+                        Some(settled_at) if now < settled_at => "provisional",
+                        _ => "final",
+                    }
+                });
             }
             row
         })

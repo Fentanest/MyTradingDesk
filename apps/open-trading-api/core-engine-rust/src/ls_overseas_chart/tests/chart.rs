@@ -1636,49 +1636,228 @@
     }
 
     #[test]
-    fn current_daily_cache_never_crosses_close_or_settlement_authority_boundary() {
+    fn daily_authority_retry_stops_at_16et_and_never_promotes_at_20et() {
         let _serial = lock_chart_cache();
-        for (key, now_text, boundary_text) in [
-            (
-                "forming-close",
-                "2026-09-03T19:59:30Z",
-                "2026-09-03T20:00:00Z",
-            ),
-            (
-                "provisional-final",
-                "2026-09-03T23:59:30Z",
-                "2026-09-04T00:00:00Z",
-            ),
-        ] {
-            reset_cache_for_test();
-            let now = chrono::DateTime::parse_from_rfc3339(now_text)
-                .unwrap()
-                .timestamp();
-            let boundary = chrono::DateTime::parse_from_rfc3339(boundary_text)
-                .unwrap()
-                .timestamp();
-            let (retry, is_boundary) = daily_authority_retry(now, DAILY_TTL);
-            assert_eq!(retry, boundary);
-            assert!(is_boundary);
-
-            let mut data = fetch_with(vec![bar("20260903", "160000")]);
-            data.prov.current_bar_state = "present".into();
-            data.prov.current_bar_finality = if key == "forming-close" {
-                "forming".into()
-            } else {
-                "provisional".into()
-            };
-            data.prov.retry_at = rfc3339_epoch(retry);
-            data.prov.authority_boundary_retry = true;
-            store_cache(key, Arc::new(data), DAILY_TTL, DAILY_STALE);
-
+        // 16:00 ET(forming→provisional) 경계만 남는다.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-09-03T19:59:30Z")
+            .unwrap()
+            .timestamp();
+        let boundary = chrono::DateTime::parse_from_rfc3339("2026-09-03T20:00:00Z")
+            .unwrap()
+            .timestamp();
+        let (retry, is_boundary) = daily_authority_retry(now, DAILY_TTL);
+        assert_eq!(retry, boundary);
+        assert!(is_boundary);
+        reset_cache_for_test();
+        let mut data = fetch_with(vec![bar("20260903", "160000")]);
+        data.prov.current_bar_state = "present".into();
+        data.prov.current_bar_finality = "forming".into();
+        data.prov.retry_at = rfc3339_epoch(retry);
+        data.prov.authority_boundary_retry = true;
+        store_cache("forming-close", Arc::new(data), DAILY_TTL, DAILY_STALE);
+        let limit =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(boundary.max(0) as u64);
+        {
             let cache = CHART_CACHE.lock().unwrap();
-            let entry = cache.get(key).unwrap();
-            let limit =
-                std::time::UNIX_EPOCH + std::time::Duration::from_secs(boundary.max(0) as u64);
+            let entry = cache.get("forming-close").unwrap();
             assert!(entry.fresh_expires_at <= limit);
             assert!(entry.stale_expires_at <= limit);
-            drop(cache);
+        }
+        reset_cache_for_test();
+
+        // 20:00 ET `provisional → final` 승격은 제거됐다. 정산 경계는 익일 평일
+        // 09:30 ET 이며 `finalize_current_bar_authority` 의 미정산 봉 절단이 맡는다.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-09-03T23:59:30Z")
+            .unwrap()
+            .timestamp();
+        let (retry, is_boundary) = daily_authority_retry(now, DAILY_TTL);
+        assert_eq!(retry, now + DAILY_TTL.as_secs() as i64);
+        assert!(!is_boundary);
+    }
+
+    /// US 일봉 계열 공용 규약: `ts` 는 거래일의 UTC 자정이다.
+    fn settlement_bar(date: &str) -> OverseasCandle {
+        let ts = chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        OverseasCandle {
+            ts,
+            local_date: date.to_string(),
+            local_time: String::new(),
+            trading_date: format!("{}-{}-{}", &date[0..4], &date[4..6], &date[6..8]),
+            session: None,
+            open: 100.0,
+            high: 102.0,
+            low: 99.0,
+            close: 101.0,
+            volume: 1000.0,
+            amount: 101000.0,
+        }
+    }
+
+    #[test]
+    fn us_daily_stock_bar_is_provisional_until_next_weekday_open() {
+        let _serial = lock_chart_cache();
+        for (now_text, want_finality, want_cap, want_boundary_flag) in [
+            // 월요일 20:06 EST(= 2026-12-08T01:06Z) — 비-현재 12/07 봉은 아직 미정산.
+            ("2026-12-08T01:06:00Z", "provisional", Some("2026-12-08T14:30:00Z"), false),
+            // 09:29:59 의 next_regular_open 은 분 단위 탐색이라 09:30:59 로 잡혀
+            // 정산 경계보다 늦다 — 이때만 16:00식 권위 표식이 함께 선다.
+            ("2026-12-08T14:29:59Z", "provisional", Some("2026-12-08T14:30:00Z"), true),
+            ("2026-12-08T14:30:00Z", "final", None, false),
+        ] {
+            let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
+            let mut result = fetch_with(vec![settlement_bar("20261207")]);
+            finalize_current_bar_authority(
+                &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
+            );
+            let body = render_at(now, "AAPL", "82", "D", None, None, 5000, &result, false, None);
+            assert_eq!(body["candles"][0]["finality"], want_finality, "{now_text}");
+            match want_cap {
+                Some(cap) => {
+                    let cap = chrono::DateTime::parse_from_rfc3339(cap).unwrap().timestamp();
+                    assert_eq!(result.prov.storage_settlement_cap, Some(cap), "{now_text}");
+                    let retry_at = chrono::DateTime::parse_from_rfc3339(&result.prov.retry_at)
+                        .unwrap()
+                        .timestamp();
+                    assert!(retry_at <= cap, "{now_text}: {retry_at} > {cap}");
+                    assert_eq!(
+                        result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                    );
+                }
+                None => {
+                    assert_eq!(result.prov.storage_settlement_cap, None, "{now_text}");
+                    assert_eq!(
+                        result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                    );
+                }
+            }
+        }
+
+        // 2026-12-08T01:06Z 는 월요일 20:06 EST 다. 현재 거래일(화 12/08) 봉이
+        // 없으므로 `not_expected` 이고, 12/07 봉은 아직 provisional 이다.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T01:06:00Z")
+            .unwrap()
+            .timestamp();
+        let mut result = fetch_with(vec![settlement_bar("20261207")]);
+        finalize_current_bar_authority(
+            &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
+        );
+        assert_eq!(result.prov.current_bar_state, "not_expected");
+        assert_eq!(
+            result.prov.storage_settlement_cap,
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-08T14:30:00Z")
+                    .unwrap()
+                    .timestamp()
+            )
+        );
+    }
+
+    #[test]
+    fn friday_daily_bar_stays_provisional_through_weekend_until_monday_open() {
+        let _serial = lock_chart_cache();
+        let cap = chrono::DateTime::parse_from_rfc3339("2026-12-07T14:30:00Z")
+            .unwrap()
+            .timestamp();
+        for (now_text, want, want_boundary_flag) in [
+            ("2026-12-05T14:30:00Z", "provisional", false),
+            ("2026-12-06T14:30:00Z", "provisional", false),
+            ("2026-12-07T14:29:59Z", "provisional", true),
+            ("2026-12-07T14:30:00Z", "final", false),
+        ] {
+            let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
+            let mut result = fetch_with(vec![settlement_bar("20261204")]);
+            finalize_current_bar_authority(
+                &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
+            );
+            let body = render_at(now, "AAPL", "82", "D", None, None, 5000, &result, false, None);
+            assert_eq!(body["candles"][0]["finality"], want, "{now_text}");
+            if want == "provisional" {
+                assert_eq!(result.prov.storage_settlement_cap, Some(cap), "{now_text}");
+                let retry_at = chrono::DateTime::parse_from_rfc3339(&result.prov.retry_at)
+                    .unwrap()
+                    .timestamp();
+                assert!(retry_at <= cap, "{now_text}: {retry_at} > {cap}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
+            } else {
+                assert_eq!(result.prov.storage_settlement_cap, None, "{now_text}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn weekly_unsettled_bar_is_provisional_and_capped_at_settlement() {
+        let _serial = lock_chart_cache();
+        let cap = chrono::DateTime::parse_from_rfc3339("2026-12-14T14:30:00Z")
+            .unwrap()
+            .timestamp();
+        for (now_text, want, want_boundary_flag) in [
+            ("2026-12-14T13:00:00Z", "provisional", false),
+            ("2026-12-14T14:30:00Z", "final", false),
+        ] {
+            let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
+            let mut result = fetch_with(vec![settlement_bar("20261207")]);
+            finalize_current_bar_authority(
+                &mut result.prov, &result.fetch.candles, "AAPL", "W", None, now,
+            );
+            let body = render_at(now, "AAPL", "82", "W", None, None, 5000, &result, false, None);
+            assert_eq!(body["candles"][0]["finality"], want, "{now_text}");
+            if want == "provisional" {
+                assert_eq!(result.prov.storage_settlement_cap, Some(cap), "{now_text}");
+                let retry_at = chrono::DateTime::parse_from_rfc3339(&result.prov.retry_at)
+                    .unwrap()
+                    .timestamp();
+                assert!(retry_at <= cap, "{now_text}: {retry_at} > {cap}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
+            } else {
+                assert_eq!(result.prov.storage_settlement_cap, None, "{now_text}");
+                assert_eq!(
+                    result.prov.authority_boundary_retry, want_boundary_flag, "{now_text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unsettled_daily_cache_keeps_stale_ttl_but_never_crosses_storage_settlement() {
+        let _serial = lock_chart_cache();
+        reset_cache_for_test();
+        // `insert_cache` 는 실제 `SystemTime::now()` 를 쓰므로, 상한도 그 기준의
+        // 미래(2시간)로 둔다. 장중 정상 retry(now + DAILY_TTL=10분)가 상한보다
+        // 짧은 경우에도 stale 폴백(24시간)이 10분으로 붕괴하지 않아야 한다.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let cap = now + 2 * 3600;
+        let mut result = fetch_with(Vec::new());
+        result.prov.current_bar_state = "present".into();
+        result.prov.retry_at = rfc3339_epoch(now + DAILY_TTL.as_secs() as i64);
+        result.prov.authority_boundary_retry = false;
+        result.prov.storage_settlement_cap = Some(cap);
+        store_cache("storage-bound", Arc::new(result), DAILY_TTL, DAILY_STALE);
+        let cap = std::time::UNIX_EPOCH + std::time::Duration::from_secs(cap as u64);
+        {
+            let cache = CHART_CACHE.lock().unwrap();
+            let entry = cache.get("storage-bound").unwrap();
+            assert!(!entry.data.prov.authority_boundary_retry);
+            assert!(entry.fresh_expires_at <= cap);
+            assert!(entry.stale_expires_at <= cap);
+            assert!(
+                entry.stale_expires_at > entry.fresh_expires_at,
+                "DAILY_STALE must not collapse to the intraday retry"
+            );
         }
         reset_cache_for_test();
     }
@@ -1920,12 +2099,13 @@
     /// 종목이 번갈아 와도(A→B→A) 같은 진단 상태는 한 번만 기록 대상이 된다.
     #[test]
     fn missing_bar_log_state_is_deduplicated_across_symbols() {
+        let _serial = lock_chart_cache();
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-12T15:30:00Z").unwrap().timestamp();
         let a = fetch_with(vec![bar("20261112", "090000")]);
         let b = fetch_with(vec![bar("20261112", "090000"), bar("20261112", "093000")]);
         let run = |r: &ChartResult| {
             let mut r = ChartResult { fetch: r.fetch.clone(), prov: r.prov.clone() };
-            finalize_current_bar_authority(&mut r.prov, &r.fetch.candles, "D", Some(1), now);
+            finalize_current_bar_authority(&mut r.prov, &r.fetch.candles, "AAPL", "D", Some(1), now);
         };
         let before = MISSING_LOGGED.lock().unwrap().len();
         run(&a); run(&b); run(&a);
@@ -1938,7 +2118,7 @@
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-12T10:00:00Z").unwrap().timestamp();
         for minutes in [120u32, 240] {
             let mut result = fetch_with(vec![bar("20261112", "040000")]);
-            finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, "D", Some(minutes), now);
+            finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, "AAPL", "D", Some(minutes), now);
             assert_eq!(result.prov.current_bar_state, "present", "{minutes}m");
         }
     }
@@ -1957,6 +2137,7 @@
         finalize_current_bar_authority(
             &mut seeded.prov,
             &seeded.fetch.candles,
+            "AAPL",
             "D",
             None,
             regular_now,
@@ -1971,6 +2152,7 @@
         finalize_current_bar_authority(
             &mut weekly.prov,
             &weekly.fetch.candles,
+            "AAPL",
             "W",
             None,
             regular_now,
@@ -1984,6 +2166,7 @@
         finalize_current_bar_authority(
             &mut missing.prov,
             &missing.fetch.candles,
+            "AAPL",
             "D",
             None,
             regular_now,
@@ -1999,6 +2182,7 @@
         finalize_current_bar_authority(
             &mut provisional.prov,
             &provisional.fetch.candles,
+            "AAPL",
             "D",
             None,
             after_now,
@@ -2012,6 +2196,7 @@
         finalize_current_bar_authority(
             &mut missing.prov,
             &missing.fetch.candles,
+            "AAPL",
             "D",
             None,
             premarket_now,
@@ -2023,6 +2208,7 @@
         finalize_current_bar_authority(
             &mut missing.prov,
             &missing.fetch.candles,
+            "AAPL",
             "D",
             None,
             daytime_now,
@@ -2035,6 +2221,7 @@
         finalize_current_bar_authority(
             &mut missing.prov,
             &missing.fetch.candles,
+            "AAPL",
             "D",
             None,
             closed_now,

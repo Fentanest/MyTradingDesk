@@ -29,3 +29,14 @@ test('last received OHLC and volume keep actual date in the same summary for bot
     assert.equal(deskSummary({},'D',p.price,p.qty,{...quote,open:null},false).tiles?.[0].value,'―');
   }
 });
+
+test("S4b: provisional 일봉의 요약 타일은 거래량을 잠정으로 표기한다", () => {
+  const overlay = { candles: [{ time: 1, open: 10, high: 11, low: 9, close: 10, volume: 20, provisional: true }] };
+  const summary = deskSummary(overlay as never, 'D', KR_PRESENTATION.price, KR_PRESENTATION.qty);
+  assert.equal(summary.tiles?.at(-1)?.label, '거래량 · 일봉 (잠정)');
+  const settled = deskSummary(
+    { candles: [{ time: 1, open: 10, high: 11, low: 9, close: 10, volume: 20 }] } as never,
+    'D', KR_PRESENTATION.price, KR_PRESENTATION.qty,
+  );
+  assert.equal(settled.tiles?.at(-1)?.label, '거래량 · 일봉');
+});

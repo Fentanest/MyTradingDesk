@@ -45,7 +45,10 @@ import (
 // Phase A 결론: 코어의 현재 봉 권위 필드를 그대로 통과시키고 missing_retryable은
 // 저장하지 않는다. 캐시 응답은 절대 expires_at과 잔여 client_ttl_sec를 내보내
 // 프론트 두 캐시가 매 홉마다 TTL을 다시 시작하지 못하게 한다.
-// N0 결론: 공식 정규장 D는 16:00~20:00 provisional, 20:00 뒤 canonical 승격이다.
+// N0 결론(2026-12-08 공용 계약 정정): 공식 정규장 D는 16:00부터 provisional이고,
+// 확정은 `contracts/us-daily-settlement-contract.json` 의 익일 평일 09:30 ET
+// 재수신이다. 같은 날 ET 20:00 canonical 승격은 실측(ET 20:06 거래량 ~12~13%
+// 부분치)과 어긋나 제거했다.
 // 날짜 없는 g3101을 AFTER에 호출해 거래일을 붙이는 안은 기각하고, 정규장 중 서버가
 // 보존한 같은 날짜의 완전 OHLCV만 quote_seed로 통과시킨다.
 // N15-D 결론: 코어가 store miss에서 제한된 g3203 leg를 평가하도록 조립 순서를
@@ -265,9 +268,12 @@ const (
 	// v8n15d = 분봉 store miss가 제한된 g3203 provider leg보다 먼저 502를 내던
 	//           코어 조립 회귀를 수리했다. 구 세대 성공/stale 본문과 섞지 않는다.
 	// v9n15dfix = 제한 leg의 완료일/경계 검증과 provider 범위 미확보 분류를 반영한다.
+	// v12ls = US 주식 D/W/M/Y 봉별 `finality`(forming/provisional/final)와 익일
+	//          평일 09:30 ET 정산 경계 캐시 절단을 반영한다. 같은 날 20:00
+	//          canonical 승격 본문(v11 이하)과 섞이지 않게 세대를 올린다.
 	// 안 올리면 확정 등급 stale 창이 7일이라 배포 후 일주일간 출처 없는 구
 	// 본문과 새 본문이 한 캐시에서 뒤섞인다.
-	overseasChartPayloadVersion = "v11ls"
+	overseasChartPayloadVersion = "v12ls"
 )
 
 // overseasChartExchangeAuto: "요청이 거래소를 지정하지 않았다"는 캐시 키 토큰.

@@ -39,6 +39,7 @@ type RawBar = {
   c: number;
   v: number;
   amount: number;
+  finality?: "forming" | "provisional" | "final";
 };
 
 /** 2026-08-07 은 EDT(UTC-4). ET 벽시계 → epoch(초). */
@@ -757,6 +758,29 @@ test("N0: 미장 권위 enum과 provisional finality가 TS 경계를 모두 통�
   assert.equal(series.providerErrorClass, "");
   assert.equal(series.providerErrorMessage, "");
   assert.equal(series.currentBarFinality, "provisional");
+});
+
+test("S4b: 봉별 finality provisional 이 디코드에서 탈락하지 않는다", async () => {
+  installFetch(() =>
+    chartPayload(
+      [
+        { ...dailyBar("20260807", 313), finality: "provisional" },
+        { ...dailyBar("20260806", 311), finality: "final" },
+      ],
+      { period: "D", trading_date: "2026-08-07" },
+    ),
+  );
+  const series = await getOverseasLsChart({
+    symbol: "S4BFINALITY1",
+    exchange: "NAS",
+    period: "D",
+  });
+  assert.ok(series);
+  assert.deepEqual(
+    series.bars.map((bar) => bar.finality),
+    ["final", "provisional"],
+    "bars are sorted ascending by startTs",
+  );
 });
 
 test("주기가 다르면 별도 조회다(캐시 키가 섞이지 않는다)", async () => {

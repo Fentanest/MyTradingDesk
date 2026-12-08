@@ -325,7 +325,7 @@ pub(super) async fn build_chart_at(
         }
     };
     result.prov.live_rows = result.fetch.candles.len();
-    finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, period, ncnt, now);
+    finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, symbol, period, ncnt, now);
     result.prov.intraday = Some(intraday.finish());
     Ok(result)
 }
@@ -399,20 +399,15 @@ pub(super) fn rfc3339_epoch(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-/// D 현재 봉의 권위 단계가 바뀌는 다음 ET 경계(16:00 또는 20:00)를 TTL 상한으로
-/// 돌려준다. 경계가 기본 TTL보다 멀면 다음 정상 재조회가 다시 계산하므로 표식을
-/// 세우지 않는다.
+/// D 현재 봉의 권위 단계가 바뀌는 다음 ET 경계(16:00)를 TTL 상한으로 돌려준다.
+/// 20:00 `provisional → final` 승격은 공용 계약(`us-daily-settlement-contract.json`)에
+/// 따라 제거했다 — 확정은 익일 평일 09:30 ET 재수신이다. 경계가 기본 TTL보다
+/// 멀면 다음 정상 재조회가 다시 계산하므로 표식을 세우지 않는다.
 pub(super) fn daily_authority_retry(now: i64, ttl: std::time::Duration) -> (i64, bool) {
     let default_retry = now + ttl.as_secs() as i64;
     let local = us_session::local_naive_from_epoch(now);
     let minute = local.time().hour() * 60 + local.time().minute();
-    let hour = if minute < 16 * 60 {
-        Some(16)
-    } else if minute < 20 * 60 {
-        Some(20)
-    } else {
-        None
-    };
+    let hour = (minute < 16 * 60).then_some(16);
     let Some(boundary_local) = hour.and_then(|hour| local.date().and_hms_opt(hour, 0, 0)) else {
         return (default_retry, false);
     };
@@ -457,6 +452,7 @@ pub(super) fn keep_recent_trading_days(candles: &mut Vec<OverseasCandle>, days: 
 pub(super) fn finalize_current_bar_authority(
     prov: &mut Provenance,
     candles: &[OverseasCandle],
+    symbol: &str,
     period: &str,
     ncnt: Option<u32>,
     now: i64,
@@ -526,6 +522,7 @@ pub(super) fn finalize_current_bar_authority(
         prov.provider_captured_at = prov.state_as_of.clone();
     }
     prov.authority_boundary_retry = false;
+    prov.storage_settlement_cap = None;
     if current_view.state == "seeded" {
         prov.current_bar_source = "quote_seed".to_string();
         let (retry, boundary) = daily_authority_retry(now, DAILY_TTL);
@@ -559,6 +556,30 @@ pub(super) fn finalize_current_bar_authority(
     } else {
         prov.retry_at = rfc3339_epoch(now);
     }
+    // S4b: US 주식 D/W/M/Y 응답에 미정산 봉이 섞여 있으면 공용 정산 경계
+    // (`us_stock_storage_settled_at`, 다음 평일 09:30 ET)를 캐시 상한으로 절단한다.
+    // 지수는 저장 확정 계약 대상이 아니다. `missing_retryable` 의 기존 0-TTL
+    // 규칙은 그대로다 — 여기서는 `retry_at` 을 늦추지 않고 더 이른 쪽만 고른다.
+    if ncnt.is_none() && !crate::history_cache::is_index_symbol(symbol) {
+        let earliest_unsettled = candles
+            .iter()
+            .filter_map(|bar| crate::history_cache::us_stock_storage_settled_at(period, bar.ts))
+            .filter(|settled_at| *settled_at > now)
+            .min();
+        if let Some(settled_at) = earliest_unsettled {
+            // 이 값은 `retry_at` 과 별개로 캐시 상한에만 쓴다. 장중 정상 응답의
+            // `retry_at`(now + DAILY_TTL)은 그대로 두어 stale 폴백(DAILY_STALE)을
+            // 10분으로 붕괴시키지 않는다.
+            prov.storage_settlement_cap = Some(settled_at);
+            let current_retry = chrono::DateTime::parse_from_rfc3339(&prov.retry_at)
+                .ok()
+                .map(|value| value.timestamp());
+            if current_retry.is_none_or(|retry| retry > settled_at) {
+                prov.retry_at = rfc3339_epoch(settled_at);
+                prov.authority_boundary_retry = true;
+            }
+        }
+    }
 }
 
 fn current_bar_finality(period: &str, ncnt: Option<u32>, exists: bool, now: i64) -> String {
@@ -568,14 +589,15 @@ fn current_bar_finality(period: &str, ncnt: Option<u32>, exists: bool, now: i64)
     if ncnt.is_some() || period != "D" {
         return "forming".to_string();
     }
+    // ET 20:00 조기 `final` 승격은 제거했다. 일봉의 확정은 익일 평일 09:30 ET
+    // 재수신이며, 같은 날 `final` 을 반환하면 아직 부분치인 거래량을 확정처럼
+    // 표시하게 된다(공용 계약 `us_equity_daily_storage_settlement`).
     let local = us_session::local_naive_from_epoch(now);
     let minute = local.time().hour() * 60 + local.time().minute();
     if minute < 16 * 60 {
         "forming"
-    } else if minute < 20 * 60 {
-        "provisional"
     } else {
-        "final"
+        "provisional"
     }
     .to_string()
 }

@@ -19,3 +19,29 @@ test("평균선 기간보다 일봉이 짧으면 0 대신 — 로 보인다", ()
   assert.notEqual(rows.get("MA20")?.value, "—");
   assert.ok(technical.gauges.every((gauge) => Number.isFinite(gauge.value)));
 });
+
+test("S4b: provisional 마지막 봉은 20일 평균 거래량에서 제외되고 role 이 잠정이다", () => {
+  const daily = Array.from({ length: 25 }, (_, index) => {
+    const close = 100 + index;
+    const provisional = index === 24;
+    return {
+      time: index, open: close, high: close + 1, low: close - 1, close,
+      volume: provisional ? 130 : 1000, provisional,
+    };
+  });
+  const technical = buildDeskTechnical(daily as never, { price: (v) => String(v), qty: (v) => String(v) });
+  const volumeGroup = technical.groups.find((group) => group.title === "거래량")!;
+  const rows = new Map(volumeGroup.rows.map((row) => [row.label, row]));
+  assert.equal(rows.get("거래량")?.role, "잠정(정산 전)");
+  assert.equal(rows.get("20일 평균 거래량")?.value, "1000주");
+  assert.equal(rows.get("20일 평균 거래량")?.role, "잠정(정산 전) · 직전 확정 봉 기준");
+  assert.doesNotMatch(String(rows.get("20일 평균 거래량")?.role), /평균 대비/);
+
+  const settled = buildDeskTechnical(
+    daily.map((bar) => ({ ...bar, provisional: false })) as never,
+    { price: (v) => String(v), qty: (v) => String(v) },
+  );
+  const settledRows = new Map(settled.groups.find((group) => group.title === "거래량")!.rows.map((row) => [row.label, row]));
+  assert.equal(settledRows.get("거래량")?.role, "최근 봉 기준");
+  assert.match(String(settledRows.get("20일 평균 거래량")?.role), /^평균 대비 /);
+});

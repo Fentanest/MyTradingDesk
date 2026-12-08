@@ -46,9 +46,10 @@ import (
 // `closed` 를 "다음 공급 개시까지"로 클램프하는 이유: ET 19:59 에 10분 TTL 로
 // 굳히면 20:00 에 열리는 주간거래(= 한국 오전) 첫 봉이 최대 9분 늦게 보인다.
 // 경계를 넘겨 캐시하지 않으면 그 함정이 생기지 않는다.
-// D 현재 봉은 코어엔진 `retry_at`을 추가 상한으로 쓴다. 그래야 16:00의
-// forming→provisional, 20:00의 provisional→final 전환도 게이트웨이 캐시에 막히지
-// 않는다. 분봉의 `forming`은 이 규칙 대상이 아니다.
+// D 현재 봉과 D/W/M/Y 의 미정산 봉은 코어엔진 `retry_at`을 추가 상한으로 쓴다.
+// 16:00의 forming→provisional 전환과, 익일 평일 09:30 ET 확정
+// (`contracts/us-daily-settlement-contract.json`)을 게이트웨이 캐시가 넘어서지
+// 않게 한다. 분봉의 `forming`은 이 규칙 대상이 아니다.
 //
 // ## 봉 폭의 1/3 규칙 (라이브 분봉)
 //
@@ -378,8 +379,21 @@ func capOverseasChartPlan(ttl, stale time.Duration) (time.Duration, time.Duratio
 
 // Same existing applicability for tier and absolute bound; even an already past
 // retry_at stays that exact deadline rather than being shifted to acquisition.
+// S4b: 일·주·월·년봉 응답에 `finality:"provisional"` 봉이 하나라도 있으면
+// `period`(`D/W/M/Y`)나 `to=`(`settled` 등급 포함)와 무관하게 `retry_at` 을
+// 캐시 상한으로 쓴다 — 익일 평일 09:30 ET 정산 경계를 캐시가 넘지 못하게 한다.
 func overseasChartRetryDeadline(period string, res *overseasChartEngineResponse) (time.Time, bool) {
-	if res == nil || !(res.CurrentBarState == "not_expected" ||
+	if res == nil {
+		return time.Time{}, false
+	}
+	provisional := false
+	for _, candle := range res.Candles {
+		if candle.Finality == "provisional" {
+			provisional = true
+			break
+		}
+	}
+	if !(res.CurrentBarState == "not_expected" || provisional ||
 		(normalizeOverseasChartPeriod(period) == "D" && (res.CurrentBarFinality == "forming" || res.CurrentBarFinality == "provisional"))) {
 		return time.Time{}, false
 	}

@@ -1565,9 +1565,13 @@ function DeskChartPanelImpl({
               선택한 거래소의 일·주·월·년봉
             </span>
           ) : null}
-          {!intraday && (formingRender.indicatorBasis.includesUnsettled || (presentation.id === "kr" && candleAxis === "J" && rows.some((bar) => bar.provisional))) ? (
-            <span data-desk-kr-provisional="" className="ds-badge ds-badge--warning"
-              title={presentation.id === "kr" ? "KRX 봉은 기간 마지막 거래일의 다음 거래일 20:10 이후 받은 시세로 확정합니다." : "진행 중인 봉이 지표 계산에 포함되어 있습니다."}>
+          {!intraday && (formingRender.indicatorBasis.includesUnsettled || rows.some((bar) => bar.provisional === true) || candleAuthority?.finality === "provisional") ? (
+            <span data-desk-provisional="" className="ds-badge ds-badge--warning"
+              title={presentation.id === "kr"
+                ? "KRX 봉은 기간 마지막 거래일의 다음 달력일 06:00 KST 이후 재수신으로 확정합니다."
+                : presentation.id === "us"
+                  ? "미국 일봉 거래량은 기간 마지막 거래일의 다음 평일 정규장 개장(09:30 ET) 이후 재수신으로 확정합니다."
+                  : "미확정(잠정·진행 중) 봉이 포함되어 있습니다."}>
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
@@ -1578,11 +1582,6 @@ function DeskChartPanelImpl({
           ) : candleAuthority?.state === "seeded" ? (
             <span data-desk-chart-seeded="" className="ds-badge ds-badge--muted">
               잠정 시세
-            </span>
-          ) : null}
-          {candleAuthority?.finality === "provisional" ? (
-            <span data-desk-chart-provisional="" className="ds-badge ds-badge--warning">
-              정규장 종가 잠정값 · ET 20:00 확정
             </span>
           ) : null}
           {unconfirmedRows.length > 0 ? (

@@ -612,6 +612,11 @@ export function toDeskCandles(
         close,
         volume,
         ...((unsettledBarTs === bar.startTs || priceBearing && projection?.state === "forming") ? { unsettled: true } : {}),
+        // S4b: 서버가 미정산(익일 평일 09:30 ET 정산 전) 일봉 계열 봉을
+        // `finality:"provisional"` 로 표시하면 그대로 잠정 표식을 싣는다.
+        // `unsettled`(라이브 틱 덧칠 권위)는 현재 진행 중 봉에만 유지한다 —
+        // 지난 거래일 잠정 봉에 unsettled 를 세우면 다음 날 틱이 과거 봉을 덧칠한다.
+        ...(bar.finality === "provisional" ? { provisional: true } : {}),
         finality: priceBearing && projection?.state === "forming" ? "forming" : bar.finality,
         captureCoverage: bar.captureCoverage,
         tradingDate: projection?.tradingDate ?? bar.tradingDate,

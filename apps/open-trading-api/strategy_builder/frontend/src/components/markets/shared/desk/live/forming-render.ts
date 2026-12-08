@@ -164,7 +164,11 @@ function officialVolume(row: DeskCandle, muted: string): DeskRenderVolume {
   return {
     time: row.time,
     value: row.volume,
-    ...(row.attribution === "unconfirmed" || row.estimate ? { color: withAlpha(muted, 0.45) } : {}),
+    // `provisional`(정산 전) 거래량도 확정 봉과 같은 색으로 그리지 않는다 —
+    // 미국 D/W/M/Y 부분치가 확정 거래량처럼 보이면 안 된다(국장·미장 공용).
+    ...(row.attribution === "unconfirmed" || row.estimate || row.provisional === true
+      ? { color: withAlpha(muted, 0.45) }
+      : {}),
   };
 }
 
@@ -235,9 +239,8 @@ export function deskFormingRender(input: {
       time: basisRow?.time ?? null,
       tradingDate: basisRow ? basisRow.tradingDate ?? isoDay(basisRow.time) : null,
       // 미확정(형성 중·확정 대기) 봉이 지표 계산에 들어갔으면 알린다 — 막는 것이 아니라 알리는 것이다.
-      includesUnsettled: market === "kr"
-        ? rows.slice(0, (basisIndex ?? -1) + 1).some(row => row.provisional === true || row.unsettled === true)
-        : basisRow?.unsettled === true,
+      // 국장·미장 단일 공용 경로: `provisional`(정산 전)과 `unsettled`(진행 중)를 같이 본다.
+      includesUnsettled: rows.slice(0, (basisIndex ?? -1) + 1).some(row => row.provisional === true || row.unsettled === true),
     },
   };
   if (timeframe !== "D" || !forming) return result;
