@@ -98,6 +98,29 @@ export function marketStatusCoordinates(session: string | null | undefined): str
   }
 }
 
+type MarketStatusEntry = NonNullable<LsMarketStatusResponse["entry_safety"]>["markets"] extends
+  Record<string, infer T> | undefined
+  ? T
+  : never;
+
+/**
+ * KIS MKO0 구독 ACK만 도착하고 아직 운영 프레임은 없는 상태.
+ *  · 소켓이 붙어 있고, 현재 세대 등록의 OPSP0000 ACK(ack_at·revision > 0)가 있으며
+ *    reason이 운영 프레임 대기일 때만 true.
+ * 이 증거가 있으면 "구독 완료·경보 수신 대기"이지 "미등록/실패"가 아니다.
+ */
+export function isMarketStatusAckedWaiting(entry: MarketStatusEntry | undefined): boolean {
+  return (
+    entry?.socket?.connected === true &&
+    (entry?.registration_ack_at ?? 0) > 0 &&
+    (entry?.registration_revision ?? 0) > 0 &&
+    entry?.reason === "waiting_for_market_operation_frame"
+  );
+}
+
+/** 상세 설명에만 표기하는 대기 문구. 상단 칩이 아니라 접힌 설명 영역에 들어간다. */
+export const MARKET_STATUS_DETAIL_WAITING = "장운영 경보 수신 대기";
+
 function activeAlertsOf(res: LsMarketStatusResponse): LsMarketStatus[] {
   return (res.markets ?? [])
     .filter((m) => m.sidecar === "on" || m.circuit === "on")
@@ -139,6 +162,17 @@ export function sameMarketStatus(a: MarketStatusSnapshot, b: MarketStatusSnapsho
     if ((x?.reason ?? "") !== (y?.reason ?? "")) {
       return false;
     }
+    // ACK 증거(소켓 연결·등록 ACK·revision)도 화면 의미에 포함한다. 같으면 위
+    // reduceMarketStatusSnapshot가 이전 참조를 유지해 배경 갱신 깜빡임이 0이 된다.
+    if ((x?.socket?.connected === true) !== (y?.socket?.connected === true)) {
+      return false;
+    }
+    if (((x?.registration_ack_at ?? 0) > 0) !== ((y?.registration_ack_at ?? 0) > 0)) {
+      return false;
+    }
+    if (((x?.registration_revision ?? 0) > 0) !== ((y?.registration_revision ?? 0) > 0)) {
+      return false;
+    }
   }
   return true;
 }
@@ -162,6 +196,8 @@ export function reduceMarketStatusSnapshot(
  *  · 첫 응답 전(loaded=false)은 초기 마운트 깜빡임을 막기 위해 false.
  *  · 휴장·달력 미확정(모든 대상 좌표 reason=business_date_unconfirmed)은 false.
  *  · 그 밖에 조회 실패 또는 대상 좌표 하나라도 미확인이면 true.
+ *  · 구독 ACK만 받고 운영 프레임을 기다리는 좌표(isMarketStatusAckedWaiting)는
+ *    "미등록/실패"가 아니므로 미확인으로 치지 않는다(상단 칩 숨김).
  */
 export function marketStatusUnverifiedFor(
   status: MarketStatusSnapshot,
@@ -178,7 +214,31 @@ export function marketStatusUnverifiedFor(
   if (coordinates.every((key) => markets[key]?.reason === "business_date_unconfirmed")) {
     return false;
   }
-  return !coordinates.every((key) => markets[key]?.state === "confirmed" && markets[key]?.measured === true);
+  return !coordinates.every((key) => {
+    const entry = markets[key];
+    return (entry?.state === "confirmed" && entry?.measured === true) || isMarketStatusAckedWaiting(entry);
+  });
+}
+
+/**
+ * 상세 설명용 대기 문구. 상단 미확인 칩과 경보가 모두 없고, 대상 좌표 하나 이상이
+ * 구독 ACK 대기 상태일 때만 `장운영 경보 수신 대기`를 돌려준다. 그 외 null.
+ */
+export function marketStatusDetailLabelFor(
+  status: MarketStatusSnapshot,
+  session: string | null | undefined,
+): string | null {
+  if (
+    !status.loaded ||
+    status.queryFailed ||
+    status.alerts.length > 0 ||
+    marketStatusUnverifiedFor(status, session)
+  ) {
+    return null;
+  }
+  const markets = status.entrySafety?.markets ?? {};
+  const waiting = marketStatusCoordinates(session).some((key) => isMarketStatusAckedWaiting(markets[key]));
+  return waiting ? MARKET_STATUS_DETAIL_WAITING : null;
 }
 
 /** 폴 한 번을 적용한다. res=null(일시 실패)이면 직전 상태를 그대로 유지한다. */

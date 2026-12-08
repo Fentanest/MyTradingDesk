@@ -971,6 +971,11 @@ export interface LsMarketStatusResponse {
         reason?: string;
         last_received_at?: number;
         last_confirmed_at?: number;
+        // KIS MKO0 registration ACK (OPSP0000). Attests to the subscription
+        // only; the market stays unconfirmed until an operation frame arrives.
+        registration_ack_at?: number;
+        registration_revision?: number;
+        socket?: { connected?: boolean; generation?: number; business_date?: string };
       }
     >;
   };

@@ -101,6 +101,12 @@ type kisEntryState struct {
 	// and the same socket re-registers it.
 	ackPending map[Sub]time.Time
 	ackTimeout time.Duration
+	// marketAckAt stamps the MKO0 registration ACK (OPSP0000) per live socket
+	// generation. The market confirmation stays unconfirmed until an operation
+	// frame arrives, but this ACK lets the desk tell "subscribed, waiting for an
+	// event frame" apart from "not registered / refused / disconnected". Cleared
+	// on a new socket generation, a representative replacement or a refusal.
+	marketAckAt map[Sub]int64
 }
 
 // kisVIReRegisterCooldown bounds same-socket VI recovery to one round per axis
@@ -158,7 +164,7 @@ func newKISEntryState(candidates map[string][]string) *kisEntryState {
 	return &kisEntryState{candidates: owned, catalog: catalog, registrations: map[Sub]uint64{}, pending: map[Sub][]uint64{}, vi: map[string]marketdata.EntryConfirmation{},
 		markets: map[string]marketdata.EntryConfirmation{}, snapshots: map[string]map[string]string{},
 		reRegisterAxes: map[string]bool{}, lastReRegister: map[string]time.Time{}, reRegisterCooldown: kisVIReRegisterCooldown,
-		ackPending: map[Sub]time.Time{}, ackTimeout: kisVIAckTimeout}
+		ackPending: map[Sub]time.Time{}, ackTimeout: kisVIAckTimeout, marketAckAt: map[Sub]int64{}}
 }
 
 // representativeLocked returns the live subscription code for one axis and
@@ -207,6 +213,10 @@ func (s *Shard) resetKISEntry(date string) {
 	// latched halts. Only a known new business date retires those snapshots.
 	if date != "" && date != e.date {
 		e.snapshots = map[string]map[string]string{}
+		// A registration ACK belongs to the previous business date's
+		// subscriptions; the new date needs its own OPSP0000 before it may hide
+		// the desk's unverified chip.
+		e.marketAckAt = map[Sub]int64{}
 		e.date = date
 	}
 	e.resetConfirmationLocked(date)
@@ -234,6 +244,22 @@ func (e *kisEntryState) resetConfirmationLocked(date string) {
 			if date == "" {
 				e.markets[key] = unconfirmed("business_date_unconfirmed")
 			}
+			// A transient empty business date (e.g. a 3s /order-session timeout)
+			// must not make a same-day MKO0 subscription look unregistered when
+			// the date returns. Preserve the ACK only while the same business day,
+			// the same socket's registration and its ACK are all still alive; a
+			// reconnect/representative change/refusal leaves marketAckAt empty.
+			if date != "" && date == e.date {
+				sub := Sub{a.marketTR, e.representativeLocked(a.axis, market)}
+				if sub.TrKey != "" {
+					if rev := e.registrations[sub]; rev > 0 && e.marketAckAt[sub] > 0 {
+						c := e.markets[key]
+						c.RegistrationAckAt = e.marketAckAt[sub]
+						c.RegistrationRevision = rev
+						e.markets[key] = c
+					}
+				}
+			}
 		}
 	}
 }
@@ -248,6 +274,16 @@ func (s *Shard) beginKISSafetyGeneration(generation uint64) {
 	e.reRegisterAxes = map[string]bool{}
 	e.lastReRegister = map[string]time.Time{}
 	e.ackPending = map[Sub]time.Time{}
+	e.marketAckAt = map[Sub]int64{}
+	// A new socket invalidates every previous registration attestation: the old
+	// MKO0 ACK came from another generation and must not look like this socket's.
+	for key, c := range e.markets {
+		if c.RegistrationAckAt != 0 || c.RegistrationRevision != 0 {
+			c.RegistrationAckAt = 0
+			c.RegistrationRevision = 0
+			e.markets[key] = c
+		}
+	}
 	for key := range e.vi {
 		if strings.Contains(key, ":") {
 			delete(e.vi, key)
@@ -416,6 +452,7 @@ func (s *Shard) retireKISSafetyRegistration(sub Sub) {
 	// A late SUBSCRIBE reply still consumes the retired revision's place.
 	delete(e.registrations, sub)
 	delete(e.ackPending, sub)
+	delete(e.marketAckAt, sub)
 	if vi && validKRCode(sub.TrKey) {
 		delete(e.vi, axis+":"+sub.TrKey)
 	}
@@ -655,8 +692,32 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 		return
 	}
 	if rsp == registerOK {
+		// MKO0 registration succeeded. Record the ACK evidence so the desk can
+		// distinguish "subscribed, waiting for an event frame" from "not
+		// registered". The confirmation itself stays unconfirmed until a frame
+		// arrives; only the ACK fields are written here.
+		if revision != 0 && e.date != "" {
+			e.marketAckAt[sub] = now.UnixMilli()
+			for _, market := range kisSafetyMarkets {
+				if e.representativeLocked(axis, market) != key {
+					continue
+				}
+				keyName := axis + ":" + market
+				c := e.markets[keyName]
+				if c.Reason == "master_representative_unavailable" ||
+					c.Reason == "representative_replaced_waiting_for_state" ||
+					strings.HasPrefix(c.Reason, "registration_refused:") {
+					c.Reason = "waiting_for_market_operation_frame"
+				}
+				c.RegistrationAckAt = now.UnixMilli()
+				c.RegistrationRevision = revision
+				// State/Measured/LastConfirmedAt/LastReceivedAt stay as they were.
+				e.markets[keyName] = c
+			}
+		}
 		return
 	}
+	delete(e.marketAckAt, sub)
 	for _, market := range kisSafetyMarkets {
 		if e.representativeLocked(axis, market) == key {
 			confirmation := unconfirmed("registration_refused:" + rsp)
@@ -824,14 +885,21 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		return err
 	}
 	e.snapshots[key] = merged
+	ackAt := e.marketAckAt[Sub{tr, code}]
 	if kisLatchObserved(merged) {
 		confirmation := confirmedAt(now, "market_operation_frame_on_live_socket")
 		confirmation.RegistrationRevision = e.registrations[Sub{tr, code}]
+		confirmation.RegistrationAckAt = ackAt
 		e.markets[key] = confirmation
 	} else {
-		e.markets[key] = unconfirmed(reason)
+		confirmation := unconfirmed(reason)
+		confirmation.RegistrationAckAt = ackAt
+		e.markets[key] = confirmation
 	}
 	if toStr(body["TRHT_YN"]) == "Y" || toStr(body["ISCD_STAT_CLS_CODE"]) == "58" {
+		// Retire the replaced representative's ACK before rotating so the old
+		// code cannot carry its registration evidence into the next subscription.
+		delete(e.marketAckAt, Sub{tr, code})
 		// Retire only the axis that emitted the halt. KRX rotates its own cursor;
 		// NXT/unified reject the verified representative so the next refresh picks
 		// a different NXT-tradable code, leaving the other axes untouched.

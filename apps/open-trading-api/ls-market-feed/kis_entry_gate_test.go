@@ -572,6 +572,113 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	}
 }
 
+// TestD512MKORegistrationACKKeepsWait pins the D512 contract: a KIS OPSP0000
+// ACK for a market-operation subscription attests to the subscription only. The
+// market stays unconfirmed (Measured=false, reason waiting_for_market_operation_
+// frame) until a real frame arrives, while the ACK fields let the desk hide the
+// "재기동 직후 미확인" chip. Refusal, representative replacement and reconnect
+// must all clear the ACK so the chip returns.
+func TestD512MKORegistrationACKKeepsWait(t *testing.T) {
+	s, bus := p3jShard(t)
+	f := newFeed(Config{}, bus, kstZone)
+	shards := []*Shard{s}
+	f.shards.Store(&shards)
+	now := time.Now()
+	status := func() marketdata.EntrySafety {
+		t.Helper()
+		var out marketdata.EntrySafety
+		if err := json.Unmarshal([]byte(f.entrySafetyStatus(now)), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	deliver := func(raw string) {
+		t.Helper()
+		frames, _, err := s.decodeKIS([]byte(raw))
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("decode %q: %v", raw, err)
+		}
+		if err := s.handleFrame(context.Background(), 0, nil, frames[0].trCd, frames[0].header, frames[0].body, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mko := Sub{"H0STMKO0", "005930"}
+	s.beginKISSafetyGeneration(1)
+	s.connected.Store(true)
+
+	// Success ACK: registration attested, market still unconfirmed awaiting a frame.
+	s.prepareKISSafetyRegistration(mko)
+	s.handleKISEntryACK(mko.TrCd, mko.TrKey, registerOK, now)
+	if c := status().Markets["krx:kospi"]; c.State != "unconfirmed" || c.Measured ||
+		c.Reason != "waiting_for_market_operation_frame" ||
+		c.RegistrationAckAt != now.UnixMilli() || c.RegistrationRevision == 0 {
+		t.Fatalf("MKO ACK must attest registration only: %+v", c)
+	}
+
+	// Explicit refusal: no ACK, fail closed.
+	s.prepareKISSafetyRegistration(mko)
+	s.handleKISEntryACK(mko.TrCd, mko.TrKey, "OPSP0008", now)
+	if c := status().Markets["krx:kospi"]; c.RegistrationAckAt != 0 || c.State != "unconfirmed" ||
+		c.Reason != "registration_refused:OPSP0008" {
+		t.Fatalf("refused MKO registration kept an ACK: %+v", c)
+	}
+
+	// A transient empty business date fails closed but keeps the same-day ACK on
+	// return (a 3s /order-session timeout must not look like a lost subscription).
+	s.prepareKISSafetyRegistration(mko)
+	s.handleKISEntryACK(mko.TrCd, mko.TrKey, registerOK, now)
+	s.domesticSession = func() SessionState { return SessionState{} }
+	f.refreshKISEntryDate()
+	if c := status().Markets["krx:kospi"]; c.RegistrationAckAt != 0 || c.Reason != "business_date_unconfirmed" {
+		t.Fatalf("empty business date must fail closed: %+v", c)
+	}
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261005"}
+	}
+	f.refreshKISEntryDate()
+	if c := status().Markets["krx:kospi"]; c.RegistrationAckAt != now.UnixMilli() ||
+		c.RegistrationRevision == 0 || c.Reason != "waiting_for_market_operation_frame" {
+		t.Fatalf("same-day return dropped the live MKO ACK: %+v", c)
+	}
+
+	// Reconnect (reset then new generation, as serveConn does) clears the ACK.
+	s.prepareKISSafetyRegistration(mko)
+	s.handleKISEntryACK(mko.TrCd, mko.TrKey, registerOK, now)
+	s.resetKISEntry(s.kisBusinessDate())
+	s.beginKISSafetyGeneration(2)
+	s.connected.Store(true)
+	if c := status().Markets["krx:kospi"]; c.RegistrationAckAt != 0 {
+		t.Fatalf("reconnect kept the previous socket's MKO ACK: %+v", c)
+	}
+
+	// Representative replacement clears the replaced code's ACK.
+	s.prepareKISSafetyRegistration(mko)
+	s.handleKISEntryACK(mko.TrCd, mko.TrKey, registerOK, now)
+	if status().Markets["krx:kospi"].RegistrationAckAt == 0 {
+		t.Fatal("expected a live MKO ACK before the representative replacement")
+	}
+	deliver("0|H0STMKO0|001|005930^Y^^112^^^^00^N^N^1")
+	if c := status().Markets["krx:kospi"]; c.RegistrationAckAt != 0 || c.State != "unconfirmed" ||
+		c.Reason != "representative_replaced_waiting_for_state" {
+		t.Fatalf("representative replacement kept the old ACK: %+v", c)
+	}
+
+	// A new business date needs its own ACK; the previous date's does not carry.
+	next := Sub{"H0STMKO0", "000660"} // the rotated KRX representative
+	s.prepareKISSafetyRegistration(next)
+	s.handleKISEntryACK(next.TrCd, next.TrKey, registerOK, now)
+	if status().Markets["krx:kospi"].RegistrationAckAt == 0 {
+		t.Fatal("expected a live MKO ACK before the business-date change")
+	}
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261006"}
+	}
+	s.resetKISEntry(s.kisBusinessDate())
+	if c := status().Markets["krx:kospi"]; c.RegistrationAckAt != 0 {
+		t.Fatalf("business-date change kept the previous date's MKO ACK: %+v", c)
+	}
+}
+
 func TestKISUnifiedMarketOperationBatch(t *testing.T) {
 	frames, err := decodeKISEntryData("H0UNMKO0", "002", "N^^112^^^^00^N^N^1^Y^halt^164^311^1^2^55^Y^N^2")
 	if err != nil || len(frames) != 2 {
