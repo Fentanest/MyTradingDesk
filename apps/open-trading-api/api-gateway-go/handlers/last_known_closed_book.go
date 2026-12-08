@@ -74,6 +74,14 @@ func lastKnownClosedBook(ctx context.Context, d *Deps, cache *closedBookLookups,
 		return stored
 	}
 	date := final.end.In(kstZone).Format("2006-01-02")
+	// A real-time quote from a later trading day (for example the opening call
+	// auction) is not the previous close. Keep it instead of replacing it with
+	// a failed previous-close verification.
+	if stored.Present && stored.Kind == "live_tick" && len(stored.PriceDate) == len(date) {
+		if storedDate, err := time.Parse("2006-01-02", stored.PriceDate); err == nil && storedDate.Format("2006-01-02") > date {
+			return stored
+		}
+	}
 	if stored.Present && stored.PriceDate == date && stored.QuotedAt != nil {
 		if at, err := time.Parse(time.RFC3339Nano, *stored.QuotedAt); err == nil && at.Equal(final.end) {
 			stored.Kind, stored.StaleReason = "snapshot", closedBookVerified

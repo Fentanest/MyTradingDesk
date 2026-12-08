@@ -368,3 +368,67 @@ func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) 
 		})
 	}
 }
+
+// #113: a next-trading-day real-time book (opening call auction) is not the
+// previous close and must survive the closed-book verification step.
+func TestClosedBookKeepsLaterTradingDayRealtimeBook(t *testing.T) {
+	const code = "005930"
+	auction := "2026-12-07T23:53:10Z"
+	scope := lastKnownClosedSession{
+		start: time.Date(2026, 12, 7, 9, 0, 0, 0, kstZone),
+		end:   time.Date(2026, 12, 7, 15, 30, 0, 0, kstZone),
+	}
+	book := func(kind, priceDate string, present bool) lastKnownOrderbookDTO {
+		return lastKnownOrderbookDTO{
+			Orderbook: marketdata.Orderbook{Code: code, Market: "kr", Axis: "krx", Present: present,
+				Hotime: "085310", Date: "20261208", TZ: "Asia/Seoul"},
+			Kind: kind, QuoteAxis: "krx", Source: "ls-redis", PriceDate: priceDate,
+			QuotedAt: &auction, DisplayOnly: true,
+		}
+	}
+	auctionAt := time.Date(2026, 12, 8, 8, 53, 10, 0, kstZone)
+	for _, tc := range []struct {
+		name   string
+		now    time.Time
+		stored lastKnownOrderbookDTO
+		kept   bool
+	}{
+		{"next trading day auction tick", auctionAt, book("live_tick", "2026-12-08", true), true},
+		{"previous close snapshot", auctionAt, book("snapshot", "2026-12-07", true), false},
+		{"absent previous book", auctionAt, book("snapshot", "2026-12-07", false), false},
+		{"malformed price date", auctionAt, book("live_tick", "20261208", true), false},
+		{"same trading day live tick", time.Date(2026, 12, 7, 18, 0, 5, 0, kstZone), book("live_tick", "2026-12-07", true), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := httptest.NewServer(http.HandlerFunc(closedDisplaySources().serve))
+			t.Cleanup(core.Close)
+			var calls atomic.Int32
+			kisServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth2/tokenP" {
+					fmt.Fprintf(w, `{"access_token":"fixture-token","access_token_token_expired":%q}`, tc.now.In(kstZone).Add(time.Hour).Format("2006-01-02 15:04:05"))
+					return
+				}
+				calls.Add(1)
+				http.Error(w, "unexpected closed book lookup", http.StatusBadGateway)
+			}))
+			t.Cleanup(kisServer.Close)
+			d := preopenDeps(t, "kr", core.URL)
+			d.OrderAuthority.Calendar = closedDisplayCalendar()
+			d.OrderAuthority.Now = func() time.Time { return tc.now }
+			d.LastKnownQuotes = nil
+			d.KIS = kis.NewClient(auth.NewManager(&config.Config{MyApp: "113-" + tc.name, MySec: "synthetic", ProdUrl: kisServer.URL}))
+			cache := &closedBookLookups{}
+			got := lastKnownClosedBook(context.Background(), d, cache, "krx", code, tc.stored, scope, tc.now)
+			if tc.kept {
+				if got.StaleReason != "" || got.Kind != "live_tick" || got.Source != "ls-redis" ||
+					got.PriceDate != "2026-12-08" || got.QueryFailed || len(cache.latest) != 0 || calls.Load() != 0 {
+					t.Fatalf("auction tick was replaced: %+v calls=%d cache=%d", got, calls.Load(), len(cache.latest))
+				}
+				return
+			}
+			if got.StaleReason != closedBookUnverified || got.QueryFailed {
+				t.Fatalf("existing close verification was skipped: %+v", got)
+			}
+		})
+	}
+}
