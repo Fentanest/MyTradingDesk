@@ -75,13 +75,23 @@ type wtsOfficialTable struct {
 // WTSCalendar implements the existing input seam. Orders and the feed endpoint
 // keep their projection/guard code; neither reads the old market-ledger file.
 type WTSCalendar struct {
-	collecting        atomic.Bool
-	publishedImport   atomic.Bool
-	collector         *MarketCalendarService
-	importer          *mcalImporter
-	officialFetch     wtsOfficialFetch // nil uses the existing public transport
-	root              string
-	mu                sync.Mutex
+	collecting      atomic.Bool
+	publishedImport atomic.Bool
+	collector       *MarketCalendarService
+	importer        *mcalImporter
+	officialFetch   wtsOfficialFetch // nil uses the existing public transport
+	root            string
+	mu              sync.Mutex
+	cacheGen        uint64 // guarded by mu; advances on every pointer change
+	// One fully validated generation, immutable after publication. Disk reads
+	// and row revalidation run off-lock; mu only reads or swaps this pointer, so
+	// a request never waits behind another request's 38 MB re-read.
+	*wtsSnapshotCache
+}
+
+// wtsSnapshotCache groups the validated artifact, its file identities and its
+// freshness clocks. Build a new value to refresh; never mutate a published one.
+type wtsSnapshotCache struct {
 	info              os.FileInfo
 	digest            string
 	contractHash      string
@@ -138,22 +148,100 @@ func sameWTSFile(a, b os.FileInfo) bool {
 	y, yok := b.Sys().(*syscall.Stat_t)
 	return xok && yok && x.Ctim == y.Ctim && x.Mode == y.Mode
 }
-func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
+func (s *WTSCalendar) cachedSnapshot() (*wtsSnapshotCache, uint64) {
+	if s == nil {
+		return nil, 0
+	}
+	s.mu.Lock()
+	cache, gen := s.wtsSnapshotCache, s.cacheGen
+	s.mu.Unlock()
+	return cache, gen
+}
+
+// storeCache is the authoritative publisher (refreshSnapshot, Start). It always
+// advances the generation.
+func (s *WTSCalendar) storeCache(cache *wtsSnapshotCache) {
+	s.mu.Lock()
+	s.wtsSnapshotCache = cache
+	s.cacheGen++
+	s.mu.Unlock()
+}
+
+// storeCacheIf publishes a request's off-lock load only if no newer generation
+// was published and no receive started since that load began.
+func (s *WTSCalendar) storeCacheIf(gen uint64, cache *wtsSnapshotCache) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sessionSnapshotLocked()
+	if s.cacheGen != gen || s.collecting.Load() {
+		return false
+	}
+	s.wtsSnapshotCache = cache
+	s.cacheGen++
+	return true
+}
+
+func (c *wtsSnapshotCache) validAt(now time.Time) bool {
+	if c == nil || c.snapshot == nil || now.Before(c.officialCheckedAt) {
+		return false
+	}
+	return !c.hasImport || now.Before(c.importExpires)
+}
+
+func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
+	if s.collecting.Load() {
+		// A receive is replacing the publication. Serve the last confirmed
+		// generation without touching the files it is about to rewrite.
+		cache, _ := s.cachedSnapshot()
+		if !cache.validAt(time.Now()) {
+			return nil, fmt.Errorf("wts_calendar_refreshing")
+		}
+		return cache.snapshot, nil
+	}
+	_, gen := s.cachedSnapshot()
+	cache, err := s.loadSnapshot()
+	if err != nil {
+		return nil, s.failedLoad(gen, err)
+	}
+	s.storeCacheIf(gen, cache)
+	return cache.snapshot, nil
 }
 
 // Readiness needs the import flag from the same validated generation as its
-// snapshot. Keep both reads under the reader lock, including cache refreshes.
+// snapshot. Both come from one immutable cache entry.
 func (s *WTSCalendar) readinessSnapshot() (LiveCalendarReader, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	snapshot, err := s.sessionSnapshotLocked()
-	return snapshot, s.hasImport, err
+	if s.collecting.Load() {
+		cache, _ := s.cachedSnapshot()
+		if !cache.validAt(time.Now()) {
+			return nil, false, fmt.Errorf("wts_calendar_refreshing")
+		}
+		return cache.snapshot, cache.hasImport, nil
+	}
+	_, gen := s.cachedSnapshot()
+	cache, err := s.loadSnapshot()
+	if err != nil {
+		return nil, false, s.failedLoad(gen, err)
+	}
+	s.storeCacheIf(gen, cache)
+	return cache.snapshot, cache.hasImport, nil
 }
 
-func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
+// A receive or a newer load can replace the publication between our stat and
+// read. Only the exact observed generation may be invalidated, and only while
+// no receive is in flight; otherwise the freshly published generation must
+// survive. Outside a receive the error is the tamper signal.
+func (s *WTSCalendar) failedLoad(gen uint64, err error) error {
+	s.mu.Lock()
+	if s.cacheGen == gen && !s.collecting.Load() {
+		s.wtsSnapshotCache = nil
+		s.cacheGen++
+	}
+	s.mu.Unlock()
+	return err
+}
+
+// loadSnapshot performs the full disk read and row revalidation without holding
+// s.mu. It returns an immutable generation; callers publish it with storeCache.
+func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
 	info, err := os.Stat(s.path())
 	if err != nil {
 		return nil, err
@@ -165,8 +253,9 @@ func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.snapshot != nil && s.importCacheCurrent() && s.officialCacheCurrent() && sameWTSFile(s.info, info) && s.contractHash == c.hash {
-		return s.snapshot, nil
+	previous, _ := s.cachedSnapshot()
+	if previous != nil && previous.snapshot != nil && previous.importCacheCurrent() && previous.officialCacheCurrent() && sameWTSFile(previous.info, info) && previous.contractHash == c.hash {
+		return previous, nil
 	}
 	raw, err := os.ReadFile(s.path())
 	if err != nil {
@@ -180,9 +269,10 @@ func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 		return nil, fmt.Errorf("wts_calendar_generation_changed")
 	}
 	digest := calendarHash(raw)
-	if s.snapshot != nil && s.importCacheCurrent() && s.officialCacheCurrent() && digest == s.digest && c.hash == s.contractHash {
-		s.info = after
-		return s.snapshot, nil
+	if previous != nil && previous.snapshot != nil && previous.importCacheCurrent() && previous.officialCacheCurrent() && digest == previous.digest && c.hash == previous.contractHash {
+		next := *previous
+		next.info = after
+		return &next, nil
 	}
 	var d wtsCalendarDocument
 	if err = json.Unmarshal(raw, &d); err != nil {
@@ -329,17 +419,17 @@ func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 		}
 		result[key] = e
 	}
-	s.hasImport, s.importFiles, s.importExpires = hasImport || frozenInfo != nil, importFiles, importExpires
-	s.hasOfficial = len(official) > 0
-	s.officialFiles = map[string]os.FileInfo{}
+	cache := &wtsSnapshotCache{
+		info: after, digest: digest, contractHash: c.hash, snapshot: result,
+		hasImport: hasImport || frozenInfo != nil, importFiles: importFiles, importExpires: importExpires,
+		hasOfficial: len(official) > 0, officialFiles: map[string]os.FileInfo{}, officialCheckedAt: time.Now(),
+	}
 	for _, native := range official {
 		for p, info := range native.files {
-			s.officialFiles[p] = info
+			cache.officialFiles[p] = info
 		}
 	}
-	s.officialCheckedAt = time.Now()
-	s.info, s.digest, s.contractHash, s.snapshot = after, digest, c.hash, result
-	return result, nil
+	return cache, nil
 }
 func validateWTSDay(c slotContract, row wtsDay) error {
 	e := row.Entry
@@ -390,6 +480,14 @@ func validateWTSDay(c slotContract, row wtsDay) error {
 // CALIMP-P3: only the public importer is started. Legacy collectors remain
 // below for P4 removal; neither startup nor the manual action invokes them.
 func (s *WTSCalendar) Start(_ *Deps) {
+	// Warm the verified generation before the first receive so startup requests
+	// do not pay the disk revalidation. A missing or invalid artifact stays
+	// fail-closed; the ordinary receive below handles it.
+	if _, err := os.Stat(s.path()); err == nil {
+		if cache, err := s.loadSnapshot(); err == nil {
+			s.storeCache(cache)
+		}
+	}
 	go func() {
 		retries := 0
 		for {
@@ -432,6 +530,10 @@ func (s *WTSCalendar) collectOnce(now time.Time) (bool, error) {
 		return false, nil
 	}
 	defer s.collecting.Store(false)
+	// LIFO: this runs immediately before the flag clears, after m.run/publish on
+	// every return path. Requests arriving during the reload keep the prior
+	// confirmed generation, then the caller sees the new generation at once.
+	defer s.refreshSnapshot()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	m := s.importer
@@ -453,6 +555,21 @@ func (s *WTSCalendar) collectOnce(now time.Time) (bool, error) {
 	}
 	s.publishedImport.Store(true)
 	return true, nil
+}
+
+// refreshSnapshot rebuilds the validated generation off-lock so the publication
+// just written (or revoked) is visible before collecting clears.
+func (s *WTSCalendar) refreshSnapshot() {
+	previous, _ := s.cachedSnapshot()
+	cache, err := s.loadSnapshot()
+	if err != nil {
+		s.storeCache(nil)
+		if previous != nil {
+			log.Printf("WTS calendar snapshot refresh failed: %v", err)
+		}
+		return
+	}
+	s.storeCache(cache)
 }
 
 // Retained legacy producer; unreachable from Start and the operator action (P4 removal).
@@ -794,26 +911,31 @@ func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string
 	return d, nil
 }
 
-func (s *WTSCalendar) officialCacheCurrent() bool {
-	if !s.hasOfficial {
+func (c *wtsSnapshotCache) officialCacheCurrent() bool {
+	if c == nil || !c.hasOfficial {
 		return true
 	}
-	if time.Now().Before(s.officialCheckedAt) {
+	now := time.Now()
+	if now.Before(c.officialCheckedAt) {
 		return false
 	}
-	for p, previous := range s.officialFiles {
-		now, err := os.Stat(p)
+	for p, previous := range c.officialFiles {
+		current, err := os.Stat(p)
 		if previous == nil {
 			if !os.IsNotExist(err) {
 				return false
 			}
-		} else if !sameWTSFile(previous, now) {
+		} else if !sameWTSFile(previous, current) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *WTSCalendar) importCacheCurrent() bool {
-	return !s.hasImport || (time.Now().After(s.officialCheckedAt) && time.Now().Before(s.importExpires) && mcalFilesCurrent(s.importFiles))
+func (c *wtsSnapshotCache) importCacheCurrent() bool {
+	if c == nil || !c.hasImport {
+		return true
+	}
+	now := time.Now()
+	return now.After(c.officialCheckedAt) && now.Before(c.importExpires) && mcalFilesCurrent(c.importFiles)
 }
