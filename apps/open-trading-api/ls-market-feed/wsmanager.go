@@ -732,6 +732,7 @@ func (s *Shard) reRegisterKISVI(ctx context.Context, conn *websocket.Conn, sent 
 			// The add loop re-registers this sub and issues the new revision.
 			// Keep the VI state (unconfirmed) so the UNSUB/SUB gap stays closed.
 			delete(e.registrations, sub)
+			delete(e.ackPending, sub)
 			e.mu.Unlock()
 			delete(sent, sub)
 			select {
@@ -1370,7 +1371,7 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 		if s.afterRegistrationRelease != nil {
 			s.afterRegistrationRelease()
 		}
-		viRetryWait, viRetryWaiting, err := s.reRegisterKISVI(ctx, conn, sent)
+		_, _, err := s.reRegisterKISVI(ctx, conn, sent)
 		if err != nil {
 			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
 		}
@@ -1462,8 +1463,8 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 				wait, retryPending = auctionWait, true
 			}
 		}
-		if viRetryWaiting && (!retryPending || viRetryWait < wait) {
-			wait, retryPending = viRetryWait, true
+		if viWait, viPending := s.nextKISVIWake(time.Now()); viPending && (!retryPending || viWait < wait) {
+			wait, retryPending = viWait, true
 		}
 		if retryPending {
 			retryWake = time.After(wait)

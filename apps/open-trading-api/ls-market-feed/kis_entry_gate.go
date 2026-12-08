@@ -95,12 +95,42 @@ type kisEntryState struct {
 	reRegisterAxes     map[string]bool
 	lastReRegister     map[string]time.Time
 	reRegisterCooldown time.Duration
+	// ackPending stamps each tracked VI subscription while its registration ACK
+	// is outstanding. A KIS gateway that never replies must not leave the axis
+	// waiting forever: takeKISVIReRegisterAxes promotes the axis after ackTimeout
+	// and the same socket re-registers it.
+	ackPending map[Sub]time.Time
+	ackTimeout time.Duration
+	now        func() time.Time
 }
 
 // kisVIReRegisterCooldown bounds same-socket VI recovery to one round per axis
 // per cooldown, so a burst of unidentified records cannot flood the socket with
 // UNSUB/SUB pairs.
 const kisVIReRegisterCooldown = 2 * time.Second
+
+// kisVIAckTimeout is how long a tracked VI registration may stay without a KIS
+// ACK before the same socket re-registers it. The registration pacer keeps
+// ACKs well inside this window when the gateway is healthy.
+const kisVIAckTimeout = 10 * time.Second
+
+// currentTime returns the state clock (tests may inject one), else wall time.
+func (e *kisEntryState) currentTime() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+// kisVIKeyForSub returns the e.vi key for a VI subscription, matching the key
+// prepareKISSafetyRegistration installs: the axis for the measured date key,
+// axis:code for a dynamic symbol key.
+func kisVIKeyForSub(axis string, sub Sub) string {
+	if validKRCode(sub.TrKey) {
+		return axis + ":" + sub.TrKey
+	}
+	return axis
+}
 
 // FetchUniverse already reads the KIS catalog written by the core collector
 // (P3-e). Reuse it: no second downloader or independent master parser. That
@@ -136,7 +166,8 @@ func newKISEntryState(candidates map[string][]string) *kisEntryState {
 	}
 	return &kisEntryState{candidates: owned, catalog: catalog, registrations: map[Sub]uint64{}, pending: map[Sub][]uint64{}, vi: map[string]marketdata.EntryConfirmation{},
 		markets: map[string]marketdata.EntryConfirmation{}, snapshots: map[string]map[string]string{},
-		reRegisterAxes: map[string]bool{}, lastReRegister: map[string]time.Time{}, reRegisterCooldown: kisVIReRegisterCooldown}
+		reRegisterAxes: map[string]bool{}, lastReRegister: map[string]time.Time{}, reRegisterCooldown: kisVIReRegisterCooldown,
+		ackPending: map[Sub]time.Time{}, ackTimeout: kisVIAckTimeout}
 }
 
 // representativeLocked returns the live subscription code for one axis and
@@ -225,6 +256,7 @@ func (s *Shard) beginKISSafetyGeneration(generation uint64) {
 	e.pending = map[Sub][]uint64{}
 	e.reRegisterAxes = map[string]bool{}
 	e.lastReRegister = map[string]time.Time{}
+	e.ackPending = map[Sub]time.Time{}
 	for key := range e.vi {
 		if strings.Contains(key, ":") {
 			delete(e.vi, key)
@@ -236,13 +268,34 @@ func (s *Shard) beginKISSafetyGeneration(generation uint64) {
 // is due and, when some axis is still cooling down, how long until the earliest
 // one becomes due. Due axes leave the queue; cooling axes stay queued so a burst
 // of unidentified records still results in one UNSUB/SUB round per cooldown.
+// A tracked VI registration whose ACK never arrived promotes its axis the same
+// way, so a KIS gateway that drops the ACK cannot strand it forever.
 func (s *Shard) takeKISVIReRegisterAxes(now time.Time) (due []string, nextWait time.Duration, waiting bool) {
 	e := s.kis.entry
 	if e == nil {
 		return nil, 0, false
 	}
+	timeout := e.ackTimeout
+	if timeout <= 0 {
+		timeout = kisVIAckTimeout
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	for sub, sentAt := range e.ackPending {
+		if e.registrations[sub] == 0 {
+			continue
+		}
+		axis, vi, ok := kisSafetyTR(sub.TrCd)
+		if !ok || !vi {
+			continue
+		}
+		if e.vi[kisVIKeyForSub(axis, sub)].Reason != "waiting_for_registration_ack" {
+			continue
+		}
+		if now.Sub(sentAt) >= timeout {
+			e.reRegisterAxes[axis] = true
+		}
+	}
 	if len(e.reRegisterAxes) == 0 {
 		return nil, 0, false
 	}
@@ -271,6 +324,60 @@ func (s *Shard) takeKISVIReRegisterAxes(now time.Time) (due []string, nextWait t
 	return due, nextWait, waiting
 }
 
+// nextKISVIWake reports the earliest moment the registration loop must wake to
+// retry a queued VI re-registration (after its cooldown) or to time out a VI
+// registration ACK that is still outstanding.
+func (s *Shard) nextKISVIWake(now time.Time) (time.Duration, bool) {
+	if s.kis == nil {
+		return 0, false
+	}
+	e := s.kis.entry
+	if e == nil {
+		return 0, false
+	}
+	timeout := e.ackTimeout
+	if timeout <= 0 {
+		timeout = kisVIAckTimeout
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cooldown := e.reRegisterCooldown
+	if cooldown <= 0 {
+		cooldown = kisVIReRegisterCooldown
+	}
+	var wait time.Duration
+	found := false
+	consider := func(d time.Duration) {
+		if d < 0 {
+			d = 0
+		}
+		if !found || d < wait {
+			wait, found = d, true
+		}
+	}
+	for axis := range e.reRegisterAxes {
+		if last, ok := e.lastReRegister[axis]; ok {
+			consider(cooldown - now.Sub(last))
+		} else {
+			consider(0)
+		}
+	}
+	for sub, sentAt := range e.ackPending {
+		if e.registrations[sub] == 0 {
+			continue
+		}
+		axis, vi, ok := kisSafetyTR(sub.TrCd)
+		if !ok || !vi {
+			continue
+		}
+		if e.vi[kisVIKeyForSub(axis, sub)].Reason != "waiting_for_registration_ack" {
+			continue
+		}
+		consider(timeout - now.Sub(sentAt))
+	}
+	return wait, found
+}
+
 func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(sub.TrCd)
@@ -290,6 +397,7 @@ func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 			return
 		}
 		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: revision}
+		e.ackPending[sub] = e.currentTime()
 		return
 	}
 	// A representative exists now for this axis/market, so the registration is
@@ -316,6 +424,7 @@ func (s *Shard) retireKISSafetyRegistration(sub Sub) {
 	defer e.mu.Unlock()
 	// A late SUBSCRIBE reply still consumes the retired revision's place.
 	delete(e.registrations, sub)
+	delete(e.ackPending, sub)
 	if vi && validKRCode(sub.TrKey) {
 		delete(e.vi, axis+":"+sub.TrKey)
 	}
@@ -369,18 +478,51 @@ func (s *Shard) kisSafetySubscriptions() []Sub {
 
 // A trading-date change retires the old socket/registrations before a new date
 // is sent. Reuse the existing reconnect owner instead of adding a second writer.
+// Calendar uncertainty fails the VI axes closed but keeps the socket. When the
+// same business date becomes known again, the erased ACKs are not restored:
+// the tracked VI subscriptions are re-registered on this socket (UNSUB then SUB
+// from the writer) so fresh ACKs confirm the axes.
 func (f *Feed) refreshKISEntryDate() {
 	for _, s := range f.getShards() {
 		if !s.isKIS() || s.kis.entry == nil {
 			continue
 		}
 		date := s.kisBusinessDate()
-		s.kis.entry.mu.Lock()
-		stale := date != "" && s.kis.entry.date != date
-		if date == "" || s.kis.entry.vi["krx"].Reason == "business_date_unconfirmed" {
-			s.kis.entry.resetConfirmationLocked(date)
+		e := s.kis.entry
+		e.mu.Lock()
+		stale := date != "" && e.date != date
+		resume := date != "" && !stale && e.vi["krx"].Reason == "business_date_unconfirmed"
+		if date == "" || e.vi["krx"].Reason == "business_date_unconfirmed" {
+			e.resetConfirmationLocked(date)
 		}
-		s.kis.entry.mu.Unlock()
+		if resume {
+			axes := map[string]bool{"krx": true}
+			for sub := range e.registrations {
+				if axis, vi, ok := kisSafetyTR(sub.TrCd); ok && vi {
+					axes[axis] = true
+				}
+			}
+			// Drop the tracked VI registrations and their pending stamps. Keep
+			// e.pending so a late ACK for the old revision is discarded as a
+			// revision mismatch until the add loop issues fresh revisions.
+			for sub := range e.registrations {
+				if axis, vi, ok := kisSafetyTR(sub.TrCd); ok && vi && axes[axis] {
+					delete(e.registrations, sub)
+				}
+			}
+			for sub := range e.ackPending {
+				if axis, vi, ok := kisSafetyTR(sub.TrCd); ok && vi && axes[axis] {
+					delete(e.ackPending, sub)
+				}
+			}
+			for axis := range axes {
+				e.reRegisterAxes[axis] = true
+			}
+		}
+		e.mu.Unlock()
+		if resume {
+			s.wakeRegistrations()
+		}
 		if stale {
 			s.resetKISEntry(date)
 			s.kis.mu.RLock()
@@ -492,6 +634,9 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 			return
 		}
 	}
+	// A current-revision reply — success or explicit refusal — settles the ACK
+	// wait. A refusal stays registration_refused:<msg_cd> and is not retried.
+	delete(e.ackPending, sub)
 	if vi {
 		if axis != "krx" && validKRCode(key) && revision != 0 {
 			confirmation := unconfirmed("registration_refused:" + rsp)
@@ -561,6 +706,7 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 				subAxis, subVI, ok := kisSafetyTR(sub.TrCd)
 				if ok && subVI && subAxis == axis {
 					delete(e.registrations, sub)
+					delete(e.ackPending, sub)
 				}
 			}
 			e.reRegisterAxes[axis] = true

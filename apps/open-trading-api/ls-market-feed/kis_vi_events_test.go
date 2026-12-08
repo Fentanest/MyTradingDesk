@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1132,4 +1133,222 @@ func TestIssue105KISNXTVIReRegisterKeepsOtherAxesIsolated(t *testing.T) {
 		got.VI["unified:"+code].State != "confirmed" || got.VI["unified:"+code].RegistrationRevision != revUnified.RegistrationRevision {
 		t.Fatalf("NXT re-registration leaked across axes: %+v", got.VI)
 	}
+}
+
+// issue86SimpleVIStream starts one local KIS socket for a shard whose only
+// desired registration is H0STVIC0/<date>, returning the peer and the shard's
+// current VI status helper.
+func issue86SimpleVIStream(t *testing.T, ctx context.Context, date string, setup func(*Shard)) (*Shard, *websocket.Conn, <-chan error, func() marketdata.EntryConfirmation) {
+	t.Helper()
+	rdb := testRedis(t)
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.regInterval = 20 * time.Millisecond
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	if setup != nil {
+		setup(s)
+	}
+	s.resetKISEntry(date)
+
+	feed := &Feed{}
+	shards := []*Shard{s}
+	feed.shards.Store(&shards)
+	krx := func() marketdata.EntryConfirmation {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())}).VI["krx"]
+	}
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() { defer close(done); done <- s.serveConn(ctx, client) }()
+	t.Cleanup(func() {
+		_ = peer.Close()
+		select {
+		case <-done:
+		case <-time.After(testWaitLimit(t)):
+			t.Error("local KIS connection did not stop")
+		}
+	})
+	return s, peer, done, krx
+}
+
+// waitIssue86KRX polls the KRX VI status until reason matches.
+func waitIssue86KRX(t *testing.T, krx func() marketdata.EntryConfirmation, reason string) marketdata.EntryConfirmation {
+	t.Helper()
+	for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		if c := krx(); c.Reason == reason {
+			return c
+		}
+	}
+	t.Fatalf("krx VI did not reach %q: %+v", reason, krx())
+	return marketdata.EntryConfirmation{}
+}
+
+func issue86Alive(t *testing.T, done <-chan error, when string) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("%s retired the socket: %v", when, err)
+	default:
+	}
+}
+
+// TestIssue86KISVICalendarRecoveryReregistersSameSocket covers the measured
+// 2026-12-08 failure: a transient calendar timeout erased the KRX VI ACK
+// fail-closed, then the same business date returned and the axis was left
+// waiting_for_registration_ack forever because no VI re-registration followed.
+func TestIssue86KISVICalendarRecoveryReregistersSameSocket(t *testing.T) {
+	ctx := context.Background()
+	const date = "20261208"
+	var calMu sync.Mutex
+	calendar := SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	setCalendar := func(v SessionState) { calMu.Lock(); calendar = v; calMu.Unlock() }
+	s, peer, done, krx := issue86SimpleVIStream(t, ctx, date, func(s *Shard) {
+		s.domesticSession = func() SessionState { calMu.Lock(); defer calMu.Unlock(); return calendar }
+	})
+
+	feed := &Feed{}
+	shards := []*Shard{s}
+	feed.shards.Store(&shards)
+
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "1" {
+		t.Fatalf("expected current-date VI SUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	rev1 := waitIssue86KRX(t, krx, marketdata.KRXVIWaitingForSnapshot).RegistrationRevision
+	gen1 := marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())}).SocketGeneration
+
+	// A transient calendar outage fails the axis closed but keeps the socket.
+	setCalendar(SessionState{CalendarState: "Unknown"})
+	feed.refreshKISEntryDate()
+	if c := krx(); c.State != "unconfirmed" || c.Reason != "business_date_unconfirmed" || c.RegistrationAckAt != 0 {
+		t.Fatalf("calendar uncertainty = %+v, want fail-closed", c)
+	}
+	issue86Alive(t, done, "calendar uncertainty")
+
+	// The same business date returns: the old ACK is not restored; the tracked
+	// VI subscription is re-registered on this socket.
+	setCalendar(SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date})
+	feed.refreshKISEntryDate()
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "2" {
+		t.Fatalf("expected same-socket VI UNSUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "1" {
+		t.Fatalf("expected same-socket VI SUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	if c := krx(); c.Reason != "waiting_for_registration_ack" || c.RegistrationAckAt != 0 || c.RegistrationRevision <= rev1 {
+		t.Fatalf("krx VI across the re-registration gap = %+v, want a fresh revision > %d", c, rev1)
+	}
+	issue86Alive(t, done, "same-day VI re-registration")
+
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	recovered := waitIssue86KRX(t, krx, marketdata.KRXVIWaitingForSnapshot)
+	if recovered.RegistrationRevision <= rev1 || recovered.RegistrationAckAt == 0 {
+		t.Fatalf("same-socket re-registration ACK = %+v want revision >%d", recovered, rev1)
+	}
+	if gen := marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())}).SocketGeneration; gen != gen1 {
+		t.Fatalf("recovery changed the socket generation: %d -> %d", gen1, gen)
+	}
+}
+
+// TestIssue86KISVIAckTimeoutReregistersSameSocket covers a KIS gateway that
+// never answers a VI subscribe: after ackTimeout the same socket re-registers,
+// and a late ACK for the old revision must not recover the axis.
+func TestIssue86KISVIAckTimeoutReregistersSameSocket(t *testing.T) {
+	ctx := context.Background()
+	const date = "20261208"
+	s, peer, done, krx := issue86SimpleVIStream(t, ctx, date, func(s *Shard) {
+		s.kis.entry.ackTimeout = 40 * time.Millisecond
+		s.kis.entry.reRegisterCooldown = 10 * time.Millisecond
+	})
+	sub := Sub{kisVITR, date}
+	rev := func() uint64 {
+		s.kis.entry.mu.Lock()
+		defer s.kis.entry.mu.Unlock()
+		return s.kis.entry.registrations[sub]
+	}
+	pendingLen := func() int {
+		s.kis.entry.mu.Lock()
+		defer s.kis.entry.mu.Unlock()
+		return len(s.kis.entry.pending[sub])
+	}
+	waitPending := func(n int) {
+		t.Helper()
+		for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+			if pendingLen() == n {
+				return
+			}
+		}
+		t.Fatalf("pending queue never reached %d (got %d)", n, pendingLen())
+	}
+
+	// First SUB is left unanswered.
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "1" {
+		t.Fatalf("expected first VI SUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	rev1 := rev()
+	waitPending(1)
+
+	// After the ACK timeout the same socket sends UNSUB then a fresh SUB.
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "2" {
+		t.Fatalf("expected VI UNSUB after ack timeout, got %s/%s", tr, trType)
+	}
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "1" {
+		t.Fatalf("expected VI SUB after ack timeout, got %s/%s", tr, trType)
+	}
+	rev2 := rev()
+	if rev2 <= rev1 {
+		t.Fatalf("re-registration revision = %d, want > %d", rev2, rev1)
+	}
+	waitPending(2)
+
+	// A late ACK for the old revision consumes its FIFO slot but must be
+	// dropped as a revision mismatch.
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	waitPending(1)
+	if c := krx(); c.State != "unconfirmed" || c.Reason != "waiting_for_registration_ack" || c.RegistrationAckAt != 0 || c.RegistrationRevision != rev2 {
+		t.Fatalf("late old-revision ACK changed the axis: %+v", c)
+	}
+	issue86Alive(t, done, "late old-revision ACK")
+
+	// The new revision's ACK recovers on the same socket.
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	recovered := waitIssue86KRX(t, krx, marketdata.KRXVIWaitingForSnapshot)
+	if recovered.RegistrationRevision != rev2 || recovered.RegistrationAckAt == 0 {
+		t.Fatalf("new-revision ACK = %+v, want revision %d", recovered, rev2)
+	}
+}
+
+// TestIssue86KISVIExplicitRefusalNoAckRetry covers an explicit VI rejection: it
+// stays registration_refused:<msg_cd> and must not trigger the ACK-timeout
+// re-registration, or a refused subscribe would retry forever.
+func TestIssue86KISVIExplicitRefusalNoAckRetry(t *testing.T) {
+	ctx := context.Background()
+	const date = "20261208"
+	_, peer, done, krx := issue86SimpleVIStream(t, ctx, date, func(s *Shard) {
+		s.kis.entry.ackTimeout = 40 * time.Millisecond
+		s.kis.entry.reRegisterCooldown = 10 * time.Millisecond
+	})
+
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "1" {
+		t.Fatalf("expected current-date VI SUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	ackKISRegistration(t, peer, kisVITR, date, "1", "OPSP0008")
+	waitIssue86KRX(t, krx, "registration_refused:OPSP0008")
+
+	// Wait past the ACK timeout: a refused registration must stay put.
+	if err := peer.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := peer.ReadMessage(); err == nil {
+		t.Fatal("explicit refusal triggered a VI re-registration")
+	}
+	if c := krx(); c.State != "unconfirmed" || c.Reason != "registration_refused:OPSP0008" || c.RegistrationAckAt != 0 {
+		t.Fatalf("refusal did not stay fail-closed: %+v", c)
+	}
+	issue86Alive(t, done, "explicit refusal")
 }
