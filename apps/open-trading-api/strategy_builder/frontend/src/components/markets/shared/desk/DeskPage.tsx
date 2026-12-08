@@ -93,6 +93,7 @@ import {
   viUnverifiedFor,
   useMarketStatus,
   marketStatusUnverifiedFor,
+  marketStatusDetailLabelFor,
 } from "@/components/markets/shared/useMarketRealtimeAlerts";
 import { MarketStatusBanner } from "@/components/markets/shared/MarketStatusBanner";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
@@ -277,6 +278,9 @@ export default function DeskPage({
   // 장운영 폴은 데스크가 한 번만 소유한다(배너·모바일 공용) — 중복 폴 금지.
   const marketStatus = useMarketStatus(undefined, isKrDesk);
   const marketUnverified = isKrDesk && marketStatusUnverifiedFor(marketStatus, session);
+  // 구독 ACK만 받고 운영 프레임을 기다리는 정상 상태 — 상단 칩이 아니라
+  // 실데이터 상태 상세(펼침)에만 한 줄로 표기한다.
+  const marketStatusDetail = isKrDesk ? marketStatusDetailLabelFor(marketStatus, session) : null;
 
   return (
     <div ref={displayRef} className="ds-root ds-desk-page-scope" data-theme={theme} data-market={P.id}>
@@ -511,6 +515,7 @@ export default function DeskPage({
                 style={{ position: "absolute", zIndex: 80, top: "calc(100% + 6px)", left: 0, minWidth: 330, maxWidth: "min(560px, 80vw)", maxHeight: 360, overflow: "auto", margin: 0, padding: 12, whiteSpace: "pre-wrap" }}
               >
                 시세 {quoteStreamConnected ? "실시간" : livePrice != null ? "마지막 조회" : "미조회"} · 호가 {orderbookMeta?.connected ? "실시간" : orderbookMeta ? "마지막 호가" : "미조회"}
+                {marketStatusDetail ? `\n${marketStatusDetail}` : ""}
               </pre>
             ) : null}
           </div>
