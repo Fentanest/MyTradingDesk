@@ -633,12 +633,17 @@ func (c *Client) CallJSON(
 	return json.Unmarshal(raw, out)
 }
 
+// isKISRateLimitCode reports the per-second KIS throttles: the app-key
+// gateway limit (EGW00201) and the backend ledger limit (EGW00215).
+func isKISRateLimitCode(msgCD string) bool {
+	return msgCD == "EGW00201" || msgCD == "EGW00215"
+}
+
 func shouldRetryRateLimit(method string, attempt, statusCode int, body []byte) bool {
 	if strings.ToUpper(method) != http.MethodGet || attempt >= 3 {
 		return false
 	}
-	msgCD := extractMsgCD(body)
-	if msgCD != "EGW00201" {
+	if !isKISRateLimitCode(extractMsgCD(body)) {
 		return false
 	}
 	return statusCode >= 200

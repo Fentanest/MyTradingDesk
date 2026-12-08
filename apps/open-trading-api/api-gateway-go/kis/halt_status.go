@@ -44,7 +44,7 @@ func (c *Client) VIStatusSnapshot(ctx context.Context, marketDivCode, symbol str
 		return nil, fmt.Errorf("invalid VI status market division")
 	}
 	raw, headers, err := c.statusSnapshotResponse(ctx, marketDivCode, symbol)
-	if headers.Get("X-MTD-HTTP-Status") == "429" || extractMsgCD(raw) == "EGW00201" {
+	if headers.Get("X-MTD-HTTP-Status") == "429" || isKISRateLimitCode(extractMsgCD(raw)) {
 		return nil, ErrVIStatusBudget
 	}
 	return raw, err

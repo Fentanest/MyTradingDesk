@@ -470,3 +470,67 @@ func TestStatusErrorRetainsBrokerCodeWithoutLeakingBody(t *testing.T) {
 		})
 	}
 }
+
+func TestWTS106ReadGetRecoversFromLedgerRateLimitEGW00215(t *testing.T) {
+	expiresAt := time.Now().In(time.FixedZone("KST", 9*3600)).Add(time.Hour).Format("2006-01-02 15:04:05")
+	var physicalCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+			return
+		}
+		physicalCalls++
+		if physicalCalls == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"EGW00215"}`)
+			return
+		}
+		fmt.Fprint(w, `{"rt_cd":"0"}`)
+	}))
+	defer server.Close()
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "wts106-ledger-recover", MySec: "fixture", ProdUrl: server.URL}))
+	raw, _, err := c.CallWithHeadersLimit(
+		auth.WithKISOrigin(context.Background(), "execution"),
+		"alice", "prod", http.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
+		nil, nil, nil, 3,
+	)
+	if err != nil || !strings.Contains(string(raw), `"rt_cd":"0"`) {
+		t.Fatalf("raw=%s err=%v", raw, err)
+	}
+	if physicalCalls != 2 {
+		t.Fatalf("physical_calls=%d, want 2 (one backoff retry)", physicalCalls)
+	}
+}
+
+func TestWTS106ReadGetExhaustsLedgerRateLimitEGW00215(t *testing.T) {
+	expiresAt := time.Now().In(time.FixedZone("KST", 9*3600)).Add(time.Hour).Format("2006-01-02 15:04:05")
+	var physicalCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+			return
+		}
+		physicalCalls++
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"rt_cd":"1","msg_cd":"EGW00215"}`)
+	}))
+	defer server.Close()
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "wts106-ledger-exhaust", MySec: "fixture", ProdUrl: server.URL}))
+	_, _, err := c.CallWithHeadersLimit(
+		auth.WithKISOrigin(context.Background(), "execution"),
+		"alice", "prod", http.MethodGet,
+		"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R",
+		nil, nil, nil, 3,
+	)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) {
+		t.Fatalf("err=%v, want *StatusError", err)
+	}
+	if statusErr.StatusCode != 500 || statusErr.RTCD != "1" || statusErr.MsgCD != "EGW00215" {
+		t.Fatalf("status=%d rt_cd=%q msg_cd=%q", statusErr.StatusCode, statusErr.RTCD, statusErr.MsgCD)
+	}
+	if physicalCalls != 3 {
+		t.Fatalf("physical_calls=%d, want 3", physicalCalls)
+	}
+}
