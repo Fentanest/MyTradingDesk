@@ -6,6 +6,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,7 +59,7 @@ func warmWTSLatencyCalendar(t *testing.T, s *WTSCalendar, srv *httptest.Server, 
 	if ran, err := s.collectOnce(now); !ran || err != nil {
 		t.Fatalf("warm collect: ran=%t err=%v", ran, err)
 	}
-	if s.cachedSnapshot() == nil {
+	if cache, _ := s.cachedSnapshot(); cache == nil {
 		t.Fatal("collect returned without a verified generation")
 	}
 }
@@ -146,7 +147,7 @@ func TestWTSCalendarServesConfirmedGenerationDuringCollect(t *testing.T) {
 	if s.collecting.Load() {
 		t.Fatal("collecting flag not cleared after the receive")
 	}
-	cache := s.cachedSnapshot()
+	cache, _ := s.cachedSnapshot()
 	if cache == nil {
 		t.Fatal("receive finished without publishing the new generation")
 	}
@@ -187,7 +188,7 @@ func TestWTSCalendarFailsClosedWithoutGenerationDuringCollect(t *testing.T) {
 	if err := waitWTSLatencyCollect(t, done); err != nil {
 		t.Fatalf("receive: %v", err)
 	}
-	if s.cachedSnapshot() == nil {
+	if cache, _ := s.cachedSnapshot(); cache == nil {
 		t.Fatal("successful receive did not warm the generation")
 	}
 }
@@ -205,7 +206,8 @@ func TestWTSCalendarExpiredGenerationFailsClosedDuringCollect(t *testing.T) {
 		t.Fatalf("warm generation is not confirmed: %+v", got)
 	}
 
-	expired := *s.cachedSnapshot()
+	base, _ := s.cachedSnapshot()
+	expired := *base
 	expired.importExpires = time.Now().Add(-time.Minute)
 	s.storeCache(&expired)
 	bumpWTSLatencyManifest(t, served, now)
@@ -258,7 +260,7 @@ func TestWTSCalendarCollectFailureRevokesBeforeReturn(t *testing.T) {
 	if s.collecting.Load() {
 		t.Fatal("collecting flag not cleared after the failed receive")
 	}
-	cache := s.cachedSnapshot()
+	cache, _ := s.cachedSnapshot()
 	if cache == nil {
 		t.Fatal("failed receive dropped the verified generation")
 	}
@@ -267,5 +269,41 @@ func TestWTSCalendarCollectFailureRevokesBeforeReturn(t *testing.T) {
 	}
 	if p := (&OrderAuthority{Calendar: s}).Session("kr", at); p.Venues["krx"].State != "Unknown" {
 		t.Fatalf("held row retained order authority: %+v", p)
+	}
+}
+
+func TestWTSCalendarStaleLoadCannotReplaceNewerGeneration(t *testing.T) {
+	s := NewWTSCalendar(t.TempDir())
+	stale := &wtsSnapshotCache{snapshot: wtsCalendarSnapshot{}}
+	s.storeCache(stale)
+	_, staleGen := s.cachedSnapshot()
+
+	fresh := &wtsSnapshotCache{snapshot: wtsCalendarSnapshot{}}
+	s.storeCache(fresh)
+	_, freshGen := s.cachedSnapshot()
+	if freshGen <= staleGen {
+		t.Fatalf("generation did not advance: %d -> %d", staleGen, freshGen)
+	}
+
+	// A request that started before the newer publication must not roll it back.
+	if s.storeCacheIf(staleGen, stale) {
+		t.Fatal("stale load replaced the published generation")
+	}
+	if got, _ := s.cachedSnapshot(); got != fresh {
+		t.Fatal("stale store overwrote the published generation")
+	}
+	if err := s.failedLoad(staleGen, errors.New("wts_calendar_generation_changed")); err == nil {
+		t.Fatal("load error was not returned")
+	}
+	if got, _ := s.cachedSnapshot(); got != fresh {
+		t.Fatal("stale failure invalidated the published generation")
+	}
+
+	// The generation that observed the error is still invalidated.
+	if err := s.failedLoad(freshGen, errors.New("wts_calendar_generation_changed")); err == nil {
+		t.Fatal("current failure was not returned")
+	}
+	if got, _ := s.cachedSnapshot(); got != nil {
+		t.Fatal("current failure retained the generation")
 	}
 }

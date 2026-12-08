@@ -82,6 +82,7 @@ type WTSCalendar struct {
 	officialFetch   wtsOfficialFetch // nil uses the existing public transport
 	root            string
 	mu              sync.Mutex
+	cacheGen        uint64 // guarded by mu; advances on every pointer change
 	// One fully validated generation, immutable after publication. Disk reads
 	// and row revalidation run off-lock; mu only reads or swaps this pointer, so
 	// a request never waits behind another request's 38 MB re-read.
@@ -147,20 +148,36 @@ func sameWTSFile(a, b os.FileInfo) bool {
 	y, yok := b.Sys().(*syscall.Stat_t)
 	return xok && yok && x.Ctim == y.Ctim && x.Mode == y.Mode
 }
-func (s *WTSCalendar) cachedSnapshot() *wtsSnapshotCache {
+func (s *WTSCalendar) cachedSnapshot() (*wtsSnapshotCache, uint64) {
 	if s == nil {
-		return nil
+		return nil, 0
 	}
 	s.mu.Lock()
-	cache := s.wtsSnapshotCache
+	cache, gen := s.wtsSnapshotCache, s.cacheGen
 	s.mu.Unlock()
-	return cache
+	return cache, gen
 }
 
+// storeCache is the authoritative publisher (refreshSnapshot, Start). It always
+// advances the generation.
 func (s *WTSCalendar) storeCache(cache *wtsSnapshotCache) {
 	s.mu.Lock()
 	s.wtsSnapshotCache = cache
+	s.cacheGen++
 	s.mu.Unlock()
+}
+
+// storeCacheIf publishes a request's off-lock load only if no newer generation
+// was published and no receive started since that load began.
+func (s *WTSCalendar) storeCacheIf(gen uint64, cache *wtsSnapshotCache) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cacheGen != gen || s.collecting.Load() {
+		return false
+	}
+	s.wtsSnapshotCache = cache
+	s.cacheGen++
+	return true
 }
 
 func (c *wtsSnapshotCache) validAt(now time.Time) bool {
@@ -174,17 +191,18 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 	if s.collecting.Load() {
 		// A receive is replacing the publication. Serve the last confirmed
 		// generation without touching the files it is about to rewrite.
-		cache := s.cachedSnapshot()
+		cache, _ := s.cachedSnapshot()
 		if !cache.validAt(time.Now()) {
 			return nil, fmt.Errorf("wts_calendar_refreshing")
 		}
 		return cache.snapshot, nil
 	}
+	_, gen := s.cachedSnapshot()
 	cache, err := s.loadSnapshot()
 	if err != nil {
-		return nil, s.failedLoad(err)
+		return nil, s.failedLoad(gen, err)
 	}
-	s.storeCache(cache)
+	s.storeCacheIf(gen, cache)
 	return cache.snapshot, nil
 }
 
@@ -192,28 +210,32 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 // snapshot. Both come from one immutable cache entry.
 func (s *WTSCalendar) readinessSnapshot() (LiveCalendarReader, bool, error) {
 	if s.collecting.Load() {
-		cache := s.cachedSnapshot()
+		cache, _ := s.cachedSnapshot()
 		if !cache.validAt(time.Now()) {
 			return nil, false, fmt.Errorf("wts_calendar_refreshing")
 		}
 		return cache.snapshot, cache.hasImport, nil
 	}
+	_, gen := s.cachedSnapshot()
 	cache, err := s.loadSnapshot()
 	if err != nil {
-		return nil, false, s.failedLoad(err)
+		return nil, false, s.failedLoad(gen, err)
 	}
-	s.storeCache(cache)
+	s.storeCacheIf(gen, cache)
 	return cache.snapshot, cache.hasImport, nil
 }
 
-// A receive can rewrite the publication between our stat and read. While it is
-// in flight, keep the last confirmed generation so the fast path stays usable;
-// refreshSnapshot publishes the new generation or invalidates it. Outside a
-// receive the error is the tamper signal and the cache must not survive it.
-func (s *WTSCalendar) failedLoad(err error) error {
-	if !s.collecting.Load() {
-		s.storeCache(nil)
+// A receive or a newer load can replace the publication between our stat and
+// read. Only the exact observed generation may be invalidated, and only while
+// no receive is in flight; otherwise the freshly published generation must
+// survive. Outside a receive the error is the tamper signal.
+func (s *WTSCalendar) failedLoad(gen uint64, err error) error {
+	s.mu.Lock()
+	if s.cacheGen == gen && !s.collecting.Load() {
+		s.wtsSnapshotCache = nil
+		s.cacheGen++
 	}
+	s.mu.Unlock()
 	return err
 }
 
@@ -231,7 +253,7 @@ func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
 	if err != nil {
 		return nil, err
 	}
-	previous := s.cachedSnapshot()
+	previous, _ := s.cachedSnapshot()
 	if previous != nil && previous.snapshot != nil && previous.importCacheCurrent() && previous.officialCacheCurrent() && sameWTSFile(previous.info, info) && previous.contractHash == c.hash {
 		return previous, nil
 	}
@@ -538,7 +560,7 @@ func (s *WTSCalendar) collectOnce(now time.Time) (bool, error) {
 // refreshSnapshot rebuilds the validated generation off-lock so the publication
 // just written (or revoked) is visible before collecting clears.
 func (s *WTSCalendar) refreshSnapshot() {
-	previous := s.cachedSnapshot()
+	previous, _ := s.cachedSnapshot()
 	cache, err := s.loadSnapshot()
 	if err != nil {
 		s.storeCache(nil)
