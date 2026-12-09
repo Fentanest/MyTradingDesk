@@ -397,6 +397,7 @@ async fn fetch_chart(state: &crate::state::EngineState, request: &Request, perio
 /// Provider period observations use the same coordinate owner, single-send
 /// decoder, call budget and deadline as official history. They bypass storage:
 /// API termination is not a settlement or persistence-completeness certificate.
+#[cfg(test)]
 pub(crate) async fn fetch_period_observation(
     state: &crate::state::EngineState, request: &Request,
     max_pages: u32, budget: std::time::Duration,

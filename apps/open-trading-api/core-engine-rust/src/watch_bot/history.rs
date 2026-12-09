@@ -1075,14 +1075,14 @@ pub(crate) fn closed_prefix_len_with_timing(
         }
         if requires_receipt {
             match clocks {
-                Some(clocks) => {
-                    if !clocks
+                Some(clocks)
+                    if clocks
                         .get(&bar.ts)
-                        .is_some_and(|observed| *observed >= end.saturating_mul(1000))
-                    {
-                        return Ok(i);
-                    }
+                        .is_none_or(|observed| *observed < end.saturating_mul(1000)) =>
+                {
+                    return Ok(i);
                 }
+                Some(_) => {}
                 // KR keeps its legacy timing-only unit contract when clocks are
                 // not supplied; US `after_settlement` is fail-closed without them.
                 None if us_after_settlement => return Ok(i),
@@ -1233,17 +1233,17 @@ pub(crate) async fn context(
 
         }
         series::freshness::check(&candles, &Ok(required))?;
-        if forming && inputs.is_some() {
-            if closed_prefix_len_with_timing(
+        if forming
+            && inputs.is_some()
+            && closed_prefix_len_with_timing(
                 &series_key,
                 &candles,
                 Some(&clocks),
                 now,
                 us_daily_signal_timing,
             )? == candles.len()
-            {
-                return Err("필요한 보조 형성 봉이 없습니다".into());
-            }
+        {
+            return Err("필요한 보조 형성 봉이 없습니다".into());
         }
         let eligible = if series_ref.timeframe == "1d" { &candles[..closed_count] } else { &candles };
         graph_input_health(plan, &base, &series_ref, base_candles, eligible)?;

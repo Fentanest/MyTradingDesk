@@ -658,10 +658,10 @@ pub(super) fn finalize_current_bar_authority(
             })
             .filter(|(ts, settled_at)| {
                 *settled_at > now
-                    || !prov
+                    || prov
                         .bar_observed_at
                         .get(ts)
-                        .is_some_and(|observed| *observed >= settled_at.saturating_mul(1000))
+                        .is_none_or(|observed| *observed < settled_at.saturating_mul(1000))
             })
             .map(|(_, settled_at)| settled_at)
             .min();
