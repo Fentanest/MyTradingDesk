@@ -26,9 +26,11 @@ func (err *CooldownError) Error() string {
 }
 
 type refreshFlight struct {
-	done  chan struct{}
-	cache OverviewCache
-	err   error
+	done    chan struct{}
+	cache   OverviewCache
+	err     error
+	waiters int
+	cancel  context.CancelFunc
 }
 
 type RefreshCoordinator struct {
@@ -116,49 +118,112 @@ func (c *RefreshCoordinator) RefreshPinned(ctx context.Context, mode RefreshMode
 	if !validRefreshMode(mode) {
 		return OverviewCache{}, fmt.Errorf("invalid portfolio refresh mode")
 	}
+	if err := ctx.Err(); err != nil {
+		return OverviewCache{}, err
+	}
 	c.mu.Lock()
 	if flight := c.flights[mode]; flight != nil {
+		// A cancelled caller must not fail the shared broker read for everyone
+		// else waiting on this flight.
+		flight.waiters++
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return OverviewCache{}, ctx.Err()
-		case <-flight.done:
-			return flight.cache, flight.err
-		}
+		return c.awaitFlight(ctx, mode, flight)
 	}
 	now := c.now().UTC()
 	if cache, ok := c.cached[mode]; ok && now.Before(cache.NextRefreshAt) {
 		c.mu.Unlock()
 		return cache, &CooldownError{Until: cache.NextRefreshAt}
 	}
-	flight := &refreshFlight{done: make(chan struct{})}
+	// The broker read is owned by the flight, not by any one caller, so the
+	// last waiter can cancel it while a disconnect does not abort the others.
+	flightCtx, flightCancel := context.WithCancel(context.Background())
+	flight := &refreshFlight{done: make(chan struct{}), waiters: 1, cancel: flightCancel}
 	c.flights[mode] = flight
 	c.mu.Unlock()
 
 	request.Mode = mode
 	startedAt := c.now().UTC()
+	go c.runFlight(flightCtx, mode, flight, request, startedAt)
+	return c.awaitFlight(ctx, mode, flight)
+}
+
+func (c *RefreshCoordinator) awaitFlight(ctx context.Context, mode RefreshMode, flight *refreshFlight) (OverviewCache, error) {
+	select {
+	case <-flight.done:
+		return flight.cache, flight.err
+	case <-ctx.Done():
+		c.mu.Lock()
+		flight.waiters--
+		last := flight.waiters == 0
+		if last && c.flights[mode] == flight {
+			delete(c.flights, mode)
+		}
+		c.mu.Unlock()
+		if !last {
+			// Other callers still own the broker read; leave it running.
+			return OverviewCache{}, ctx.Err()
+		}
+		// Last waiter: cancel the broker read and wait for the flight to close so
+		// no generation lease outlives this caller.
+		flight.cancel()
+		<-flight.done
+		// A paged broker read reports progress instead of failing when its
+		// request budget ends (Kiwoom walks continue in the background). The page
+		// still has to show that in-progress result, so return what the flight
+		// produced; only a flight with no result keeps the caller's cause.
+		if flight.err == nil {
+			return flight.cache, nil
+		}
+		return OverviewCache{}, ctx.Err()
+	}
+}
+
+func (c *RefreshCoordinator) runFlight(ctx context.Context, mode RefreshMode, flight *refreshFlight, request Request, startedAt time.Time) {
 	overview, err := c.service.Fetch(ctx, request)
 	completedAt := c.now().UTC()
+	// A canceled read must not replace the published cache, except for the paged
+	// broker progress contract: an in-progress page is the documented result and
+	// keeps the cooldown so the next tab shows progress instead of restarting a
+	// broker walk.
+	if err == nil && ctx.Err() != nil && !overviewInProgress(overview) {
+		err = ctx.Err()
+	}
+	var cache OverviewCache
 	if err == nil {
-		flight.cache = OverviewCache{
+		cache = OverviewCache{
 			SchemaVersion: SchemaVersion, Mode: mode, StartedAt: startedAt,
 			CompletedAt: completedAt, NextRefreshAt: completedAt.Add(refreshCooldown(mode)),
 			Overview: overview,
 		}
-		if writeErr := c.store.Write(flight.cache); writeErr != nil {
+		if writeErr := c.store.Write(cache); writeErr != nil {
 			err = writeErr
 		}
 	}
-	flight.err = err
-
 	c.mu.Lock()
 	if err == nil {
-		c.cached[mode] = flight.cache
+		flight.cache = cache
+		c.cached[mode] = cache
 	}
-	delete(c.flights, mode)
+	flight.err = err
+	if c.flights[mode] == flight {
+		delete(c.flights, mode)
+	}
 	close(flight.done)
 	c.mu.Unlock()
-	return flight.cache, flight.err
+}
+
+// overviewInProgress reports the "broker paged read still running" result: no
+// account yet and only in_progress errors.
+func overviewInProgress(overview Overview) bool {
+	if len(overview.Accounts) != 0 || len(overview.Errors) == 0 {
+		return false
+	}
+	for _, item := range overview.Errors {
+		if item.ErrorClass != "in_progress" {
+			return false
+		}
+	}
+	return true
 }
 
 func refreshCooldown(mode RefreshMode) time.Duration {
