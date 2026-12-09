@@ -883,8 +883,8 @@ export function WatchBotWorkspacePage({
                               job.market_session ?? "",
                             )
                               ? job.us_daily_signal_timing === "at_market_close"
-                                ? " · 일봉 장 마감 즉시"
-                                : " · 일봉 정산 후"
+                                ? " · 일봉 장 마감 즉시 신호"
+                                : " · 일봉 정산 뒤 신호"
                               : null}
                           </div>
                           {sessionBlockReason ? (
