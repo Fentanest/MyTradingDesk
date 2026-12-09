@@ -984,6 +984,47 @@ export function WatchBotJobForm({
               ) : null}
             </Field>
           ) : null}
+          {usesUsMarket ? (
+            <div
+              role="radiogroup"
+              aria-label="미장 일봉 신호 시점"
+              data-watch-bot-us-daily-signal-timing=""
+              className="ds-card"
+              style={{ display: "grid", gap: "var(--ds-space-sm)" }}
+            >
+              <strong>미장 일봉 신호 시점</strong>
+              <label className="ds-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                <input
+                  type="radio"
+                  name="us-daily-signal-timing"
+                  value="after_settlement"
+                  checked={form.usDailySignalTiming === "after_settlement"}
+                  onChange={() => form.setUsDailySignalTiming("after_settlement")}
+                />
+                <span>
+                  <span>정산 뒤 신호 (권장)</span>
+                  <span className="ds-caption" style={{ display: "block" }}>
+                    다음 평일 ET 09:30 이후 야간 정산이 끝난 확정 일봉만으로 신호를 평가합니다. (미장 일봉 전략 및 분봉 전략의 1일 보조 지표에 적용)
+                  </span>
+                </span>
+              </label>
+              <label className="ds-row" style={{ alignItems: "flex-start", gap: 8 }}>
+                <input
+                  type="radio"
+                  name="us-daily-signal-timing"
+                  value="at_market_close"
+                  checked={form.usDailySignalTiming === "at_market_close"}
+                  onChange={() => form.setUsDailySignalTiming("at_market_close")}
+                />
+                <span>
+                  <span>장 마감 즉시 신호</span>
+                  <span className="ds-caption" style={{ display: "block" }}>
+                    정규장 마감(ET 16:00) 직후 즉시 신호를 평가합니다. 주의: 이 시점 거래량은 최종 거래량의 약 1/8 수준(부분치)이며, ET 16:00~18:05 사이 종가·고저가도 변동될 수 있습니다.
+                  </span>
+                </span>
+              </label>
+            </div>
+          ) : null}
           {market === "kr" ? (
             <div>
               <Check

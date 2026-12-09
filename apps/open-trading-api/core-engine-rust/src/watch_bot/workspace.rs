@@ -61,6 +61,7 @@ pub(super) fn job_summary(job: &WatchBotPersistedJob) -> WatchBotJobSummary {
         sell_sizing_basis: job.config.sell_sizing_basis.clone(),
         sell_sizing_value: job.config.sell_sizing_value,
         signal_timeframe: job.config.signal_timeframe.clone(),
+        us_daily_signal_timing: job.config.us_daily_signal_timing,
         position_limit_basis: job.config.position_limit_basis.clone(),
         position_limit_amount: job.config.position_limit_amount,
         position_limit_ratio_pct: job.config.position_limit_ratio_pct,

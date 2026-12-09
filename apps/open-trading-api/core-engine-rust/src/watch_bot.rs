@@ -34,6 +34,8 @@ mod protect_rebase;
 #[cfg(test)]
 mod management_tests;
 #[cfg(test)]
+mod d513_tests;
+#[cfg(test)]
 mod u11_f12_job_policy_tests;
 mod ls_fill_hub;
 pub(crate) use ls_fill_hub::{fill_notice_mode, FillNoticeMode};

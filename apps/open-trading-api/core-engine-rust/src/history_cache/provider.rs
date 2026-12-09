@@ -80,6 +80,8 @@ impl Batch {
 
 // Replacement and repair rows are published together after overlap checks.
 tokio::task_local! { pub(super) static DEFER_PAGE_WRITES: (); }
+// Chart period reads carry their caller's page cap into the shared Ls walk.
+tokio::task_local! { pub(super) static PERIOD_PAGE_LIMIT: usize; }
 
 fn native_read(r: &Request) -> Batch {
     let stream = r.key.timeframe.ends_with('m')
@@ -255,7 +257,8 @@ impl Provider for BrokerProvider {
     ) -> std::result::Result<Batch, Failure> {
         match super::planning::resolve_source_spec(&r.key).lane {
             super::planning::SourceLane::Kis => self.kis(r, calls).await,
-            super::planning::SourceLane::Ls => self.ls(r, calls, None, MAX_CALLS).await,
+            super::planning::SourceLane::Ls => self.ls(r, calls, None,
+                PERIOD_PAGE_LIMIT.try_with(|limit| *limit).unwrap_or(MAX_CALLS)).await,
             super::planning::SourceLane::Unsupported => Err(Failure::unsupported_source()),
         }
     }

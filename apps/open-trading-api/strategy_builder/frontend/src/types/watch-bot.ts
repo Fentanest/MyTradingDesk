@@ -129,6 +129,7 @@ export interface WatchBotJobConfig {
   sell_sizing_basis?: WatchBotSellSizingBasis;
   sell_sizing_value?: number;
   signal_timeframe: StrategyTimeframe;
+  us_daily_signal_timing?: UsDailySignalTiming;
   position_limit_basis: PositionLimitBasis;
   position_limit_amount?: number | null;
   position_limit_ratio_pct?: number | null;
@@ -540,6 +541,9 @@ export interface WatchBotEffectivePolicy {
   error?: string | null;
 }
 
+/** D513 — 미장 일봉 신호 시점. 기본값은 야간 정산 뒤. */
+export type UsDailySignalTiming = "after_settlement" | "at_market_close";
+
 export interface WatchBotJobSummary extends WatchBotProtection {
   currency: string;
   money_scale: number;
@@ -561,6 +565,7 @@ export interface WatchBotJobSummary extends WatchBotProtection {
   sell_sizing_basis?: WatchBotSellSizingBasis;
   sell_sizing_value?: number;
   signal_timeframe: StrategyTimeframe;
+  us_daily_signal_timing?: UsDailySignalTiming;
   position_limit_basis: PositionLimitBasis;
   position_limit_amount?: number | null;
   position_limit_ratio_pct?: number | null;
@@ -714,6 +719,7 @@ export interface WatchBotStockDetailData {
   strategy_id: string;
   strategy_name: string;
   signal_timeframe: string;
+  us_daily_signal_timing?: UsDailySignalTiming;
   market_session?: string | null;
   commission_rate_pct?: number | null;
   tax_rate_pct?: number | null;
@@ -790,6 +796,7 @@ export interface UpsertWatchBotJobRequest {
   sell_sizing_basis?: WatchBotSellSizingBasis;
   sell_sizing_value?: number;
   signal_timeframe: StrategyTimeframe;
+  us_daily_signal_timing?: UsDailySignalTiming;
   position_limit_basis: PositionLimitBasis;
   position_limit_amount?: number | null;
   position_limit_ratio_pct?: number | null;

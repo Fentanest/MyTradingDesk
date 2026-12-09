@@ -19,7 +19,18 @@ fn omit_nulls(value: &mut Value) {
         _ => (),
     }
 }
-pub(super) fn document_digest(mut document: Value, params: &BTreeMap<String, Value>, timeframe: &str, session: &str) -> Result<String, String> {
+#[allow(dead_code)] // kept for existing fingerprint tests; digest uses the timing variant
+pub(super) fn document_digest(document: Value, params: &BTreeMap<String, Value>, timeframe: &str, session: &str) -> Result<String, String> {
+    document_digest_with_timing(document, params, timeframe, session, None)
+}
+
+fn document_digest_with_timing(
+    mut document: Value,
+    params: &BTreeMap<String, Value>,
+    timeframe: &str,
+    session: &str,
+    timing: Option<&str>,
+) -> Result<String, String> {
     // U7 null = missing must also precede U1 default insertion.
     omit_nulls(&mut document);
     let mut yaml = serde_yaml::to_value(document).map_err(|e| e.to_string())?;
@@ -55,7 +66,12 @@ pub(super) fn document_digest(mut document: Value, params: &BTreeMap<String, Val
     }
     remove(&mut doc["watch_bot"], "note");
     omit_nulls(&mut doc);
-    let input = json!({"document": doc, "signal_timeframe": timeframe, "session": session});
+    let mut input = json!({"document": doc, "signal_timeframe": timeframe, "session": session});
+    // D513: only a non-default US daily signal timing changes the fingerprint.
+    // Existing default jobs keep byte-identical duplicate detection.
+    if let Some(timing) = timing {
+        input["us_daily_signal_timing"] = json!(timing);
+    }
     let bytes = serde_jcs::to_vec(&input).map_err(|e| e.to_string())?;
     Ok(hex::encode(Sha256::digest(bytes)))
 }
@@ -71,7 +87,16 @@ pub(super) fn digest(state: &EngineState, config: &WatchBotJobConfig) -> Result<
             .ok_or_else(|| format!("전략을 찾을 수 없습니다: {}", config.strategy_id))?;
         serde_yaml::from_str::<Value>(&raw).map_err(|e| e.to_string())?
     };
-    document_digest(document, &config.params, &config.signal_timeframe, config.market_session.as_deref().unwrap_or_default())
+    let timing = (config.us_daily_signal_timing
+        == crate::history_cache::UsDailySignalTiming::AtMarketClose)
+        .then_some("at_market_close");
+    document_digest_with_timing(
+        document,
+        &config.params,
+        &config.signal_timeframe,
+        config.market_session.as_deref().unwrap_or_default(),
+        timing,
+    )
 }
 
 fn same_scope(a: &WatchBotJobConfig, b: &WatchBotJobConfig) -> bool {

@@ -183,11 +183,23 @@ pub struct Request {
     pub as_of: DateTime<Utc>,
     pub min_bars: usize,
 }
+tokio::task_local! {
+    /// US period chart reads keep the pre-S4a wide-window capability; the
+    /// interactive history API's 240-month cap still applies everywhere else.
+    pub(super) static LONG_PERIOD_RANGE: ();
+    /// Charts do not consume observation revisions; their wide read must not
+    /// create root-level consumer epoch files beside the history cache.
+    pub(super) static SKIP_OBSERVATION_EPOCH: ();
+}
 impl Request {
     fn validate(&self) -> Result<()> {
         self.key.validate()?;
         if self.from > self.to
-            || self.from.checked_add_months(chrono::Months::new(240)).is_none_or(|end| self.to > end)
+            || (LONG_PERIOD_RANGE.try_with(|_| ()).is_err()
+                && self
+                    .from
+                    .checked_add_months(chrono::Months::new(240))
+                    .is_none_or(|end| self.to > end))
             || self.min_bars == 0
             || self.min_bars > MAX_BARS
         {
@@ -263,6 +275,10 @@ pub struct Response {
     pub minute_display: Option<MinuteDisplayInput>,
     #[serde(skip)]
     pub(crate) observation: Option<crate::ls_rest::OverseasChartFetch>,
+    /// US 주식 D/W/M/Y 차트가 provider 응답 라벨/페이지 수를 보존하는 내부
+    /// 전용 관측. 일반 `observation`과 분리해 desk 경로 의미를 바꾸지 않는다.
+    #[serde(skip)]
+    pub(crate) period_observation: Option<crate::ls_rest::OverseasChartFetch>,
     #[serde(skip)]
     pub(crate) observation_check: Option<revalidation::Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -341,6 +357,28 @@ pub(crate) async fn fetch(
     request: &Request,
 ) -> Result<Response> {
     fetch_chart(state, request, false).await
+}
+
+/// Chart-period callers pass an explicit provider budget. It becomes the page
+/// deadline so a slow LS leg keeps the existing `history_consumer_expired`
+/// outcome instead of blocking past the caller's request budget.
+pub(crate) async fn fetch_with_budget(
+    state: &crate::state::EngineState,
+    request: &Request,
+    max_pages: u32,
+    budget: std::time::Duration,
+) -> Result<Response> {
+    let end = control::deadline()
+        .map_or_else(|| tokio::time::Instant::now() + budget, |end| end.min(tokio::time::Instant::now() + budget));
+    provider::PERIOD_PAGE_LIMIT
+        .scope(
+            max_pages as usize,
+            LONG_PERIOD_RANGE.scope(
+                (),
+                SKIP_OBSERVATION_EPOCH.scope((), control::PAGE_END.scope(end, fetch(state, request))),
+            ),
+        )
+        .await
 }
 
 async fn fetch_chart(state: &crate::state::EngineState, request: &Request, periodic: bool) -> Result<Response> {
@@ -599,6 +637,7 @@ impl Response {
             display_bars: vec![],
             minute_display: None,
             observation: None,
+            period_observation: None,
             observation_check: None,
             desk_chart_response: None,
             continuity: vec![],
@@ -665,6 +704,34 @@ impl Response {
         self.block_additional_entry = self.block_new_buy;
     }
 }
+/// 미국 주식 D/W/M/Y 봉의 워치봇 신호 평가 시점. 기본값은 야간 정산 뒤
+/// (`after_settlement`)이며, 필드가 없는 기존 잡도 이 값으로 역직렬화된다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsDailySignalTiming {
+    #[default]
+    AfterSettlement,
+    AtMarketClose,
+}
+
+pub(crate) fn bar_timing_for_us_daily_signal(
+    key: &Key, ts: i64, timing: UsDailySignalTiming,
+) -> Result<(i64, i64)> {
+    let (start, close) = bar_timing(key, ts)?;
+    if timing == UsDailySignalTiming::AfterSettlement && finality::is_us_stock_period(key) {
+        let settled = finality::storage_settled_at(key, ts)
+            .context("US daily storage settlement boundary")?;
+        return Ok((start, settled));
+    }
+    Ok((start, close))
+}
+
+/// 이 입력의 확정 여부가 실제 수신 시각(정산 이후 재수신) 증명을 요구하는가.
+pub(crate) fn requires_settlement_receipt(key: &Key, timing: UsDailySignalTiming) -> bool {
+    finality::applies(key)
+        || (timing == UsDailySignalTiming::AfterSettlement && finality::is_us_stock_period(key))
+}
+
 pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
     let (start, settlement_at) = if key.timeframe.ends_with('m') {
         let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
@@ -922,7 +989,9 @@ async fn read_with_intent<P: provider::Provider>(
         Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)),
     )).await;
     if let Ok(response) = result.as_mut() {
-        if response.bars.iter().any(|b| b.provider_received) {
+        if SKIP_OBSERVATION_EPOCH.try_with(|_| ()).is_err()
+            && response.bars.iter().any(|b| b.provider_received)
+        {
             match ownership::next_observation_revision(root) {
                 Ok(rev) => response.observation_revision = Some(rev),
                 Err(err) => {
@@ -1071,9 +1140,12 @@ async fn read_owned<P: provider::Provider>(
         .as_ref()
         .map(|s| s.bars.iter().rev()
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
-            .filter(|c| !daily || bar_timing(&request.key, c.ts).is_ok_and(|(_, settled_at)|
-                settled_at <= request.as_of.timestamp()
-                    && s.received_at.get(&c.ts).is_none_or(|at| at.timestamp() >= settled_at)))
+            .filter(|c| !finality::applies_storage(&request.key) || {
+                let settled_at = finality::storage_settled_at(&request.key, c.ts)
+                    .or_else(|| bar_timing(&request.key, c.ts).ok().map(|(_, end)| end));
+                settled_at.is_some_and(|settled_at| settled_at <= request.as_of.timestamp()
+                    && s.received_at.get(&c.ts).is_some_and(|at| at.timestamp() >= settled_at))
+            })
             .take(PLANNING_ANCHORS).copied().collect::<Vec<_>>())
         .unwrap_or_default();
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
@@ -1102,10 +1174,11 @@ async fn read_owned<P: provider::Provider>(
     // Receipt-less legacy rows cannot be promoted by file age. Reacquire
     // their existing span once, even when a display asks only for the tail.
     // Ordinary proven caches retain the existing latest-two overlap query.
-    if finality::applies(&request.key) {
+    if finality::applies_storage(&request.key) {
         if let Some(stored) = &saved {
             for candle in &stored.bars {
-                let (_, boundary) = bar_timing(&request.key, candle.ts)?;
+                let boundary = finality::storage_settled_at(&request.key, candle.ts)
+                    .context("storage settlement boundary")?;
                 if boundary <= request.as_of.timestamp()
                     && stored.received_at.get(&candle.ts).is_none_or(|at| at.timestamp() < boundary)
                 {
@@ -1273,6 +1346,14 @@ async fn read_owned<P: provider::Provider>(
                     }
                 }
             }
+            if let Some(source) = backfill.observation.as_ref() {
+                if let Some(target) = batch.observation.as_mut() {
+                    target.truncated |= source.truncated;
+                    if target.failure_reason.is_none() {
+                        target.failure_reason = source.failure_reason.clone();
+                    }
+                }
+            }
             batch.absences.extend(backfill.absences);
             batch.received_at = batch.received_at.zip(backfill.received_at).map(|(a, b)| a.min(b));
             batch.pending_before = backfill.pending_before;
@@ -1296,6 +1377,28 @@ async fn read_owned<P: provider::Provider>(
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
     merged.extend(batch.bars.iter().map(|(ts, c)| (*ts, *c)));
+    // A row whose own receipt never reached its storage settlement boundary
+    // cannot be promoted by wall-clock time. If this read could not re-receive
+    // a settled receipt, the response is unverified rather than silently
+    // keeping a pre-settlement copy.
+    if finality::applies_storage(&request.key)
+        && merged.values().any(|candle| {
+            provider::bar_date(&request.key, candle.ts)
+                .is_ok_and(|date| (request.from..=request.to).contains(&date))
+                && finality::storage_settled_at(&request.key, candle.ts)
+                    .is_some_and(|boundary| {
+                        boundary <= request.as_of.timestamp()
+                            && received_at
+                                .get(&candle.ts)
+                                .is_none_or(|at| at.timestamp() < boundary)
+                    })
+        })
+    {
+        batch.failure.get_or_insert(provider::Failure {
+            health: Health::Unverified,
+            reason: "settlement_receipt_missing",
+        });
+    }
     let first_supplied = merged.keys().next().copied();
     let first_supplied_ts = match (known_first, first_supplied) {
         (Some(old), Some(new)) => Some(old.min(new)),
@@ -1340,7 +1443,17 @@ async fn read_owned<P: provider::Provider>(
         let coverage_from = if minute_overlap.is_some() || (daily && response.discarded) { request.from } else { query.from };
         let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
-        write_minute_received(root, request, &received, Some(coverage))?;
+        let mut coverage = Some(coverage);
+        if filter_unsettled_us_stock_storage(request, &mut received, &mut coverage)? {
+            if period {
+                response.period_observation = batch.observation.clone();
+            }
+            return Ok(response);
+        }
+        write_minute_received(root, request, &received, coverage)?;
+        if period {
+            response.period_observation = batch.observation.clone();
+        }
         return Ok(response);
     }
     let mut bars = merged.into_values().collect::<Vec<_>>();
@@ -1348,7 +1461,18 @@ async fn read_owned<P: provider::Provider>(
         bars.drain(..bars.len() - MAX_BARS);
     }
     received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
-    if batch.failure.is_none() || !batch.bars.is_empty() {
+    if finality::is_us_stock_period(&request.key) {
+        bars.retain(|c| {
+            finality::storage_settled_at(&request.key, c.ts).is_some_and(|settled_at| {
+                received_at
+                    .get(&c.ts)
+                    .is_some_and(|at| at.timestamp() >= settled_at)
+            })
+        });
+        let kept: std::collections::BTreeSet<i64> = bars.iter().map(|c| c.ts).collect();
+        received_at.retain(|ts, _| kept.contains(ts));
+    }
+    if !bars.is_empty() && (batch.failure.is_none() || !batch.bars.is_empty()) {
     save_observed(
         &dir,
         &path,
@@ -1364,14 +1488,62 @@ async fn read_owned<P: provider::Provider>(
         latest_observed.or(previous_observed),
     )?;
     }
+    if period {
+        response.period_observation = batch.observation.clone();
+    }
     Ok(response)
 }
 
+/// US 주식 D/W/M/Y 저장 직전 정산 확정 봉만 남긴다. 필터 후 저장할 봉이
+/// 없으면 호출자는 세그먼트를 쓰지 않아야 한다(0행 세그먼트 금지). 미정산
+/// 봉이 걸러지면 `coverage.to`를 실제 저장되는 마지막 확정 봉 날짜로 절단해
+/// 미저장 날짜를 완료로 주장하지 않는다.
+fn filter_unsettled_us_stock_storage(
+    request: &Request,
+    batch: &mut provider::Batch,
+    coverage: &mut Option<segments::Coverage>,
+) -> Result<bool> {
+    if !finality::is_us_stock_period(&request.key) {
+        return Ok(false);
+    }
+    let before = batch.bars.len();
+    let mut last_settled = None;
+    batch.bars.retain(|ts, _| {
+        let settled = finality::storage_settled_at(&request.key, *ts).is_some_and(|settled_at| {
+            batch
+                .row_received
+                .get(ts)
+                .is_some_and(|at| at.timestamp() >= settled_at)
+        });
+        if settled {
+            last_settled = provider::bar_date(&request.key, *ts).ok().or(last_settled);
+        }
+        settled
+    });
+    batch
+        .row_received
+        .retain(|ts, _| batch.bars.contains_key(ts));
+    batch.absences.retain(|ts, _| batch.bars.contains_key(ts));
+    if batch.bars.len() != before {
+        if let Some(coverage) = coverage {
+            if let Some(last) = last_settled {
+                coverage.to = coverage.to.min(last);
+            }
+        }
+    }
+    Ok(batch.bars.is_empty())
+}
+
 fn write_minute_received(root: &str, request: &Request, batch: &provider::Batch, coverage: Option<segments::Coverage>) -> Result<()> {
+    let mut batch = batch.clone();
+    let mut coverage = coverage;
+    if filter_unsettled_us_stock_storage(request, &mut batch, &mut coverage)? {
+        return Ok(());
+    }
     if planning::uses_direct_v2(&request.key) {
-        segments::write_received_v2(root, request, batch, coverage)
+        segments::write_received_v2(root, request, &batch, coverage)
     } else {
-        segments::write_received(root, request, batch, coverage)
+        segments::write_received(root, request, &batch, coverage)
     }
 }
 

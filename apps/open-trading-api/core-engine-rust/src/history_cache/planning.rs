@@ -100,9 +100,10 @@ pub(super) fn daily_window(root: &str, request: &Request) -> Result<Option<segme
     {
         return Ok(None);
     }
-    if finality::applies(&request.key) {
+    if finality::applies_storage(&request.key) {
         for row in &snapshot.saved.bars {
-            let (_, boundary) = bar_timing(&request.key, row.ts)?;
+            let boundary = finality::storage_settled_at(&request.key, row.ts)
+                .context("storage settlement boundary")?;
             if boundary <= request.as_of.timestamp()
                 && snapshot
                     .saved

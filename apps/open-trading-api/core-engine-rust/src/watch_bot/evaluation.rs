@@ -1614,12 +1614,27 @@ impl WatchBotManager {
                         Ok(key) => key,
                         Err(error) => { row.last_signal_reason = Some(error); continue; }
                     };
-                    let closed_count = super::history::closed_prefix_len(&key, &candles, candle_now)?;
+                    let closed_count = super::history::closed_prefix_len_with_timing(
+                        &key,
+                        &candles,
+                        Some(&clocks),
+                        candle_now,
+                        updated.config.us_daily_signal_timing,
+                    )?;
+                    let required_candle_end = candles
+                        .get(closed_count.saturating_sub(1))
+                        .map(|candle| candle.ts)
+                        .ok_or_else(|| "필요한 확정 봉이 아직 없습니다".to_string())
+                        .or(required_candle_end);
                     if let Some(tick) = quote_tick.as_ref().filter(|_| primary_forming) {
                         let mut forming = candles.split_off(closed_count);
                         super::quote_runtime::apply_quote_to_forming_bar(&mut forming, &updated.config.signal_timeframe, tick)?;
                         for bar in forming {
-                            let (start, end) = crate::history_cache::bar_timing(&key, bar.ts).map_err(|e| e.to_string())?;
+                            let (start, end) = crate::history_cache::bar_timing_for_us_daily_signal(
+                                &key,
+                                bar.ts,
+                                updated.config.us_daily_signal_timing,
+                            ).map_err(|e| e.to_string())?;
                             if start <= candle_now.timestamp() && candle_now.timestamp() < end {
                                 if start <= tick.event_epoch && tick.event_epoch < end {
                                     clocks.insert(bar.ts, tick.received_at_millis);
@@ -1667,12 +1682,14 @@ impl WatchBotManager {
                 let signal_candles = candles.as_slice();
                 let mut order_candle_inputs = if protection_only {
                     super::order_candle_guard::Inputs::default()
+                        .with_us_daily_signal_timing(updated.config.us_daily_signal_timing)
                 } else {
                     super::order_candle_guard::Inputs::primary(
                         &updated.config.signal_timeframe, signal_candles, candle_source_error.clone().map_or(Ok(()), Err),
                     )
+                    .with_us_daily_signal_timing(updated.config.us_daily_signal_timing)
                 };
-                order_candle_inputs.set_primary_clocks(primary_clocks);
+                order_candle_inputs.set_primary_clocks(primary_clocks.clone());
                 order_candle_inputs.set_minute_readiness(readiness);
                 let candle_health = candle_source_error.map_or_else(
                     || if readiness.is_some() && crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some() {
@@ -1914,6 +1931,8 @@ impl WatchBotManager {
                                     market_session: updated.config.market_session.as_deref(),
                                     feed_batch: Some(&feed_batch),
                                     now: candle_now,
+                                    us_daily_signal_timing: updated.config.us_daily_signal_timing,
+                                    base_clocks: Some(&primary_clocks),
                                 },
                                 Some(history_deadline),
                                 Some(&mut order_candle_inputs),
@@ -3012,6 +3031,7 @@ impl WatchBotManager {
                         &state, &candidate.stock_code, &updated.config.signal_timeframe,
                         candle_session, feed_batch.get(&candidate.stock_code),
                         readiness,
+                        updated.config.us_daily_signal_timing,
                     ).await
                 } else {
                     candidate.candle_inputs.clone()

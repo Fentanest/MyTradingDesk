@@ -41,15 +41,33 @@ fn next_weekday_after(date: chrono::NaiveDate) -> chrono::NaiveDate {
     date + Duration::days(days)
 }
 
+/// US 주식 D/W/M/Y 인가. 지수·분봉은 US 일봉 정산 계약 대상이 아니다.
+pub(crate) fn is_us_stock_period(key: &Key) -> bool {
+    key.market == "us"
+        && !key.index()
+        && matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y")
+}
+
+/// 저장 확정 경계가 있는 축인가. KR/US 주식의 D/W/M/Y 만 해당한다.
+pub(super) fn applies_storage(key: &Key) -> bool {
+    matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y")
+        && ((key.market == "kr" && !key.index()) || (key.market == "us" && !key.index()))
+}
+
 /// 공용 저장 확정 경계. KR 주식은 기존 06:00 KST 규칙을 그대로 쓰고, US 주식
 /// D/W/M/Y 는 다음 평일 09:30 ET 계약을 쓴다. 그 외 축은 별도 경계가 없다.
-#[allow(dead_code)] // S4a `history_cache::fetch` 소비 지점이 이 함수를 쓴다.
 pub(super) fn storage_settled_at(key: &Key, bar_ts: i64) -> Option<i64> {
     if !matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y") {
         return None;
     }
     if key.market == "kr" {
-        return (!key.index()).then_some(bar_ts + KR_STOCK_FINALITY_OFFSET);
+        // KR 주식 W/M/Y 저장 경계는 `bar_ts`(버킷 시작)가 아니라 봉의 실제
+        // 기간 종료 + 06:00 KST다. D 는 두 값이 같고, 기존 W/M/Y 재수신 계약을
+        // 그대로 유지한다.
+        if key.index() {
+            return None;
+        }
+        return super::bar_timing(key, bar_ts).ok().map(|(_, end)| end);
     }
     if key.market == "us" && !key.index() {
         return us_stock_storage_settled_at(&key.timeframe, bar_ts);

@@ -16,6 +16,7 @@ mod first502;
 mod first502_r2;
 mod degate;
 mod observation_clock;
+mod us_daily_settlement;
 mod after_window_read;
 mod provider_received;
 

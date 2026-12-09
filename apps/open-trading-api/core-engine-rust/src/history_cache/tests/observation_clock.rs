@@ -30,9 +30,20 @@ async fn per_row_clock_across_kr_minute_us_and_krx_0600_finality() {
         };
         check(&response.bars);
         assert_eq!(response.bars[1].state, PeriodState::Forming);
-        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().received_at.get(&newest), Some(&tail_receipt));
+        let stored = load(&root.path(&r.key), &r.key).unwrap().unwrap();
+        if market == "us" && timeframe == "D" {
+            // S4a: US 일봉 미정산 봉은 응답 메모리에는 남지만 저장하지 않는다.
+            assert_eq!(stored.received_at.get(&newest), None);
+        } else {
+            assert_eq!(stored.received_at.get(&newest), Some(&tail_receipt));
+        }
         let cached = read(root.root(), &r, &mut Fixture::new(vec![Err(Failure::query())])).await.unwrap();
-        check(&cached.bars);
+        if market == "us" && timeframe == "D" {
+            assert_eq!(cached.bars.len(), 1);
+            assert_eq!(cached.bars[0].bar_observed_at, Some(older_receipt));
+        } else {
+            check(&cached.bars);
+        }
         if market == "kr" && timeframe == "D" {
             let condition = crate::dsl::parse_condition("close > 90", crate::dsl::Logic::And).unwrap();
             let entry = |bars| {

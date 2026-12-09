@@ -35,7 +35,7 @@ pub(crate) fn entry_health(response: &Response) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn coordinate(
+pub(crate) fn coordinate(
     root: &str,
     symbol: &str,
     target: &str,
@@ -1028,20 +1028,63 @@ fn closed_daily_prefix_len(
     session: &str,
     now: chrono::DateTime<Utc>,
     candles: &[Candle],
+    clocks: Option<&RowClocks>,
+    timing: crate::history_cache::UsDailySignalTiming,
 ) -> Result<usize, String> {
     let market = if series::freshness::session_venue(session)? == "us" { "us" } else { "kr" };
     let key = Key { market: market.into(), axis: session.into(), symbol: String::new(),
         adjusted: true, timeframe: "D".into(), session: session.into() };
-    closed_prefix_len(&key, candles, now)
+    closed_prefix_len_with_timing(&key, candles, clocks, now, timing)
 }
 
+/// Legacy unit entry point: no receipt clocks. Live/evaluation paths must call
+/// [`closed_prefix_len_with_timing`] with the actual `RowClocks`.
+#[allow(dead_code)] // legacy unit entry point; live paths pass RowClocks
 pub(super) fn closed_prefix_len(
     key: &Key, candles: &[Candle], now: chrono::DateTime<Utc>,
 ) -> Result<usize, String> {
+    closed_prefix_len_with_timing(
+        key,
+        candles,
+        None,
+        now,
+        crate::history_cache::UsDailySignalTiming::AfterSettlement,
+    )
+}
+
+pub(crate) fn closed_prefix_len_with_timing(
+    key: &Key,
+    candles: &[Candle],
+    clocks: Option<&RowClocks>,
+    now: chrono::DateTime<Utc>,
+    timing: crate::history_cache::UsDailySignalTiming,
+) -> Result<usize, String> {
+    let requires_receipt = crate::history_cache::requires_settlement_receipt(key, timing);
+    let us_after_settlement = timing == crate::history_cache::UsDailySignalTiming::AfterSettlement
+        && key.market == "us"
+        && !key.index()
+        && matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y");
     for (i, bar) in candles.iter().enumerate() {
-        if crate::history_cache::bar_timing(key, bar.ts)
-            .map_err(|e| e.to_string())?.1 > now.timestamp() {
+        let (_, end) = crate::history_cache::bar_timing_for_us_daily_signal(key, bar.ts, timing)
+            .map_err(|e| e.to_string())?;
+        if end > now.timestamp() {
             return Ok(i);
+        }
+        if requires_receipt {
+            match clocks {
+                Some(clocks) => {
+                    if !clocks
+                        .get(&bar.ts)
+                        .is_some_and(|observed| *observed >= end.saturating_mul(1000))
+                    {
+                        return Ok(i);
+                    }
+                }
+                // KR keeps its legacy timing-only unit contract when clocks are
+                // not supplied; US `after_settlement` is fail-closed without them.
+                None if us_after_settlement => return Ok(i),
+                None => {}
+            }
         }
     }
     Ok(candles.len())
@@ -1061,7 +1104,8 @@ pub(crate) async fn context(
         market_session,
         feed_batch,
         now,
-        ..
+        us_daily_signal_timing,
+        base_clocks,
     } = request;
     let session = market_session.ok_or("시장 세션 확인 안 됨")?;
     let readiness = inputs.as_ref().and_then(|inputs| inputs.minute_readiness());
@@ -1074,7 +1118,7 @@ pub(crate) async fn context(
     };
     let base_count = if plan.nodes.values().any(|node| model::is_daily_moving_average_node(node, &base)
         && model::node_series_ref(node, &base) == model::RuntimeSeriesRef::new("self", &base)) {
-        closed_daily_prefix_len(session, now, base_candles)?
+        closed_daily_prefix_len(session, now, base_candles, base_clocks, us_daily_signal_timing)?
     } else { base_candles.len() };
     let mut available_bars = HashMap::from([
         (model::RuntimeSeriesRef::new("self", &base), base_count),
@@ -1102,15 +1146,43 @@ pub(crate) async fn context(
         )
         .await?;
         entry_health(&response)?;
-        let required = response
-            .last_required_closed_ts
-            .ok_or("필요한 확정 봉이 아직 없습니다")?;
-        // Only closed bars visible to this evaluation may authorize a period.
-        let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed
-            && base_candles.last().is_some_and(|base| b.candle.ts <= base.ts)).count();
-        available_bars.insert(series_ref.clone(), closed_count);
         let forming = visibility.get(&series_ref) == Some(&model::SeriesVisibility::Forming);
+        let closed_state_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed
+            && base_candles.last().is_some_and(|base| b.candle.ts <= base.ts)).count();
         let (mut candles, mut clocks) = observed_history_rows(response.bars, forming);
+        let series_key = coordinate(
+            &state.data_root,
+            symbol,
+            &series_ref.target,
+            &series_ref.timeframe,
+            session,
+        )?;
+        // US 일봉 보조 계열의 확정 수는 저장 16:00이 아니라 신호 시점 계약
+        // (`next_weekday 09:30 ET` + 실제 수신)으로 다시 센다.
+        let closed_count = if !candles.is_empty()
+            && matches!(series_ref.timeframe.as_str(), "D" | "1d" | "W" | "M" | "Y")
+        {
+            let count = closed_prefix_len_with_timing(
+                &series_key,
+                &candles,
+                Some(&clocks),
+                now,
+                us_daily_signal_timing,
+            )?;
+            candles
+                .iter()
+                .take(count)
+                .filter(|candle| base_candles.last().is_some_and(|base| candle.ts <= base.ts))
+                .count()
+        } else {
+            closed_state_count
+        };
+        let required = candles
+            .get(closed_count.saturating_sub(1))
+            .map(|candle| candle.ts)
+            .or(response.last_required_closed_ts)
+            .ok_or("필요한 확정 봉이 아직 없습니다")?;
+        available_bars.insert(series_ref.clone(), closed_count);
         if series_ref.target == "self" && minute_ncnt(&series_ref.timeframe).is_some() {
             let feed = feed_batch
                 .and_then(|batch| batch.get(symbol))
@@ -1139,8 +1211,14 @@ pub(crate) async fn context(
         }
         series::freshness::check(&candles, &Ok(required))?;
         if forming && inputs.is_some() {
-            let key = coordinate(&state.data_root, symbol, &series_ref.target, &series_ref.timeframe, session)?;
-            if closed_prefix_len(&key, &candles, now)? == candles.len() {
+            if closed_prefix_len_with_timing(
+                &series_key,
+                &candles,
+                Some(&clocks),
+                now,
+                us_daily_signal_timing,
+            )? == candles.len()
+            {
                 return Err("필요한 보조 형성 봉이 없습니다".into());
             }
         }

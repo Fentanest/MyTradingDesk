@@ -231,7 +231,7 @@ async fn wb_base_either_minute_source_failure_blocks_buys_and_sells() {
         super::super::history::TEST_CANDLE_NOW.scope(at, async {
             // The same held-position safety path receives the actual gap error.
             let unavailable = protection_inputs(&state, "AAPL", timeframe, "regular", None,
-                missing.clone()).await;
+                missing.clone(), Default::default()).await;
             for (input, reason) in [
                 (&unavailable, "continuity_candle_batch_unavailable"),
                 (&stale, "필요한 최근 완성봉"),

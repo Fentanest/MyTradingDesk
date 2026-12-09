@@ -354,6 +354,10 @@ pub struct WatchBotJobConfig {
     pub sell_sizing_value: f64,
     #[serde(default = "default_signal_timeframe")]
     pub signal_timeframe: String,
+    /// D513 — US 주식 D/W/M/Y 신호 평가 시점. 필드 없는 기존 잡은 기본값
+    /// `after_settlement`(야간 정산 뒤)로 역직렬화된다. 국장 잡에는 영향이 없다.
+    #[serde(default)]
+    pub us_daily_signal_timing: crate::history_cache::UsDailySignalTiming,
     #[serde(default = "default_position_limit_basis")]
     pub position_limit_basis: String,
     #[serde(default)]
@@ -1590,6 +1594,10 @@ pub struct UpsertWatchBotJobRequest {
     pub sell_sizing_value: f64,
     #[serde(default = "default_signal_timeframe")]
     pub signal_timeframe: String,
+    /// D513: `after_settlement`(기본) | `at_market_close`. 그 외 문자열은
+    /// api 검증에서 HTTP 400으로 거부한다(조용한 기본값 치환 금지).
+    #[serde(default)]
+    pub us_daily_signal_timing: Option<String>,
     #[serde(default = "default_position_limit_basis")]
     pub position_limit_basis: String,
     #[serde(default)]
@@ -1875,6 +1883,8 @@ pub struct WatchBotJobSummary {
     pub sell_sizing_basis: String,
     pub sell_sizing_value: f64,
     pub signal_timeframe: String,
+    /// D513 — US 일봉 신호 시점. 요약 카드가 읽기 전용으로 표시한다.
+    pub us_daily_signal_timing: crate::history_cache::UsDailySignalTiming,
     pub position_limit_basis: String,
     pub position_limit_amount: Option<u64>,
     pub position_limit_ratio_pct: Option<f64>,
@@ -2075,6 +2085,7 @@ pub struct WatchBotStockDetailResponse {
     pub strategy_id: String,
     pub strategy_name: String,
     pub signal_timeframe: String,
+    pub us_daily_signal_timing: crate::history_cache::UsDailySignalTiming,
     pub market_session: Option<String>,
     pub commission_rate_pct: Option<f64>,
     pub tax_rate_pct: Option<f64>,

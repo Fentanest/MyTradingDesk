@@ -251,6 +251,9 @@ struct Provenance {
     /// `retry_at` 보다 길게 잡힌 stale 캐시를 이 경계에서 끊는 내부 전용 상한이다.
     /// `retry_at` 자체를 앞당기지 않으므로 장중 정상 TTL·stale 폴백을 깎지 않는다.
     storage_settlement_cap: Option<i64>,
+    /// 봉별 실제 수신 epoch millis. 렌더 확정 판정은 `now`가 아니라 이 값이다.
+    /// 항목이 없으면 fail-closed 잠정(`provisional`)이다.
+    bar_observed_at: std::collections::BTreeMap<i64, i64>,
 }
 
 /// **캐시 키별** 단일 비행 잠금. 잠금을 잡은 뒤 캐시를 **다시** 확인하므로, 같은 키를

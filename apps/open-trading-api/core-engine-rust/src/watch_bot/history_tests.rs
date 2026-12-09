@@ -226,6 +226,8 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
             market_session: Some("J"),
             feed_batch: None,
             now,
+            us_daily_signal_timing: Default::default(),
+            base_clocks: None,
         },
         None,
         None,
@@ -1391,6 +1393,7 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     let run = |plan, candles, now| context(&state, series::RuntimeSeriesContextRequest {
         plan, symbol: "005930", base_timeframe: "1d", base_candles: candles,
         market_session: Some("J"), feed_batch: None, now,
+        us_daily_signal_timing: Default::default(), base_clocks: None,
     }, None, None);
     let closed = "2026-10-02T21:00:00Z".parse().unwrap(); // next calendar day KST06:00, exact non-calendar boundary
     run(&plan, &bars, closed).await.unwrap();
@@ -1403,8 +1406,20 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     assert_eq!(run(&plan, &bars[24..], forming).await.unwrap_err(), "봉 부족(확보 240봉)");
     assert_eq!(run(&plan, &bars[24..], "2026-10-02T20:59:59Z".parse().unwrap()).await.unwrap_err(), "봉 부족(확보 240봉)");
     // US D uses the official regular venue even when the selected session is after.
-    assert_eq!(closed_daily_prefix_len("after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars).unwrap(), 265);
-    assert_eq!(closed_daily_prefix_len("regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars).unwrap(), 264);
+    let clocks: crate::watch_bot::order_candle_guard::RowClocks = bars
+        .iter()
+        .map(|bar| (bar.ts, (bar.ts + 10 * 86_400) * 1000))
+        .collect();
+    assert_eq!(closed_daily_prefix_len(
+        "after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars, Some(&clocks),
+        crate::history_cache::UsDailySignalTiming::AtMarketClose,
+    ).unwrap(), 265);
+    assert_eq!(closed_daily_prefix_len(
+        "after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars, Some(&clocks), Default::default()
+    ).unwrap(), 264, "after_settlement waits for Monday 09:30 ET");
+    assert_eq!(closed_daily_prefix_len(
+        "regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars, Some(&clocks), Default::default()
+    ).unwrap(), 264);
     let mut no_ma = plan.clone();
     no_ma.nodes.clear();
     run(&no_ma, &[], closed).await.unwrap(); // D38 must not add an MA gate to event-only graphs.

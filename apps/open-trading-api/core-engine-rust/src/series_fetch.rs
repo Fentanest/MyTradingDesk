@@ -1351,6 +1351,10 @@ pub(crate) struct RuntimeSeriesContextRequest<'a> {
     pub(crate) market_session: Option<&'a str>,
     pub(crate) feed_batch: Option<&'a HashMap<String, Result<CheckedCandleBatchSeries, String>>>,
     pub(crate) now: chrono::DateTime<chrono::Utc>,
+    pub(crate) us_daily_signal_timing: crate::history_cache::UsDailySignalTiming,
+    /// Primary base candle receipt clocks. Live/evaluation callers pass the
+    /// actual `RowClocks`; previews without them leave it `None`.
+    pub(crate) base_clocks: Option<&'a std::collections::BTreeMap<i64, i64>>,
 }
 
 

@@ -1,5 +1,6 @@
 import { buildWatchBotStrategySelection } from "@/lib/watch-bot-strategy";
 import { normalizeWatchBotStocksForEditor } from "@/lib/watch-bot-stocks";
+import { watchBotMarketForStocks } from "@/lib/watch-bot/runtime-events";
 import type { WatchBotJobFormStateValues } from "@/components/board/watch-bot/useWatchBotJobFormState";
 import type { StrategyInfo } from "@/types/signal";
 import type {
@@ -204,6 +205,10 @@ export function buildWatchBotJobRequest({
     force_exit_at_hhmm: values.forceExitAtHhmm || null,
     ...overnight,
     market_session: values.marketSession || null,
+    // D513: 국장 잡 payload 는 기존과 완전히 같게 두고, 미장 잡에서만 싣는다.
+    ...(watchBotMarketForStocks(values.stocks) === "us"
+      ? { us_daily_signal_timing: values.usDailySignalTiming }
+      : {}),
     live_confirmed: kind === "live-order" && liveConfirmed,
   };
 }

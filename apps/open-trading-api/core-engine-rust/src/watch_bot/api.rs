@@ -470,6 +470,7 @@ pub(super) fn build_stock_detail_response(
         strategy_id: job.config.strategy_id.clone(),
         strategy_name: job.config.strategy_name.clone(),
         signal_timeframe: job.config.signal_timeframe.clone(),
+        us_daily_signal_timing: job.config.us_daily_signal_timing,
         market_session: job.config.market_session.clone(),
         commission_rate_pct: job.config.commission_rate_pct,
         tax_rate_pct: job.config.tax_rate_pct,
@@ -764,6 +765,21 @@ pub(super) fn normalize_upsert_request(
         request.sell_sizing_value = request.sell_sizing_value.clamp(0.0, 100.0);
     }
     request.signal_timeframe = crate::normalize_signal_timeframe(&request.signal_timeframe);
+    // D513 — US 일봉 신호 시점. 미지정/빈 문자열은 기본 after_settlement,
+    // 알 수 없는 값은 조용히 치환하지 않고 거부한다(fail-closed).
+    request.us_daily_signal_timing = Some(
+        match request.us_daily_signal_timing.as_deref().map(str::trim) {
+            None | Some("") | Some("after_settlement") => "after_settlement",
+            Some("at_market_close") => "at_market_close",
+            Some(_) => {
+                return Err(
+                    "미장 일봉 신호 시점은 after_settlement 또는 at_market_close 여야 합니다"
+                        .to_string(),
+                )
+            }
+        }
+        .to_string(),
+    );
     request.position_limit_basis = normalize_position_limit_basis(&request.position_limit_basis);
     // Portfolio circuit breakers (테마 A): keep only positive, sane limits;
     // anything else normalises to None (= disabled) rather than erroring.
@@ -910,6 +926,7 @@ pub(super) fn build_upserted_job(
         sell_sizing_basis,
         sell_sizing_value,
         signal_timeframe,
+        us_daily_signal_timing,
         position_limit_basis,
         position_limit_amount,
         position_limit_ratio_pct,
@@ -971,6 +988,7 @@ pub(super) fn build_upserted_job(
             sell_sizing_basis: default_sell_sizing_basis(),
             sell_sizing_value: 0.0,
             signal_timeframe: default_signal_timeframe(),
+            us_daily_signal_timing: crate::history_cache::UsDailySignalTiming::AfterSettlement,
             position_limit_basis: default_position_limit_basis(),
             position_limit_amount: None,
             position_limit_ratio_pct: None,
@@ -1052,6 +1070,10 @@ pub(super) fn build_upserted_job(
     existing.config.sell_sizing_basis = sell_sizing_basis;
     existing.config.sell_sizing_value = sell_sizing_value;
     existing.config.signal_timeframe = signal_timeframe;
+    existing.config.us_daily_signal_timing = match us_daily_signal_timing.as_deref() {
+        Some("at_market_close") => crate::history_cache::UsDailySignalTiming::AtMarketClose,
+        _ => crate::history_cache::UsDailySignalTiming::AfterSettlement,
+    };
     existing.config.position_limit_basis = position_limit_basis;
     existing.config.position_limit_amount = position_limit_amount;
     existing.config.position_limit_ratio_pct = position_limit_ratio_pct;
