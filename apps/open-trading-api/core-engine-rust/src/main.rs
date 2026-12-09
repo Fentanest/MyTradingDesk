@@ -680,6 +680,9 @@ struct ExecuteRequest {
     /// mixed into an NXT/unified or US extended-hours stock series.
     #[serde(default)]
     market_session: Option<String>,
+    /// D513: US 일봉 시뮬레이션 미리보기도 잡 설정과 같은 신호 시점을 쓴다.
+    #[serde(default)]
+    us_daily_signal_timing: history_cache::UsDailySignalTiming,
 }
 
 enum ResolvedExecuteRuntime {
@@ -829,21 +832,34 @@ async fn execute_strategy_at(
                     response.continuity_from.map(|d| d.to_string()).unwrap_or_else(|| "미확인".into())),
             }));
             history::entry_health(&response)?;
-            let candles: Vec<_> = response.bars.into_iter()
-                .filter(|b| b.state == candle_expectations::PeriodState::Closed)
-                .map(|b| b.candle).collect();
+            let (mut candles, clocks) = history::observed_history_rows(response.bars, false);
+            if matches!(normalize_signal_timeframe(&signal_timeframe).as_str(),
+                "1d" | "1w" | "1mo" | "1y")
+            {
+                let key = history::coordinate(
+                    &state.data_root, code, "self", &signal_timeframe, selected_session,
+                )?;
+                let closed = history::closed_prefix_len_with_timing(
+                    &key,
+                    &candles,
+                    Some(&clocks),
+                    now,
+                    req.us_daily_signal_timing,
+                )?;
+                candles.truncate(closed);
+            }
             if candles.len() < minimum {
                 return Err(format!("봉 부족(확보 {}봉)", candles.len()));
             }
             if let ResolvedExecuteRuntime::Legacy { buy, sell } = &runtime {
                 history::legacy_conditions_health([buy.as_ref(), sell.as_ref()], &signal_timeframe, &candles)?;
             }
-            Ok(candles)
+            Ok((candles, clocks))
         }.await;
-        let candles = match prepared {
-            Ok(candles) => {
+        let (candles, candles_clocks) = match prepared {
+            Ok(prepared) => {
                 fetched_codes.push(code.clone());
-                candles
+                prepared
             }
             Err(reason) => {
                 warnings.push(format!("{code}: {reason}"));
@@ -896,6 +912,8 @@ async fn execute_strategy_at(
                         market_session: Some(selected_session),
                         feed_batch: Some(&feed_batch),
                         now,
+                        us_daily_signal_timing: req.us_daily_signal_timing,
+                        base_clocks: Some(&candles_clocks),
                     },
                     None,
                     None,
@@ -945,10 +963,12 @@ async fn execute_strategy_at(
                         let preview = async {
                             let (decisions, visible) = history::preview_visibility(
                                 &state.data_root, code, selected_session, now, plan, &candles, &series_context,
+                                req.us_daily_signal_timing,
                             )?;
                             let subbars = history::preview_subbars(&state, code, selected_session, now, plan, &signal_timeframe).await?;
                             let forming = history::preview_forming_rows(&state.data_root, code, selected_session,
-                                plan, &candles, &decisions, &series_context, &subbars)?;
+                                plan, &candles, &decisions, &series_context, &subbars,
+                                req.us_daily_signal_timing)?;
                             graph_runtime::replay::replay_execute_preview_with_visibility(
                                 plan, code, &candles, Some(&series_context), Some((&decisions, &visible)), Some(&forming),
                             )

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, Query, State},
+    http::StatusCode,
     Json,
 };
 use serde::Deserialize;
@@ -147,7 +148,7 @@ pub(crate) async fn auto_trading_research_outcomes(
 pub(crate) async fn auto_trading_upsert_job(
     State(state): State<Arc<EngineState>>,
     Json(mut request): Json<watch_bot::UpsertWatchBotJobRequest>,
-) -> Json<Value> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if request.user_id.trim().is_empty() {
         request.user_id = "default".to_string();
     }
@@ -158,11 +159,15 @@ pub(crate) async fn auto_trading_upsert_job(
         request.workspace_kind = "dry-run".to_string();
     }
     if request.enabled && crate::live_orders::require_workspace(&request.workspace_kind).is_err() {
-        return Json(crate::live_orders::error_json());
+        return Ok(Json(crate::live_orders::error_json()));
     }
     match state.watch_bot.upsert_job(state.clone(), request).await {
-        Ok(job) => Json(json!({"status": "success", "data": job})),
-        Err(message) => Json(json!({"status": "error", "message": message})),
+        Ok(job) => Ok(Json(json!({"status": "success", "data": job}))),
+        Err(message) if message.contains("미장 일봉 신호 시점") => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"status": "error", "message": message})),
+        )),
+        Err(message) => Ok(Json(json!({"status": "error", "message": message}))),
     }
 }
 

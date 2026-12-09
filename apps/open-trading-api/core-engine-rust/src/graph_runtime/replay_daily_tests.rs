@@ -45,6 +45,7 @@ fn probe(date: &str, us_offset: &str, after_settlement: bool) {
         let plan = build_plan_from_strategy(&crate::parser::parse_yaml_str(&yaml).unwrap(), &BTreeMap::new()).unwrap().unwrap();
         let (_, visible) = crate::watch_bot::history::preview_visibility(
             root.to_str().unwrap(), "005930", session, now, &plan, &[], &original,
+            Default::default(),
         ).unwrap();
         assert_eq!(visible.series[&key][1].ts, settlement.timestamp());
         assert_eq!(original.series[&key][1].ts, today.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp());

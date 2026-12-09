@@ -9,6 +9,7 @@ import type {
   WatchBotJobConfig,
   WatchBotSellSizingBasis,
   WatchBotStock,
+  UsDailySignalTiming,
 } from "@/types/watch-bot";
 import {
   isMinuteStrategyTimeframe,
@@ -44,6 +45,8 @@ export interface WatchBotJobFormStateValues {
   sellSizingBasis: WatchBotSellSizingBasis;
   sellSizingValue: number;
   signalTimeframe: StrategyTimeframe;
+  /** D513 — 미장 일봉 신호 시점. 국장 잡에는 영향이 없다. */
+  usDailySignalTiming: UsDailySignalTiming;
   positionLimitBasis: PositionLimitBasis;
   positionLimitAmount: number;
   positionLimitRatioPct: number;
@@ -261,6 +264,7 @@ export function buildInitialFormState({
     sellSizingBasis: "full",
     sellSizingValue: 0,
     signalTimeframe: "1d",
+    usDailySignalTiming: "after_settlement",
     positionLimitBasis: defaultPositionLimitBasis,
     // 주문 안전: env 기본 상한은 새 잡 초기값만 강화한다. 저장된 잡의 한도는
     // watchBotJobConfigToFormValues 가 그대로 복원한다(아래 주석 참고).
@@ -437,6 +441,8 @@ export function useWatchBotJobFormState({
         patchFormState({ sellSizingValue }),
       setSignalTimeframe: (signalTimeframe: StrategyTimeframe) =>
         patchFormState({ signalTimeframe }),
+      setUsDailySignalTiming: (usDailySignalTiming: UsDailySignalTiming) =>
+        patchFormState({ usDailySignalTiming }),
       setPositionLimitBasis: (positionLimitBasis: PositionLimitBasis) =>
         patchFormState({ positionLimitBasis }),
       setPositionLimitAmount: (positionLimitAmount: number) =>
@@ -617,6 +623,10 @@ export function watchBotJobConfigToFormValues(
     sellSizingBasis: config.sell_sizing_basis ?? "full",
     sellSizingValue: config.sell_sizing_value ?? 0,
     signalTimeframe: config.signal_timeframe,
+    usDailySignalTiming:
+      config.us_daily_signal_timing === "at_market_close"
+        ? "at_market_close"
+        : "after_settlement",
     positionLimitBasis: config.position_limit_basis as PositionLimitBasis,
     positionLimitAmount: config.position_limit_amount ?? 0,
     positionLimitRatioPct: config.position_limit_ratio_pct ?? 0,
@@ -1034,6 +1044,14 @@ const WATCH_BOT_JOB_FORM_FIELD_DESCRIPTORS: WatchBotJobFormFieldDescriptor[] = [
     key: "signalTimeframe",
     label: "전략 캔들 기준",
     format: (v) => strategyTimeframeLabel(v.signalTimeframe),
+  },
+  {
+    key: "usDailySignalTiming",
+    label: "미장 일봉 신호 시점",
+    format: (v) =>
+      v.usDailySignalTiming === "at_market_close"
+        ? "장 마감 즉시 신호"
+        : "정산 뒤 신호 (권장)",
   },
   {
     key: "intervalSeconds",

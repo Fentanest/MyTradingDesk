@@ -728,3 +728,49 @@ test("AU-W-COST: 미입력 비용은 null 로 보내고, 사용자가 넣은 0 �
   const request = s8uiRequest(hydrated);
   assert.deepEqual([request.commission_rate_pct, request.tax_rate_pct, request.slippage_rate_pct], [0, 0, null]);
 });
+
+test("D513: 미장 일봉 신호 시점 기본값·기존 잡 복원·payload", () => {
+  assert.equal(buildInitialFormState().usDailySignalTiming, "after_settlement");
+  assert.equal(
+    watchBotJobConfigToFormValues(makeConfig()).usDailySignalTiming,
+    "after_settlement",
+  );
+  assert.equal(
+    watchBotJobConfigToFormValues(
+      makeConfig({ us_daily_signal_timing: "at_market_close" }),
+    ).usDailySignalTiming,
+    "at_market_close",
+  );
+
+  const strategy = S8UI_STRATEGY;
+  const us = buildWatchBotJobRequest({
+    kind: "dry-run",
+    values: {
+      ...buildInitialFormState(),
+      jobName: "미장 일봉",
+      stocks: [{ code: "AAPL", name: "Apple" }],
+      marketSession: "regular",
+      usDailySignalTiming: "at_market_close",
+    },
+    strategy,
+    params: {},
+    enabled: false,
+    liveConfirmed: false,
+  });
+  assert.equal(us.us_daily_signal_timing, "at_market_close");
+
+  const kr = buildWatchBotJobRequest({
+    kind: "dry-run",
+    values: {
+      ...buildInitialFormState(),
+      jobName: "국장 일봉",
+      stocks: [{ code: "005930", name: "삼성전자" }],
+      marketSession: "J",
+    },
+    strategy,
+    params: {},
+    enabled: false,
+    liveConfirmed: false,
+  });
+  assert.equal("us_daily_signal_timing" in kr, false);
+});

@@ -359,6 +359,7 @@
         let before = n7s9_2f_h_tree_bytes(&data_root);
         assert!(before.is_empty(), "fixture DATA_ROOT must start empty");
         let mut received = Vec::new();
+        let mut expected_saved = Vec::new();
         for period in ["D", "1m"] {
             let mut query = uc4_query();
             query.period = Some(period.into());
@@ -381,10 +382,13 @@
             assert!(body["store_coverage"].is_null());
             assert_eq!(body["exchange_source"], exchange_basis::QUERY);
             assert!(body["count"].as_u64().unwrap() > 0, "{body:#}");
+            expected_saved.extend(body["candles"].as_array().unwrap().iter().map(|row|
+                json!({"ts": row["ts"], "open": row["open"], "high": row["high"],
+                    "low": row["low"], "close": row["close"], "volume": row["volume"]})));
             if period == "1m" {
-                received = body["candles"].as_array().unwrap().iter().map(|row|
+                received = expected_saved.last().into_iter().flat_map(|_| body["candles"].as_array().unwrap().iter().map(|row|
                     json!({"ts": row["ts"], "open": row["open"], "high": row["high"],
-                        "low": row["low"], "close": row["close"], "volume": row["volume"]})).collect();
+                        "low": row["low"], "close": row["close"], "volume": row["volume"]}))).collect();
                 assert!(
                     body["desk_chart"].is_object(),
                     "UC display envelope survives"
@@ -423,8 +427,11 @@
         let mut saved=files.values().filter_map(|bytes|serde_json::from_slice::<Value>(bytes).ok())
             .filter_map(|value|value["bars"].as_array().cloned()).flatten().collect::<Vec<_>>();
         saved.sort_by_key(|row|row["ts"].as_i64());
+        expected_saved.sort_by_key(|row|row["ts"].as_i64());
         assert_eq!(received.len(), 3);
-        assert_eq!(json!(saved), json!(received));
+        // S4a: the daily chart now persists its settled rows in history-cache
+        // too (previously only fetched). Only received rows are written.
+        assert_eq!(json!(saved), json!(expected_saved));
         server.abort();
         reset_cache_for_test();
     }
@@ -1711,6 +1718,9 @@
         ] {
             let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
             let mut result = fetch_with(vec![settlement_bar("20261207")]);
+            // provider returned this row at the frozen query clock.
+            let ts = result.fetch.candles[0].ts;
+            result.prov.bar_observed_at.insert(ts, now.saturating_mul(1000));
             finalize_current_bar_authority(
                 &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
             );
@@ -1743,6 +1753,8 @@
             .unwrap()
             .timestamp();
         let mut result = fetch_with(vec![settlement_bar("20261207")]);
+        let ts = result.fetch.candles[0].ts;
+        result.prov.bar_observed_at.insert(ts, now.saturating_mul(1000));
         finalize_current_bar_authority(
             &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
         );
@@ -1755,6 +1767,29 @@
                     .timestamp()
             )
         );
+    }
+
+    #[test]
+    fn us_daily_receipt_before_settlement_stays_provisional_even_after_boundary() {
+        let _serial = lock_chart_cache();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T15:00:00Z")
+            .unwrap()
+            .timestamp();
+        let settled_at = crate::history_cache::us_stock_storage_settled_at(
+            "D", settlement_bar("20261207").ts,
+        ).unwrap();
+        for observed in [Some(settled_at.saturating_sub(1)), None] {
+            let mut result = fetch_with(vec![settlement_bar("20261207")]);
+            if let Some(observed) = observed {
+                result.prov.bar_observed_at.insert(result.fetch.candles[0].ts, observed * 1000);
+            }
+            finalize_current_bar_authority(
+                &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
+            );
+            let body = render_at(now, "AAPL", "82", "D", None, None, 5000, &result, false, None);
+            assert_eq!(body["candles"][0]["finality"], "provisional", "{observed:?}");
+            assert_eq!(result.prov.storage_settlement_cap, Some(settled_at), "{observed:?}");
+        }
     }
 
     #[test]
@@ -1771,6 +1806,9 @@
         ] {
             let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
             let mut result = fetch_with(vec![settlement_bar("20261204")]);
+            // provider returned this row at the frozen query clock.
+            let ts = result.fetch.candles[0].ts;
+            result.prov.bar_observed_at.insert(ts, now.saturating_mul(1000));
             finalize_current_bar_authority(
                 &mut result.prov, &result.fetch.candles, "AAPL", "D", None, now,
             );
@@ -1806,6 +1844,9 @@
         ] {
             let now = chrono::DateTime::parse_from_rfc3339(now_text).unwrap().timestamp();
             let mut result = fetch_with(vec![settlement_bar("20261207")]);
+            // provider returned this row at the frozen query clock.
+            let ts = result.fetch.candles[0].ts;
+            result.prov.bar_observed_at.insert(ts, now.saturating_mul(1000));
             finalize_current_bar_authority(
                 &mut result.prov, &result.fetch.candles, "AAPL", "W", None, now,
             );

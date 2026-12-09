@@ -22,6 +22,7 @@ pub(crate) struct Inputs {
     series: Vec<Input>,
     failure: Option<String>,
     minute_readiness: Option<super::history::MinuteReadiness>,
+    us_daily_signal_timing: crate::history_cache::UsDailySignalTiming,
 }
 
 pub(super) fn now() -> DateTime<Utc> {
@@ -68,7 +69,16 @@ impl Inputs {
             }],
             failure: health.err(),
             minute_readiness: None,
+            us_daily_signal_timing: Default::default(),
         }
+    }
+
+    pub(super) fn with_us_daily_signal_timing(
+        mut self,
+        timing: crate::history_cache::UsDailySignalTiming,
+    ) -> Self {
+        self.us_daily_signal_timing = timing;
+        self
     }
 
     pub(super) fn set_primary_clocks(&mut self, clocks: RowClocks) {
@@ -133,8 +143,12 @@ impl Inputs {
             // clocks remain Unknown (W8-b supplies per-bar source clocks), never
             // the cycle start / current HTTP lookup time as invented evidence.
             for bar in &input.candles {
-                let (start, end) =
-                    crate::history_cache::bar_timing(&key, bar.ts).map_err(|e| e.to_string())?;
+                let (start, end) = crate::history_cache::bar_timing_for_us_daily_signal(
+                    &key,
+                    bar.ts,
+                    self.us_daily_signal_timing,
+                )
+                .map_err(|e| e.to_string())?;
                 if start > at.timestamp() {
                     return Err("봉 신선도 미확인 · 미래 봉".into());
                 }
@@ -222,8 +236,12 @@ impl Inputs {
                         PeriodOutcome::Available { periods, .. } => periods
                             .into_iter()
                             .filter(|p| {
-                                crate::history_cache::bar_timing(&key, p.physical_ts)
-                                    .is_ok_and(|(_, end)| end <= at.timestamp())
+                                crate::history_cache::bar_timing_for_us_daily_signal(
+                                    &key,
+                                    p.physical_ts,
+                                    self.us_daily_signal_timing,
+                                )
+                                .is_ok_and(|(_, end)| end <= at.timestamp())
                             })
                             .map(|p| (p.physical_ts, p.physical_ts))
                             .max_by_key(|slot| slot.0),
@@ -258,10 +276,36 @@ impl Inputs {
                         input.target, input.timeframe
                     ).into());
                 }
-                Some(_) => {}
+                Some(c) => {
+                    let us_after_settlement =
+                        self.us_daily_signal_timing
+                            == crate::history_cache::UsDailySignalTiming::AfterSettlement
+                            && key.market == "us"
+                            && !key.index()
+                            && matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y");
+                    if us_after_settlement {
+                        let settled_at = crate::history_cache::bar_timing_for_us_daily_signal(
+                            &key,
+                            c.ts,
+                            self.us_daily_signal_timing,
+                        )
+                        .map_err(|e| e.to_string())?
+                        .1;
+                        let observed = input.observed_at_millis.get(&c.ts).copied();
+                        if !observed.is_some_and(|observed| {
+                            observed >= settled_at.saturating_mul(1000)
+                                && observed <= at.timestamp_millis()
+                        }) {
+                            return Err(
+                                "봉 신선도 미확인 · 미국 일봉 야간 정산 전 부분 거래량 봉 · 주문 전송 안 됨"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             }
             if deadline {
-                valid_until = valid_until.min(next_settlement(&engine, &key, current_date, at)?);
+                valid_until = valid_until.min(next_settlement(&engine, &key, current_date, at, self.us_daily_signal_timing)?);
             }
         }
         Ok(valid_until)
@@ -273,6 +317,7 @@ fn next_settlement(
     key: &crate::history_cache::Key,
     mut date: chrono::NaiveDate,
     at: DateTime<Utc>,
+    timing: crate::history_cache::UsDailySignalTiming,
 ) -> Result<i64, String> {
     loop {
         if key.timeframe.ends_with('m') {
@@ -305,8 +350,12 @@ fn next_settlement(
             match outcome {
                 PeriodOutcome::Available { periods, .. } => {
                     for period in periods {
-                        let (_, end) = crate::history_cache::bar_timing(key, period.physical_ts)
-                            .map_err(|e| e.to_string())?;
+                        let (_, end) = crate::history_cache::bar_timing_for_us_daily_signal(
+                            key,
+                            period.physical_ts,
+                            timing,
+                        )
+                        .map_err(|e| e.to_string())?;
                         if end > at.timestamp() {
                             return Ok(end);
                         }
@@ -330,11 +379,18 @@ pub(super) async fn protection_inputs(
     session: &str,
     feed: Option<&Result<crate::series_fetch::CheckedCandleBatchSeries, String>>,
     readiness: Result<Option<super::history::MinuteReadiness>, String>,
+    timing: crate::history_cache::UsDailySignalTiming,
 ) -> Inputs {
     let at = now();
     let readiness = match readiness {
         Ok(proof) => proof,
-        Err(reason) => return Inputs { failure: Some(reason), ..Inputs::default() },
+        Err(reason) => {
+            return Inputs {
+                failure: Some(reason),
+                us_daily_signal_timing: timing,
+                ..Inputs::default()
+            }
+        }
     };
     let result = async {
         let response = super::history::fetch_for_minute_input(
@@ -371,13 +427,15 @@ pub(super) async fn protection_inputs(
     .await;
     match result {
         Ok((candles, clocks)) => {
-            let mut inputs = Inputs::primary(timeframe, &candles, Ok(()));
+            let mut inputs = Inputs::primary(timeframe, &candles, Ok(()))
+                .with_us_daily_signal_timing(timing);
             inputs.set_primary_clocks(clocks);
             inputs.set_minute_readiness(readiness);
             inputs
         }
         Err(reason) => Inputs {
             failure: Some(reason),
+            us_daily_signal_timing: timing,
             ..Inputs::default()
         },
     }

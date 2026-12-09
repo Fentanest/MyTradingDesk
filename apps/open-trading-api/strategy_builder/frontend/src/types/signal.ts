@@ -151,6 +151,8 @@ export interface ExecuteRequest {
   params: Record<string, number | string>;
   builder_state?: BuilderState;  // Local strategy builder state
   signal_timeframe?: StrategyTimeframe;
+  /** D513 — 미장 일봉 신호 시점. 미지정이면 서버 기본 after_settlement. */
+  us_daily_signal_timing?: "after_settlement" | "at_market_close";
 }
 
 export interface ExecuteResponse {

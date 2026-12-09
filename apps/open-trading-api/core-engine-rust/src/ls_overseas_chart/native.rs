@@ -212,9 +212,44 @@ pub(super) async fn build_chart_at(
                 to: chrono::NaiveDate::parse_from_str(edate, "%Y%m%d").map_err(|e| e.to_string())?,
                 as_of: chrono::DateTime::from_timestamp(now, 0).ok_or("invalid chart clock")?, min_bars: 1,
             };
-            let mut fetch = crate::history_cache::fetch_period_observation(state, &request, max_pages, budget)
+            let mut fetch = crate::history_cache::fetch_with_budget(state, &request, max_pages, budget)
                 .await.map_err(|e| e.to_string())?;
-            let mut live_bars = std::mem::take(&mut fetch.candles);
+            let observed_at: std::collections::BTreeMap<i64, i64> = fetch
+                .bars
+                .iter()
+                .filter_map(|bar| bar.bar_observed_at.map(|at| (bar.candle.ts, at.timestamp_millis())))
+                .collect();
+            let mut chart_candles = match fetch.period_observation.take() {
+                Some(observation) => observation,
+                None => history_period_candles(&fetch.bars),
+            };
+            if let Some(reason) = failure_reason(&fetch, &chart_candles, period) {
+                if chart_candles.candles.is_empty() {
+                    return Err(reason);
+                }
+                chart_candles.truncated = true;
+                if chart_candles.failure_reason.is_none() {
+                    chart_candles.failure_reason = Some(reason);
+                }
+            }
+            // Repair/backfill rows can land in `response.bars` after the provider
+            // observation page snapshot. Keep provider labels where present and
+            // add the remaining stored rows so the chart never drops recovered bars.
+            let observed: std::collections::BTreeSet<i64> =
+                chart_candles.candles.iter().map(|bar| bar.ts).collect();
+            let missing: Vec<crate::history_cache::Bar> = fetch
+                .bars
+                .iter()
+                .filter(|bar| !observed.contains(&bar.candle.ts))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                let recovered = history_period_candles(&missing);
+                chart_candles.candles.extend(recovered.candles);
+            }
+            chart_candles.candles.sort_by_key(|bar| bar.ts);
+            chart_candles.candles.dedup_by_key(|bar| bar.ts);
+            let mut live_bars = std::mem::take(&mut chart_candles.candles);
             // LS history is fetched even for include_today=false. The existing
             // pure settlement rule still excludes unfinished D/W/M/Y bars.
             live_bars.retain(|bar| {
@@ -235,8 +270,9 @@ pub(super) async fn build_chart_at(
                     "bars"
                 }
                 .into(),
-                truncated_reason: fetch.failure_reason.clone()
-                    .unwrap_or_else(|| if fetch.truncated { "ls_page_cap" } else { "" }.into()),
+                truncated_reason: chart_candles.failure_reason.clone()
+                    .unwrap_or_else(|| if chart_candles.truncated { "ls_page_cap" } else { "" }.into()),
+                bar_observed_at: observed_at,
                 ..Default::default()
             };
             let ls = Some(ls);
@@ -320,14 +356,67 @@ pub(super) async fn build_chart_at(
                 prov.source = "ls_g3204+quote_seed".to_string();
                 live_bars.push(seed.candle);
             }
-            fetch.candles = merge_daily_by_bucket(live_bars, Vec::new(), period);
-            ChartResult { fetch, prov }
+            chart_candles.candles = merge_daily_by_bucket(live_bars, Vec::new(), period);
+            ChartResult { fetch: chart_candles, prov }
         }
     };
     result.prov.live_rows = result.fetch.candles.len();
     finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, symbol, period, ncnt, now);
     result.prov.intraday = Some(intraday.finish());
     Ok(result)
+}
+
+/// 실패 시 차트가 쓰는 사유. provider 세부 원문이 있으면 그것을, 없으면
+/// 저장 계층의 실패 어휘에 TR/주기를 붙여 기존 `truncated_reason` 계약을 유지한다.
+fn failure_reason(
+    response: &crate::history_cache::Response,
+    observation: &OverseasChartFetch,
+    period: &str,
+) -> Option<String> {
+    if response.verified {
+        return None;
+    }
+    if let Some(detail) = observation.failure_reason.clone() {
+        return Some(detail);
+    }
+    response
+        .reason
+        .as_deref()
+        .filter(|reason| *reason != "insufficient_closed_history")
+        .map(|reason| {
+            if reason == "history_call_budget_exhausted" {
+                reason.to_string()
+            } else {
+                format!("{reason}: {}/{}", observation.tr, period)
+            }
+        })
+}
+
+/// US 주식 D/W/M/Y 저장 응답을 차트 wire 행으로 되살린다. 저장 세그먼트는
+/// provider 라벨/거래대금을 보존하지 않으므로, 웜 히트에서는 ts의 UTC 일자와
+/// `volume*close`로만 채운다. `bar_observed_at`은 호출자가 별도로 보존한다.
+fn history_period_candles(bars: &[crate::history_cache::Bar]) -> OverseasChartFetch {
+    let mut fetch = OverseasChartFetch { tr: "g3204".into(), ..Default::default() };
+    fetch.candles = bars
+        .iter()
+        .filter_map(|bar| {
+            let date = chrono::DateTime::from_timestamp(bar.candle.ts, 0)?.date_naive();
+            Some(OverseasCandle {
+                ts: bar.candle.ts,
+                local_date: date.format("%Y%m%d").to_string(),
+                local_time: String::new(),
+                trading_date: date.format("%Y-%m-%d").to_string(),
+                session: None,
+                open: bar.candle.open,
+                high: bar.candle.high,
+                low: bar.candle.low,
+                close: bar.candle.close,
+                volume: bar.candle.volume,
+                amount: bar.candle.volume * bar.candle.close,
+            })
+        })
+        .collect();
+    fetch
 }
 
 /// LS 가 **"이 종목/구간에 자료가 없다"**고 답한 빈 결과인가(실패로 인한 0행이 아니라).
@@ -563,8 +652,18 @@ pub(super) fn finalize_current_bar_authority(
     if ncnt.is_none() && !crate::history_cache::is_index_symbol(symbol) {
         let earliest_unsettled = candles
             .iter()
-            .filter_map(|bar| crate::history_cache::us_stock_storage_settled_at(period, bar.ts))
-            .filter(|settled_at| *settled_at > now)
+            .filter_map(|bar| {
+                crate::history_cache::us_stock_storage_settled_at(period, bar.ts)
+                    .map(|settled_at| (bar.ts, settled_at))
+            })
+            .filter(|(ts, settled_at)| {
+                *settled_at > now
+                    || prov
+                        .bar_observed_at
+                        .get(ts)
+                        .is_none_or(|observed| *observed < settled_at.saturating_mul(1000))
+            })
+            .map(|(_, settled_at)| settled_at)
             .min();
         if let Some(settled_at) = earliest_unsettled {
             // 이 값은 `retry_at` 과 별개로 캐시 상한에만 쓴다. 장중 정상 응답의
