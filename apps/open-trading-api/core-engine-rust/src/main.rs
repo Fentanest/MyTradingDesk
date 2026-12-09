@@ -963,10 +963,12 @@ async fn execute_strategy_at(
                         let preview = async {
                             let (decisions, visible) = history::preview_visibility(
                                 &state.data_root, code, selected_session, now, plan, &candles, &series_context,
+                                req.us_daily_signal_timing,
                             )?;
                             let subbars = history::preview_subbars(&state, code, selected_session, now, plan, &signal_timeframe).await?;
                             let forming = history::preview_forming_rows(&state.data_root, code, selected_session,
-                                plan, &candles, &decisions, &series_context, &subbars)?;
+                                plan, &candles, &decisions, &series_context, &subbars,
+                                req.us_daily_signal_timing)?;
                             graph_runtime::replay::replay_execute_preview_with_visibility(
                                 plan, code, &candles, Some(&series_context), Some((&decisions, &visible)), Some(&forming),
                             )

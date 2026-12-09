@@ -225,3 +225,202 @@ async fn unknown_us_daily_timing_is_http_400_fail_closed() {
     assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     assert!(body.0["message"].as_str().unwrap().contains("미장 일봉 신호 시점"));
 }
+
+fn aux_plan() -> crate::graph_runtime::model::RuntimeGraphPlan {
+    let mut data = serde_json::Map::new();
+    data.insert("indicator_id".into(), serde_json::json!("sma"));
+    data.insert("series_target".into(), serde_json::json!("self"));
+    data.insert("series_timeframe".into(), serde_json::json!("1d"));
+    data.insert("params".into(), serde_json::json!({"period": 1}));
+    let node = crate::graph_runtime::model::RuntimeGraphNode {
+        id: "aux".into(),
+        kind: "indicator".into(),
+        title: "aux".into(),
+        data,
+    };
+    crate::graph_runtime::model::RuntimeGraphPlan {
+        entrypoints: vec![],
+        params: Default::default(),
+        state_defaults: Default::default(),
+        risk: Default::default(),
+        position_sizing: None,
+        nodes: [("aux".into(), node)].into(),
+        incoming: Default::default(),
+        outgoing: Default::default(),
+    }
+}
+
+fn seed_legacy_us_daily(root: &std::path::Path, now: chrono::DateTime<Utc>) {
+    let key = history::coordinate(root.to_str().unwrap(), "AAPL", "self", "1d", "regular").unwrap();
+    let id = crate::calendar_contract::hash(&serde_json::to_vec(&key).unwrap());
+    let dir = root.join("history-cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fri = day("2026-12-04T00:00:00Z");
+    let mon = day("2026-12-07T00:00:00Z");
+    let saved = serde_json::json!({
+        "key": key,
+        "bars": [
+            {"ts": fri, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+            {"ts": mon, "open": 101.0, "high": 102.0, "low": 100.0, "close": 101.0, "volume": 1.0}
+        ],
+        "covered_from": now.date_naive().checked_sub_days(chrono::Days::new(400)),
+        "first_supplied_ts": fri,
+        "krx_finality_version": 0,
+        "received_at": {
+            fri.to_string(): "2026-12-07T15:00:00Z",
+            mon.to_string(): "2026-12-07T21:05:00Z"
+        }
+    });
+    std::fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&saved).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn actual_context_drops_partial_us_1d_aux_after_settlement_only() {
+    use axum::{routing::post, Json, Router};
+    async fn run(timing: UsDailySignalTiming) -> Vec<i64> {
+        let test_temp = guard_root();
+        let root = test_temp.path().to_path_buf();
+        let now = utc("2026-12-08T01:30:00Z"); // Mon 20:30 ET
+        seed_legacy_us_daily(&root, now);
+        let app = Router::new().route(
+            "/v2/execute",
+            post(|Json(_): Json<serde_json::Value>| async move {
+                Json(serde_json::json!({
+                    "status": 200, "headers": {"tr_cont": "N"}, "attempts": 1,
+                    "result": "success", "outcome_unknown": false,
+                    "payload": {"rsp_cd": "00000", "g3204OutBlock": {"cts_date": "", "s_time": "093000", "e_time": "160000", "timediff": "-14"},
+                        "g3204OutBlock1": [{"date": "20261204", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}]}
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = std::sync::Arc::new(EngineState {
+            data_root: root.to_string_lossy().into(),
+            ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(&url)),
+            ..Default::default()
+        });
+        let plan = aux_plan();
+        let base = vec![
+            crate::candle::Candle::new(day("2026-12-08T01:25:00Z"), 100.0, 101.0, 99.0, 100.0, 10.0),
+        ];
+        let context = history::context(
+            &state,
+            crate::series_fetch::RuntimeSeriesContextRequest {
+                plan: &plan,
+                symbol: "AAPL",
+                base_timeframe: "5m",
+                base_candles: &base,
+                market_session: Some("regular"),
+                feed_batch: None,
+                now,
+                us_daily_signal_timing: timing,
+                base_clocks: None,
+            },
+            None,
+            None,
+        ).await.unwrap();
+        let aux = &context.series[&crate::graph_runtime::model::RuntimeSeriesRef::new("self", "1d")];
+        let result = aux.iter().map(|c| c.ts).collect();
+        server.abort();
+        result
+    }
+    assert_eq!(
+        run(UsDailySignalTiming::AfterSettlement).await,
+        [day("2026-12-04T00:00:00Z")]
+    );
+    assert_eq!(
+        run(UsDailySignalTiming::AtMarketClose).await,
+        [day("2026-12-04T00:00:00Z"), day("2026-12-07T00:00:00Z")]
+    );
+}
+
+#[tokio::test]
+async fn context_after_settlement_with_zero_closed_aux_returns_explicit_error() {
+    use axum::{routing::post, Json, Router};
+    let test_temp = guard_root();
+    let root = test_temp.path().to_path_buf();
+    let now = utc("2026-12-08T01:30:00Z");
+    let key = history::coordinate(root.to_str().unwrap(), "AAPL", "self", "1d", "regular").unwrap();
+    let id = crate::calendar_contract::hash(&serde_json::to_vec(&key).unwrap());
+    let mon = day("2026-12-07T00:00:00Z");
+    std::fs::create_dir_all(root.join("history-cache")).unwrap();
+    std::fs::write(
+        root.join("history-cache").join(format!("{id}.json")),
+        serde_json::to_vec(&serde_json::json!({
+            "key": key,
+            "bars": [{"ts": mon, "open": 101.0, "high": 102.0, "low": 100.0, "close": 101.0, "volume": 1.0}],
+            "covered_from": now.date_naive().checked_sub_days(chrono::Days::new(400)),
+            "first_supplied_ts": mon,
+            "krx_finality_version": 0,
+            "received_at": {mon.to_string(): "2026-12-07T21:05:00Z"}
+        })).unwrap(),
+    ).unwrap();
+    let app = Router::new().route(
+        "/v2/execute",
+        post(|Json(_): Json<serde_json::Value>| async move {
+            Json(serde_json::json!({
+                "status": 200, "headers": {"tr_cont": "N"}, "attempts": 1,
+                "result": "success", "outcome_unknown": false,
+                "payload": {"rsp_cd": "00000", "g3204OutBlock": {"cts_date": ""},
+                    "g3204OutBlock1": []}
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = std::sync::Arc::new(EngineState {
+        data_root: root.to_string_lossy().into(),
+        ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(&url)),
+        ..Default::default()
+    });
+    let plan = aux_plan();
+    let base = vec![crate::candle::Candle::new(day("2026-12-08T01:25:00Z"), 100.0, 101.0, 99.0, 100.0, 10.0)];
+    let error = history::context(
+        &state,
+        crate::series_fetch::RuntimeSeriesContextRequest {
+            plan: &plan,
+            symbol: "AAPL",
+            base_timeframe: "5m",
+            base_candles: &base,
+            market_session: Some("regular"),
+            feed_batch: None,
+            now,
+            us_daily_signal_timing: UsDailySignalTiming::AfterSettlement,
+            base_clocks: None,
+        },
+        None,
+        None,
+    ).await.unwrap_err();
+    assert_eq!(error, "필요한 확정 봉이 아직 없습니다");
+    server.abort();
+}
+
+#[test]
+fn preview_visibility_shifts_us_daily_by_selected_timing() {
+    use std::collections::HashMap;
+    let test_temp = guard_root();
+    let root = test_temp.path().to_str().unwrap();
+    let now = utc("2026-12-08T01:30:00Z");
+    let plan = aux_plan();
+    let reference = crate::graph_runtime::model::RuntimeSeriesRef::new("self", "1d");
+    let mon = day("2026-12-07T00:00:00Z");
+    let context = crate::graph_runtime::model::RuntimeSeriesContext {
+        base_timeframe: "1d".into(),
+        series: HashMap::from([(reference.clone(), vec![row(mon, 100.0)])]),
+        benchmarks: HashMap::new(),
+        benchmark_errors: HashMap::new(),
+    };
+    let after = history::preview_visibility(
+        root, "AAPL", "regular", now, &plan, &[], &context,
+        UsDailySignalTiming::AfterSettlement,
+    ).unwrap().1;
+    assert_eq!(after.series[&reference][0].ts, day("2026-12-08T14:30:00Z"));
+    let close = history::preview_visibility(
+        root, "AAPL", "regular", now, &plan, &[], &context,
+        UsDailySignalTiming::AtMarketClose,
+    ).unwrap().1;
+    assert_eq!(close.series[&reference][0].ts, day("2026-12-07T21:00:00Z"));
+}

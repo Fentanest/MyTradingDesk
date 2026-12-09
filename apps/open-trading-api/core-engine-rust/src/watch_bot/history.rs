@@ -176,13 +176,14 @@ pub(crate) fn preview_visibility(
     plan: &model::RuntimeGraphPlan,
     candles: &[Candle],
     context: &RuntimeSeriesContext,
+    timing: crate::history_cache::UsDailySignalTiming,
 ) -> Result<(Vec<Candle>, RuntimeSeriesContext), String> {
     let mut visible = context.clone();
     let mut decisions = candles.to_vec();
     let shift = |target: &str, timeframe: &str, rows: &mut Vec<Candle>| -> Result<(), String> {
         let key = coordinate(root, symbol, target, timeframe, session)?;
         for row in rows {
-            row.ts = crate::history_cache::bar_timing(&key, row.ts)
+            row.ts = crate::history_cache::bar_timing_for_us_daily_signal(&key, row.ts, timing)
                 .map_err(|error| error.to_string())?.1;
         }
         Ok(())
@@ -217,6 +218,7 @@ pub(crate) fn preview_forming_rows(
     root: &str, symbol: &str, session: &str, plan: &model::RuntimeGraphPlan,
     base: &[Candle], decisions: &[Candle], context: &RuntimeSeriesContext,
     subbars: &HashMap<String, Vec<Candle>>,
+    timing: crate::history_cache::UsDailySignalTiming,
 ) -> Result<PreviewFormingRows, String> {
     let mut output = HashMap::new();
     for reference in forming_references(plan, &context.base_timeframe) {
@@ -225,8 +227,9 @@ pub(crate) fn preview_forming_rows(
             if reference == model::RuntimeSeriesRef::new("self", &context.base_timeframe) { base } else { &[] }
         });
         let lower = subbars.get(&reference.target).map(Vec::as_slice).unwrap_or_default();
-        let windows = upper.iter().map(|bar| crate::history_cache::bar_timing(&key, bar.ts)
-            .map(|(start, end)| (start, end, bar.ts)).map_err(|err| err.to_string()))
+        let windows = upper.iter().map(|bar|
+            crate::history_cache::bar_timing_for_us_daily_signal(&key, bar.ts, timing)
+                .map(|(start, end)| (start, end, bar.ts)).map_err(|err| err.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let samples = decisions.iter().map(|decision| {
             let at = decision.ts;
@@ -1157,11 +1160,15 @@ pub(crate) async fn context(
             &series_ref.timeframe,
             session,
         )?;
+        let daily_series = matches!(
+            normalize_signal_timeframe(&series_ref.timeframe).as_str(),
+            "1d" | "1w" | "1mo" | "1y"
+        );
         // US 일봉 보조 계열의 확정 수는 저장 16:00이 아니라 신호 시점 계약
-        // (`next_weekday 09:30 ET` + 실제 수신)으로 다시 센다.
-        let closed_count = if !candles.is_empty()
-            && matches!(series_ref.timeframe.as_str(), "D" | "1d" | "W" | "M" | "Y")
-        {
+        // (`next_weekday 09:30 ET` + 실제 수신)으로 다시 센다. 확정 경계를
+        // 넘지 않은 부분 거래량 봉은 `!forming` 계열에서 즉시 절단해
+        // context.series·inputs 어디에도 들어가지 않게 한다.
+        let raw_closed = if daily_series {
             let count = closed_prefix_len_with_timing(
                 &series_key,
                 &candles,
@@ -1169,19 +1176,35 @@ pub(crate) async fn context(
                 now,
                 us_daily_signal_timing,
             )?;
-            candles
-                .iter()
-                .take(count)
-                .filter(|candle| base_candles.last().is_some_and(|base| candle.ts <= base.ts))
-                .count()
+            if !forming {
+                candles.truncate(count);
+                let kept: std::collections::BTreeSet<i64> =
+                    candles.iter().map(|candle| candle.ts).collect();
+                clocks.retain(|ts, _| kept.contains(ts));
+            }
+            count
         } else {
             closed_state_count
         };
-        let required = candles
-            .get(closed_count.saturating_sub(1))
-            .map(|candle| candle.ts)
-            .or(response.last_required_closed_ts)
-            .ok_or("필요한 확정 봉이 아직 없습니다")?;
+        let closed_count = candles
+            .iter()
+            .take(raw_closed)
+            .filter(|candle| base_candles.last().is_some_and(|base| candle.ts <= base.ts))
+            .count();
+        let required = if daily_series {
+            closed_count
+                .checked_sub(1)
+                .and_then(|index| candles.get(index))
+                .map(|candle| candle.ts)
+                .ok_or_else(|| "필요한 확정 봉이 아직 없습니다".to_string())?
+        } else {
+            closed_count
+                .checked_sub(1)
+                .and_then(|index| candles.get(index))
+                .map(|candle| candle.ts)
+                .or(response.last_required_closed_ts)
+                .ok_or("필요한 확정 봉이 아직 없습니다")?
+        };
         available_bars.insert(series_ref.clone(), closed_count);
         if series_ref.target == "self" && minute_ncnt(&series_ref.timeframe).is_some() {
             let feed = feed_batch

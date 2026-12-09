@@ -1464,7 +1464,7 @@ fn degate_us_week_and_month_visibility_keeps_et_close_and_provider_labels() {
         (model::RuntimeSeriesRef::new("comp","1mo"),vec![month]),
     ]),..Default::default()};
     let plan=model::RuntimeGraphPlan{entrypoints:vec![],params:Default::default(),state_defaults:Default::default(),risk:Default::default(),position_sizing:None,nodes:Default::default(),incoming:Default::default(),outgoing:Default::default()};
-    let (_,visible)=preview_visibility("/nonexistent-w4b-calendar","005930","J","2026-12-01T00:00:00Z".parse().unwrap(),&plan,&[],&original).unwrap();
+    let (_,visible)=preview_visibility("/nonexistent-w4b-calendar","005930","J","2026-12-01T00:00:00Z".parse().unwrap(),&plan,&[],&original,Default::default()).unwrap();
     let w=&visible.series[&model::RuntimeSeriesRef::new("spx","1w")][0];
     let m=&visible.series[&model::RuntimeSeriesRef::new("comp","1mo")][0];
     assert_eq!(*w,Candle{ts:epoch("2026-03-08T20:00:00Z"),..week});

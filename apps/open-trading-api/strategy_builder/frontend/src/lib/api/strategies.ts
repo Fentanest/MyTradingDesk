@@ -88,6 +88,7 @@ export async function executeStrategy(
   params: Record<string, number | string> = {},
   builderState?: BuilderState,
   signalTimeframe?: StrategyTimeframe,
+  usDailySignalTiming?: "after_settlement" | "at_market_close",
 ): Promise<ExecuteResponse> {
   const validationState = builderState ?? parseYamlToBuilderState(
     (await getStrategyTemplate(strategyId)).data.yaml, params,
@@ -100,6 +101,9 @@ export async function executeStrategy(
     params,
     builder_state: builderState,
     signal_timeframe: signalTimeframe,
+    ...(usDailySignalTiming
+      ? { us_daily_signal_timing: usDailySignalTiming }
+      : {}),
   };
   return apiPost<ExecuteResponse>("/api/strategies/execute", request);
 }

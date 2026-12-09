@@ -697,6 +697,7 @@ export function WatchBotJobForm({
           ? strategy.builder_state
           : undefined,
         form.signalTimeframe,
+        usesUsMarket ? form.usDailySignalTiming : undefined,
       );
       setSignals(response.results ?? []);
       if (response.status !== "success")

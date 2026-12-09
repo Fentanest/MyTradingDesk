@@ -88,6 +88,7 @@ fn run(
         plan,
         &candles,
         &original,
+        Default::default(),
     )?;
     replay_execute_preview_with_visibility(
         plan,
@@ -334,10 +335,10 @@ fn r17_u3_historical_forming_missing_vs_present_subbars() {
     ]), ..Default::default() };
     let base = [bar(ts("2026-10-02T10:00:00+09:00"), 50.), bar(ts("2026-10-02T10:15:00+09:00"), 50.)];
     let (decisions, visible) = preview_visibility(root.to_str().unwrap(), "005930", "J",
-        "2026-10-02T12:00:00Z".parse().unwrap(), &graph, &base, &original).unwrap();
+        "2026-10-02T12:00:00Z".parse().unwrap(), &graph, &base, &original, Default::default()).unwrap();
     let run = |subbars| {
         let samples = preview_forming_rows(root.to_str().unwrap(), "005930", "J", &graph,
-            &base, &decisions, &original, &subbars).unwrap();
+            &base, &decisions, &original, &subbars, Default::default()).unwrap();
         let result = replay_execute_preview_with_visibility(&graph, "005930", &base, Some(&original),
             Some((&decisions, &visible)), Some(&samples)).unwrap();
         (samples, result)
@@ -434,6 +435,7 @@ fn preview_keeps_original_evaluation_time_b2() {
             &plan,
             &candles,
             &original,
+            Default::default(),
         )
         .unwrap();
         assert_eq!(decisions[0].ts - candles[0].ts, 900);
@@ -499,6 +501,7 @@ fn preview_keeps_original_evaluation_time_b2() {
         &buy,
         &candles,
         &original,
+        Default::default(),
     )
     .unwrap();
     let signal = evaluate_graph_plan_with_visibility(
@@ -539,7 +542,7 @@ fn degate_weekly_closed_value_appears_at_shared_period_end() {
         let base = vec![bar(end - 60, 50.)];
         let (decisions, visible) = crate::watch_bot::history::preview_visibility(
             root.to_str().unwrap(), "005930", "J", DateTime::from_timestamp(close, 0).unwrap(),
-            &plan, &base, &original).unwrap();
+            &plan, &base, &original, Default::default()).unwrap();
         assert_eq!(decisions[0].ts, end);
         assert_eq!(visible.series[&source][0], bar(close, 200.));
         assert_eq!(visible.benchmarks["benchmark"].candles, vec![bar(close, 200.)]);

@@ -1621,11 +1621,25 @@ impl WatchBotManager {
                         candle_now,
                         updated.config.us_daily_signal_timing,
                     )?;
-                    let required_candle_end = candles
-                        .get(closed_count.saturating_sub(1))
-                        .map(|candle| candle.ts)
-                        .ok_or_else(|| "필요한 확정 봉이 아직 없습니다".to_string())
-                        .or(required_candle_end);
+                    let daily_signal = matches!(
+                        crate::series_fetch::normalize_signal_timeframe(
+                            &updated.config.signal_timeframe
+                        )
+                        .as_str(),
+                        "1d" | "1w" | "1mo" | "1y"
+                    );
+                    let last_closed = closed_count
+                        .checked_sub(1)
+                        .and_then(|index| candles.get(index))
+                        .map(|candle| candle.ts);
+                    let required_candle_end = if daily_signal {
+                        // 일/주/월/년봉은 after_settlement 재계산 결과만 쓴다.
+                        // 구 ET 16:00 `last_required_closed_ts` 폴백 금지.
+                        last_closed
+                            .ok_or_else(|| "필요한 확정 봉이 아직 없습니다".to_string())
+                    } else {
+                        last_closed.map(Ok).unwrap_or(required_candle_end)
+                    };
                     if let Some(tick) = quote_tick.as_ref().filter(|_| primary_forming) {
                         let mut forming = candles.split_off(closed_count);
                         super::quote_runtime::apply_quote_to_forming_bar(&mut forming, &updated.config.signal_timeframe, tick)?;
