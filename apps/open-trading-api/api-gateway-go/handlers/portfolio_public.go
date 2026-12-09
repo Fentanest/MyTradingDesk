@@ -42,7 +42,7 @@ type publicPortfolioPerformance struct {
 func RegisterPortfolioPublic(group fiber.Router, deps *Deps) {
 	registerPricingPublic(group, deps)
 	registerTossWeb(group, deps, false)
-	group.Get("/public-performance", func(c *fiber.Ctx) error {
+	group.Get("/public-performance", cancelOnClientDisconnect, func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		bundle, release, err := acquirePortfolioGeneration(c.UserContext(), deps)
 		if err != nil || bundle.Snapshots == nil {
@@ -55,14 +55,14 @@ func RegisterPortfolioPublic(group fiber.Router, deps *Deps) {
 		}
 		return c.JSON(projectPublicPortfolioPerformance(nil, days))
 	})
-	group.Get("/snapshots", func(c *fiber.Ctx) error {
+	group.Get("/snapshots", cancelOnClientDisconnect, func(c *fiber.Ctx) error {
 		startFastPortfolioRefresh(deps)
 		return portfolioPageResponse(c, deps, false)
 	})
-	group.Get("/overview", func(c *fiber.Ctx) error {
+	group.Get("/overview", cancelOnClientDisconnect, func(c *fiber.Ctx) error {
 		return portfolioPageResponse(c, deps, true)
 	})
-	group.Get("/performance", func(c *fiber.Ctx) error {
+	group.Get("/performance", cancelOnClientDisconnect, func(c *fiber.Ctx) error {
 		return portfolioPageResponse(c, deps, false)
 	})
 }

@@ -128,3 +128,149 @@ func TestRefreshCoordinatorNeverJoinsFastBalanceToDailyFull(t *testing.T) {
 		t.Fatalf("calls=%d modes=%v", source.calls.Load(), modes)
 	}
 }
+
+func waitFlightWaiters(t *testing.T, coordinator *RefreshCoordinator, mode RefreshMode, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		coordinator.mu.Lock()
+		flight := coordinator.flights[mode]
+		got := 0
+		if flight != nil {
+			got = flight.waiters
+		}
+		coordinator.mu.Unlock()
+		if got == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("flight waiters never reached %d", want)
+}
+
+// A tab that disconnects must not fail the other tab waiting on the same flight.
+func TestRefreshCoordinatorCancelledWaiterDoesNotFailSharedFlight(t *testing.T) {
+	now := time.Date(2026, 9, 4, 20, 11, 0, 0, time.UTC)
+	release := make(chan struct{})
+	source := &countingRefreshSource{started: make(chan RefreshMode, 2), release: release}
+	service := NewService([]Source{source}, []byte("0123456789abcdef0123456789abcdef"), func() time.Time { return now })
+	coordinator := NewRefreshCoordinator(service, NewOverviewStore(t.TempDir()), func() time.Time { return now })
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelA()
+	defer cancelB()
+	aDone := make(chan error, 1)
+	bDone := make(chan error, 1)
+	go func() {
+		_, err := coordinator.Refresh(ctxA, RefreshFastBalance, Request{})
+		aDone <- err
+	}()
+	if mode := <-source.started; mode != RefreshFastBalance {
+		t.Fatalf("mode=%s", mode)
+	}
+	go func() {
+		cache, err := coordinator.Refresh(ctxB, RefreshFastBalance, Request{})
+		if err == nil && len(cache.Overview.Accounts) != 1 {
+			err = errors.New("joined flight returned no accounts")
+		}
+		bDone <- err
+	}()
+	waitFlightWaiters(t, coordinator, RefreshFastBalance, 2)
+
+	cancelA()
+	select {
+	case err := <-aDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled waiter err=%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled waiter did not return")
+	}
+	// The broker read must still be owned by B.
+	if source.calls.Load() != 1 {
+		t.Fatalf("same-flight broker calls=%d, want 1", source.calls.Load())
+	}
+	close(release)
+	select {
+	case err := <-bDone:
+		if err != nil {
+			t.Fatalf("surviving waiter failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("surviving waiter did not complete")
+	}
+	if source.calls.Load() != 1 {
+		t.Fatalf("broker calls=%d, want 1", source.calls.Load())
+	}
+}
+
+type blockingCancelSource struct {
+	started  chan struct{}
+	canceled chan struct{}
+	calls    atomic.Int32
+	once     sync.Once
+}
+
+func (source *blockingCancelSource) Broker() string { return "fixture" }
+func (source *blockingCancelSource) Fetch(ctx context.Context, _ Request) (SourceAccount, error) {
+	source.calls.Add(1)
+	source.once.Do(func() { close(source.started) })
+	<-ctx.Done()
+	close(source.canceled)
+	return SourceAccount{}, ctx.Err()
+}
+
+// Once the last waiter is gone, the flight must cancel the broker read instead
+// of letting it run out the request budget.
+func TestRefreshCoordinatorLastWaiterCancelsSource(t *testing.T) {
+	now := time.Date(2026, 9, 4, 20, 11, 0, 0, time.UTC)
+	source := &blockingCancelSource{started: make(chan struct{}), canceled: make(chan struct{})}
+	service := NewService([]Source{source}, []byte("0123456789abcdef0123456789abcdef"), func() time.Time { return now })
+	coordinator := NewRefreshCoordinator(service, NewOverviewStore(t.TempDir()), func() time.Time { return now })
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	ctxB, cancelB := context.WithCancel(context.Background())
+	aDone := make(chan error, 1)
+	bDone := make(chan error, 1)
+	go func() {
+		_, err := coordinator.Refresh(ctxA, RefreshFastBalance, Request{})
+		aDone <- err
+	}()
+	<-source.started
+	go func() {
+		_, err := coordinator.Refresh(ctxB, RefreshFastBalance, Request{})
+		bDone <- err
+	}()
+	waitFlightWaiters(t, coordinator, RefreshFastBalance, 2)
+
+	cancelA()
+	select {
+	case err := <-aDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("first waiter err=%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first waiter did not return")
+	}
+	select {
+	case <-source.canceled:
+		t.Fatal("broker read cancelled while another waiter remained")
+	default:
+	}
+
+	cancelB()
+	select {
+	case <-bDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("last waiter did not return")
+	}
+	select {
+	case <-source.canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("last waiter did not cancel the broker read")
+	}
+	if source.calls.Load() != 1 {
+		t.Fatalf("broker calls=%d, want 1", source.calls.Load())
+	}
+}

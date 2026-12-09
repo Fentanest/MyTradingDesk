@@ -175,9 +175,9 @@ func registerPricingPublic(group fiber.Router, deps *Deps) {
 	if deps.projectionCloses == nil {
 		deps.projectionCloses = &projectionCloseCache{}
 	}
-	group.Get("/pricing/settings", func(c *fiber.Ctx) error { return getPricingSettings(c, deps) })
-	group.Get("/pricing/order-schedule", func(c *fiber.Ctx) error { return getOrderSchedule(c, deps) })
-	group.Post("/projection", func(c *fiber.Ctx) error { return projectPortfolioCosts(c, deps) })
+	group.Get("/pricing/settings", cancelOnClientDisconnect, func(c *fiber.Ctx) error { return getPricingSettings(c, deps) })
+	group.Get("/pricing/order-schedule", cancelOnClientDisconnect, func(c *fiber.Ctx) error { return getOrderSchedule(c, deps) })
+	group.Post("/projection", cancelOnClientDisconnect, func(c *fiber.Ctx) error { return projectPortfolioCosts(c, deps) })
 }
 
 func registerPricingMutations(group fiber.Router, deps *Deps) {
@@ -450,8 +450,8 @@ func projectPortfolioCosts(c *fiber.Ctx, deps *Deps) error {
 }
 func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	// Fiber v2 does not cancel UserContext on client disconnect. Bound the whole
-	// projection (not each holding independently) and propagate any upstream cancellation.
+	// cancelOnClientDisconnect cancels UserContext on peer close, so upstream
+	// reads stop immediately; the timeout still bounds a slow live client.
 	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
 	defer cancel()
 	bundle, release, acquireErr := acquirePortfolioGeneration(ctx, deps)
