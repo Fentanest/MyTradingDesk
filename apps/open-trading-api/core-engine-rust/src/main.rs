@@ -97,6 +97,8 @@ mod state;
 mod test_temp;
 #[cfg(test)]
 mod test_latency;
+#[cfg(test)]
+mod test_chart_clock;
 mod strategy;
 mod strategy_build;
 // 미장 전종목 명단(KIS NAS/NYS/AMS 마스터) — 국장 `master` 의 미장 대응물.

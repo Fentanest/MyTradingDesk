@@ -33,7 +33,7 @@ pub(super) fn coordinator() -> Option<Client> {
 fn observation_now_ts(symbol: &str) -> i64 {
     #[cfg(test)]
     {
-        if let Some(ts) = crate::ls_overseas_chart::test_clock::frozen_ts(symbol) {
+        if let Some(ts) = crate::test_chart_clock::frozen_ts(symbol) {
             return ts;
         }
     }

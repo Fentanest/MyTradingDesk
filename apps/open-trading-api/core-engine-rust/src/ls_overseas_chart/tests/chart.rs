@@ -2742,7 +2742,7 @@ async fn concurrent_legacy_minute_reads_share_one_tail() {
     let _serial = lock_chart_cache();
     reset_cache_for_test();
     let minute = current_minute_start();
-    let mut clock = super::test_clock::Enabled::freeze(minute + 10, "CONC");
+    let mut clock = crate::test_chart_clock::Enabled::freeze(minute + 10, "CONC");
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     // 버스트의 tail 을 붙잡아 두는 문. 네 요청이 슬롯에 몰린 것을 확인한 뒤 연다.
@@ -2896,7 +2896,7 @@ async fn queued_slot_request_keeps_its_entry_clock() {
     reset_cache_for_test();
     let minute = current_minute_start();
     let entry = minute + 58;
-    let mut clock = super::test_clock::Enabled::freeze(entry, "SLOTQ");
+    let mut clock = crate::test_chart_clock::Enabled::freeze(entry, "SLOTQ");
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let app = Router::new().route("/v2/execute", post(move || {
