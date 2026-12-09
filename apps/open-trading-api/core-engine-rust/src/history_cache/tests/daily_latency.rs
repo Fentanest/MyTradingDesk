@@ -81,7 +81,12 @@ async fn live5_daily_full_window_does_not_fetch_the_same_replacement_twice() {
     assert_eq!(replacement.provider_calls, 5, "already complete fresh replacement must be reused");
     assert_eq!(cold.provider_calls, 5, "100-row pages must cover the full 601 calendar days");
     assert_eq!(warm.provider_calls, 1);
-    assert!(replacement_ms < 4000 && cold_ms < 4000 && warm_ms < 1000);
+    // 논리 단언은 위에서 차단으로 끝났다. 아래 세 벽시계 상한은 부하에 흔들리는
+    // 비차단 기록이다(2026-11-04 사용자 결정, BT #47 S1/S4).
+    let test = "live5_daily_full_window_does_not_fetch_the_same_replacement_twice";
+    crate::test_latency::record_latency_budget(test, "replacement_ms", replacement_ms, 4000);
+    crate::test_latency::record_latency_budget(test, "cold_ms", cold_ms, 4000);
+    crate::test_latency::record_latency_budget(test, "warm_ms", warm_ms, 1000);
 }
 
 #[tokio::test]

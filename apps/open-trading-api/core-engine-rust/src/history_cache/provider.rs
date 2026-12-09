@@ -26,6 +26,21 @@ pub(super) fn coordinator() -> Option<Client> {
     }
     Client::from_env()
 }
+
+/// provider 관측 시각. 운영은 벽시계 그대로, 코어 차트 시험이 그 종목의 시계를
+/// 고정하면 같은 시각을 쓴다 — `as_of`(요청 시계)와 `first_page_requested_at`/
+/// `completed_at`(관측 시계)이 다른 시계를 보면 tail/reuse 판정이 벽시계를 탄다.
+fn observation_now_ts(symbol: &str) -> i64 {
+    #[cfg(test)]
+    {
+        if let Some(ts) = crate::ls_overseas_chart::test_clock::frozen_ts(symbol) {
+            return ts;
+        }
+    }
+    #[cfg(not(test))]
+    let _ = symbol;
+    Utc::now().timestamp()
+}
 // Same single-send boundary as the existing KIS page reader; a redirect or
 // transparent protocol retry must not escape the recorded physical-call cap.
 pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -892,7 +907,7 @@ impl BrokerProvider {
         if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
                 tr: tr.into(), request_generation: crate::us_chart_observation::next_generation(),
-                first_page_requested_at: Some(Utc::now().timestamp()),
+                first_page_requested_at: Some(observation_now_ts(&r.key.symbol)),
                 requested_start_date: source_start.format("%Y%m%d").to_string(), ..Default::default()
             });
         }
@@ -1187,7 +1202,7 @@ impl BrokerProvider {
             }
         }
         if let Some(observation) = batch.observation.as_mut() {
-            observation.completed_at = Some(Utc::now().timestamp());
+            observation.completed_at = Some(observation_now_ts(&r.key.symbol));
             observation.genuine_empty |= observation.pages == 0 && observation.end_signal.is_some();
             // Provider rows were relabelled once above, before anchor checking.
             observation.candles.sort_by_key(|bar| bar.ts);

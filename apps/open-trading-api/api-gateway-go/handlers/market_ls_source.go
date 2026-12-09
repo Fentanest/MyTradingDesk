@@ -203,17 +203,19 @@ func fetchMemberSnapshotViewLS(
 	code string,
 	market string,
 ) (fiber.Map, error) {
-	// Current member snapshot is intraday; the investor-history cutoff is unrelated.
-	date := time.Now().In(kstZone).Format("20060102")
+	// 한 요청은 한 시계를 쓴다 — 00:00 KST 를 넘는 동안 조회일자·basis_date·
+	// 직전 거래일 기준이 서로 다른 날짜로 갈라지지 않게 `now` 를 한 번만 읽는다.
+	now := d.OrderAuthority.now()
+	date := now.In(kstZone).Format("20060102")
 	payload, err := fetchCoreMembers(d, c, code, market, date)
 	if err != nil {
 		return nil, err
 	}
 	basisDate := date
 	// 장 마감 뒤에는 한투 당일 스냅샷이 비므로 마지막 거래일 합산으로 대신한다.
-	if len(asArray(payload["members"])) == 0 && date == time.Now().In(kstZone).Format("20060102") {
+	if len(asArray(payload["members"])) == 0 && date == now.In(kstZone).Format("20060102") {
 		// 검증된 이전 개장일이 없으면 날짜를 추정하지 않고 「자료 없음」으로 둔다.
-		if prev := previousKRXTradingDayKST(d, time.Now()); prev != "" {
+		if prev := previousKRXTradingDayKST(d, now); prev != "" {
 			if fallback, ferr := fetchCoreMembersCached(d, c, code, market, prev); ferr == nil && len(asArray(fallback["members"])) > 0 {
 				payload, basisDate = fallback, prev
 			}
