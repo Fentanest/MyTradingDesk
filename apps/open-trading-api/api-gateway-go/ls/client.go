@@ -15,6 +15,7 @@ import (
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type Client struct {
@@ -98,7 +99,7 @@ func NewClient(cfg *config.Config) *Client {
 	return &Client{
 		cfg:               cfg,
 		coordinatorURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("LS_COORDINATOR_URL")), "/"),
-		coordinatorHTTP:   &http.Client{Timeout: 5 * time.Minute},
+		coordinatorHTTP:   &http.Client{Timeout: 5 * time.Minute, Transport: netdial.NewTransport()},
 		coordinatorSecret: bytes.TrimSpace(secret),
 	}
 }

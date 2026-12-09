@@ -8,17 +8,40 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type historyBudget struct {
-	lease    chan struct{}
-	err      error
-	owner    *auth.Manager
-	interval time.Duration
-	next     time.Time
+	mu         sync.Mutex
+	leased     bool
+	foreground []*budgetWaiter
+	background []*budgetWaiter
+	err        error
+	owner      *auth.Manager
+	interval   time.Duration
+	next       time.Time
+}
+
+// budgetWaiter is one blocked history page. The lease is handed to it by
+// release; a buffered send keeps that handoff non-blocking under the lock and
+// lets a canceled waiter consume and return an already-transferred lease.
+type budgetWaiter struct{ granted chan struct{} }
+
+type historyBackgroundKey struct{}
+
+// WithHistoryBackground marks a history page as background work. Only lease
+// ordering changes: one in-flight page and the configured interval remain.
+func WithHistoryBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, historyBackgroundKey{}, true)
+}
+
+func isHistoryBackground(ctx context.Context) bool {
+	background, _ := ctx.Value(historyBackgroundKey{}).(bool)
+	return background
 }
 
 func collectionSetting(name string, fallback, upper float64) (float64, error) {
@@ -34,7 +57,7 @@ func collectionSetting(name string, fallback, upper float64) (float64, error) {
 }
 
 func newHistoryBudget(owner *auth.Manager) *historyBudget {
-	p := &historyBudget{lease: make(chan struct{}, 1)}
+	p := &historyBudget{}
 	rps, err := collectionSetting("KIS_COLLECTION_RPS", 10, 20)
 	if err != nil {
 		p.err = err
@@ -58,6 +81,7 @@ func newHistoryBudget(owner *auth.Manager) *historyBudget {
 // A key is leased through token preparation and the single business response.
 // Its next deadline is set on release, so delayed token preparation, cancellation
 // or simultaneous TRs cannot accumulate permits and then burst on that key.
+// Foreground pages always receive a released lease before background ones.
 func (p *historyBudget) acquire(ctx context.Context) (*historyBudget, error) {
 	if p.err != nil {
 		return nil, p.err
@@ -65,26 +89,88 @@ func (p *historyBudget) acquire(ctx context.Context) (*historyBudget, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Hand off to blocked readers instead of racing every 10ms. A paginated
-	// read must join the waiters again rather than repeatedly barging ahead.
+	background := isHistoryBackground(ctx)
+	waiter := &budgetWaiter{granted: make(chan struct{}, 1)}
+
+	p.mu.Lock()
+	if !p.leased && (!background || len(p.foreground) == 0) {
+		p.leased = true
+		p.mu.Unlock()
+		return p.ready(ctx)
+	}
+	if background {
+		p.background = append(p.background, waiter)
+	} else {
+		p.foreground = append(p.foreground, waiter)
+	}
+	p.mu.Unlock()
+
 	select {
 	case <-ctx.Done():
+		// release() may have handed the lease over just before cancellation.
+		// If our entry is still queued it is removed; otherwise consume the
+		// grant and pass it on so no waiter is starved.
+		if !p.removeWaiter(waiter) {
+			<-waiter.granted
+			p.release()
+		}
 		return nil, ctx.Err()
-	case p.lease <- struct{}{}:
+	case <-waiter.granted:
+		return p.ready(ctx)
 	}
+}
+
+func (p *historyBudget) ready(ctx context.Context) (*historyBudget, error) {
 	if err := ctx.Err(); err != nil {
-		<-p.lease
+		p.release()
 		return nil, err
 	}
 	if err := p.owner.CollectionTokenReady(); err != nil {
-		<-p.lease
+		p.release()
 		return nil, err
 	}
 	return p, nil
 }
+
+// removeWaiter reports whether the waiter was still queued. A false result
+// means release() already transferred the lease to it.
+func (p *historyBudget) removeWaiter(waiter *budgetWaiter) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for index, queued := range p.foreground {
+		if queued == waiter {
+			p.foreground = append(p.foreground[:index], p.foreground[index+1:]...)
+			return true
+		}
+	}
+	for index, queued := range p.background {
+		if queued == waiter {
+			p.background = append(p.background[:index], p.background[index+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func (p *historyBudget) release() {
 	p.next = time.Now().Add(p.interval)
-	<-p.lease
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The lease itself stays held across a handoff, so at most one page is ever
+	// in flight. Foreground waiters always win over queued background pages.
+	var next *budgetWaiter
+	if len(p.foreground) > 0 {
+		next = p.foreground[0]
+		p.foreground = p.foreground[1:]
+	} else if len(p.background) > 0 {
+		next = p.background[0]
+		p.background = p.background[1:]
+	}
+	if next == nil {
+		p.leased = false
+		return
+	}
+	next.granted <- struct{}{}
 }
 
 func waitCollection(ctx context.Context, delay time.Duration) error {
@@ -108,6 +194,7 @@ func collectionHTTP(client *http.Client) *http.Client {
 	}
 	if t, ok := transport.(*http.Transport); ok {
 		t = t.Clone()
+		t.DialContext = netdial.WrapDialContext(t.DialContext)
 		t.DisableKeepAlives = true
 		t.ForceAttemptHTTP2 = false
 		// A clone of an already-used default transport may retain its h2 map.

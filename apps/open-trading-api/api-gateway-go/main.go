@@ -13,6 +13,7 @@ package main
 
 import (
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/credentialstatus"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	lsbroker "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
@@ -38,6 +40,11 @@ import (
 )
 
 func main() {
+	// Deployed containers are IPv4-only. Pin the shared default transport too,
+	// so handlers that build ad-hoc clients from it never emit AAAA queries.
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		t.DialContext = netdial.WrapDialContext(t.DialContext)
+	}
 	if err := orderguard.CheckResponseContract(); err != nil {
 		log.Fatalf("order response contract startup validation failed: %v", err)
 	}

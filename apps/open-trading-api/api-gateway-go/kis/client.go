@@ -29,6 +29,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type Client struct {
@@ -43,12 +44,15 @@ type Client struct {
 }
 
 func NewClient(am *auth.Manager) *Client {
-	calendarTransport := http.DefaultTransport.(*http.Transport).Clone()
+	// Clone the default transport so its timeout/keep-alive/proxy settings are
+	// kept, and only the dial family changes (IPv4-only containers).
+	apiTransport := netdial.NewTransport()
+	calendarTransport := apiTransport.Clone()
 	calendarTransport.DisableKeepAlives = true // No reused-connection implicit GET retry.
 	calendarTransport.ForceAttemptHTTP2 = false
 	return &Client{
 		auth: am,
-		http: &http.Client{Timeout: 15 * time.Second},
+		http: &http.Client{Timeout: 15 * time.Second, Transport: apiTransport},
 		// CTCA0903R owns a physical-send budget. Redirect following would send a
 		// second request outside its durable counter, so this policy is immutable
 		// and isolated from every other KIS tuple.

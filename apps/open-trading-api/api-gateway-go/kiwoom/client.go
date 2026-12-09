@@ -22,6 +22,7 @@ import (
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type Client struct {
@@ -86,7 +87,7 @@ func NewClient(cfg *config.Config) *Client {
 func NewClientWithTokenCache(cfg *config.Config, cacheDir string) *Client {
 	return &Client{
 		OrderGuard: orderguard.NewGate(),
-		cfg:        cfg, http: &http.Client{Timeout: 20 * time.Second},
+		cfg:        cfg, http: &http.Client{Timeout: 20 * time.Second, Transport: netdial.NewTransport()},
 		cache: brokerauth.NewTokenCache(cacheDir, "kiwoom-prod.json"), groupNext: make(map[string]time.Time),
 	}
 }

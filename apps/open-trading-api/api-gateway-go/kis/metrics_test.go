@@ -107,3 +107,28 @@ func TestExtractRTCDHandlesInvalidJSON(t *testing.T) {
 		t.Fatalf("expected rt_cd=1, got %q", got)
 	}
 }
+
+func TestMetricsHistogramBucketsStayCumulativeAndBoundedByCount(t *testing.T) {
+	collector := newMetricsCollector()
+	for _, duration := range []time.Duration{30 * time.Millisecond, 120 * time.Millisecond, 6 * time.Second} {
+		collector.observeCall("market_data", "prod", "GET", "/uapi/domestic-stock/v1/quotations/inquire-price",
+			"FHKST01010100", 200, "0", duration)
+	}
+	rendered := collector.render()
+	labels := `origin="market_data",mode="prod",method="GET",category="domestic_stock",tr_id="FHKST01010100"`
+	for _, expected := range []struct {
+		le    string
+		count string
+	}{
+		{"0.05", "1"}, {"0.1", "1"}, {"0.25", "2"}, {"0.5", "2"},
+		{"1", "2"}, {"2", "2"}, {"5", "2"}, {"10", "3"}, {"+Inf", "3"},
+	} {
+		line := fmt.Sprintf("open_trading_api_kis_request_duration_seconds_bucket{%s,le=%q} %s", labels, expected.le, expected.count)
+		if !strings.Contains(rendered, line+"\n") {
+			t.Fatalf("histogram bucket %s = want %s\n%s", expected.le, expected.count, rendered)
+		}
+	}
+	if !strings.Contains(rendered, fmt.Sprintf("open_trading_api_kis_request_duration_seconds_count{%s} 3", labels)) {
+		t.Fatalf("histogram count missing\n%s", rendered)
+	}
+}
