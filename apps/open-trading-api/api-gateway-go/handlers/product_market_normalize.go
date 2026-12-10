@@ -70,9 +70,26 @@ func normalizeKISProductMarket(request ProductMarketDataRequest, doc map[string]
 	switch request.Operation {
 	case "snapshot":
 		row := firstMarketMap(doc["output"])
+		fund := &NormalizedFundMetrics{
+			NAV: marketDecimal(row["nav"]), PreviousNAV: marketDecimal(row["prdy_last_nav"]),
+			TrackingError: marketDecimal(row["trc_errt"]), Disparity: marketDecimal(row["dprt"]),
+			Leverage: marketDecimal(row["etf_trc_ert_mltp"]), NAVChange: marketDecimal(row["nav_prdy_vrss"]),
+			NAVChangeRate: marketDecimal(row["nav_prdy_ctrt"]), NetAssets: marketDecimal(row["etf_ntas_ttam"]),
+			CUUnitCount: marketDecimal(row["etf_cu_unit_scrt_cnt"]), ComponentCount: marketDecimal(row["etf_cnfg_issu_cnt"]),
+			DividendCycle: mapString(row, "etf_dvdn_cycl"), CategoryName: mapString(row, "etf_div_name"),
+			SectorName: mapString(row, "etf_rprs_bstp_kor_isnm"), TargetIndexCode: mapString(row, "etf_trgt_nmix_bstp_code"),
+			LPOrderable: mapString(row, "lp_oder_able_cls_code"), LPHoldingRate: marketDecimal(row["lp_hldn_rate"]),
+			LPHoldingVolume: marketDecimal(row["lp_hldn_vol"]), ListedShares: marketDecimal(row["lstn_stcn"]),
+			CirculatingShares: marketDecimal(row["etf_crcl_stcn"]),
+		}
+		var instrument *NormalizedInstrument
+		if listed, maturity := mapString(row, "stck_lstn_date"), mapString(row, "mtrt_date"); listed != "" || maturity != "" {
+			instrument = &NormalizedInstrument{ListedDate: listed, MaturityDate: maturity}
+		}
 		return ProductMarketDataPayload{
-			Snapshot: &NormalizedSnapshot{Currency: mapString(row, "crcd"), LastPrice: absoluteMarketDecimal(row["stck_prpr"]), Change: marketDecimal(row["prdy_vrss"]), ChangeRate: marketDecimal(row["prdy_ctrt"]), Volume: marketDecimal(row["acml_vol"]), PrevClose: absoluteMarketDecimal(row["stck_prdy_clpr"]), Open: absoluteMarketDecimal(row["stck_oprc"]), High: absoluteMarketDecimal(row["stck_hgpr"]), Low: absoluteMarketDecimal(row["stck_lwpr"])},
-			Fund:     &NormalizedFundMetrics{NAV: marketDecimal(row["nav"]), PreviousNAV: marketDecimal(row["prdy_last_nav"]), TrackingError: marketDecimal(row["trc_errt"]), Disparity: marketDecimal(row["dprt"]), Leverage: marketDecimal(row["etf_trc_ert_mltp"])},
+			Snapshot:   &NormalizedSnapshot{Currency: mapString(row, "crcd"), LastPrice: absoluteMarketDecimal(row["stck_prpr"]), Change: marketDecimal(row["prdy_vrss"]), ChangeRate: marketDecimal(row["prdy_ctrt"]), Volume: marketDecimal(row["acml_vol"]), PrevClose: absoluteMarketDecimal(row["stck_prdy_clpr"]), Open: absoluteMarketDecimal(row["stck_oprc"]), High: absoluteMarketDecimal(row["stck_hgpr"]), Low: absoluteMarketDecimal(row["stck_lwpr"])},
+			Fund:       fund,
+			Instrument: instrument,
 		}, nil
 	case "instrument_detail":
 		row := findMarketRow(doc["output"], request.Symbol, "shtn_pdno", "pdno", "std_pdno")
@@ -81,7 +98,7 @@ func normalizeKISProductMarket(request ProductMarketDataRequest, doc map[string]
 		row := firstMarketMap(doc["output1"])
 		return ProductMarketDataPayload{Fund: &NormalizedFundMetrics{NAV: marketDecimal(row["nav"]), PreviousNAV: marketDecimal(row["prdy_clpr_nav"]), TrackingError: marketDecimal(row["trc_errt"]), Disparity: marketDecimal(row["dprt"])}}, nil
 	case "components":
-		return ProductMarketDataPayload{Components: normalizeComponents(doc["output2"], "stck_shrn_iscd", "hts_kor_isnm", "etf_cnfg_issu_rlim", "stck_prpr")}, nil
+		return ProductMarketDataPayload{Components: normalizeComponents(doc["output2"], "stck_shrn_iscd", "hts_kor_isnm", "etf_cnfg_issu_rlim", "stck_prpr", "etf_vltn_amt", "tday_rsfl_rate")}, nil
 	}
 	return ProductMarketDataPayload{}, fmt.Errorf("KIS normalizer missing operation %q", request.Operation)
 }
@@ -103,7 +120,7 @@ func normalizeLSProductMarket(request ProductMarketDataRequest, doc map[string]a
 	case "nav":
 		return ProductMarketDataPayload{Fund: lsFundMetrics(row)}, nil
 	case "components":
-		return ProductMarketDataPayload{Components: normalizeComponents(doc["t1904OutBlock1"], "shcode", "hname", "weight", "price")}, nil
+		return ProductMarketDataPayload{Components: normalizeComponents(doc["t1904OutBlock1"], "shcode", "hname", "weight", "price", "", "")}, nil
 	case "orderbook":
 		book := &NormalizedOrderbook{ObservedAt: mapString(row, "hotime")}
 		for level := 1; level <= 10; level++ {
@@ -458,12 +475,19 @@ func lsDerivativeMetrics(row map[string]any) *NormalizedDerivativeMetrics {
 	return &NormalizedDerivativeMetrics{Underlying: mapString(row, "bcode", "hname2"), StrikePrice: absoluteMarketDecimal(row["elwexec"]), OptionType: mapString(row, "elwtype"), TheoreticalPrice: marketDecimal(row["theoryprice"]), ImpliedVolatility: marketDecimal(row["impv"]), Delta: marketDecimal(row["delt"]), Gamma: marketDecimal(row["gama"]), Vega: marketDecimal(row["vega"]), Theta: marketDecimal(row["ceta"]), Rho: marketDecimal(row["rhox"]), ConversionRate: marketDecimal(row["convrate"]), ExpiryDate: mapString(row, "lastdate")}
 }
 
-func normalizeComponents(value any, symbolKey, nameKey, weightKey, priceKey string) []NormalizedComponent {
+func normalizeComponents(value any, symbolKey, nameKey, weightKey, priceKey, evalKey, changeKey string) []NormalizedComponent {
 	rows := asArray(value)
 	components := make([]NormalizedComponent, 0, len(rows))
 	for _, item := range rows {
 		row := asMap(item)
-		components = append(components, NormalizedComponent{Symbol: mapString(row, symbolKey), Name: mapString(row, nameKey), Weight: marketDecimal(row[weightKey]), Price: absoluteMarketDecimal(row[priceKey])})
+		component := NormalizedComponent{Symbol: mapString(row, symbolKey), Name: mapString(row, nameKey), Weight: marketDecimal(row[weightKey]), Price: absoluteMarketDecimal(row[priceKey])}
+		if evalKey != "" {
+			component.EvalAmount = marketDecimal(row[evalKey])
+		}
+		if changeKey != "" {
+			component.ChangeRate = marketDecimal(row[changeKey])
+		}
+		components = append(components, component)
 	}
 	return components
 }

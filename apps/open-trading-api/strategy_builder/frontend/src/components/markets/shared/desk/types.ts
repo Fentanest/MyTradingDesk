@@ -13,6 +13,7 @@
  */
 
 import type { DeskSlotStatus } from "./DeskEmptyState";
+import type { DeskProductInfo } from "@/lib/api/product-info";
 
 export type MarketId = "kr" | "us";
 
@@ -405,6 +406,11 @@ export type DeskStockInfo = {
   }[];
   /** 요약 재무에 실제 사용한 연간 그룹의 출처 배지(예: 비공식 출처·정정 공시). */
   financialSourceBadges?: string[];
+  /**
+   * 비주식 상품(ETF·ETN 등) 공용 정보. `productType === "stock"` 이면 서버가
+   * 지원 상태만 알려 주고 화면은 기존 4패널을 그대로 쓴다.
+   */
+  productInfo?: DeskProductInfo;
 };
 
 export type DeskFlowRow = {

@@ -538,6 +538,8 @@ func allowedAutomaticMarketData(method, path, trID string) bool {
 		{"/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn", "FHKST01010200"},
 		{"/uapi/domestic-stock/v1/finance/financial-ratio", "FHKST66430300"},
 		{"/uapi/domestic-stock/v1/quotations/search-stock-info", "CTPF1002R"},
+		{"/uapi/etfetn/v1/quotations/inquire-price", "FHPST02400000"},
+		{"/uapi/etfetn/v1/quotations/inquire-component-stock-price", "FHKST121600C0"},
 		{"/uapi/domestic-stock/v1/quotations/inquire-investor-daily-by-market", "FHPTJ04040000"},
 		{"/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice", "FHKUP03500100"},
 		{"/uapi/domestic-stock/v1/quotations/inquire-index-category-price", "FHPUP02140000"},

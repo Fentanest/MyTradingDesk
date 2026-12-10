@@ -32,7 +32,6 @@ type Deps struct {
 	LSCoordinator  string // base URL e.g. http://ls-coordinator:2996
 	LSMarketFeed   string // explicit health API only; no Docker socket discovery
 	DataRoot       string // gateway app root with exact shared/candle/diagnostics mounts
-	RetiredRoutes  *RetiredRoutes
 	Trends         *MarketTrendRecorder
 	InvestorKIS    *KISInvestorRecorder // exact user-approved KIS investor surface recorder
 	// ProductMarketData is deliberately separate from AccountBroker: normalized
