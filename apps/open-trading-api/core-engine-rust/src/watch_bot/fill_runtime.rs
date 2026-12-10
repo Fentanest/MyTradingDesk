@@ -3376,12 +3376,20 @@ mod tests {
         );
         assert_eq!(owner_first_account_scope(Ok(None), None, "ls"), "");
         assert_eq!(
-            owner_first_account_scope(Err("synthetic-violation".into()), Some("env-account".into()), "ls"),
+            owner_first_account_scope(
+                Err("synthetic-violation".into()),
+                Some("env-account".into()),
+                "ls"
+            ),
             ""
         );
         assert_eq!(
-            owner_first_required_credential(Ok(Some("file-key".into())), Some("env-key".into()), "f")
-                .unwrap(),
+            owner_first_required_credential(
+                Ok(Some("file-key".into())),
+                Some("env-key".into()),
+                "f"
+            )
+            .unwrap(),
             "file-key"
         );
         assert_eq!(
@@ -3389,10 +3397,12 @@ mod tests {
             "env-key"
         );
         assert!(owner_first_required_credential(Ok(None), None, "f").is_err());
-        assert!(
-            owner_first_required_credential(Err("synthetic-violation".into()), Some("env-key".into()), "f")
-                .is_err()
-        );
+        assert!(owner_first_required_credential(
+            Err("synthetic-violation".into()),
+            Some("env-key".into()),
+            "f"
+        )
+        .is_err());
     }
 
     fn credential_test_state(data_root: &std::path::Path) -> EngineState {
@@ -3457,14 +3467,21 @@ mod tests {
         let _kiwoom_secret_env = RestoreVar::unset("KIWOOM_PROD_SECRET_KEY");
 
         let state = credential_test_state(dir);
-        assert_eq!(live_execution_account_scope(&state, "ls"), "file-ls-account");
+        assert_eq!(
+            live_execution_account_scope(&state, "ls"),
+            "file-ls-account"
+        );
         assert_eq!(
             live_execution_account_scope(&state, "kiwoom"),
             "file-kiwoom-account"
         );
-        let native =
-            NativeFillKind::for_provider(&state, "kiwoom", "file-kiwoom-account", FillDeliveryKind::Native)
-                .expect("owner files must satisfy kiwoom without env");
+        let native = NativeFillKind::for_provider(
+            &state,
+            "kiwoom",
+            "file-kiwoom-account",
+            FillDeliveryKind::Native,
+        )
+        .expect("owner files must satisfy kiwoom without env");
         match native {
             NativeFillKind::Kiwoom {
                 app_key,
@@ -3474,7 +3491,10 @@ mod tests {
                 assert_eq!(app_key, "file-kiwoom-app");
                 assert_eq!(secret_key, "file-kiwoom-secret");
             }
-            other => panic!("unexpected native kind fingerprint {}", native_fingerprint(&other)),
+            other => panic!(
+                "unexpected native kind fingerprint {}",
+                native_fingerprint(&other)
+            ),
         }
     }
 
@@ -3504,8 +3524,13 @@ mod tests {
             "a world-readable owner file must fail closed, not fall back to env"
         );
         assert!(
-            NativeFillKind::for_provider(&state, "kiwoom", "file-kiwoom-account", FillDeliveryKind::Native)
-                .is_err(),
+            NativeFillKind::for_provider(
+                &state,
+                "kiwoom",
+                "file-kiwoom-account",
+                FillDeliveryKind::Native
+            )
+            .is_err(),
             "a world-readable kiwoom app key must fail closed"
         );
     }
