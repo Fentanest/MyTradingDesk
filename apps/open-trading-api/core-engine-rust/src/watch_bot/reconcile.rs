@@ -90,6 +90,9 @@ pub(super) fn new_live_order_intent(
             graph_state_updates,
             fund_tax: None,
             cost_settled: false,
+            estimated_fee_amount: None,
+            estimated_tax_amount: None,
+            folded_cost_reserve: None,
         },
     })
 }
@@ -340,7 +343,10 @@ pub(super) fn apply_runtime_fill_event(
         .filter(|gross| *gross > previous_gross)
         .unwrap_or_else(|| previous_gross.saturating_add(event_price.saturating_mul(delta_qty)));
     let weighted_price = ((next_gross as u128) / (next_quantity as u128)) as u64;
-    let fill_costs = costs.for_stock(&fill.stock_code, fill.venue.as_deref());
+    // WTS #33: price this fill at the rate schedule of its own trade date.
+    let is_us = costs.market() == Some("us");
+    let trade_date = fill_trade_date_key(fill, is_us);
+    let fill_costs = costs.for_stock_on_date(&fill.stock_code, fill.venue.as_deref(), trade_date.as_deref());
     let is_sell = event_side.eq_ignore_ascii_case("SELL");
     let breakdown = actual_fill_breakdown(is_sell, next_quantity, weighted_price, next_gross, &fill_costs);
     // A newer quantity has no settlement yet: the estimate applies again.
@@ -352,6 +358,10 @@ pub(super) fn apply_runtime_fill_event(
     fill.gross_amount = Some(breakdown.gross_amount);
     fill.fee_amount = breakdown.fee_amount;
     fill.tax_amount = breakdown.tax_amount;
+    // WTS #33: the trade-date-rate estimate at this fill's current quantity,
+    // kept for a later settlement comparison.
+    fill.estimated_fee_amount = breakdown.fee_amount;
+    fill.estimated_tax_amount = breakdown.tax_amount;
     fill.note = cost_unknown_note(fill.note.take(), breakdown.fee_amount, breakdown.tax_amount, is_sell && fill_costs.sell_estimated, false);
     fill.remaining_quantity = Some(submitted.saturating_sub(next_quantity));
     fill.reconciliation_status = Some(if next_quantity == submitted {
@@ -432,7 +442,10 @@ pub(super) fn reconcile_live_fill_records(
             .min(submitted_quantity.max(history.filled_qty));
         let previous_reference_price = fill.price;
         let actual_price = derive_order_history_price(history, previous_reference_price);
-        let fill_costs = costs.for_stock(&fill.stock_code, fill.venue.as_deref());
+        // WTS #33: price this fill at the rate schedule of its own trade date.
+        let is_us = costs.market() == Some("us");
+        let trade_date = fill_trade_date_key(fill, is_us);
+        let fill_costs = costs.for_stock_on_date(&fill.stock_code, fill.venue.as_deref(), trade_date.as_deref());
         let is_sell = fill.side.eq_ignore_ascii_case("SELL");
         let mut breakdown = actual_fill_breakdown(
             is_sell,
@@ -441,6 +454,10 @@ pub(super) fn reconcile_live_fill_records(
             history.total_filled_amount.max(fill.gross_amount.unwrap_or_default()),
             &fill_costs,
         );
+        // WTS #33: the trade-date-rate estimate, kept even when settlement
+        // replaces fee_amount/tax_amount, so both can be compared.
+        let trade_estimated_fee = breakdown.fee_amount;
+        let trade_estimated_tax = breakdown.tax_amount;
         let mut estimated = is_sell && fill_costs.sell_estimated;
         // AU-W-COST-F3: a broker-settled per-order cost replaces the estimate
         // (never added to it). Only KRW history rows carry it (scale 1).
@@ -471,6 +488,28 @@ pub(super) fn reconcile_live_fill_records(
             .saturating_add(breakdown.tax_amount.unwrap_or_default());
         fill.fund_tax = fill_costs.fund_tax_record(fill.fund_tax.take(), &fill.timestamp);
         fill.cost_settled = settled || keep_settled;
+        // WTS #33: preserve the trade-date estimate across settlement; before
+        // settlement, keep it current with the latest computed estimate. When
+        // this cycle sees a different quantity (e.g. a partial 5-share estimate
+        // then 10 shares filled and settled at once), the old estimate is for
+        // another quantity: rebuild it from the current one.
+        if settled {
+            if actual_quantity == fill.quantity {
+                fill.estimated_fee_amount = fill.estimated_fee_amount.or(trade_estimated_fee);
+                fill.estimated_tax_amount = fill.estimated_tax_amount.or(trade_estimated_tax);
+            } else {
+                fill.estimated_fee_amount = trade_estimated_fee;
+                fill.estimated_tax_amount = trade_estimated_tax;
+            }
+        } else if !keep_settled {
+            if actual_quantity == fill.quantity {
+                fill.estimated_fee_amount = trade_estimated_fee.or(fill.estimated_fee_amount);
+                fill.estimated_tax_amount = trade_estimated_tax.or(fill.estimated_tax_amount);
+            } else {
+                fill.estimated_fee_amount = trade_estimated_fee;
+                fill.estimated_tax_amount = trade_estimated_tax;
+            }
+        }
 
         if fill.stock_name.trim().is_empty() && !history.stock_name.trim().is_empty() {
             fill.stock_name = history.stock_name.clone();
@@ -737,6 +776,17 @@ pub(super) fn fill_order_date(fill: &WatchBotFill) -> String {
     intent_order_date(&fill.timestamp, market, &fill.provider)
 }
 
+/// WTS #33: the trade date whose rate schedule prices this fill. The broker's
+/// own order date wins when it has the 8-digit civil form; otherwise the
+/// market's civil date of the fill timestamp.
+fn fill_trade_date_key(fill: &WatchBotFill, us: bool) -> Option<String> {
+    let order_date = fill_order_date(fill);
+    if order_date.len() == 8 && order_date.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(order_date);
+    }
+    super::cost_schedule::market_date_key_for_timestamp(&fill.timestamp, us)
+}
+
 pub(super) fn matching_order_history<'a>(
     fill: &WatchBotFill,
     history: &'a [GatewayOrderHistoryOrder],
@@ -978,6 +1028,77 @@ mod tests {
         reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &estimate);
         assert_eq!((fill.fee_amount, fill.tax_amount, fill.cost_settled), (Some(50), Some(700), true));
         assert_eq!(fill.note.as_deref(), Some("증권사 정산 비용"));
+    }
+
+    // WTS #33: a fill reconciled after a rate revision uses the trade-date
+    // rate, and the trade-date estimate survives a late broker settlement.
+    #[test]
+    fn wts33_late_settlement_keeps_the_fill_date_estimate() {
+        let response: super::super::cost_schedule::OrderScheduleResponse = serde_json::from_value(serde_json::json!({"data":{"items":[
+            {"symbol":"005930","status":"classified","instrument_type":"stock",
+             "schedule":{"commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0.0005","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},"sell_status":"available","sell_charges":[]},
+             "schedules_by_date":{"20261015":{"commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0.0003","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},"sell_status":"available","sell_charges":[]}}}
+        ]}})).unwrap();
+        let policy = super::super::cost_schedule::JobCostPolicy::scheduled_for_test(Some(false), Some("KRX"), response);
+        let mut fill = intent("12345");
+        fill.timestamp = "2026-10-15T09:00:00+09:00".into();
+        let mut order = GatewayOrderHistoryOrder {
+            order_no: "1001".into(),
+            stock_code: "005930".into(),
+            order_date: "20261015".into(),
+            order_qty: 5,
+            filled_qty: 5,
+            avg_price: 100_000,
+            total_filled_amount: 500_000,
+            ..Default::default()
+        };
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &policy);
+        // 0.03% (the fill-date rate), not 0.05% (today's rate).
+        assert_eq!(fill.fee_amount, Some(150));
+        assert_eq!(fill.estimated_fee_amount, Some(150));
+        assert!(!fill.cost_settled);
+        order.fee_amount = Some(140);
+        order.tax_amount = Some(0);
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &policy);
+        assert_eq!(fill.fee_amount, Some(140)); // settled stands
+        assert_eq!(fill.estimated_fee_amount, Some(150)); // estimate kept for comparison
+        assert!(fill.cost_settled);
+    }
+
+    // WTS #33: a partial estimate (5 shares) must not survive as a fake
+    // comparison when 10 shares are filled and settled in the same cycle.
+    #[test]
+    fn wts33_full_settlement_rebuilds_a_partial_estimate() {
+        let response: super::super::cost_schedule::OrderScheduleResponse = serde_json::from_value(serde_json::json!({"data":{"items":[
+            {"symbol":"005930","status":"classified","instrument_type":"stock",
+             "schedule":{"commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0.001","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},"sell_status":"available","sell_charges":[]}}
+        ]}})).unwrap();
+        let policy = super::super::cost_schedule::JobCostPolicy::scheduled_for_test(Some(false), Some("KRX"), response);
+        let mut fill = intent("12345");
+        fill.quantity = 0;
+        fill.submitted_quantity = Some(10);
+        fill.timestamp = "2026-08-25T09:00:00+09:00".into();
+        let mut order = GatewayOrderHistoryOrder {
+            order_no: "1001".into(),
+            stock_code: "005930".into(),
+            order_date: "20260825".into(),
+            order_qty: 10,
+            filled_qty: 5,
+            avg_price: 10_000,
+            total_filled_amount: 50_000,
+            ..Default::default()
+        };
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &policy);
+        assert_eq!((fill.quantity, fill.estimated_fee_amount), (5, Some(50)));
+        order.filled_qty = 10;
+        order.total_filled_amount = 100_000;
+        order.fee_amount = Some(100);
+        order.tax_amount = Some(0);
+        reconcile_live_fill_records(std::slice::from_mut(&mut fill), std::slice::from_ref(&order), &policy);
+        assert_eq!(
+            (fill.quantity, fill.fee_amount, fill.estimated_fee_amount, fill.cost_settled),
+            (10, Some(100), Some(100), true)
+        );
     }
 
     fn intent(account: &str) -> WatchBotFill {

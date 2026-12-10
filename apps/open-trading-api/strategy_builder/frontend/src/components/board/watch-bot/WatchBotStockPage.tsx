@@ -11,6 +11,7 @@ import { VIBadge } from "@/components/markets/shared/VIBadge";
 import { useActiveVIs, viUnverifiedFor } from "@/components/markets/shared/useMarketRealtimeAlerts";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { getWatchBotStockDetail, upsertWatchBotJournal } from "@/lib/api/watch-bot";
+import { watchBotFillCostStatus } from "@/lib/watch-bot/analytics";
 import {
   formatCount,
   formatMoney,
@@ -528,18 +529,21 @@ function StockDetail({
                     <th className="ds-t-right">수량</th>
                     <th className="ds-t-right">체결가</th>
                     <th className="ds-t-right">실현손익</th>
+                    <th className="ds-t-right">비용</th>
                     <th>주문 / 내역 확인</th>
                   </tr>
                 </thead>
                 <tbody>
                   {detail.fills.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="ds-empty">
+                      <td colSpan={7} className="ds-empty">
                         체결 기록이 없습니다.
                       </td>
                     </tr>
                   ) : (
-                    detail.fills.map((fill) => (
+                    detail.fills.map((fill) => {
+                      const cost = watchBotFillCostStatus(fill);
+                      return (
                       <tr key={fill.id}>
                         <td>{formatDateTime(fill.timestamp)}</td>
                         <td>
@@ -556,6 +560,25 @@ function StockDetail({
                         <td className="ds-t-right">
                           {formatSignedMoney(fill.realized_pnl, detail.currency)}
                         </td>
+                        <td className="ds-t-right">
+                          {cost.status === "none" ? (
+                            <span className="ds-muted">—</span>
+                          ) : (
+                            <>
+                              <span
+                                className={`ds-badge ${cost.status === "unconfirmed" ? "ds-badge--muted" : "ds-badge--solid"}`}
+                              >
+                                {cost.label}
+                              </span>
+                              {cost.settlementDiff != null && cost.settlementDiff !== 0 ? (
+                                <div className="ds-caption">
+                                  추정 대비{" "}
+                                  {formatSignedMoney(cost.settlementDiff, detail.currency)}
+                                </div>
+                              ) : null}
+                            </>
+                          )}
+                        </td>
                         <td>
                           {fill.order_id ?? "—"}
                           <div className="ds-caption">
@@ -563,7 +586,8 @@ function StockDetail({
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>

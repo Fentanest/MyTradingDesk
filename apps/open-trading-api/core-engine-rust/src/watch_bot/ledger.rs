@@ -222,6 +222,9 @@ pub(super) fn apply_strategy_fill_to_row(
             graph_state_updates,
             fund_tax: if matches!(side, Side::Sell) && filled_quantity == 0 { None } else { fund_tax },
             cost_settled: false,
+            estimated_fee_amount: None,
+            estimated_tax_amount: None,
+            folded_cost_reserve: None,
         },
     }
 }

@@ -5,6 +5,8 @@ import { formatWatchBotTime as formatDateTime, watchBotStatusLabel } from "./wor
 import { useMemo, useState } from "react";
 import {
   buildWatchBotAnalyticsReport,
+  watchBotCostStatusSummary,
+  watchBotFillCostStatus,
   WATCH_BOT_ANALYTICS_COLORS,
   type WatchBotAnalyticsChartPoint,
 } from "@/lib/watch-bot/analytics";
@@ -84,6 +86,10 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
     });
   const hasReconciliation = job.fills.some(
     (fill) => fill.reconciliation_status || fill.reconciled_at,
+  );
+  // WTS #33: fill count per cost state, shown next to the money totals.
+  const costStateText = watchBotCostStatusSummary(report.metrics.other, (value) =>
+    formatMoney(value, job.currency),
   );
 
   return (
@@ -310,9 +316,7 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
               {report.metrics.other.totalTaxEstimate > 0
                 ? ` (예상 ${formatMoney(report.metrics.other.totalTaxEstimate, job.currency)} 포함)`
                 : ""}
-              {report.metrics.other.costUnconfirmedFills > 0
-                ? ` (비용 계산 불가 ${report.metrics.other.costUnconfirmedFills}건 제외 · 최대 ${formatMoney(report.metrics.other.costUnconfirmedReserve, job.currency)})`
-                : ""}{" "}
+              {costStateText ? ` · ${costStateText}` : ""}{" "}
               · 슬리피지{" "}
               {formatMoney(report.metrics.other.totalSlippage, job.currency)} · 회전율{" "}
               {formatPercent(report.metrics.other.portfolioTurnoverPct, {
@@ -334,18 +338,21 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
                 <th className="ds-t-right">수량</th>
                 <th className="ds-t-right">체결가</th>
                 <th className="ds-t-right">실현손익</th>
+                <th className="ds-t-right">비용</th>
                 <th>주문 / 내역 확인</th>
               </tr>
             </thead>
             <tbody>
               {job.fills.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="ds-empty">
+                  <td colSpan={8} className="ds-empty">
                     체결 기록이 없습니다.
                   </td>
                 </tr>
               ) : (
-                job.fills.map((fill) => (
+                job.fills.map((fill) => {
+                  const cost = watchBotFillCostStatus(fill);
+                  return (
                   <tr key={fill.id}>
                     <td>{formatDateTime(fill.timestamp)}</td>
                     <td>
@@ -363,6 +370,25 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
                     <td className="ds-t-right">
                       {formatSignedMoney(fill.realized_pnl, job.currency)}
                     </td>
+                    <td className="ds-t-right">
+                      {cost.status === "none" ? (
+                        <span className="ds-muted">—</span>
+                      ) : (
+                        <>
+                          <span
+                            className={`ds-badge ${cost.status === "unconfirmed" ? "ds-badge--muted" : "ds-badge--solid"}`}
+                          >
+                            {cost.label}
+                          </span>
+                          {cost.settlementDiff != null && cost.settlementDiff !== 0 ? (
+                            <div className="ds-caption">
+                              추정 대비{" "}
+                              {formatSignedMoney(cost.settlementDiff, job.currency)}
+                            </div>
+                          ) : null}
+                        </>
+                      )}
+                    </td>
                     <td>
                       {fill.order_id ?? "—"}
                       <div className="ds-caption">
@@ -373,7 +399,8 @@ export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

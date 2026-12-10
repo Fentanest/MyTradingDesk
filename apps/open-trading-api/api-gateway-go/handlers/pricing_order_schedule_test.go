@@ -100,6 +100,109 @@ func TestOrderScheduleAppliesAccountOverlayAndLeavesUnpublishedProductsUnknown(t
 	}
 }
 
+// WTS #33: a late reconciliation asks for the rate schedule of each trade
+// date; a rate revision must select the fill-date rate, not today's.
+func TestOrderScheduleTradeDatesUseTheFillDateRate(t *testing.T) {
+	deps := &Deps{DataRoot: t.TempDir()}
+	raw, err := os.ReadFile("testdata/portfolio-classification-master-20261020.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for market, rows := range fixture {
+		path := filepath.Join(deps.DataRoot, "shared", "catalog", market, "symbols.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, rows, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A temporary contract where kiwoom's KR stock KRX commission changed on
+	// 2026-11-01: 0.03% before, 0.015% from then on.
+	contract, err := pricingmodel.LoadFile("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]pricingmodel.BrokerPricingRow, 0, len(contract.BrokerPricing)+1)
+	for _, row := range contract.BrokerPricing {
+		if row.Broker == "kiwoom" && row.Market == "KR" && row.ExecutionVenue == "KRX" && row.InstrumentType == "stock" {
+			row.EffectiveFrom = "2026-11-01"
+			prior := row
+			prior.RowID = row.RowID + ".prior"
+			prior.EffectiveFrom = "2026-09-05"
+			priorEffectiveTo := "2026-10-31"
+			prior.EffectiveTo = &priorEffectiveTo
+			priorNotionalRate := "0.0003"
+			prior.NotionalRate = &priorNotionalRate
+			rows = append(rows, prior)
+		}
+		rows = append(rows, row)
+	}
+	contract.BrokerPricing = rows
+	encoded, err := json.Marshal(contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contractPath := filepath.Join(deps.DataRoot, "cost-pricing-revised.json")
+	if err := os.WriteFile(contractPath, encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRICING_CONTRACT_FILE", contractPath)
+
+	app := fiber.New()
+	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/pricing/order-schedule?broker=kiwoom&market=kr&symbols=005930&trade_dates=20261015,20261115", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var envelope struct {
+		Data orderScheduleDTO `json:"data"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || len(envelope.Data.Items) != 1 {
+		t.Fatalf("status=%d items=%#v", response.StatusCode, envelope.Data.Items)
+	}
+	item := envelope.Data.Items[0]
+	if item.Schedule == nil {
+		t.Fatalf("missing current schedule: %#v", item)
+	}
+	rate := func(schedule *pricingmodel.OrderSchedule) string {
+		if schedule == nil || schedule.Commission["KRX"].Charge == nil || schedule.Commission["KRX"].Charge.NotionalRate == nil {
+			return ""
+		}
+		return *schedule.Commission["KRX"].Charge.NotionalRate
+	}
+	if got := rate(item.Schedule); got != "0.00015" {
+		t.Fatalf("current rate=%q", got)
+	}
+	if got := rate(item.SchedulesByDate["20261015"]); got != "0.0003" {
+		t.Fatalf("pre-revision trade date rate=%q", got)
+	}
+	if got := rate(item.SchedulesByDate["20261115"]); got != "0.00015" {
+		t.Fatalf("post-revision trade date rate=%q", got)
+	}
+	// The trade date sits at local noon in the market zone, not the container's.
+	noon, ok := orderScheduleTradeDateAt("20261015", "kr")
+	if !ok || noon.Hour() != 12 {
+		t.Fatalf("helper=%v ok=%v", noon, ok)
+	}
+	t.Setenv("TZ", "UTC")
+	noon, ok = orderScheduleTradeDateAt("20261015", "kr")
+	if !ok || noon.Hour() != 12 || noon.Format("20060102") != "20261015" {
+		t.Fatalf("helper under UTC=%v ok=%v", noon, ok)
+	}
+	if _, ok := orderScheduleTradeDateAt("2026101", "kr"); ok {
+		t.Fatal("short trade date must not parse")
+	}
+}
+
 // AU-W-COST-F3 (coordinator decision b): a missing or failed overview never
 // stops buying — older overview, then saved settings, then official default,
 // and the response names the basis used.

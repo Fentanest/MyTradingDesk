@@ -33,6 +33,8 @@ type orderScheduleItemDTO struct {
 	ListingBoard   string                      `json:"listing_board,omitempty"`
 	InstrumentType string                      `json:"instrument_type,omitempty"`
 	Schedule       *pricingmodel.OrderSchedule `json:"schedule,omitempty"`
+	// WTS #33: rate schedule per trade date when the caller names trade_dates.
+	SchedulesByDate map[string]*pricingmodel.OrderSchedule `json:"schedules_by_date,omitempty"`
 	// AU-W-COST-F4: domestic ETF sell-tax facts (tax type, 과표기준가 by date).
 	FundTax *etfTaxFacts `json:"fund_tax,omitempty"`
 }
@@ -83,6 +85,17 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 	}
 	if len(basisDates) > 31 {
 		return errJSON(c, fiber.StatusUnprocessableEntity, "basis_dates are invalid")
+	}
+	// WTS #33: civil trade dates (YYYYMMDD) whose rate schedule the caller needs
+	// — same validation as basis_dates.
+	tradeDates := []string{}
+	for _, raw := range strings.Split(c.Query("trade_dates"), ",") {
+		if date := strings.TrimSpace(raw); len(date) == 8 && strings.Trim(date, "0123456789") == "" {
+			tradeDates = append(tradeDates, date)
+		}
+	}
+	if len(tradeDates) > 31 {
+		return errJSON(c, fiber.StatusUnprocessableEntity, "trade_dates are invalid")
 	}
 	bundle, release, acquireErr := acquirePortfolioGeneration(c.UserContext(), deps)
 	if acquireErr == nil {
@@ -163,9 +176,41 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 		}
 		schedule := contract.OrderSchedule(input)
 		item.Status, item.Schedule = "classified", &schedule
+		if len(tradeDates) > 0 {
+			item.SchedulesByDate = make(map[string]*pricingmodel.OrderSchedule, len(tradeDates))
+			for _, date := range tradeDates {
+				at, ok := orderScheduleTradeDateAt(date, market)
+				if !ok {
+					continue
+				}
+				dated := input
+				dated.CalculatedAt = at
+				onDate := contract.OrderSchedule(dated)
+				item.SchedulesByDate[date] = &onDate
+			}
+		}
 		result.Items = append(result.Items, item)
 	}
 	return c.JSON(successEnvelope("PRICING-ORDER-SCHEDULE", result))
+}
+
+// orderScheduleTradeDateAt returns noon on the trade date in the market's own
+// zone (KST for kr, ET for us), so a per-date schedule is computed for that
+// civil date regardless of the container's TZ. KR and US share this one helper.
+func orderScheduleTradeDateAt(date string, market string) (time.Time, bool) {
+	zoneName := "America/New_York"
+	if market == "kr" {
+		zoneName = "Asia/Seoul"
+	}
+	zone, err := time.LoadLocation(zoneName)
+	if err != nil {
+		return time.Time{}, false
+	}
+	day, err := time.ParseInLocation("20060102", date, zone)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Date(day.Year(), day.Month(), day.Day(), 12, 0, 0, 0, zone), true
 }
 
 type orderScheduleChoice struct {
