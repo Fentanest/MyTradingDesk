@@ -465,14 +465,19 @@ func StartPortfolioAutomation(deps *Deps) {
 	}
 	go func() {
 		for {
-			store := deps.PortfolioAutomation.store
-			release := func() {}
-			if bundle, acquiredRelease, acquireErr := acquirePortfolioGeneration(context.Background(), deps); acquireErr == nil {
-				if bundle.AutomationStore != nil {
-					store = bundle.AutomationStore
+			bundle, release, acquireErr := acquirePortfolioGeneration(context.Background(), deps)
+			if acquireErr != nil || bundle.AutomationStore == nil {
+				if acquireErr == nil {
+					acquireErr = fmt.Errorf("portfolio automation generation store unavailable")
 				}
-				release = acquiredRelease
+				log.Printf("portfolio automation generation unavailable: %v", acquireErr)
+				if release != nil {
+					release()
+				}
+				<-deps.PortfolioAutomation.clock.After(portfolioAutomationRetry)
+				continue
 			}
+			store := bundle.AutomationStore
 			state, err := store.readState()
 			release()
 			if err != nil && !os.IsNotExist(err) {

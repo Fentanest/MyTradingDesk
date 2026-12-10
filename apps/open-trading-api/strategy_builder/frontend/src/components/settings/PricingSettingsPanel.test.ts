@@ -417,3 +417,29 @@ test("SW-INT2 원장 120: a Toss ETF row without a rate asks for direct input", 
   assert.equal(pricingInputNeededNote(row({ user_override: { "/notional_rate": "0.001" } })), "");
   assert.equal(pricingInputNeededNote(row({ instrument_type: "stock" })), "");
 });
+
+// N14-G account-reference key rotation: a locked fingerprint is a user-facing
+// state, not a generic save failure, and all write controls stay off.
+test("N14-G a 423 write is reported as a key-mismatch lock", async () => {
+  const { writeFailureText } = await import("./PricingSettingsPanel");
+  assert.equal(writeFailureText(new ApiError(423, "locked")), "키 불일치로 설정이 잠겨 있어 저장할 수 없습니다");
+  assert.equal(writeFailureText(new ApiError(409, "conflict")), "저장 실패 · 다시 조회 후 시도"); // control
+});
+
+test("N14-G writes_locked shows a banner and disables all four write controls", () => {
+  const text = source.getFullText();
+  assert.match(text, /const writesLocked = !!settings\?\.writes_locked;/);
+  assert.match(text, /\{writesLocked \? <p role="alert"[^>]*data-testid="pricing-writes-locked-note"/);
+  assert.equal((text.match(/disabled=\{[^}]*writesLocked/g) ?? []).length, 4);
+  assert.match(text, /계좌 식별 키가 변경되어 비용 설정 저장이 잠겼습니다/);
+});
+
+test("N14-G control: writes_locked=false derives no banner", () => {
+  const text = source.getFullText();
+  const expression = text.match(/const writesLocked = ([^;]+);/)?.[1];
+  assert.ok(expression, "writesLocked derivation");
+  const derive = new Function("settings", `return ${expression};`) as (settings: unknown) => boolean;
+  assert.equal(derive(null), false);
+  assert.equal(derive({ writes_locked: false }), false);
+  assert.equal(derive({ writes_locked: true }), true);
+});

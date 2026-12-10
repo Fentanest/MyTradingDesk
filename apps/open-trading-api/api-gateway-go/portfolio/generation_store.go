@@ -71,10 +71,11 @@ func PreparePortfolioGeneration(sourceRoot, candidateRoot string, mappings []Acc
 	if err := copyCaptureDaysGeneration(sourceRoot, candidateRoot, byOld); err != nil {
 		return GenerationCopyManifest{}, err
 	}
-	for _, relative := range []string{"portfolio/automation/state.json", "portfolio/automation/ledger.jsonl"} {
-		if err := copyPreservedFile(sourceRoot, candidateRoot, relative, &manifest); err != nil {
-			return GenerationCopyManifest{}, err
-		}
+	if err := copyAutomationStateGeneration(sourceRoot, candidateRoot, byOld); err != nil {
+		return GenerationCopyManifest{}, err
+	}
+	if err := copyPreservedFile(sourceRoot, candidateRoot, "portfolio/automation/ledger.jsonl", &manifest); err != nil {
+		return GenerationCopyManifest{}, err
 	}
 	aliases := make(map[string]LegacySnapshotAlias, len(manifest.LegacyAliases))
 	for _, alias := range manifest.LegacyAliases {
@@ -178,14 +179,105 @@ func copyCaptureDaysGeneration(sourceRoot, candidateRoot string, byOld map[strin
 				day.Accounts[i].InputGeneration = intent.InputGeneration
 			}
 		}
-		_, generation, err := bindRegistration(nil, day.Expected)
-		if err != nil {
+		if err := sortCaptureDayRegistrations(&day); err != nil {
 			return err
 		}
-		day.ConfigurationGeneration = generation
 		destination := filepath.Join(candidateRoot, "portfolio", "automation", "days", relative)
 		return writeIndentedJSON(destination, day, 0o640)
 	})
+}
+
+// sortCaptureDayRegistrations keeps Expected and Accounts paired while ordering
+// both by (Broker, AccountRef) and recomputing the configuration generation.
+func sortCaptureDayRegistrations(day *CaptureDayState) error {
+	if len(day.Expected) != len(day.Accounts) {
+		return fmt.Errorf("capture_day_invalid")
+	}
+	type pair struct {
+		expected Registration
+		account  CaptureAccountState
+	}
+	pairs := make([]pair, len(day.Expected))
+	for index := range day.Expected {
+		pairs[index] = pair{expected: day.Expected[index], account: day.Accounts[index]}
+	}
+	sort.SliceStable(pairs, func(i, j int) bool {
+		if pairs[i].expected.Broker != pairs[j].expected.Broker {
+			return pairs[i].expected.Broker < pairs[j].expected.Broker
+		}
+		return pairs[i].expected.AccountRef < pairs[j].expected.AccountRef
+	})
+	for index := range pairs {
+		day.Expected[index] = pairs[index].expected
+		day.Accounts[index] = pairs[index].account
+	}
+	_, generation, err := bindRegistration(nil, day.Expected)
+	if err != nil {
+		return err
+	}
+	day.ConfigurationGeneration = generation
+	return nil
+}
+
+// copyAutomationStateGeneration rewrites a persisted current_day when present
+// and otherwise preserves the automation state bytes exactly.
+func copyAutomationStateGeneration(sourceRoot, candidateRoot string, byOld map[string]AccountRefMapping) error {
+	const relative = "portfolio/automation/state.json"
+	source := filepath.Join(sourceRoot, filepath.FromSlash(relative))
+	info, err := os.Lstat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("preserved generation surface must be a regular file: %s", relative)
+	}
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return fmt.Errorf("invalid portfolio automation state: %w", err)
+	}
+	currentDay, ok := fields["current_day"]
+	destination := filepath.Join(candidateRoot, filepath.FromSlash(relative))
+	if !ok || string(bytes.TrimSpace(currentDay)) == "null" {
+		return writeExactFile(destination, raw, info.Mode().Perm())
+	}
+	var day CaptureDayState
+	if err := json.Unmarshal(currentDay, &day); err != nil || day.SchemaVersion != 2 || day.LogicalDate == "" || len(day.Expected) != len(day.Accounts) {
+		return fmt.Errorf("invalid portfolio automation current_day")
+	}
+	for index := range day.Expected {
+		if day.Expected[index].AccountRef == "" {
+			continue
+		}
+		mapping, ok := byOld[day.Expected[index].AccountRef]
+		if !ok {
+			return fmt.Errorf("automation current_day ref missing from source manifest")
+		}
+		day.Expected[index].AccountRef = mapping.NewRef
+		day.Accounts[index].AccountRef = mapping.NewRef
+		if day.Accounts[index].State == "complete" {
+			intent, err := readCapture(filepath.Join(candidateRoot, "portfolio", "capture-intents", day.Accounts[index].Broker, mapping.NewRef, day.LogicalDate+".json"))
+			if err != nil {
+				return fmt.Errorf("automation current_day intent unavailable: %w", err)
+			}
+			day.Accounts[index].InputGeneration = intent.InputGeneration
+		}
+	}
+	if err := sortCaptureDayRegistrations(&day); err != nil {
+		return err
+	}
+	rewritten, err := json.Marshal(day)
+	if err != nil {
+		return err
+	}
+	fields["current_day"] = rewritten
+	return writeIndentedJSON(destination, fields, info.Mode().Perm())
 }
 
 func copySnapshotGeneration(sourceRoot, candidateRoot string, byOld map[string]AccountRefMapping, manifest *GenerationCopyManifest) error {
@@ -222,7 +314,7 @@ func copySnapshotGeneration(sourceRoot, candidateRoot string, byOld map[string]A
 			if err := writeExactFile(destination, raw, 0o640); err != nil {
 				return err
 			}
-			manifest.LegacyAliases = append(manifest.LegacyAliases, LegacySnapshotAlias{Broker: parts[0], LogicalRef: mapping.NewRef, PhysicalRef: mapping.OldRef})
+			manifest.LegacyAliases = append(manifest.LegacyAliases, LegacySnapshotAlias{Broker: parts[0], LogicalRef: mapping.NewRef, PhysicalRef: parts[1]})
 			manifest.PreservedFiles[filepath.ToSlash(filepath.Join("portfolio", "snapshots", relative))] = digestBytes(raw)
 			return nil
 		}

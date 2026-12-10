@@ -118,6 +118,11 @@ func main() {
 	deps.CandleBatchPolicy = handlers.CandleBatchPolicyFromEnv()
 	deps.RetiredRoutes = handlers.NewRetiredRoutes(os.Getenv("GATEWAY_UNUSED_TR_ROUTES"), dataRoot)
 	defer deps.RetiredRoutes.Close()
+	defer func() {
+		if deps.PortfolioGeneration != nil {
+			_ = deps.PortfolioGeneration.Close()
+		}
+	}()
 
 	app := fiber.New(gatewayFiberConfig())
 
@@ -236,6 +241,9 @@ func main() {
 	}()
 	if err := app.Listen(":" + port); err != nil {
 		deps.RetiredRoutes.Close()
+		if deps.PortfolioGeneration != nil {
+			_ = deps.PortfolioGeneration.Close()
+		}
 		log.Fatal(err)
 	}
 }
