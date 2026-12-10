@@ -219,9 +219,12 @@ test("종목 전환은 진행 중 새로고침을 취소하고 늦은 응답을 
   assert.equal(controller.error, false);
   assert.equal(controller.display.symbol, "500068");
   assert.equal(controller.display.productLabel, "ETN");
+  assert.equal(controller.isCurrent(next), true);
+  assert.equal(controller.isCurrent(info), false);
 });
 
-test("조회 시각은 UTC 원문을 HH:MM:SS 로만 줄인다", () => {
-  assert.match(formatFetchedAt(FETCHED_AT), /^\d{2}:\d{2}:\d{2}$/);
-  assert.equal(formatFetchedAt(""), "");
+test("조회 시각은 시장별 명시 시간대로 고정된다", () => {
+  assert.equal(formatFetchedAt(FETCHED_AT, "kr"), "12:04:05");
+  assert.equal(formatFetchedAt(FETCHED_AT, "us"), "22:04:05");
+  assert.equal(formatFetchedAt("", "kr"), "");
 });

@@ -108,16 +108,17 @@ func deskProductInfoHandler(d *Deps) fiber.Handler {
 		}
 		explicit := normalizeDeskProductType(c.Query("product_type"))
 		refresh := strings.TrimSpace(c.Query("refresh")) == "1"
-		key := market + ":" + symbol + ":" + explicit
+		// The data root isolates tests and deployments that share a process.
+		key := dataRootOf(d) + "|" + market + ":" + symbol + ":" + explicit
 
-		info := deskProductInfoCacheStore.load(key, refresh, func() DeskProductInfoResponse {
+		info := deskProductInfoCacheStore.load(key, refresh, func() (DeskProductInfoResponse, bool) {
 			return buildDeskProductInfo(c.UserContext(), d, market, symbol, explicit)
 		})
 		return c.JSON(info)
 	}
 }
 
-func (cache *deskProductInfoCache) load(key string, refresh bool, build func() DeskProductInfoResponse) DeskProductInfoResponse {
+func (cache *deskProductInfoCache) load(key string, refresh bool, build func() (DeskProductInfoResponse, bool)) DeskProductInfoResponse {
 	if info, ok := cache.hit(key, refresh); ok {
 		return info
 	}
@@ -135,15 +136,17 @@ func (cache *deskProductInfoCache) load(key string, refresh bool, build func() D
 	cache.flights[key] = flight
 	cache.mu.Unlock()
 
-	info := build()
+	info, cacheable := build()
 	flight.info = info
 
 	cache.mu.Lock()
-	fetchedAt := time.Now().UTC()
-	if parsed, err := time.Parse(deskProductInfoFetchedLayout, info.FetchedAt); err == nil {
-		fetchedAt = parsed
+	if cacheable {
+		fetchedAt := time.Now().UTC()
+		if parsed, err := time.Parse(deskProductInfoFetchedLayout, info.FetchedAt); err == nil {
+			fetchedAt = parsed
+		}
+		cache.entries[key] = deskProductInfoEntry{info: info, fetchedAt: fetchedAt, expires: time.Now().Add(deskProductInfoCacheTTL)}
 	}
-	cache.entries[key] = deskProductInfoEntry{info: info, fetchedAt: fetchedAt, expires: time.Now().Add(deskProductInfoCacheTTL)}
 	delete(cache.flights, key)
 	cache.mu.Unlock()
 	close(flight.done)
@@ -245,7 +248,7 @@ func classifyDeskProduct(market, symbol, dataRoot string) string {
 	}
 }
 
-func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit string) DeskProductInfoResponse {
+func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit string) (DeskProductInfoResponse, bool) {
 	info := DeskProductInfoResponse{
 		Market:            market,
 		Symbol:            symbol,
@@ -262,7 +265,7 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		info.SnapshotNature = "none"
 		info.SourceLabel = "종목 마스터"
 		info.Notice = info.ProductLabel + " 정보는 아직 표시할 수 없습니다"
-		return info
+		return info, true
 	}
 
 	productType := explicit
@@ -276,7 +279,7 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		info.SupportStatus = "supported"
 		info.SnapshotNature = "none"
 		info.SourceLabel = "종목 마스터"
-		return info
+		return info, true
 	case market == "us":
 		info.SupportStatus = "partial"
 		info.SnapshotNature = "catalog_only"
@@ -291,7 +294,7 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		} {
 			info.UnsupportedFields = append(info.UnsupportedFields, field)
 		}
-		return info
+		return info, true
 	}
 
 	info.SourceLabel = "한국투자증권 조회"
@@ -299,19 +302,21 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		info.SupportStatus = "unsupported"
 		info.SnapshotNature = "none"
 		info.Notice = "한국투자증권 연결 후 조회할 수 있습니다"
-		return info
+		return info, false
 	}
 	switch productType {
 	case "etf":
-		fillKISDeskProductInfo(ctx, d, &info, "etf", true)
+		cacheable := fillKISDeskProductInfo(ctx, d, &info, "etf", true)
+		return info, cacheable
 	case "etn":
-		fillKISDeskProductInfo(ctx, d, &info, "etn", false)
+		cacheable := fillKISDeskProductInfo(ctx, d, &info, "etn", false)
+		return info, cacheable
 	default:
 		info.SupportStatus = "unsupported"
 		info.SnapshotNature = "none"
 		info.Notice = "상품 정보를 조회하지 못했습니다"
+		return info, false
 	}
-	return info
 }
 
 func dataRootOf(d *Deps) string {
@@ -321,20 +326,22 @@ func dataRootOf(d *Deps) string {
 	return d.DataRoot
 }
 
-func fillKISDeskProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse, product string, taxFacts bool) {
+func fillKISDeskProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse, product string, taxFacts bool) bool {
 	productType := product
 	ks := marketDataKISContext(ctx)
-	snapshot, snapshotErr := d.ProductMarketData.Fetch(ks, ProductMarketDataRequest{
-		Broker: "kis", Product: productType, Operation: "snapshot", Symbol: info.Symbol,
-	})
+	request := func(operation string) ProductMarketDataRequest {
+		return ProductMarketDataRequest{
+			Broker: "kis", Product: productType, Operation: operation, Symbol: info.Symbol,
+			Profile: "prod", UserID: "default",
+		}
+	}
+	snapshot, snapshotErr := d.ProductMarketData.Fetch(ks, request("snapshot"))
 	var (
 		components    ProductMarketDataEnvelope
 		componentsErr error
 	)
 	if productType == "etf" {
-		components, componentsErr = d.ProductMarketData.Fetch(ks, ProductMarketDataRequest{
-			Broker: "kis", Product: productType, Operation: "components", Symbol: info.Symbol,
-		})
+		components, componentsErr = d.ProductMarketData.Fetch(ks, request("components"))
 	}
 	if snapshotErr != nil && (productType == "etn" || componentsErr != nil) {
 		info.SupportStatus = "unsupported"
@@ -344,7 +351,7 @@ func fillKISDeskProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoR
 		} else {
 			info.Notice = "상품 정보를 조회하지 못했습니다"
 		}
-		return
+		return false
 	}
 	info.SupportStatus = "supported"
 	info.SnapshotNature = "rest_snapshot"
@@ -355,6 +362,9 @@ func fillKISDeskProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoR
 		fillDeskProductFacts(ctx, d, info, productType, snapshot, taxFacts)
 	}
 	info.Components = deskComponentsFromPayload(productType, components, componentsErr)
+	// A snapshot read failure is transient: keep the response out of the 60s
+	// cache so the user's immediate retry reaches the provider.
+	return snapshotErr == nil
 }
 
 func fillDeskProductFacts(ctx context.Context, d *Deps, info *DeskProductInfoResponse, productType string, snapshot ProductMarketDataEnvelope, taxFacts bool) {
@@ -377,15 +387,19 @@ func fillDeskProductFacts(ctx context.Context, d *Deps, info *DeskProductInfoRes
 		addDeskFact(info, "leverage", "추적배수", f.Leverage, "")
 		addDeskFact(info, "listed_shares", "상장주수", f.ListedShares, "")
 		addDeskFact(info, "circulating_shares", "유통주수", f.CirculatingShares, "")
-		addDeskFact(info, "cu_unit_count", "CU 단위", f.CUUnitCount, "")
-		addDeskFact(info, "component_count", "구성종목수", f.ComponentCount, "")
-		addDeskFact(info, "dividend_cycle", "배당주기", f.DividendCycle, "")
+		if productType == "etf" {
+			addDeskFact(info, "cu_unit_count", "CU 단위", f.CUUnitCount, "")
+			addDeskFact(info, "component_count", "구성종목수", f.ComponentCount, "")
+			addDeskFact(info, "dividend_cycle", "배당주기", f.DividendCycle, "")
+		}
 		addDeskFact(info, "category", "분류", f.CategoryName, "")
 		addDeskFact(info, "sector", "대표 업종", f.SectorName, "")
 		addDeskFact(info, "target_index", "기초지수 코드", f.TargetIndexCode, "")
-		addDeskFact(info, "lp_orderable", "LP 주문가능", f.LPOrderable, "")
+		addDeskLPOrderableFact(info, f.LPOrderable)
 		addDeskFact(info, "lp_holding_rate", "LP 보유비율", f.LPHoldingRate, "%")
-		addDeskFact(info, "lp_holding_volume", "LP 보유량", f.LPHoldingVolume, "")
+		if productType == "etn" || strings.TrimSpace(f.LPHoldingVolume) != "" {
+			addDeskFact(info, "lp_holding_volume", "LP 보유량", f.LPHoldingVolume, "")
+		}
 	}
 	if i := snapshot.Payload.Instrument; i != nil {
 		addDeskFact(info, "listed_date", "상장일", formatDeskDate(i.ListedDate), "")
@@ -407,6 +421,19 @@ func fillDeskProductFacts(ctx context.Context, d *Deps, info *DeskProductInfoRes
 		}
 	} else {
 		info.Facts = append(info.Facts, DeskProductFact{Key: "tax_type", Label: "과세유형", Value: "—", Status: "unavailable", Note: "ETN 과세 유형 미확인"})
+	}
+}
+
+func addDeskLPOrderableFact(info *DeskProductInfoResponse, value string) {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "":
+		addDeskFact(info, "lp_orderable", "LP 주문가능", "", "")
+	case "Y", "1":
+		info.Facts = append(info.Facts, DeskProductFact{Key: "lp_orderable", Label: "LP 주문가능", Value: "가능", Status: "available"})
+	case "N", "0":
+		info.Facts = append(info.Facts, DeskProductFact{Key: "lp_orderable", Label: "LP 주문가능", Value: "불가", Status: "available"})
+	default:
+		info.Facts = append(info.Facts, DeskProductFact{Key: "lp_orderable", Label: "LP 주문가능", Value: "—", Status: "unavailable", Note: "LP 주문가능 여부 미확인"})
 	}
 }
 

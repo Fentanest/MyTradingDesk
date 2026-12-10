@@ -49,6 +49,11 @@ export class DeskProductInfoRefreshController {
     return this.displayValue;
   }
 
+  /** 현재 컨트롤러가 이 종목을 소유하는가 — 전환 첫 프레임 누출 방지. */
+  isCurrent(info: DeskProductInfo): boolean {
+    return `${info.market}:${info.symbol}` === this.key;
+  }
+
   /** 부모 응답이 도착했을 때 호출. 키가 바뀌면 진행 중 요청을 취소한다. */
   sync(info: DeskProductInfo): void {
     const key = `${info.market}:${info.symbol}`;
@@ -97,11 +102,17 @@ export class DeskProductInfoRefreshController {
   }
 }
 
-export function formatFetchedAt(value: string): string {
+export function formatFetchedAt(value: string, market: "kr" | "us"): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  // Zone is explicit: the desk must not inherit the container/browser TZ.
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: market === "us" ? "America/New_York" : "Asia/Seoul",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
 }
 
 export function DeskProductInfoSection({
@@ -130,11 +141,21 @@ export function DeskProductInfoSection({
 
   useEffect(() => () => controller.dispose(), [controller]);
 
+  // A→B 전환 첫 프레임은 이전 종목 display 를 그리지 않는다. effect 는 이후
+  // abort·동기화만 맡고, 렌더 값 선택은 isCurrent 로 한다.
+  const current = controller.isCurrent(info);
+  const display = current ? controller.display : info;
+  const refreshing = current && controller.refreshing;
+  const refreshFailed = current && controller.error;
+
   return <DeskProductInfoSectionView
-    info={controller.display}
-    refreshing={controller.refreshing}
-    refreshFailed={controller.error}
-    onRefresh={() => { void controller.refresh(); }}
+    info={display}
+    refreshing={refreshing}
+    refreshFailed={refreshFailed}
+    onRefresh={() => {
+      if (!controller.isCurrent(info)) controller.sync(info);
+      void controller.refresh();
+    }}
   />;
 }
 
@@ -149,7 +170,7 @@ export function DeskProductInfoSectionView({
   refreshFailed: boolean;
   onRefresh?: () => void;
 }) {
-  const fetchedAt = formatFetchedAt(info.fetchedAt);
+  const fetchedAt = formatFetchedAt(info.fetchedAt, info.market);
   const snapshot = info.snapshotNature === "rest_snapshot";
   return (
     <div className="ds-stack">

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -119,6 +120,15 @@ func deskFact(t *testing.T, info DeskProductInfoResponse, key string) DeskProduc
 	return DeskProductFact{}
 }
 
+func deskFactAbsent(t *testing.T, info DeskProductInfoResponse, key string) {
+	t.Helper()
+	for _, fact := range info.Facts {
+		if fact.Key == key {
+			t.Fatalf("fact %q must be omitted: %#v", key, fact)
+		}
+	}
+}
+
 func deskTestEnvelope(product, operation string, payload ProductMarketDataPayload) ProductMarketDataEnvelope {
 	return ProductMarketDataEnvelope{SchemaVersion: productMarketDataSchemaVersion, Broker: "kis", Product: product, Operation: operation, Payload: payload}
 }
@@ -177,11 +187,19 @@ func TestDeskProductInfoKREtfFactsComponentsAndTax(t *testing.T) {
 	if fact := deskFact(t, info, "tax_type"); fact.Value != "비과세" || fact.Status != "available" {
 		t.Fatalf("tax=%#v", fact)
 	}
+	if fact := deskFact(t, info, "lp_orderable"); fact.Value != "가능" || fact.Status != "available" {
+		t.Fatalf("LP orderable must be Korean, not the raw code: %#v", fact)
+	}
 	if info.Components.Status != "available" || len(info.Components.Items) != 2 || info.Components.Items[0].EvalAmount != "1200000" || info.Components.Items[0].ChangePct != "-0.50" {
 		t.Fatalf("components=%#v", info.Components)
 	}
 	if len(adapter.calls) != 2 {
 		t.Fatalf("calls=%#v", adapter.calls)
+	}
+	for _, call := range adapter.calls {
+		if call.Profile != "prod" || call.UserID != "default" {
+			t.Fatalf("KIS request must carry prod/default: %#v", call)
+		}
 	}
 }
 
@@ -204,6 +222,52 @@ func TestDeskProductInfoPartialKeepsSnapshotFacts(t *testing.T) {
 	}
 	if fact := deskFact(t, info, "tax_type"); fact.Status != "unavailable" || fact.Value != "—" {
 		t.Fatalf("tax without source=%#v", fact)
+	}
+}
+
+func TestDeskProductInfoCacheKeyIncludesDataRoot(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	firstAdapter := deskTestETFAdapter()
+	firstDeps := deskProductTestDeps(t, "kr", firstAdapter, false)
+	etfTaxSources.Delete(firstDeps.DataRoot)
+	if info := getDeskProductInfo(t, firstDeps, "market=kr&symbol=069500"); deskFact(t, info, "nav").Value != "35202.31" {
+		t.Fatalf("first root nav=%#v", info.Facts)
+	}
+
+	secondAdapter := deskTestETFAdapter()
+	snapshot := secondAdapter.snapshots["etf"]
+	fund := *snapshot.Payload.Fund
+	fund.NAV = "999.99"
+	snapshot.Payload.Fund = &fund
+	secondAdapter.snapshots["etf"] = snapshot
+	secondDeps := deskProductTestDeps(t, "kr", secondAdapter, false)
+	etfTaxSources.Delete(secondDeps.DataRoot)
+	if info := getDeskProductInfo(t, secondDeps, "market=kr&symbol=069500"); deskFact(t, info, "nav").Value != "999.99" {
+		t.Fatalf("cache crossed data roots: nav=%#v", info.Facts)
+	}
+}
+
+func TestDeskProductInfoTransientSnapshotFailureIsNotCached(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	adapter := deskTestETFAdapter()
+	adapter.snapErr["etf"] = errors.New("temporary provider failure")
+	deps := deskProductTestDeps(t, "kr", adapter, false)
+	etfTaxSources.Delete(deps.DataRoot)
+
+	first := getDeskProductInfo(t, deps, "market=kr&symbol=069500")
+	if first.SupportStatus != "partial" {
+		t.Fatalf("first support=%q", first.SupportStatus)
+	}
+	if len(adapter.calls) != 2 {
+		t.Fatalf("first calls=%d", len(adapter.calls))
+	}
+	delete(adapter.snapErr, "etf")
+	second := getDeskProductInfo(t, deps, "market=kr&symbol=069500")
+	if second.SupportStatus != "supported" || deskFact(t, second, "nav").Status != "available" {
+		t.Fatalf("retry did not reach provider: %#v", second)
+	}
+	if len(adapter.calls) != 4 {
+		t.Fatalf("transient failure stayed cached: calls=%d", len(adapter.calls))
 	}
 }
 
@@ -261,6 +325,12 @@ func TestDeskProductInfoKRETNClassificationAndUnsupportedComponents(t *testing.T
 		}
 		if fact := deskFact(t, info, "tax_type"); fact.Status != "unavailable" || fact.Note != "ETN 과세 유형 미확인" {
 			t.Fatalf("%s tax=%#v", symbol, fact)
+		}
+		for _, key := range []string{"cu_unit_count", "component_count", "dividend_cycle"} {
+			deskFactAbsent(t, info, key)
+		}
+		if fact := deskFact(t, info, "lp_holding_volume"); fact.Value != "300" || fact.Status != "available" {
+			t.Fatalf("%s LP holding volume=%#v", symbol, fact)
 		}
 	}
 	for _, call := range adapter.calls {
