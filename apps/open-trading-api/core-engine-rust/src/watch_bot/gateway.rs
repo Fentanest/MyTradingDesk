@@ -5,7 +5,7 @@
 //! Empty-string defaults and BUY-only best selection were rejected.
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use super::workspace::{
@@ -546,6 +546,58 @@ fn overseas_session_at(at: DateTime<Utc>, require_open: bool) -> Result<&'static
     })
 }
 
+/// 달력 기반 미장 활성 세션 판정. 정적 `us_session::at`은 조기 폐장을 모르므로
+/// 주문 라벨과 실행 창 종류를 정할 때는 반드시 이 함수를 쓴다. 달력 부재·휴장·
+/// 창 밖·검증 실패·스냅샷 변경은 모두 Err 로 fail-closed 한다.
+pub(super) fn overseas_live_session_at(
+    data_root: &str,
+    at: DateTime<Utc>,
+) -> Result<&'static str, String> {
+    let snapshot = crate::wts_calendar::load(data_root)
+        .map_err(|_| "미국 달력 스냅샷을 확인할 수 없습니다".to_string())?;
+    let candidate = crate::us_session::at(at.timestamp()).trading_date;
+    let date = NaiveDate::parse_from_str(&candidate, "%Y-%m-%d")
+        .map_err(|_| "미국 거래일을 확인할 수 없습니다".to_string())?;
+    let entry = snapshot
+        .entry("us", "regular", &date.format("%Y%m%d").to_string())
+        .map_err(|_| "미국 달력에 거래일 항목이 없습니다".to_string())?;
+    crate::wts_calendar::validate_live_entry(&snapshot.contract, &entry)
+        .map_err(|_| "미국 달력 항목을 검증할 수 없습니다".to_string())?;
+    if !entry.state.is_open() {
+        return Err("미국 시장 휴장일입니다".to_string());
+    }
+    let windows = crate::session_authority::windows(&snapshot.contract, &entry, date)
+        .map_err(|_| "미국 세션 창을 확인할 수 없습니다".to_string())?;
+    let active = windows
+        .iter()
+        .find(|window| window.start <= at.timestamp() && at.timestamp() < window.end)
+        .ok_or_else(|| "미국 세션 창 밖입니다".to_string())?;
+    if !snapshot.is_current().unwrap_or(false) {
+        return Err("미국 달력이 변경되었습니다".to_string());
+    }
+    match active.code.as_str() {
+        "daytime" => Ok("daytime"),
+        "premarket" => Ok("pre"),
+        "regular" => Ok("regular"),
+        "after" => Ok("after"),
+        _ => Err("미국 세션 라벨을 확인할 수 없습니다".to_string()),
+    }
+}
+
+/// 실주문 게이트: 달력상 활성 미장 세션과 브로커 주문창을 둘 다 통과해야 한다.
+/// dry_run 경로는 이 함수 자체를 호출하지 않는다(2026-11-09 달력 비침해).
+pub(super) fn overseas_live_order_gate(
+    data_root: &str,
+    provider: &str,
+    at: DateTime<Utc>,
+) -> Result<&'static str, String> {
+    let session = overseas_live_session_at(data_root, at)?;
+    if !crate::us_session::broker_order_window_at(provider, at.timestamp()).open {
+        return Err("브로커 주문 접수 시간이 아닙니다".to_string());
+    }
+    Ok(session)
+}
+
 fn unique_overseas_exchanges(stocks: &[WatchBotStock], provider: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for stock in stocks {
@@ -987,7 +1039,7 @@ pub(super) async fn submit_gateway_overseas_order(
     crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let now = super::order_candle_guard::now();
-    let session = overseas_session_at(now, true)
+    let session = overseas_live_session_at(data_root, now)
         .map_err(|reason| admission_rejected("order_session_ended", &reason))?;
     // 시장 세션과 별개로 브로커 주문창을 한 번 더 확인한다. 키움은 ET
     // 20:00~20:30 정산 공백에 주문을 접수하지 않는다(공지 seqid=70).
@@ -3467,5 +3519,83 @@ mod kis_stop_wire_tests {
         assert!(super::overseas_broker_window_gate("kiwoom", at("2026-12-07T19:59:59-05:00")).is_ok());
         // 미등록 브로커는 fail-closed.
         assert!(super::overseas_broker_window_gate("unknown", at("2026-12-07T21:00:00-05:00")).is_err());
+    }
+
+    fn hotfix_a_us_calendar(root: &std::path::Path, extra_dates: &[&str]) {
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        let raw = std::fs::read(
+            crate::calendar_contract::contract_dir()
+                .join("fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let mut doc: Value = serde_json::from_slice(&raw).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let template = entries
+            .iter()
+            .find(|row| row["entry"]["market"] == "us" && row["entry"]["date"] == "20261006")
+            .expect("us 20261006 template")
+            .clone();
+        for date in extra_dates {
+            let mut clone = template.clone();
+            clone["entry"]["date"] = serde_json::json!(date);
+            entries.push(clone);
+        }
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// A4: 조기 폐장일 13:30 EST 는 달력으로 after, 17:30 은 창 밖(fail-closed).
+    #[test]
+    fn overseas_live_session_uses_calendar_early_close() {
+        let temp = crate::test_temp::TestTempDir::new("us-live-session");
+        hotfix_a_us_calendar(temp.path(), &[]);
+        let root = temp.path().to_str().unwrap();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        assert_eq!(
+            super::overseas_live_session_at(root, at("2026-11-27T13:30:00-05:00")).unwrap(),
+            "after"
+        );
+        assert!(
+            super::overseas_live_session_at(root, at("2026-11-27T17:30:00-05:00")).is_err()
+        );
+        let missing = crate::test_temp::TestTempDir::new("us-live-session-missing");
+        assert!(super::overseas_live_session_at(
+            missing.path().to_str().unwrap(),
+            at("2026-11-27T13:30:00-05:00"),
+        )
+        .is_err());
+    }
+
+    /// A4: 달력상 daytime 이어도 브로커 주문창이 닫혔으면 실주문 게이트가 막는다.
+    /// (§3 evaluation 게이트가 이 함수를 영속 intent 생성 전에 호출한다.)
+    #[test]
+    fn overseas_live_order_gate_blocks_closed_broker_windows() {
+        let temp = crate::test_temp::TestTempDir::new("us-live-gate");
+        hotfix_a_us_calendar(temp.path(), &["20261208", "20270806"]);
+        let root = temp.path().to_str().unwrap();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        assert_eq!(
+            super::overseas_live_session_at(root, at("2026-12-07T20:15:00-05:00")).unwrap(),
+            "daytime"
+        );
+        assert!(
+            super::overseas_live_order_gate(root, "kiwoom", at("2026-12-07T20:15:00-05:00"))
+                .is_err()
+        );
+        assert!(
+            super::overseas_live_order_gate(root, "ls", at("2026-12-07T20:35:00-05:00")).is_err()
+        );
+        assert!(
+            super::overseas_live_order_gate(root, "kis", at("2027-08-05T20:30:00-04:00"))
+                .is_err()
+        );
+        // 키움 20:30 은 브로커 창이 열리므로 같은 순간 달력 세션도 통과한다.
+        assert!(
+            super::overseas_live_order_gate(root, "kiwoom", at("2026-12-07T20:30:00-05:00"))
+                .is_ok()
+        );
     }
 }

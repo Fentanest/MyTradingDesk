@@ -247,13 +247,14 @@ fn resolve_inner(
                 "invalid window"
             );
             let group = if domestic {
-                "domestic"
+                // 국내는 거래소 축별로 독립 병합한다(SOR 교차 병합 금지).
+                axis.to_string()
             } else if code.starts_with("daytime") {
-                "daytime"
+                "daytime".to_owned()
             } else {
-                code
+                code.to_owned()
             };
-            candidates.push((group.to_owned(), window));
+            candidates.push((group, window));
             Ok(())
         };
         if let Some(overrides) = &entry.boundary_overrides {
@@ -318,36 +319,73 @@ fn resolve_inner(
         }
     }
     anyhow::ensure!(snapshot.is_current()?, "calendar changed");
-    let active_group = if domestic {
-        None
-    } else {
-        Some(
-            candidates
+    if domestic {
+        // 서로 다른 축의 창을 절대 교차 병합하지 않는다. 축별로 독립 병합한 뒤
+        // 활성 축 1개면 그 창, 2개면 보수적 교집합, 0개면 fail-closed.
+        let mut per_axis: Vec<Vec<ExecutionWindow>> = Vec::new();
+        for axis in axes {
+            let windows: Vec<ExecutionWindow> = candidates
                 .iter()
-                .find_map(|(code, w)| w.check(now).is_ok().then(|| code.clone()))
-                .context("no active US session")?,
-        )
-    };
-    let mut windows = candidates
+                .filter(|(group, _)| group.as_str() == *axis)
+                .map(|(_, window)| *window)
+                .collect();
+            per_axis.push(merge_windows(windows));
+        }
+        let mut active: Vec<ExecutionWindow> = per_axis
+            .into_iter()
+            .filter_map(|merged| merged.into_iter().find(|window| window.check(now).is_ok()))
+            .collect();
+        return match active.len() {
+            0 => anyhow::bail!("no active order window"),
+            1 => Ok(active.remove(0)),
+            _ => {
+                let start = active
+                    .iter()
+                    .map(|window| window.start_utc)
+                    .max()
+                    .context("no active order window")?;
+                let end = active
+                    .iter()
+                    .map(|window| window.end_utc)
+                    .min()
+                    .context("no active order window")?;
+                anyhow::ensure!(start < end, "no active order window");
+                Ok(ExecutionWindow {
+                    start_utc: start,
+                    end_utc: end,
+                    ..Default::default()
+                })
+            }
+        };
+    }
+    let active_group = candidates
+        .iter()
+        .find_map(|(code, window)| window.check(now).is_ok().then(|| code.clone()))
+        .context("no active US session")?;
+    let windows = candidates
         .into_iter()
-        .filter(|(code, _)| active_group.as_ref().is_none_or(|active| active == code))
-        .map(|(_, w)| w)
+        .filter(|(code, _)| *code == active_group)
+        .map(|(_, window)| window)
         .collect::<Vec<_>>();
-    windows.sort_by_key(|w| w.start_utc);
+    merge_windows(windows)
+        .into_iter()
+        .find(|window| window.check(now).is_ok())
+        .context("no active order window")
+}
+
+fn merge_windows(mut windows: Vec<ExecutionWindow>) -> Vec<ExecutionWindow> {
+    windows.sort_by_key(|window| window.start_utc);
     let mut merged: Vec<ExecutionWindow> = Vec::new();
-    for w in windows {
+    for window in windows {
         if let Some(previous) = merged.last_mut() {
-            if w.start_utc <= previous.end_utc {
-                previous.end_utc = previous.end_utc.max(w.end_utc);
+            if window.start_utc <= previous.end_utc {
+                previous.end_utc = previous.end_utc.max(window.end_utc);
                 continue;
             }
         }
-        merged.push(w);
+        merged.push(window);
     }
     merged
-        .into_iter()
-        .find(|w| w.check(now).is_ok())
-        .context("no active order window")
 }
 
 fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> bool {
@@ -383,6 +421,64 @@ fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SOR 국내 주문은 KRX·NXT 창을 교차 병합하지 않는다. 15:29:59에는 KRX
+    /// 15:30 종료가 유지되고, 동시 개장 구간은 보수적 교집합으로 좁힌다.
+    #[test]
+    fn sor_domestic_axes_are_not_cross_merged() {
+        let test_temp = crate::test_temp::TestTempDir::new("sor-axes");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        let raw = std::fs::read(
+            crate::calendar_contract::contract_dir()
+                .join("fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let mut doc: Value = serde_json::from_slice(&raw).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        for axis in ["krx", "nxt"] {
+            let template = entries
+                .iter()
+                .find(|row| {
+                    row["entry"]["market"] == "kr"
+                        && row["entry"]["venue"] == axis
+                        && row["entry"]["date"] == "20261006"
+                })
+                .expect("kr 20261006 template")
+                .clone();
+            let mut clone = template;
+            clone["entry"]["date"] = serde_json::json!("20260914");
+            entries.push(clone);
+        }
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let path = "/uapi/domestic-stock/v1/trading/order-cash";
+        let body = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"SOR"});
+        let window = resolve(root, path, "TTTC0012U", &body, at("2026-09-14T15:29:59+09:00"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            window.end_utc,
+            at("2026-09-14T15:30:00+09:00").timestamp()
+        );
+        assert!(window.check(at("2026-09-14T15:30:01+09:00")).is_err());
+        let window = resolve(root, path, "TTTC0012U", &body, at("2026-09-14T10:00:00+09:00"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            window.start_utc,
+            at("2026-09-14T09:00:30+09:00").timestamp()
+        );
+        assert_eq!(
+            window.end_utc,
+            at("2026-09-14T15:20:00+09:00").timestamp()
+        );
+    }
 
     #[test]
     fn kis_stop_limit_uses_only_the_krx_regular_window() {

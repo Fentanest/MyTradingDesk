@@ -240,6 +240,12 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 	if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.IsBrokerStop); err != nil {
 		return nil, err
 	}
+	// A1: 비-LS Prepare는 capability_revision이 비면 Resolve를 건너뛸 수 있다.
+	// 알 수 없는 주문유형은 시장가로 추정하지 않고 즉시 차단한다(fail-closed).
+	orderType := strings.ToLower(strings.TrimSpace(req.OrderType))
+	if orderType != "limit" && orderType != "market" {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "invalid_order_type")
+	}
 	if err := n18Check(d, orderguard.New); err != nil {
 		return nil, err
 	}
@@ -252,7 +258,7 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 	}
 	// 세션 라우팅: 진입 시각에 맞는 거래소(dmst_stex_tp)·매매구분(trde_tp)을 고른다.
 	// KRX 마감·NXT 개장 시 NXT 연속매매로, 시간외 종가는 가격 0으로. 비거래시간 차단.
-	wantMarket := !strings.EqualFold(req.OrderType, "limit")
+	wantMarket := orderType == "market"
 	route := resolveKiwoomRouting(c, d, wantMarket)
 	route = applyKiwoomRequestedVenue(route, req.Venue)
 	if route.Block {

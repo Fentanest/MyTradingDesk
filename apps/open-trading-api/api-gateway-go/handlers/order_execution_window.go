@@ -113,7 +113,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 	if err != nil {
 		return nil, orderguard.SessionUnavailable()
 	}
-	var windows []orderguard.ExecutionWindow
+	var perAxis = map[string][]orderguard.ExecutionWindow{}
 	for _, axis := range axes {
 		v := p.Venues[axis]
 		if v.State == "Unknown" || v.State == "" {
@@ -153,7 +153,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 				}
 			}
 			if orderWindowPhaseAllowed(provider, market, axis, kind, code) {
-				windows = append(windows, orderguard.ExecutionWindow{StartUTC: start.Unix(), EndUTC: end.Unix()})
+				perAxis[axis] = append(perAxis[axis], orderguard.ExecutionWindow{StartUTC: start.Unix(), EndUTC: end.Unix()})
 			}
 		}
 		if e.BoundaryOverrides != nil {
@@ -220,7 +220,50 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 			add(w.Code, orderWindowAt(date, start), orderWindowAt(date, end))
 		}
 	}
-	return orderguard.SelectExecutionWindow(now, windows)
+	if len(axes) == 1 {
+		return orderguard.SelectExecutionWindow(now, perAxis[axes[0]])
+	}
+	return combineAxisExecutionWindows(axes, perAxis, now)
+}
+
+// combineAxisExecutionWindows는 서로 다른 거래소 축의 창을 절대 교차 병합하지
+// 않는다. 축별로 독립 창을 고른 뒤 활성 축이 하나면 그 창을, 둘이면 보수적
+// 교집합을 돌려준다. 활성 축이 없거나 교집합이 비면 fail-closed 다.
+func combineAxisExecutionWindows(axes []string, perAxis map[string][]orderguard.ExecutionWindow, now time.Time) (*orderguard.ExecutionWindow, error) {
+	active := make([]orderguard.ExecutionWindow, 0, len(axes))
+	for _, axis := range axes {
+		for _, w := range perAxis[axis] {
+			if w.StartUTC <= 0 || w.EndUTC <= w.StartUTC {
+				return nil, orderguard.SessionUnavailable()
+			}
+		}
+		w, err := orderguard.SelectExecutionWindow(now, perAxis[axis])
+		if err != nil {
+			// 이 축에는 지금 활성 창이 없다는 뜻이다. 다른 축이 열려 있으면
+			// 그 축으로 진행하고, 모두 닫혔으면 아래에서 fail-closed 한다.
+			continue
+		}
+		active = append(active, *w)
+	}
+	switch len(active) {
+	case 0:
+		return nil, orderguard.SessionUnavailable()
+	case 1:
+		return &active[0], nil
+	}
+	window := active[0]
+	for _, w := range active[1:] {
+		if w.StartUTC > window.StartUTC {
+			window.StartUTC = w.StartUTC
+		}
+		if w.EndUTC < window.EndUTC {
+			window.EndUTC = w.EndUTC
+		}
+	}
+	if err := window.Check(now); err != nil {
+		return nil, err
+	}
+	return &window, nil
 }
 
 // Broker codes select existing contract windows; this table contains no times.
@@ -228,6 +271,18 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 	if market == "us" {
 		if strings.HasPrefix(phase, "daytime_") {
 			phase = "daytime"
+		}
+		// A3: 정규화된 세션 종류와 실제 활성 시장 창이 다르면 차단한다.
+		// kind가 비어 있거나 레거시 코드("00"/"LIMIT" 등)면 기존 정책 판정을 쓴다.
+		switch kind {
+		case "daytime":
+			if phase != "daytime" {
+				return false
+			}
+		case "non_daytime":
+			if phase != "premarket" && phase != "regular" && phase != "after" {
+				return false
+			}
 		}
 		policy, ok := ussession.BrokerOrderPolicyFor(provider)
 		if !ok {
