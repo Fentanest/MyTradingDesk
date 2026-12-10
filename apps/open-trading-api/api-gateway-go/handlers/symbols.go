@@ -1469,9 +1469,12 @@ func searchKRWithProductType(c *fiber.Ctx, stores *catalogStores, rawProductType
 		}
 	}
 	if uncollected {
+		alreadyPartial, _ := state["partial"].(bool)
 		state["partial"] = true
-		state["partial_reason"] = "catalog_uncollected"
-		state["warning"] = "채권·선물옵션 마스터 미수집 — 설정에서 마스터 수집 후 검색 가능"
+		if !alreadyPartial {
+			state["partial_reason"] = "catalog_uncollected"
+			state["warning"] = "채권·선물옵션 마스터 미수집 — 설정에서 마스터 수집 후 검색 가능"
+		}
 	}
 
 	if q == "" {
@@ -1765,9 +1768,12 @@ func searchUSWithProductType(
 		}
 	}
 	if !usCatalogCollected {
+		alreadyPartial, _ := response["partial"].(bool)
 		response["partial"] = true
-		response["partial_reason"] = "catalog_uncollected"
-		response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+		if !alreadyPartial {
+			response["partial_reason"] = "catalog_uncollected"
+			response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+		}
 	}
 	return c.JSON(response)
 }

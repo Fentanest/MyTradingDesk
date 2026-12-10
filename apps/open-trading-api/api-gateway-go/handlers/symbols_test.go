@@ -39,7 +39,7 @@ func TestSymbolsSearchByteIdenticalWhenProductTypeOmittedKRAndUS(t *testing.T) {
 	})
 
 	// Seed LS overseas cache file so US search works offline without calling LS.
-	lsCachePath := filepath.Join(root, "shared", "catalog", "us", "ls-overseas-US-0.json")
+	lsCachePath := filepath.Join(root, "ls_overseas_symbols_US_0.json")
 	lsCacheRaw, _ := json.Marshal(lsOverseasSymbolCacheFile{
 		Source:    lsOverseasCacheSource,
 		Natcode:   "US",
@@ -253,7 +253,7 @@ func TestSymbolsSearchUSWithProductTypeMergesLSAndCatalogAndUncollected(t *testi
 			{KeySymbol: "82GOOGL", Symbol: "GOOGL", Exchange: "NAS", ExchangeName: "NASDAQ", ExchCD: "82", KoreanName: "알파벳", EnglishName: "Alphabet Inc Class A", Currency: "USD", Aliases: []string{"구글", "Google"}},
 		},
 	})
-	if err := os.WriteFile(filepath.Join(usDir, "ls-overseas-US-0.json"), lsCacheRaw, 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "ls_overseas_symbols_US_0.json"), lsCacheRaw, 0o640); err != nil {
 		t.Fatal(err)
 	}
 
