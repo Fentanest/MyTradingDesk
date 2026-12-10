@@ -211,6 +211,11 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (fiber.Map, error) {
+	// A1: 알 수 없는 주문유형을 시장가로 조립하지 않는다(fail-closed).
+	requestedType := strings.ToLower(strings.TrimSpace(req.OrderType))
+	if requestedType != "limit" && requestedType != "market" {
+		return nil, fiber.NewError(fiber.StatusBadRequest, "invalid_order_type")
+	}
 	capability := d.OrderAuthority.Capability("toss", profile, "kr", req.StockCode, req.Action, req.Intent)
 	if capability.CalendarState != "KnownOpen" || len(capability.AllowedVenues) == 0 {
 		return nil, fiber.NewError(400, "venue_unavailable_for_symbol")
@@ -238,12 +243,12 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 		"quantity":              strconv.Itoa(req.Quantity),
 		"confirmHighValueOrder": true,
 	}
-	if strings.EqualFold(req.OrderType, "limit") {
+	if requestedType == "limit" {
 		orderType = "LIMIT"
 		body["orderType"] = orderType
 		body["price"] = strconv.Itoa(req.Price)
 	}
-	ctx, err := orderWindowContext(c, d, "toss", "kr", "SOR", orderType, orderguard.New)
+	ctx, err := orderWindowContext(c, d, "toss", "kr", tossDomesticVenue(capability.AllowedVenues), orderType, orderguard.New)
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +270,19 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 		"logs": []any{},
 		"toss": raw,
 	}, nil
+}
+
+// tossDomesticVenue는 capability의 실제 허용 거래소로 주문창 축을 좁힌다.
+// NXT 비상장 종목이 15:30 이후 NXT 창을 타지 못하도록 KRX 단일 축을 쓴다.
+func tossDomesticVenue(allowed []string) string {
+	switch {
+	case !containsVenue(allowed, "NXT"):
+		return "KRX"
+	case !containsVenue(allowed, "KRX"):
+		return "NXT"
+	default:
+		return "SOR"
+	}
 }
 
 func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (fiber.Map, error) {

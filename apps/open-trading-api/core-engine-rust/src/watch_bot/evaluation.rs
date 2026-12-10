@@ -3411,12 +3411,14 @@ impl WatchBotManager {
                         );
                         continue;
                     }
-                    let session = crate::us_session::at(Utc::now().timestamp());
-                    if !session.open {
-                        let reason = format!(
-                            "미국 시장 세션이 닫혀 있습니다(ET {} {}).",
-                            session.et_date, session.et_time
-                        );
+                    // A4: 정적 us_session::at 은 조기 폐장을 모른다. 실주문
+                    // 전송 직전에 달력 활성 세션과 브로커 주문창을 모두 확인한다
+                    // (dry_run 은 위에서 이미 continue 하므로 영향 없음).
+                    if let Err(reason) = super::gateway::overseas_live_order_gate(
+                        &state.data_root,
+                        &execution_provider,
+                        Utc::now(),
+                    ) {
                         record_blocked_attempt(
                             row,
                             candidate.signal_label,
@@ -3448,39 +3450,39 @@ impl WatchBotManager {
                         &std::collections::HashSet::new(),
                     );
                     let session_seconds = ((now_ts + 9 * 3600).rem_euclid(86_400)) as i32;
-                    let plan = crate::session::resolve_kis_order(
+                    let explicit_venue = explicit_domestic_venue
+                        .as_ref()
+                        .map(|choice| choice.0.as_str());
+                    match resolve_kis_domestic_route(
                         session,
                         session_seconds,
-                        !order_is_limit,
-                        None,
-                    );
-                    if let Some(reason) = plan.blocked {
-                        let message = format!("세션 차단: {reason}");
-                        record_blocked_attempt(
-                            row,
-                            candidate.signal_label,
-                            "kis_session_blocked",
-                            &message,
-                        );
-                        push_event(
-                            &mut updated.events,
-                            new_event(
-                                "execution",
-                                "warning",
-                                Some(&row.code),
-                                Some(&row.name),
-                                message,
-                                false,
-                                None,
-                            ),
-                        );
-                        continue;
+                        order_is_limit,
+                        explicit_venue,
+                    ) {
+                        Ok(route) => Some(route),
+                        Err(reason) => {
+                            let message = format!("세션 차단: {reason}");
+                            record_blocked_attempt(
+                                row,
+                                candidate.signal_label,
+                                "kis_session_blocked",
+                                &message,
+                            );
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "execution",
+                                    "warning",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    message,
+                                    false,
+                                    None,
+                                ),
+                            );
+                            continue;
+                        }
                     }
-                    let venue = explicit_domestic_venue
-                        .as_ref()
-                        .map(|choice| choice.0.as_str())
-                        .unwrap_or(plan.excg_id);
-                    Some((plan.ord_dvsn, plan.zero_price, venue.to_string()))
                 } else {
                     None
                 };
@@ -4411,10 +4413,78 @@ fn live_risk_holdings(holdings: &HashMap<String, GatewayHolding>) -> Option<Vec<
         .collect()
 }
 
+// M1: 명시 거래소가 선택된 경우 그 거래소를 resolve_kis_order 에 직접 전달하고,
+// 계산된 EXCG_ID_DVSN_CD 가 요청과 다르면 사후 덮어쓰기 대신 fail-closed 한다.
+fn resolve_kis_domestic_route(
+    session: crate::session::MarketSession,
+    session_seconds: i32,
+    order_is_limit: bool,
+    explicit_venue: Option<&str>,
+) -> Result<(String, bool, String), String> {
+    let requested = explicit_venue.and_then(crate::session::Venue::parse);
+    let plan = crate::session::resolve_kis_order(
+        session,
+        session_seconds,
+        !order_is_limit,
+        requested,
+    );
+    if let Some(reason) = plan.blocked {
+        return Err(reason);
+    }
+    if let Some(explicit) = explicit_venue {
+        if plan.excg_id != explicit {
+            return Err(format!(
+                "요청 거래소 {explicit} 와 계산 거래소 {} 가 다릅니다",
+                plan.excg_id
+            ));
+        }
+    }
+    Ok((plan.ord_dvsn, plan.zero_price, plan.excg_id.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::graph_runtime::interpreter::GraphOrderSize;
+
+    /// M1: 명시 거래소가 resolve 결과와 다르면 사후 덮어쓰지 않고 fail-closed.
+    #[test]
+    fn kis_domestic_route_honors_explicit_venue() {
+        use crate::session::MarketSession;
+        let at = |h: i32, m: i32, s: i32| h * 3600 + m * 60 + s;
+        let session = |secs: i32| MarketSession::from_seconds_on(secs, true, "2026-09-14");
+        let route = super::resolve_kis_domestic_route(
+            session(at(16, 30, 0)),
+            at(16, 30, 0),
+            true,
+            Some("NXT"),
+        )
+        .expect("16:30 NXT is a valid NXT after-market limit");
+        assert_eq!(route, ("00".to_string(), false, "NXT".to_string()));
+        assert!(super::resolve_kis_domestic_route(
+            session(at(15, 45, 0)),
+            at(15, 45, 0),
+            true,
+            Some("KRX"),
+        )
+        .is_err());
+        assert!(super::resolve_kis_domestic_route(
+            session(at(9, 0, 15)),
+            at(9, 0, 15),
+            true,
+            Some("NXT"),
+        )
+        .is_err());
+        // 명시 거래소가 없으면 기존 라우팅 결과를 그대로 쓴다.
+        let route = super::resolve_kis_domestic_route(
+            session(at(16, 30, 0)),
+            at(16, 30, 0),
+            true,
+            None,
+        )
+        .expect("unspecified venue still routes");
+        assert_eq!(route.2, "KRX");
+    }
 
     #[test]
     fn paper_cash_seeds_only_new_jobs_and_live_still_requires_confirmed_equity() {

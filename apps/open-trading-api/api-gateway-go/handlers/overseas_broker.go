@@ -53,6 +53,7 @@ type overseasPreparedCall struct {
 	Provider   string               `json:"provider"`
 	Operation  string               `json:"operation"`
 	Resource   string               `json:"resource"`
+	Session    string               `json:"-"`
 	Selector   string               `json:"selector,omitempty"`
 	HTTPMethod string               `json:"http_method,omitempty"`
 	Body       map[string]any       `json:"body,omitempty"`
@@ -105,8 +106,11 @@ func overseasPolicy(provider, session string) overseasSessionPolicy {
 			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "토스 공통 주문 API가 미국 티커를 처리하며 서버가 주문 가능 시간을 검증합니다."}
 		}
 		return overseasSessionPolicy{Enabled: true, Verification: "unverified", Note: "토스 주문 요청에는 세션 선택 필드가 없습니다. 현재 시각 그대로 전송하고 order-hours-closed 등 공식 서버 응답으로 접수 여부를 판정합니다."}
-	default:
+	case "kis":
 		return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "KIS 해외주식 세션별 공식 주문 경로를 사용합니다."}
+	default:
+		// 미등록 브로커는 세션별 주문 정책을 검증할 수 없으므로 fail-closed.
+		return overseasSessionPolicy{Enabled: false, Verification: "blocked", Note: "등록되지 않은 해외주식 브로커는 주문 세션을 확인할 수 없습니다."}
 	}
 }
 
@@ -156,6 +160,13 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 	prepared, err := prepareOverseasCall(c, broker.Name(), operation, raw)
 	if err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
+	// A3: 정규화한 세션이 실행 창 종류를 결정한다. daytime 계열만 전용 창을
+	// 쓰고, 나머지(프리·정규·애프터)는 비-주간 창으로 검증한다.
+	if session == "daytime" {
+		prepared.Session = "daytime"
+	} else {
+		prepared.Session = "non_daytime"
 	}
 	policy := overseasPolicy(broker.Name(), session)
 	if prepared.Mutation != orderguard.Cancel && !policy.Enabled {
@@ -389,7 +400,7 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 	if op != orderguard.New && op != orderguard.Cancel && op != orderguard.Revise {
 		return nil, orderguard.SessionUnavailable()
 	}
-	ctx, windowErr := orderWindowContext(c, d, call.Provider, "us", "", "", op)
+	ctx, windowErr := orderWindowContext(c, d, call.Provider, "us", "", call.Session, op)
 	if windowErr != nil {
 		return nil, windowErr
 	}
