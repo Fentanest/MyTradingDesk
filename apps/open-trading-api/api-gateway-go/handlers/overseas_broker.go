@@ -715,6 +715,9 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 	ctx, cancel := context.WithTimeout(c.UserContext(), d.overseasRequestBudget())
 	defer cancel()
 	symbol := strings.ToUpper(strings.TrimSpace(c.Query("PDNO")))
+	if isOverseasAllWildcard(symbol) {
+		symbol = ""
+	}
 	mapped := make([]fiber.Map, 0)
 	switch provider {
 	case "kiwoom", "ls":
@@ -962,7 +965,10 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 					return nil, fmt.Errorf("overseas orders: order quantity unavailable")
 				}
 				remaining := math.Max(0, qty-filled)
-				mapped = append(mapped, kisOrderRow(date, mapString(row, "orderId"), "", mapString(row, "symbol"), mapString(row, "symbol"), mapString(row, "side"), fmt.Sprint(qty), fmt.Sprint(filled), fmt.Sprint(remaining), mapString(row, "price"), mapString(exec, "averageFilledPrice"), tossCompactTime(mapString(row, "orderedAt")), mapString(row, "status"), "", mapString(row, "currency"), ""))
+				tossRow := kisOrderRow(date, mapString(row, "orderId"), "", mapString(row, "symbol"), mapString(row, "symbol"), mapString(row, "side"), fmt.Sprint(qty), fmt.Sprint(filled), fmt.Sprint(remaining), mapString(row, "price"), mapString(exec, "averageFilledPrice"), tossCompactTime(mapString(row, "orderedAt")), mapString(row, "status"), "", mapString(row, "currency"), "")
+				// Unknown exchange stays "" so wildcard callers ("%") never fabricate a venue.
+				tossRow["ovrs_excg_cd"] = ""
+				mapped = append(mapped, tossRow)
 			}
 			// OPEN is documented as unpaginated. CLOSED needs an explicit end.
 			if pending {

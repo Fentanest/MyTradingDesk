@@ -16,7 +16,7 @@ type Market = "kr" | "us";
 type Call = [string, unknown[]];
 // Compile the actual adapter read functions with request stubs. No API module requests,
 // credentials, browser storage or network are needed, including on unexpected paths.
-function harness(market: Market) {
+function harness(market: Market, broker?: string) {
   const path = `src/components/markets/shared/desk/live/${market}.ts`;
   const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
   const names = ["fetchAccount", "fetchOrders", "orderSide", "historyDeskStatus", "usHistoryDeskStatus", "normalizeSymbol"];
@@ -35,7 +35,7 @@ function harness(market: Market) {
   const deps = {
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, requireDeskOrderRows,
     mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
-    getStoredExecutionBroker: () => market === "kr" ? "ls" : "fixture",
+    getStoredExecutionBroker: () => broker ?? (market === "kr" ? "ls" : "fixture"),
     executionBrokerLabel: market === "kr" ? executionBrokerLabel : () => "합성 브로커",
     nowTimeLabel: () => "10:11:12",
     // Deliberately different dates at one absolute instant: KST and ET must not mix.
@@ -174,7 +174,7 @@ for (const market of ["kr", "us"] as const) {
     const result = await h.fetchOrders(h.ctx);
     assert.deepEqual(h.calls, market === "kr"
       ? [[h.pending, []], [h.history, [{ dateFrom: "20260925", dateTo: "20260925" }]]]
-      : [[h.pending, ["NASD", undefined, "pre"]], [h.history, ["AAPL", "NASD", "20260924", "20260924", undefined, "pre"]]]);
+      : [[h.pending, ["%", undefined, "pre"]], [h.history, ["", "%", "20260924", "20260924", undefined, "pre"]]]);
     const orders = result.overlay.orders!;
     // Domestic date-less pending rows belong to the requested KST day.
     // Both markets merge the same dated identity, keeping pending venue/quantity.
@@ -186,7 +186,7 @@ for (const market of ["kr", "us"] as const) {
     });
     assert.deepEqual(result.overlay.orderMeta, { authRequired: false, syncing: false, syncedAt: "10:11:12 동기화" });
     assert.deepEqual(result.overlay.orderHistory, { phase: "live" });
-    assert.equal(result.partialNote, market === "kr" ? undefined : "이력은 선택 종목 · 미체결은 계좌 전체");
+    assert.equal(result.partialNote, market === "kr" ? undefined : "");
   });
 
   test(`${market}: empty, partial and total failure retain messages and failure identity`, async () => {
@@ -194,7 +194,7 @@ for (const market of ["kr", "us"] as const) {
     assert.deepEqual((await h.fetchOrders(h.ctx)).overlay.orders, []);
     const failure = new Error("합성 실패");
     h.errors[h.pending] = failure;
-    assert.equal((await h.fetchOrders(h.ctx)).partialNote, `미체결 조회 실패 — ${market === "kr" ? "" : "선택 종목 "}당일 이력만 표시 (합성 실패)`);
+    assert.equal((await h.fetchOrders(h.ctx)).partialNote, "미체결 조회 실패 — 당일 이력만 표시 (합성 실패)");
     h.errors[h.history] = new Error("이력 실패");
     await assert.rejects(h.fetchOrders(h.ctx), (error) => error === failure);
     delete h.errors[h.pending];
@@ -205,7 +205,7 @@ for (const market of ["kr", "us"] as const) {
     h.responses[h.pending] = market === "kr" ? {} : { supported: false, message: "합성 미지원" };
     assert.equal((await h.fetchOrders(h.ctx)).partialNote, market === "kr"
       ? "미체결 조회 실패 — 당일 이력만 표시 (미체결 조회 응답이 비어 있습니다)"
-      : "미체결 조회 실패 — 선택 종목 당일 이력만 표시 (합성 미지원)");
+      : "미체결 조회 실패 — 당일 이력만 표시 (합성 미지원)");
   });
 
   test(`${market}: 401/403 preserve each market's existing authentication policy`, async () => {
@@ -229,14 +229,34 @@ for (const market of ["kr", "us"] as const) {
   });
 }
 
-test("US: missing exchange prevents every request and missing summary remains a failure", async () => {
+test("US: missing exchange prevents account request while account-wide orders still run (D519)", async () => {
   const h = harness("us");
-  for (const reader of [h.fetchOrders, h.fetchAccount]) {
-    await assert.rejects(reader({ ...h.ctx, code: "UNKNOWN" }), /거래소 확인 필요/);
-  }
+  await assert.rejects(h.fetchAccount({ ...h.ctx, code: "UNKNOWN" }), /거래소 확인 필요/);
   assert.deepEqual(h.calls, []);
+  const ordersPatch = await h.fetchOrders({ ...h.ctx, code: "UNKNOWN" });
+  assert.equal(ordersPatch.partialNote, "");
+  assert.deepEqual(h.calls, [
+    [h.pending, ["%", undefined, "pre"]],
+    [h.history, ["", "%", "20260924", "20260924", undefined, "pre"]],
+  ]);
   h.responses[h.account] = null;
   await assert.rejects(h.fetchAccount(h.ctx), /해외 잔고 조회 실패/);
+});
+
+test("US: kiwoom keeps +1 day KST ord_dt end adjustment with account-wide order scope and drops wildcard venue (D519)", async () => {
+  const h = harness("us", "kiwoom");
+  h.responses[h.pending] = h.envelope([{ ...orderFixture("us", "k1", "100000", true), exchange: "%", symbol: "MSFT" }]);
+  h.responses[h.history] = h.envelope([{ ...orderFixture("us", "k2", "090000"), exchange: "ALL", symbol: "NVDA" }]);
+  const patch = await h.fetchOrders(h.ctx);
+  assert.deepEqual(h.calls, [
+    [h.pending, ["%", undefined, "pre"]],
+    [h.history, ["", "%", "20260924", "20260925", undefined, "pre"]],
+  ]);
+  assert.equal(patch.partialNote, "");
+  assert.deepEqual(patch.overlay.orders?.map((row) => [row.code, row.orderVenue]), [
+    ["MSFT", undefined],
+    ["NVDA", undefined],
+  ]);
 });
 
 test("holdings mapping preserves zero/negative total weights and input rows", () => {

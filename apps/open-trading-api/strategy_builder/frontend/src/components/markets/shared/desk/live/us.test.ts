@@ -1267,6 +1267,49 @@ test("period candles return without index reads; RS failure stays in the common 
   assert.ok(calls.some(c => c.url.includes("index-series")));
 });
 
+test("D519: usDeskLiveAdapter.fetchOrders queries account-wide pending and history without symbol/exchange lock", async () => {
+  const original = globalThis.fetch;
+  clearSharedExecutionReads();
+  const calls = installFetch((url) => {
+    if (url.includes("/api/overseas-stock/account/inquire-nccs")) {
+      return {
+        rt_cd: "0",
+        output: [{
+          ord_dt: "20261210", odno: "p1", pdno: "MSFT", sll_buy_dvsn_cd: "02", sll_buy_dvsn_cd_name: "매수",
+          ovrs_excg_cd: "NASD", ft_ord_qty: "5", ft_ccld_qty: "0", nccs_qty: "5", ft_ord_unpr3: "420.5", ord_tmd: "100100",
+        }],
+      };
+    }
+    if (url.includes("/api/overseas-stock/account/inquire-ccnl")) {
+      return {
+        rt_cd: "0",
+        output: [{
+          ord_dt: "20261210", odno: "h1", pdno: "AAPL", sll_buy_dvsn_cd: "01", sll_buy_dvsn_cd_name: "매도",
+          ovrs_excg_cd: "NASD", ft_ord_qty: "2", ft_ccld_qty: "2", nccs_qty: "0", ft_ord_unpr3: "230.0", ord_tmd: "093500",
+        }],
+      };
+    }
+    return {};
+  });
+  try {
+    // Unknown symbol without watchlist exchange must still fetch account-wide orders.
+    const patch = await usDeskLiveAdapter.fetchOrders!({ code: "UNLISTED_X", session: "regular", timeframe: "3m" });
+    const nccs = calls.find((c) => c.url.includes("/inquire-nccs"));
+    const ccnl = calls.find((c) => c.url.includes("/inquire-ccnl"));
+    assert.ok(nccs && ccnl);
+    const nccsParams = new URL(nccs.url, "http://fixture").searchParams;
+    const ccnlParams = new URL(ccnl.url, "http://fixture").searchParams;
+    assert.equal(nccsParams.get("OVRS_EXCG_CD"), "%");
+    assert.equal(ccnlParams.get("PDNO"), "");
+    assert.equal(ccnlParams.get("OVRS_EXCG_CD"), "%");
+    assert.equal(patch.partialNote, "");
+    assert.deepEqual(patch.overlay.orders?.map((o) => [o.orderNo, o.code]), [["p1", "MSFT"], ["h1", "AAPL"]]);
+  } finally {
+    globalThis.fetch = original;
+    clearSharedExecutionReads();
+  }
+});
+
 test("S4b: finality provisional 은 provisional 로 매핑되고 지난 봉에 unsettled 를 세우지 않는다", () => {
   const bar = (startTs: number, finality: "provisional" | "final") => ({
     startTs, endTs: startTs + 86_400,

@@ -1135,11 +1135,8 @@ function usHistoryDeskStatus(row: OverseasOrderHistoryRow): DeskOrder["status"] 
 }
 
 async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  // 미체결 + 당일 이력을 **같은 폴 주기에** 병렬 조회한다 — 추가 폴 금지(규칙 7,
-  // 주기는 어댑터 intervals.orders 하나뿐이다).
-  const exchange = await orderExchangeOf(ctx.code, ctx.exchange);
-  if (!exchange) throw new Error("거래소 확인 필요");
-  const symbol = normalizeSymbol(ctx.code);
+  // 미체결 + 당일 이력을 **같은 폴 주기에** 계좌 전체 범위로 병렬 조회한다 — 추가 폴 금지(규칙 7,
+  // 주기는 어댑터 intervals.orders 하나뿐이다). 선택 종목 거래소 확인 실패로 계좌 전체 조회를 막지 않는다(D519).
   // "오늘"은 ET 거래일 기준 — KST 고정 오프셋 계산 금지(규칙 12).
   const range = recentNewYorkDateRange(1);
   if (getStoredExecutionBroker() === "kiwoom") {
@@ -1148,6 +1145,11 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     next.setUTCDate(next.getUTCDate() + 1);
     range.end = next.toISOString().slice(0, 10).replaceAll("-", "");
   }
+  const explicitVenue = (value: string) => {
+    const trimmed = value.trim();
+    const upper = trimmed.toUpperCase();
+    return !trimmed || upper === "%" || upper === "ALL" ? undefined : trimmed;
+  };
   const decode = <T,>(value: { supported: boolean; orders: T[]; queryFailed?: boolean; partial?: boolean; message?: string; cachedAt?: string }, fallback: string, delayed: string) => ({
     rows: value.supported ? value.orders : null,
     error: value.supported
@@ -1157,9 +1159,8 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     cachedAt: value.cachedAt,
   });
   return fetchDeskOrders({
-    pending: async () => decode(await getOverseasPendingOrders(exchange, undefined, ctx.session), "해외 미체결 조회 미지원", "미체결 조회 지연"),
-    // History is selected-symbol only; pending is account-wide. Preserve that scope.
-    history: async () => decode(await getOverseasOrderHistory(symbol, exchange, range.start, range.end, undefined, ctx.session), "해외 이력 조회 미지원", "주문 이력 조회 지연"),
+    pending: async () => decode(await getOverseasPendingOrders("%", undefined, ctx.session), "해외 미체결 조회 미지원", "미체결 조회 지연"),
+    history: async () => decode(await getOverseasOrderHistory("", "%", range.start, range.end, undefined, ctx.session), "해외 이력 조회 미지원", "주문 이력 조회 지연"),
     decodeHistory: (row) => ({
       time: row.orderTime,
       side: row.sideLabel.includes("매도") || row.sideCode === "01" ? "매도" : "매수",
@@ -1169,7 +1170,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       status: usHistoryDeskStatus(row),
       orderNo: row.orderNo,
       orderDate: row.orderDate,
-      orderVenue: row.exchange || undefined,
+      orderVenue: explicitVenue(row.exchange),
       orgNo: row.orderBranchNo || undefined,
       code: normalizeSymbol(row.symbol),
     }),
@@ -1183,15 +1184,15 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       status: pendingDeskOrderStatus({ qty: order.orderedQty, filledQty: order.filledQty, openQty: order.remainingQty, rejected: Boolean(order.rejectReason) }),
       orderNo: order.orderNo,
       orderDate: order.orderDate,
-      orderVenue: order.exchange || undefined,
+      orderVenue: explicitVenue(order.exchange),
       code: normalizeSymbol(order.symbol),
     }),
     timeLabel: (pending, history) => pending.cachedAt || history.cachedAt || (pending.error || history.error ? "시각 미확인" : nowTimeLabel()),
     partialNote: (pendingError, historyError) => pendingError
-      ? `미체결 조회 실패 — 선택 종목 당일 이력만 표시 (${errorMessage(pendingError, "조회 실패")})`
+      ? `미체결 조회 실패 — 당일 이력만 표시 (${errorMessage(pendingError, "조회 실패")})`
       : historyError
         ? `당일 이력 조회 실패 — 미체결만 표시 (${errorMessage(historyError, "조회 실패")})`
-        : "이력은 선택 종목 · 미체결은 계좌 전체",
+        : "",
   });
 }
 

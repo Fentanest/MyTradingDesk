@@ -1,6 +1,10 @@
 package handlers
 
-import "github.com/gofiber/fiber/v2"
+import (
+	"strings"
+
+	"github.com/gofiber/fiber/v2"
+)
 
 // ProductBroker extends the existing domestic-stock contract without adding
 // broker APIs. The generated route supplies its exact operation and KIS proxy;
@@ -55,9 +59,47 @@ func (b kisBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, op
 	}
 	return kis(c)
 }
+func isOverseasAllWildcard(value string) bool {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "", "%", "ALL":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeKISOverseasAccountQuery(c *fiber.Ctx, d *Deps, operation string) {
+	args := c.Request().URI().QueryArgs()
+	switch operation {
+	case "inquire-nccs":
+		// KIS TTTS3018R/VTTS3018R: NASD queries all US markets; blank/wildcard cannot be sent.
+		if val, _ := firstQueryValue(c, "OVRS_EXCG_CD", "ovrs_excg_cd"); isOverseasAllWildcard(val) {
+			args.Set("OVRS_EXCG_CD", "NASD")
+			args.Del("ovrs_excg_cd")
+		}
+	case "inquire-ccnl":
+		// KIS TTTS3035R/VTTS3035R: prod uses "%" for all symbols/exchanges; vps requires "".
+		wildcard := "%"
+		if executionTradeMode(c, d) == "vps" {
+			wildcard = ""
+		}
+		if val, _ := firstQueryValue(c, "PDNO", "pdno"); isOverseasAllWildcard(val) {
+			args.Set("PDNO", wildcard)
+			args.Del("pdno")
+		}
+		if val, _ := firstQueryValue(c, "OVRS_EXCG_CD", "ovrs_excg_cd"); isOverseasAllWildcard(val) {
+			args.Set("OVRS_EXCG_CD", wildcard)
+			args.Del("ovrs_excg_cd")
+		}
+	}
+}
+
 func (b kisBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
 	if !b.Capabilities().Products[product].Balance {
 		return unsupportedProduct(c, b.Name(), product, operation)
+	}
+	if product == OverseasStock {
+		normalizeKISOverseasAccountQuery(c, d, operation)
 	}
 	return kis(c)
 }

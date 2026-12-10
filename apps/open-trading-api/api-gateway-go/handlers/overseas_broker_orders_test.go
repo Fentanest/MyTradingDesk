@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
@@ -716,6 +718,179 @@ func TestOverseasOrdersDeadlineStopsUpstream(t *testing.T) {
 		t.Fatalf("deadline must cancel upstream without next date/retry: HTTP %d calls=%d elapsed=%s %v", status, transport.calls.Load(), elapsed, body)
 	}
 	t.Logf("slow upstream cancelled: calls=%d elapsed=%s injected_budget=%s", transport.calls.Load(), elapsed, budget)
+}
+
+func TestOverseasOrdersKISWildcardNormalization(t *testing.T) {
+	var seenPath, seenTRID, seenExcg, seenPDNO string
+	expires := time.Now().In(time.FixedZone("KST", 9*3600)).Add(2 * time.Hour).Format("2006-01-02 15:04:05")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"test-only","access_token_token_expired":"%s"}`, expires)
+			return
+		}
+		seenPath = r.URL.Path
+		seenTRID = r.Header.Get("tr_id")
+		seenExcg = r.URL.Query().Get("OVRS_EXCG_CD")
+		seenPDNO = r.URL.Query().Get("PDNO")
+		fmt.Fprint(w, `{"rt_cd":"0","msg1":"OK","output":[]}`)
+	}))
+	defer server.Close()
+
+	manager := auth.NewManager(&config.Config{
+		MyApp: "test-app", MySec: "test-sec", ProdUrl: server.URL,
+		MyAcctStock: "00000000", MyProd: "01",
+	})
+	deps := &Deps{Auth: manager, KIS: kis.NewClient(manager), DataRoot: t.TempDir()}
+	app := fiber.New()
+	RegisterOverseasStockAccountGenerated(app.Group("/api/overseas-stock/account"), deps)
+
+	// 1. KIS inquire-nccs: "" / "%" / "ALL" -> "NASD"; explicit exchange preserved.
+	for _, tc := range []struct {
+		name     string
+		query    string
+		wantExcg string
+	}{
+		{"percent", "OVRS_EXCG_CD=%25&SORT_SQN=DS", "NASD"},
+		{"all", "OVRS_EXCG_CD=ALL&SORT_SQN=DS", "NASD"},
+		{"lower-all", "ovrs_excg_cd=%20all%20&SORT_SQN=DS", "NASD"},
+		{"blank", "OVRS_EXCG_CD=&SORT_SQN=DS", "NASD"},
+		{"explicit-nyse", "OVRS_EXCG_CD=NYSE&SORT_SQN=DS", "NYSE"},
+		{"explicit-sehk", "OVRS_EXCG_CD=SEHK&SORT_SQN=DS", "SEHK"},
+	} {
+		t.Run("nccs/"+tc.name, func(t *testing.T) {
+			seenPath, seenTRID, seenExcg, seenPDNO = "", "", "", ""
+			req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-nccs?"+tc.query, nil)
+			req.Header.Set("X-Execution-Broker", "kis")
+			req.Header.Set("X-Execution-Profile", "prod")
+			resp, err := app.Test(req, testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 200 || seenPath != "/uapi/overseas-stock/v1/trading/inquire-nccs" || seenTRID != "TTTS3018R" || seenExcg != tc.wantExcg {
+				t.Fatalf("HTTP %d path=%q tr=%q OVRS_EXCG_CD=%q want=%q", resp.StatusCode, seenPath, seenTRID, seenExcg, tc.wantExcg)
+			}
+		})
+	}
+
+	// 2. KIS inquire-ccnl: prod normalizes wildcards to "%"; explicit values stay intact.
+	baseCCNL := "ORD_STRT_DT=20261210&ORD_END_DT=20261210&SLL_BUY_DVSN=00&CCLD_NCCS_DVSN=00&SORT_SQN=DS"
+	for _, tc := range []struct {
+		name     string
+		profile  string
+		query    string
+		wantPDNO string
+		wantExcg string
+	}{
+		{"prod-blank-and-percent", "prod", baseCCNL + "&PDNO=&OVRS_EXCG_CD=%25", "%", "%"},
+		{"prod-all", "prod", baseCCNL + "&PDNO=ALL&OVRS_EXCG_CD=all", "%", "%"},
+		{"prod-explicit", "prod", baseCCNL + "&PDNO=AAPL&OVRS_EXCG_CD=NYSE", "AAPL", "NYSE"},
+		{"vps-percent-to-blank", "paper", baseCCNL + "&PDNO=%25&OVRS_EXCG_CD=%25", "", ""},
+		{"vps-all-to-blank", "paper", baseCCNL + "&PDNO=ALL&OVRS_EXCG_CD=ALL", "", ""},
+		{"vps-explicit", "paper", baseCCNL + "&PDNO=AAPL&OVRS_EXCG_CD=NYSE", "AAPL", "NYSE"},
+	} {
+		t.Run("ccnl/"+tc.name, func(t *testing.T) {
+			seenPath, seenTRID, seenExcg, seenPDNO = "", "", "", ""
+			req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-ccnl?"+tc.query, nil)
+			req.Header.Set("X-Execution-Broker", "kis")
+			req.Header.Set("X-Execution-Profile", tc.profile)
+			resp, err := app.Test(req, testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 200 || seenPath != "/uapi/overseas-stock/v1/trading/inquire-ccnl" || seenPDNO != tc.wantPDNO || seenExcg != tc.wantExcg {
+				t.Fatalf("HTTP %d path=%q PDNO=%q (want %q) OVRS_EXCG_CD=%q (want %q)", resp.StatusCode, seenPath, seenPDNO, tc.wantPDNO, seenExcg, tc.wantExcg)
+			}
+		})
+	}
+}
+
+func TestOverseasOrdersAllBrokerWildcardAccountScope(t *testing.T) {
+	t.Run("ls-inquire-nccs-wildcard", func(t *testing.T) {
+		var seen []string
+		app := overseasDailyFixture(t, "ls", func(body map[string]any, _ string) (map[string]any, bool) {
+			market := mapString(body, "OrdMktCode")
+			seen = append(seen, market+":"+mapString(body, "IsuNo"))
+			symbol := "AAPL"
+			if market == "81" {
+				symbol = "IBM"
+			}
+			return overseasDailyResponse("ls", []any{map[string]any{
+				"OrdNo": market, "OrdMktCode": market, "ShtnIsuNo": symbol, "OrdQty": 2, "UnercQty": 1,
+			}}), false
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-nccs?OVRS_EXCG_CD=%25&PDNO=%25&SORT_SQN=DS", nil)
+		req.Header.Set("X-Execution-Broker", "ls")
+		req.Header.Set("X-Execution-Profile", "prod")
+		resp, err := app.Test(req, testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		rows := firstArrayObjectsByKeys(body, "output")
+		if resp.StatusCode != 200 || strings.Join(seen, ",") != "82:,81:" || len(rows) != 2 ||
+			rows[0]["pdno"] != "AAPL" || rows[1]["pdno"] != "IBM" {
+			t.Fatalf("LS wildcard nccs failed: HTTP %d seen=%v body=%v", resp.StatusCode, seen, body)
+		}
+	})
+
+	t.Run("kiwoom-wildcard-both-routes", func(t *testing.T) {
+		for _, route := range []string{"inquire-nccs", "inquire-ccnl"} {
+			var seenPairs []string
+			app := overseasDailyFixture(t, "kiwoom", func(body map[string]any, _ string) (map[string]any, bool) {
+				seenPairs = append(seenPairs, mapString(body, "stk_cd")+"|"+mapString(body, "stex_tp"))
+				return overseasDailyResponse("kiwoom", []any{
+					map[string]any{"ord_no": "1", "stk_cd": "AAPL", "ord_qty": "2", "ord_remnq": "1", "ord_time": "10:00:00"},
+					map[string]any{"ord_no": "2", "stk_cd": "MSFT", "ord_qty": "3", "ord_remnq": "2", "ord_time": "10:01:00"},
+				}), false
+			})
+			req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/"+route+"?PDNO=%25&OVRS_EXCG_CD=%25&ORD_STRT_DT=20261210&ORD_END_DT=20261210", nil)
+			req.Header.Set("X-Execution-Broker", "kiwoom")
+			req.Header.Set("X-Execution-Profile", "prod")
+			resp, err := app.Test(req, testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			rows := firstArrayObjectsByKeys(body, "output")
+			if resp.StatusCode != 200 || strings.Join(seenPairs, ",") != "|" || len(rows) != 2 ||
+				rows[0]["pdno"] != "AAPL" || rows[1]["pdno"] != "MSFT" {
+				t.Fatalf("kiwoom %s wildcard failed: HTTP %d seen=%v body=%v", route, resp.StatusCode, seenPairs, body)
+			}
+		}
+	})
+
+	t.Run("toss-wildcard-symbol-omitted-and-empty-venue", func(t *testing.T) {
+		var seenSymbol string
+		app := overseasTossFixture(t, func(w http.ResponseWriter, r *http.Request) {
+			seenSymbol = r.URL.Query().Get("symbol")
+			json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"orders": []any{
+					overseasTossOrder(1, "AAPL", "2026-10-20T23:30:00+09:00"),
+					overseasTossOrder(2, "MSFT", "2026-10-20T23:31:00+09:00"),
+				},
+				"hasNext": false,
+			}})
+		})
+		status, body := overseasHistoryRequest(t, app, "toss", "PDNO=%25&OVRS_EXCG_CD=%25&ORD_STRT_DT=20261020&ORD_END_DT=20261020")
+		rows := firstArrayObjectsByKeys(body, "output")
+		if status != 200 || seenSymbol != "" || len(rows) != 2 {
+			t.Fatalf("toss wildcard failed: HTTP %d seenSymbol=%q rows=%d body=%v", status, seenSymbol, len(rows), body)
+		}
+		if v, ok := rows[0]["ovrs_excg_cd"]; !ok || v != "" {
+			t.Fatalf("toss row must expose explicit empty ovrs_excg_cd, got %#v (ok=%v)", v, ok)
+		}
+	})
 }
 
 func TestOverseasOrdersLateResponseKeepsRequestScope(t *testing.T) {
