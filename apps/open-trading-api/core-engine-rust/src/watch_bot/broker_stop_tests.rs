@@ -860,38 +860,92 @@ async fn w8b_n26_n42_stop_fill_restart_reconcile_exact_once_and_no_duplicate_ord
         (5, Some(504))
     );
 
-    // Re-running the resting-stop reconciliation on the restarted manager must
-    // observe the already-applied cumulative fill and issue no duplicate order.
+    // Broker contract order numbers: the resting stop is 1234567 while the
+    // executed child order is 7654321, exactly as the persisted ledger fill.
     let scope = cycle.gateway.scope("005930", &chain.trading_date);
     let input = json!({
         "operation_id": chain.cancel_operation_id, "operation": "stop_new", "version": 1,
         "expected_scope": scope, "observed_scope": scope, "read_ok": true, "complete": true,
         "candidates": 1, "identity": "order_number",
-        "expected_order_no": "1234567", "order_no": "1234567",
-        "state": "live", "ordered": "10", "filled": "5", "remaining": "5", "stop_verified": true,
+        "expected_order_no": "7654321", "order_no": "7654321",
+        "state": "live", "ordered": "10", "filled": "7", "remaining": "3", "stop_verified": true,
     });
     let contract: Contract =
         serde_json::from_str(include_str!("../../../contracts/order-reconcile-v1.json")).unwrap();
     let decision = order_reconcile::decide(&contract, &serde_json::from_value(input.clone()).unwrap());
+    assert_eq!(
+        decision.status, "confirmed",
+        "the reconcile fixture must be a confirmed broker observation"
+    );
     *facts.lock().unwrap() = json!({
         "input": input, "decision": decision, "evidence_ref": "private:w8b", "revision": 40,
-        "trading_date": chain.trading_date, "symbol": "005930", "order_no": "1234567",
-        "original_order_no": "1234567", "organization_no": "00123", "venue": "KRX",
-        "children_complete": true, "session_open": true, "filled_qty": 5,
-        "cumulative_amount": 504,
+        "trading_date": chain.trading_date, "symbol": "005930", "order_no": "7654321",
+        "original_order_no": "1234567", "child_order_no": "7654321",
+        "organization_no": "00123", "venue": "KRX",
+        "children_complete": true, "session_open": true, "filled_qty": 7,
+        "cumulative_amount": 704,
     });
 
+    // Step 1: on the restarted manager the resting-stop reconciliation must
+    // walk the real reconcile → accounting → durable save path and apply the
+    // new cumulative fill (5 → 7 shares) exactly once.
     let mut final_job = reload(restarted.clone()).await;
     let mut final_row = final_job.stocks[0].clone();
     let mut final_revision = final_job.runtime.state_revision;
     let reads = post_count("reconcile");
+    cycle
+        .reconcile_resting(
+            &restarted.watch_bot,
+            &mut final_job,
+            &mut final_revision,
+            &mut final_row,
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_count("reconcile"), reads + 1);
+    assert_eq!(owned(&final_job), 3);
+    let filled = ledger(&final_job);
+    assert_eq!(filled.len(), 1);
+    assert_eq!((filled[0].quantity, filled[0].gross_amount), (7, Some(704)));
+    for purpose in [
+        "dependent_stop_cancel",
+        "orphan_cancel",
+        "stop_restore",
+        "decision_input",
+        "preflight",
+    ] {
+        assert_eq!(post_count(purpose), 0, "duplicate order path fired: {purpose}");
+    }
+    let durable_step1 =
+        persistence::replay_workspace_after_publication_failure(&root_path, &identity).unwrap();
+    assert_eq!(owned(&durable_step1.jobs[0]), 3);
+    let durable_step1_fills = ledger(&durable_step1.jobs[0]);
+    assert_eq!(durable_step1_fills.len(), 1);
+    assert_eq!(
+        (durable_step1_fills[0].quantity, durable_step1_fills[0].gross_amount),
+        (7, Some(704))
+    );
+    drop(cycle);
+    drop(restarted);
+
+    // Step 2: after another restart the same confirmed cumulative fact must be
+    // a byte-identical no-op and must not issue a duplicate order.
+    let second_restart = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+    let mut replay_job = reload(second_restart.clone()).await;
+    let mut replay_row = replay_job.stocks[0].clone();
+    let mut replay_revision = replay_job.runtime.state_revision;
+    let replay_cycle = context(&second_restart, &costs);
+    assert_eq!(owned(&replay_job), 3);
+    let before_noop =
+        persistence::replay_workspace_after_publication_failure(&root_path, &identity).unwrap();
+    let reads = post_count("reconcile");
     for _ in 0..2 {
-        cycle
+        replay_cycle
             .reconcile_resting(
-                &restarted.watch_bot,
-                &mut final_job,
-                &mut final_revision,
-                &mut final_row,
+                &second_restart.watch_bot,
+                &mut replay_job,
+                &mut replay_revision,
+                &mut replay_row,
             )
             .await
             .unwrap();
@@ -906,12 +960,51 @@ async fn w8b_n26_n42_stop_fill_restart_reconcile_exact_once_and_no_duplicate_ord
     ] {
         assert_eq!(post_count(purpose), 0, "duplicate order path fired: {purpose}");
     }
-    assert_eq!(owned(&final_job), 5);
-    let final_fills = ledger(&final_job);
-    assert_eq!(final_fills.len(), 1);
+    assert_eq!(owned(&replay_job), 3);
+    let replay_fills = ledger(&replay_job);
+    assert_eq!(replay_fills.len(), 1);
     assert_eq!(
-        (final_fills[0].quantity, final_fills[0].gross_amount),
-        (5, Some(504))
+        (replay_fills[0].quantity, replay_fills[0].gross_amount),
+        (7, Some(704))
+    );
+    let after_noop =
+        persistence::replay_workspace_after_publication_failure(&root_path, &identity).unwrap();
+    assert_eq!(
+        serde_json::to_value(&after_noop).unwrap(),
+        serde_json::to_value(&before_noop).unwrap(),
+        "a replayed cumulative fill must not rewrite durable workspace bytes"
+    );
+
+    // A regressed cumulative cursor is still rejected after restart and cannot
+    // move ownership or the stop ledger.
+    let backwards = OwnerAck {
+        order_no: "7654321".into(),
+        cumulative_cursor: 5,
+        cumulative_amount: 504,
+        cancelled_quantity: None,
+        owner_accounting_revision: 50,
+    };
+    assert!(replay_cycle
+        .apply_accounting(
+            &mut replay_job,
+            &mut replay_row,
+            &chain,
+            &backwards,
+            3
+        )
+        .is_err());
+    assert_eq!(owned(&replay_job), 3);
+    let backwards_fills = ledger(&replay_job);
+    assert_eq!((backwards_fills.len(), backwards_fills[0].quantity), (1, 7));
+    assert_eq!(backwards_fills[0].gross_amount, Some(704));
+    let durable_backwards =
+        persistence::replay_workspace_after_publication_failure(&root_path, &identity).unwrap();
+    assert_eq!(owned(&durable_backwards.jobs[0]), 3);
+    let durable_backwards_fills = ledger(&durable_backwards.jobs[0]);
+    assert_eq!(durable_backwards_fills.len(), 1);
+    assert_eq!(
+        (durable_backwards_fills[0].quantity, durable_backwards_fills[0].gross_amount),
+        (7, Some(704))
     );
 
     server.abort();
