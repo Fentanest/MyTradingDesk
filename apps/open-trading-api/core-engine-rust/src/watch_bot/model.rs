@@ -105,6 +105,14 @@ pub(super) struct WorkspacePersistenceHead {
     pub(super) delta_records: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchBotCreateIntentRecord {
+    pub client_request_id: String,
+    pub job_id: String,
+    pub request_digest: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WatchBotWorkspaceFile {
     #[serde(skip)]
@@ -128,6 +136,9 @@ pub struct WatchBotWorkspaceFile {
     pub job_revision_clock: u64,
     #[serde(default)]
     pub jobs: Vec<WatchBotPersistedJob>,
+    /// Durable create-job idempotency ledger keyed by `client_request_id` (24h TTL).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub create_intents: Vec<WatchBotCreateIntentRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1550,7 +1561,7 @@ pub struct WatchBotEvent {
     pub order_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertWatchBotJobRequest {
     #[serde(default)]
     pub user_id: String,
@@ -1560,6 +1571,8 @@ pub struct UpsertWatchBotJobRequest {
     pub workspace_kind: String,
     #[serde(default)]
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
     pub name: String,
     #[serde(default)]
     pub strategy_id: String,

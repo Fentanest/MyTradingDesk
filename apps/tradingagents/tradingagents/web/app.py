@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import threading
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -40,6 +41,7 @@ from .watch_bot_bridge import (
     WatchBotBridgeError,
     create_watch_bot_jobs,
 )
+from .watch_job_intents import WatchJobIntentStore
 
 
 class RunCreateRequest(BaseModel):
@@ -250,29 +252,67 @@ def api_run_report_structured(run_id: str) -> dict[str, Any]:
     return payload
 
 
-# Process-local results by (run_id, client_request_id); creation is serialized.
+# Durable 24h results by (run_id, client_request_id); creation is serialized.
 _watch_job_lock = threading.Lock()
-_watch_job_results: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+
+
+def _watch_job_intents_root() -> Path:
+    return Path(DEFAULT_CONFIG["results_dir"])
+
+
+_watch_job_intents = WatchJobIntentStore(_watch_job_intents_root)
+
+
+def _all_watch_job_results_ok(response: dict[str, Any]) -> bool:
+    results = response.get("results")
+    return (
+        isinstance(results, list)
+        and len(results) > 0
+        and all(isinstance(item, dict) and item.get("ok") is True for item in results)
+    )
 
 
 @app.post("/api/runs/{run_id}/watch-job")
 def api_run_create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> dict[str, Any]:
     if payload.client_request_id is None:
         return _create_watch_job(run_id, payload)
-    key = (run_id, payload.client_request_id)
+    client_request_id = payload.client_request_id.strip()
+    if not client_request_id or len(client_request_id) > 128:
+        raise HTTPException(
+            status_code=422,
+            detail="client_request_id must be 1 to 128 non-blank characters",
+        )
     inputs = payload.model_dump(exclude={"client_request_id"})
     with _watch_job_lock:
-        previous = _watch_job_results.get(key)
+        previous = _watch_job_intents.get(run_id, client_request_id)
         if previous is not None:
-            if previous[0] != inputs:
-                raise HTTPException(status_code=409, detail="client_request_id already used with different inputs")
-            return previous[1]
-        response = _create_watch_job(run_id, payload)
-        _watch_job_results[key] = (inputs, response)
+            if previous.get("inputs") != inputs:
+                raise HTTPException(
+                    status_code=409,
+                    detail="client_request_id already used with different inputs",
+                )
+            return previous["response"]
+        response = _create_watch_job(
+            run_id,
+            payload,
+            client_request_id=client_request_id,
+        )
+        if _all_watch_job_results_ok(response):
+            _watch_job_intents.put(
+                run_id,
+                client_request_id,
+                inputs=inputs,
+                response=response,
+            )
         return response
 
 
-def _create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> dict[str, Any]:
+def _create_watch_job(
+    run_id: str,
+    payload: WatchJobCreateRequest,
+    *,
+    client_request_id: str | None = None,
+) -> dict[str, Any]:
     """테마 D2 Unit3 — 리포트 트레이드플랜으로 감시봇(watch-bot) 잡 생성.
 
     리포트의 진입가/손절/목표가를 읽어 "진입가 지정가 진입 + 보호 스톱/익절" 잡을
@@ -284,13 +324,16 @@ def _create_watch_job(run_id: str, payload: WatchJobCreateRequest) -> dict[str, 
     targets = [t for t in payload.targets if t in ("dry", "live")]
     if not targets:
         raise HTTPException(status_code=400, detail="targets must include 'dry' and/or 'live'")
+    create_kwargs: dict[str, Any] = {
+        "targets": targets,
+        "execution_provider": payload.execution_provider or "kis",
+        "quantity_per_trade": payload.quantity_per_trade,
+    }
+    if client_request_id is not None:
+        create_kwargs["client_request_id"] = client_request_id
+        create_kwargs["run_id"] = run_id
     try:
-        results = create_watch_bot_jobs(
-            report,
-            targets=targets,
-            execution_provider=payload.execution_provider or "kis",
-            quantity_per_trade=payload.quantity_per_trade,
-        )
+        results = create_watch_bot_jobs(report, **create_kwargs)
     except TradePlanInputError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except WatchBotBridgeError as exc:

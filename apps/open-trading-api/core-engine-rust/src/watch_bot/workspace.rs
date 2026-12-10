@@ -607,6 +607,7 @@ pub(super) fn empty_workspace(
         updated_at: now_rfc3339(),
         job_revision_clock: 0,
         jobs: Vec::new(),
+        create_intents: Vec::new(),
     }
 }
 
