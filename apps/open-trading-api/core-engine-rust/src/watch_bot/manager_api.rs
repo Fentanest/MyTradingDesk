@@ -922,7 +922,16 @@ impl WatchBotManager {
     pub async fn upsert_job(
         &self,
         state: Arc<EngineState>,
+        request: UpsertWatchBotJobRequest,
+    ) -> Result<WatchBotPersistedJob, String> {
+        self.upsert_job_at(state, request, Utc::now()).await
+    }
+
+    pub(super) async fn upsert_job_at(
+        &self,
+        state: Arc<EngineState>,
         mut request: UpsertWatchBotJobRequest,
+        now_utc: chrono::DateTime<Utc>,
     ) -> Result<WatchBotPersistedJob, String> {
         let user_id = sanitize_user_id(&request.user_id);
         let mode = normalize_mode_str(&request.mode);
@@ -935,13 +944,46 @@ impl WatchBotManager {
             crate::live_orders::require_workspace(&workspace_kind)?;
         }
 
-        let now = now_rfc3339();
+        let create_intent_key = if request.id.trim().is_empty() {
+            match request.client_request_id.as_deref() {
+                Some(client_request_id) => Some((
+                    client_request_id.to_string(),
+                    super::api::upsert_request_digest(&request, &user_id, &mode, &workspace_kind)?,
+                )),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let now = now_utc.to_rfc3339();
         let key = workspace_key(&user_id, &mode, &workspace_kind);
         let persisted = {
             let mut guard = self.inner.lock().await;
             let peers = fingerprint_peers(&guard, &key, &request.id, request.dry_run);
             let workspace =
                 available_workspace_mut(&mut guard, &key, &user_id, &mode, &workspace_kind)?;
+
+            if let Some((client_request_id, request_digest)) = create_intent_key.as_ref() {
+                if let Some(intent) = workspace.create_intents.iter().find(|record| {
+                    record.client_request_id == *client_request_id
+                        && super::api::is_create_intent_active(record, now_utc)
+                }) {
+                    if intent.request_digest != *request_digest {
+                        return Err(super::api::CLIENT_REQUEST_ID_CONFLICT_ERR.to_string());
+                    }
+                    if let Some(existing_job) = workspace
+                        .jobs
+                        .iter()
+                        .find(|job| job.config.id == intent.job_id)
+                        .cloned()
+                    {
+                        return Ok(existing_job);
+                    }
+                    return Err(super::api::CLIENT_REQUEST_ID_DELETED_ERR.to_string());
+                }
+            }
+
             let durable_snapshot = workspace.clone();
 
             let existing = workspace
@@ -986,7 +1028,7 @@ impl WatchBotManager {
                 super::observation::explicit_start(
                     &mut existing,
                     false,
-                    chrono::Utc::now().timestamp_millis(),
+                    now_utc.timestamp_millis(),
                 )?;
             } else {
                 super::observation::refresh_requirements(&mut existing)?;
@@ -997,6 +1039,15 @@ impl WatchBotManager {
             workspace.mode = mode.clone();
             workspace.workspace_kind = workspace_kind.clone();
             workspace.updated_at = now.clone();
+            if let Some((client_request_id, request_digest)) = create_intent_key {
+                super::api::prune_expired_create_intents(&mut workspace.create_intents, now_utc);
+                workspace.create_intents.push(WatchBotCreateIntentRecord {
+                    client_request_id,
+                    job_id: existing.config.id.clone(),
+                    request_digest,
+                    created_at: now.clone(),
+                });
+            }
             let revision = upsert_workspace_job(workspace, existing.clone());
             existing.runtime.state_revision = revision;
             save_workspace_file_or_restore(&state.data_root, workspace, durable_snapshot)?;

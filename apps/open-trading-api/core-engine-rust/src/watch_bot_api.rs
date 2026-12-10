@@ -163,11 +163,13 @@ pub(crate) async fn auto_trading_upsert_job(
     }
     match state.watch_bot.upsert_job(state.clone(), request).await {
         Ok(job) => Ok(Json(json!({"status": "success", "data": job}))),
-        Err(message) if message.contains("미장 일봉 신호 시점") => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"status": "error", "message": message})),
-        )),
-        Err(message) => Ok(Json(json!({"status": "error", "message": message}))),
+        Err(message) => {
+            if let Some(status) = watch_bot::upsert_error_http_status(&message) {
+                Err((status, Json(json!({"status": "error", "message": message}))))
+            } else {
+                Ok(Json(json!({"status": "error", "message": message})))
+            }
+        }
     }
 }
 

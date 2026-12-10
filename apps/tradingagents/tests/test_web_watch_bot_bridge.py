@@ -202,17 +202,27 @@ def test_watch_job_endpoint_reads_report_and_creates_jobs(monkeypatch):
     assert captured["broker"] == "ls"
 
 
-def test_watch_job_endpoint_retry_with_same_key_does_not_create_again(monkeypatch):
+def test_watch_job_endpoint_retry_with_same_key_does_not_create_again(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from tradingagents.default_config import DEFAULT_CONFIG
     from tradingagents.web import app as web_app
 
+    monkeypatch.setitem(DEFAULT_CONFIG, "results_dir", str(tmp_path))
+    web_app._watch_job_intents.clear_memory()
     monkeypatch.setattr(web_app.manager, "get_structured_report", lambda run_id: _buy_report())
-    monkeypatch.setattr(web_app, "_watch_job_results", {})
     calls = []
 
-    def fake_create(report, *, targets, execution_provider, quantity_per_trade):
-        calls.append(list(targets))
+    def fake_create(
+        report,
+        *,
+        targets,
+        execution_provider,
+        quantity_per_trade,
+        client_request_id=None,
+        run_id=None,
+    ):
+        calls.append((list(targets), client_request_id, run_id))
         return [{"target": t, "ok": True, "status_code": 200, "job": {"id": f"J{len(calls)}"}, "message": None} for t in targets]
 
     monkeypatch.setattr(web_app, "create_watch_bot_jobs", fake_create)
@@ -222,6 +232,7 @@ def test_watch_job_endpoint_retry_with_same_key_does_not_create_again(monkeypatc
     retry = client.post("/api/runs/run-xyz/watch-job", json=body)
     assert first.status_code == retry.status_code == 200
     assert retry.json() == first.json() and len(calls) == 1
+    assert calls[0] == (["dry"], "k1", "run-xyz")
     changed = client.post("/api/runs/run-xyz/watch-job", json={**body, "quantity_per_trade": 2})
     assert changed.status_code == 409 and len(calls) == 1
     other = client.post("/api/runs/run-xyz/watch-job", json={"targets": ["dry"], "client_request_id": "k2"})
@@ -287,3 +298,220 @@ def test_create_jobs_reports_partial_failure_without_aborting():
     assert by_target["dry"]["ok"] is True
     assert by_target["live"]["ok"] is False
     assert "connection refused" in by_target["live"]["message"]
+
+
+def test_create_jobs_forwards_deterministic_client_request_id_per_target():
+    calls = []
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"status": "success", "data": {"id": "job-1"}}
+
+    def fake_post(url, json=None, timeout=None):
+        calls.append((url, json))
+        return _Resp()
+
+    bridge.create_watch_bot_jobs(
+        _buy_report(),
+        targets=["dry", "live"],
+        base_url="http://gw:2997",
+        post=fake_post,
+        client_request_id="req-abc",
+        run_id="run-xyz",
+    )
+    assert len(calls) == 2
+    dry_key = calls[0][1]["client_request_id"]
+    live_key = calls[1][1]["client_request_id"]
+    assert dry_key != live_key
+    assert dry_key == bridge.derive_watch_bot_client_request_id(
+        "req-abc", target="dry", run_id="run-xyz"
+    )
+    assert live_key == bridge.derive_watch_bot_client_request_id(
+        "req-abc", target="live", run_id="run-xyz"
+    )
+    assert len(dry_key) <= 128 and len(live_key) <= 128
+
+    long_key = bridge.derive_watch_bot_client_request_id(
+        "k" * 128, target="live", run_id="run-very-long-identifier"
+    )
+    assert len(long_key) <= 128
+    assert long_key == bridge.derive_watch_bot_client_request_id(
+        "k" * 128, target="live", run_id="run-very-long-identifier"
+    )
+
+    no_id_req = bridge.build_watch_bot_job_request(_buy_report(), target="dry")
+    assert "client_request_id" not in no_id_req
+
+
+def test_watch_job_endpoint_concurrent_two_requests_call_bridge_once(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi.testclient import TestClient
+
+    from tradingagents.default_config import DEFAULT_CONFIG
+    from tradingagents.web import app as web_app
+
+    monkeypatch.setitem(DEFAULT_CONFIG, "results_dir", str(tmp_path))
+    web_app._watch_job_intents.clear_memory()
+    monkeypatch.setattr(web_app.manager, "get_structured_report", lambda run_id: _buy_report())
+    calls = []
+
+    def fake_create(
+        report,
+        *,
+        targets,
+        execution_provider,
+        quantity_per_trade,
+        client_request_id=None,
+        run_id=None,
+    ):
+        calls.append((list(targets), client_request_id, run_id))
+        return [
+            {"target": t, "ok": True, "status_code": 200, "job": {"id": f"J-{len(calls)}"}, "message": None}
+            for t in targets
+        ]
+
+    monkeypatch.setattr(web_app, "create_watch_bot_jobs", fake_create)
+    client = TestClient(web_app.app)
+    ready = threading.Barrier(2)
+    body = {"targets": ["dry", "live"], "client_request_id": "conc-1"}
+
+    def submit(_):
+        ready.wait(timeout=5)
+        return client.post("/api/runs/run-xyz/watch-job", json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = list(pool.map(submit, range(2)))
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert len(calls) == 1
+
+
+def test_watch_job_endpoint_persists_across_restart_and_expires_after_24h(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from fastapi.testclient import TestClient
+
+    from tradingagents.default_config import DEFAULT_CONFIG
+    from tradingagents.web import app as web_app
+    from tradingagents.web.watch_job_intents import WatchJobIntentStore
+
+    clock = [datetime(2026, 12, 10, 0, 0, 0, tzinfo=UTC)]
+    monkeypatch.setitem(DEFAULT_CONFIG, "results_dir", str(tmp_path))
+    monkeypatch.setattr(
+        web_app,
+        "_watch_job_intents",
+        WatchJobIntentStore(web_app._watch_job_intents_root, now_fn=lambda: clock[0]),
+    )
+    monkeypatch.setattr(web_app.manager, "get_structured_report", lambda run_id: _buy_report())
+    calls = []
+
+    def fake_create(
+        report,
+        *,
+        targets,
+        execution_provider,
+        quantity_per_trade,
+        client_request_id=None,
+        run_id=None,
+    ):
+        calls.append((list(targets), client_request_id, run_id))
+        return [
+            {"target": t, "ok": True, "status_code": 200, "job": {"id": f"J-{len(calls)}"}, "message": None}
+            for t in targets
+        ]
+
+    monkeypatch.setattr(web_app, "create_watch_bot_jobs", fake_create)
+    client = TestClient(web_app.app)
+    body = {"targets": ["dry"], "client_request_id": "restart-k1"}
+    first = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert first.status_code == 200 and len(calls) == 1
+    assert web_app._watch_job_intents.file_path().exists()
+
+    # Simulate process restart: drop in-memory cache completely, keep disk ledger.
+    web_app._watch_job_intents.clear_memory()
+    clock[0] = clock[0] + timedelta(hours=23, minutes=59)
+    replayed = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert replayed.status_code == 200
+    assert replayed.json() == first.json()
+    assert len(calls) == 1
+
+    # Changed inputs against restored intent still return 409.
+    conflict = client.post(
+        "/api/runs/run-xyz/watch-job", json={**body, "quantity_per_trade": 3}
+    )
+    assert conflict.status_code == 409 and len(calls) == 1
+
+    # After 24h TTL, intent expires and a new creation is allowed.
+    clock[0] = datetime(2026, 12, 11, 0, 0, 0, tzinfo=UTC)
+    after_ttl = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert after_ttl.status_code == 200 and len(calls) == 2
+
+
+def test_watch_job_endpoint_does_not_cache_partial_failure_and_recovers_on_retry(
+    tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from tradingagents.default_config import DEFAULT_CONFIG
+    from tradingagents.web import app as web_app
+
+    monkeypatch.setitem(DEFAULT_CONFIG, "results_dir", str(tmp_path))
+    web_app._watch_job_intents.clear_memory()
+    monkeypatch.setattr(web_app.manager, "get_structured_report", lambda run_id: _buy_report())
+    attempts = []
+
+    def fake_create(
+        report,
+        *,
+        targets,
+        execution_provider,
+        quantity_per_trade,
+        client_request_id=None,
+        run_id=None,
+    ):
+        attempts.append(client_request_id)
+        if len(attempts) == 1:
+            return [
+                {"target": "dry", "ok": True, "status_code": 200, "job": {"id": "J-dry"}, "message": None},
+                {"target": "live", "ok": False, "status_code": None, "job": None, "message": "timeout"},
+            ]
+        return [
+            {"target": "dry", "ok": True, "status_code": 200, "job": {"id": "J-dry"}, "message": None},
+            {"target": "live", "ok": True, "status_code": 200, "job": {"id": "J-live"}, "message": None},
+        ]
+
+    monkeypatch.setattr(web_app, "create_watch_bot_jobs", fake_create)
+    client = TestClient(web_app.app)
+    body = {"targets": ["dry", "live"], "client_request_id": "partial-k1"}
+
+    first = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert first.status_code == 200
+    assert any(not item["ok"] for item in first.json()["results"])
+    assert not web_app._watch_job_intents.file_path().exists()
+
+    retry = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert retry.status_code == 200
+    assert all(item["ok"] for item in retry.json()["results"])
+    assert attempts == ["partial-k1", "partial-k1"]
+
+    # Now persisted: third call returns cached completed result without calling bridge again.
+    web_app._watch_job_intents.clear_memory()
+    cached = client.post("/api/runs/run-xyz/watch-job", json=body)
+    assert cached.status_code == 200
+    assert cached.json() == retry.json()
+    assert len(attempts) == 2
+
+
+def test_watch_job_intents_follows_reloaded_default_config_results_dir(tmp_path, monkeypatch):
+    import importlib
+
+    import tradingagents.default_config as default_config_module
+    from tradingagents.web import app as web_app
+
+    reloaded = importlib.reload(default_config_module)
+    monkeypatch.setitem(reloaded.DEFAULT_CONFIG, "results_dir", str(tmp_path))
+    assert web_app._watch_job_intents.file_path() == tmp_path / "watch_job_intents.json"
