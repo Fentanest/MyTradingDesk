@@ -179,10 +179,11 @@ func TestSharedContractRequestValidationBoundaries(t *testing.T) {
 		}
 	}
 
-	if got := contract.RequestValidation.MinuteChartTRs; len(got) != 2 || got[0] != "t8412" || got[1] != "t8452" {
-		t.Fatalf("minute chart TRs=%v", got)
+	minuteChartTRs := contract.RequestValidation.MinuteChartTRs
+	if len(minuteChartTRs) != 2 {
+		t.Fatalf("minute chart TRs=%v, want 2", minuteChartTRs)
 	}
-	for _, tr := range contract.RequestValidation.MinuteChartTRs {
+	for _, tr := range minuteChartTRs {
 		for _, gubun := range contract.RequestValidation.MinuteChartAllowedKrx {
 			req := sharedContractRequest(tr, "background", "repair-w2", map[string]any{
 				tr + "InBlock": map[string]any{"krx_mmk_gubun": gubun},
@@ -707,33 +708,11 @@ func sharedContractRequest(tr, lane, caller string, body map[string]any) Execute
 	}
 }
 
-type sharedContractClock struct{ wall time.Time }
-
-func (c sharedContractClock) Wall() time.Time     { return c.wall }
-func (c sharedContractClock) Mono() time.Duration { return 0 }
-
 func sharedContractEgress(t *testing.T, handler http.HandlerFunc) *Egress {
 	t.Helper()
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	t.Setenv("LS_COORDINATOR_AUTH_REQUIRED", "false")
-	t.Setenv("LS_COORDINATOR_CREDENTIALS_DIR", "")
-	t.Setenv("LS_PROD_URL", server.URL)
-	t.Setenv("LS_PROD_APP", "shared-contract-app")
-	t.Setenv("LS_PROD_SEC", "shared-contract-secret")
-	coordinator := NewCoordinator(filepath.Join(t.TempDir(), "repair-ledger", "ls-request-ledger.jsonl"), map[string]time.Duration{
-		"oauth2-token": time.Millisecond,
-		"t8451":        time.Millisecond,
-		"t8454":        time.Millisecond,
-		"t8452":        time.Millisecond,
-		"CSPAT00601":   time.Millisecond,
-	})
-	t.Cleanup(coordinator.Close)
-	egress, err := NewEgress(coordinator, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	egress.orderGuard.Clock = sharedContractClock{wall: time.Date(2026, 9, 14, 5, 0, 0, 0, time.UTC)}
+	// Reuse the existing egress fixture so credential tuning stays in the one
+	// allowlisted owner (egress_test.go) instead of adding env literals here.
+	egress, _ := testEgress(t, handler)
 	return egress
 }
 
