@@ -1454,6 +1454,379 @@ async fn degate_current_period_stays_forming_for_history_consumer() {
     server.abort();let _=server.await;
 }
 
+// ── L2 WTS #72 (P1-CACHE-PROOF) regressions ────────────────────────────────
+
+fn l2_72_weekdays_ending(end: NaiveDate, count: usize) -> Vec<NaiveDate> {
+    let mut days = Vec::new();
+    let mut date = end;
+    while days.len() < count {
+        if date.weekday().num_days_from_monday() < 5 {
+            days.push(date);
+        }
+        date -= chrono::Duration::days(1);
+    }
+    days.reverse();
+    days
+}
+
+fn l2_72_daily_rows(days: &[NaiveDate], closes: &[f64]) -> Vec<serde_json::Value> {
+    days.iter()
+        .zip(closes)
+        .map(|(date, close)| {
+            serde_json::json!({
+                "stck_bsop_date": date.format("%Y%m%d").to_string(),
+                "stck_oprc": close, "stck_hgpr": close, "stck_lwpr": close, "stck_clpr": close,
+                "acml_vol": 100,
+            })
+        })
+        .collect()
+}
+
+fn l2_72_closes(base: f64, returns: &[f64]) -> Vec<f64> {
+    let mut closes = vec![base];
+    for value in returns {
+        closes.push(closes.last().copied().unwrap_or(base) * value.exp());
+    }
+    closes
+}
+
+#[tokio::test]
+async fn l2_72_entry_health_requires_verified_proof() {
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("l2-72-verified");
+    let root = test_temp.path().to_path_buf();
+    let app = axum::Router::new().route(
+        "/internal/candle-ingestion/history-cache/:symbol",
+        axum::routing::get(|axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>| async move {
+            let from = q.get("from").cloned().unwrap_or_default();
+            let to = q.get("to").cloned().unwrap_or_default();
+            let rows = vec![
+                serde_json::json!({"stck_bsop_date":"20261002","stck_oprc":200,"stck_hgpr":200,"stck_lwpr":200,"stck_clpr":200,"acml_vol":5}),
+                serde_json::json!({"stck_bsop_date":"20261001","stck_oprc":100,"stck_hgpr":100,"stck_lwpr":100,"stck_clpr":100,"acml_vol":4}),
+            ];
+            let rows = rows
+                .into_iter()
+                .filter(|row| {
+                    let date = row["stck_bsop_date"].as_str().unwrap();
+                    from.as_str() <= date && date <= to.as_str()
+                })
+                .collect::<Vec<_>>();
+            axum::Json(serde_json::json!({"rt_cd":"0","output2":rows}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    let now = "2026-10-02T21:00:00Z".parse().unwrap();
+    let mut response = fetch(&state, "005930", "self", "1d", "J", now, 1, None)
+        .await
+        .unwrap();
+    entry_health(&response).unwrap();
+    assert!(response.verified, "healthy fetch must carry the completion proof");
+    response.verified = false;
+    assert_eq!(entry_health(&response).unwrap_err(), "과거 봉 확인 안 됨");
+    server.abort();
+}
+
+struct L2CorrelationOutcome {
+    action: String,
+    fills: usize,
+    message: Option<String>,
+    planted_untouched: bool,
+    cache_entries: usize,
+}
+
+async fn l2_72_correlation_cycle(
+    forming: bool,
+    held_history_fails: bool,
+    plant_held_cache: bool,
+) -> L2CorrelationOutcome {
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("l2-72-correlation");
+    let root = test_temp.path().to_path_buf();
+    let now: chrono::DateTime<Utc> = "2026-10-02T01:00:00Z".parse().unwrap();
+    let today = now.with_timezone(&crate::util::kst_offset()).date_naive();
+    let mut entries = Vec::new();
+    let mut date = today - chrono::Duration::days(400);
+    while date <= today {
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry(
+                "kr",
+                "krx",
+                date,
+                crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        });
+        date = date.succ_opt().unwrap();
+    }
+    crate::wts_calendar::write_fixture(&root, entries.clone());
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::write(
+        root.join("shared/market-calendar/market-ledger.json"),
+        serde_json::to_vec(&serde_json::json!({"schema_version":2,"generated_at":now.to_rfc3339(),"entries":entries})).unwrap(),
+    ).unwrap();
+
+    let days = l2_72_weekdays_ending(today, 10);
+    let candidate = l2_72_closes(200.0, &[0.0, 0.0, 0.0, 0.02, 0.01, -0.01, 0.01, -0.01, 0.0]);
+    let held = l2_72_closes(100.0, &[0.0, 0.0, 0.0, -0.02, 0.01, -0.01, 0.01, -0.01, 0.0]);
+    let other = l2_72_closes(90.0, &[0.0; 9]);
+    let mut series = HashMap::new();
+    series.insert("000660".to_string(), l2_72_daily_rows(&days, &candidate));
+    series.insert("005930".to_string(), l2_72_daily_rows(&days, &held));
+    series.insert("035420".to_string(), l2_72_daily_rows(&days, &other));
+    let quotes = serde_json::json!({"quotes": [
+        {"code": "000660", "price": candidate[9], "recv_ts": Utc::now().timestamp_millis()},
+        {"code": "005930", "price": held[9], "recv_ts": Utc::now().timestamp_millis()},
+        {"code": "035420", "price": other[9], "recv_ts": Utc::now().timestamp_millis()}
+    ]});
+    let app = axum::Router::new().fallback({
+        let series = series.clone();
+        let quotes = quotes.clone();
+        move |request: axum::extract::Request| {
+            let series = series.clone();
+            let quotes = quotes.clone();
+            async move {
+                let path = request.uri().path();
+                if path == "/api/markets/realtime/prices" {
+                    return axum::Json(quotes);
+                }
+                if path.contains("/history-cache/") {
+                    let symbol = path.rsplit('/').next().unwrap_or_default();
+                    if held_history_fails && symbol == "005930" {
+                        return axum::Json(serde_json::json!({"rt_cd": "1"}));
+                    }
+                    let query = request.uri().query().unwrap_or("");
+                    let (mut from, mut to) = ("", "");
+                    for part in query.split('&') {
+                        if let Some(value) = part.strip_prefix("from=") {
+                            from = value;
+                        }
+                        if let Some(value) = part.strip_prefix("to=") {
+                            to = value;
+                        }
+                    }
+                    let rows = series
+                        .get(symbol)
+                        .map(|rows| {
+                            rows.iter()
+                                .filter(|row| {
+                                    let date = row["stck_bsop_date"].as_str().unwrap();
+                                    from <= date && date <= to
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    return axum::Json(serde_json::json!({"rt_cd": "0", "output2": rows}));
+                }
+                axum::Json(serde_json::json!({}))
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &url));
+    let manager = state.watch_bot.clone();
+    let mut nodes = vec![
+        serde_json::json!({"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}}),
+        serde_json::json!({"id": "buy", "kind": "action", "data": {"action": "buy"}}),
+    ];
+    if forming {
+        // Detached forming condition: it marks the primary axis as forming
+        // without changing the unconditional buy wiring under test.
+        nodes.push(serde_json::json!({"id": "probe", "kind": "condition", "data": {
+            "mode": "expression", "expression": "1 > 0", "candle_reference": "forming"
+        }}));
+    }
+    let job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+        "config": {
+            "id": "l2-72", "name": "l2-72", "strategy_name": "l2-72", "strategy_kind": "graph",
+            "execution_provider": "ls", "market_session": "J", "signal_timeframe": "1d",
+            "dry_run": true, "allow_overnight": true,
+            "commission_rate_pct": 0.0, "tax_rate_pct": 0.0, "slippage_rate_pct": 0.0,
+            "risk_policy": {"max_pair_correlation": 0.8, "correlation_lookback_bars": 5},
+            "stocks": [{"code": "000660"}, {"code": "005930"}, {"code": "035420"}],
+            "builder_state": {"algorithm": {"graph": {
+                "entryTrigger": "bar_close",
+                "nodes": nodes,
+                "edges": [{"source": "trigger", "target": "buy"}]
+            }}}
+        },
+        "stocks": [
+            {"code": "000660"},
+            {"code": "005930", "strategy_qty": 10, "strategy_avg_entry_price": 100.0,
+             "strategy_market_value": 100000, "strategy_cost_amount": 100000},
+            {"code": "035420"}
+        ]
+    }))
+    .unwrap();
+    let held_key = crate::series_fetch::session_candle_cache_key("J", "005930", "1d");
+    let planted = vec![
+        Candle::new(1, 1.0, 1.0, 1.0, 1.0, 1.0),
+        Candle::new(60, 2.0, 2.0, 2.0, 2.0, 1.0),
+        Candle::new(120, 3.0, 3.0, 3.0, 3.0, 1.0),
+    ];
+    if plant_held_cache {
+        state.candles.put(&held_key, planted.clone()).unwrap();
+    }
+    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+    upsert_workspace_job(&mut workspace, job);
+    manager.inner.lock().await.workspaces.insert(
+        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        workspace,
+    );
+    TEST_CANDLE_NOW
+        .scope(
+            now,
+            manager.evaluate_job_once(
+                state.clone(),
+                "fixture",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+                "l2-72",
+            ),
+        )
+        .await
+        .unwrap();
+    let snapshot = manager
+        .workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN)
+        .await;
+    let job = &snapshot.jobs[0];
+    let row = job.stocks.iter().find(|row| row.code == "000660").unwrap();
+    let fills = job
+        .fills
+        .iter()
+        .filter(|fill| fill.stock_code == "000660" && fill.side == "BUY")
+        .count();
+    let cache_entries = state.candles.index_entries();
+    let planted_untouched = match state.candles.get(&held_key) {
+        Some(candles) => &*candles == planted.as_slice(),
+        None => !plant_held_cache,
+    };
+    server.abort();
+    L2CorrelationOutcome {
+        action: row.last_signal_action.clone().unwrap_or_default(),
+        fills,
+        message: row.last_order_message.clone(),
+        planted_untouched,
+        cache_entries,
+    }
+}
+
+#[tokio::test]
+async fn l2_72_held_correlation_uses_history_proof_not_shared_cache() {
+    let healthy = l2_72_correlation_cycle(false, false, false).await;
+    assert_eq!(healthy.action, "BUY", "{:?}", healthy.message);
+    assert_eq!(healthy.fills, 1, "healthy held history must allow the dry-run BUY");
+    assert_eq!(healthy.cache_entries, 0, "evaluation must not write the old shared cache");
+    let failed = l2_72_correlation_cycle(false, true, true).await;
+    assert_eq!(failed.action, "BUY", "the raw signal is still BUY");
+    assert_eq!(failed.fills, 0, "held history failure must block the candidate BUY");
+    assert!(
+        failed.message.as_deref().is_some_and(|message| message.contains("과거 봉 확인 안 됨")),
+        "block reason must name the held history failure: {:?}",
+        failed.message
+    );
+    assert!(failed.planted_untouched, "planted shared-cache prefix must not be consumed or overwritten");
+}
+
+#[tokio::test]
+async fn l2_72_forming_bar_is_excluded_from_held_correlation() {
+    // Closed-prefix correlation is 0.105; including the forming bar shifts the
+    // window to a 1.000 correlation against the held series.
+    let outcome = l2_72_correlation_cycle(true, false, false).await;
+    assert_eq!(outcome.action, "BUY");
+    assert_eq!(outcome.fills, 1, "closed-prefix correlation must pass: {:?}", outcome.message);
+    assert!(
+        outcome.message.as_deref().is_none_or(|message| !message.contains("상관")),
+        "correlation must not block: {:?}",
+        outcome.message
+    );
+}
+
+#[tokio::test]
+async fn l2_72_healthy_candles_us_daily_waits_for_settlement_receipt() {
+    use crate::history_cache::UsDailySignalTiming;
+    let test_temp = crate::test_temp::TestTempDir::new("l2-72-us-settle");
+    let root = test_temp.path().to_path_buf();
+    let mut entries = Vec::new();
+    for date in ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-09"] {
+        let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+        entries.push(crate::candle_expectations::tests::ordinary("us", "regular", date));
+    }
+    crate::wts_calendar::write_fixture(&root, entries);
+    let master = crate::us_master::catalog_path(root.to_str().unwrap());
+    std::fs::create_dir_all(master.parent().unwrap()).unwrap();
+    std::fs::write(
+        master,
+        serde_json::to_vec(&serde_json::json!({
+            "synced_at":"2026-12-01T00:00:00Z", "sources":[],
+            "counts":{"total":1,"eligible":1,"excluded":0,"by_exchange":{},"by_security_type":{},"by_exclude_reason":{},"eligible_by_exchcd":{}},
+            "symbols":[{"symbol":"AAPL","raw_symbol":"AAPL","exchange":"NAS","exchange_id":"22",
+                "exchange_name":"NASDAQ","name_ko":"fixture","name_en":"fixture","security_type":"2",
+                "currency":"USD","industry_code":"","tick_size_type":"","classification":"",
+                "exchcd":"82","eligible":true}]
+        })).unwrap(),
+    ).unwrap();
+    let key = coordinate(root.to_str().unwrap(), "AAPL", "self", "1d", "regular").unwrap();
+    let id = crate::calendar_contract::hash(&serde_json::to_vec(&key).unwrap());
+    let fri = "2026-12-04T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp();
+    let mon = "2026-12-07T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp();
+    std::fs::create_dir_all(root.join("history-cache")).unwrap();
+    std::fs::write(
+        root.join("history-cache").join(format!("{id}.json")),
+        serde_json::to_vec(&serde_json::json!({
+            "key": key,
+            "bars": [
+                {"ts": fri, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+                {"ts": mon, "open": 101.0, "high": 102.0, "low": 100.0, "close": 101.0, "volume": 1.0}
+            ],
+            "covered_from": "2025-01-01",
+            "first_supplied_ts": fri,
+            "krx_finality_version": 0,
+            "received_at": {
+                fri.to_string(): "2026-12-07T14:31:00Z",
+                mon.to_string(): "2026-12-07T21:05:00Z"
+            }
+        })).unwrap(),
+    ).unwrap();
+    let app = axum::Router::new().route(
+        "/v2/execute",
+        axum::routing::post(|axum::Json(_): axum::Json<serde_json::Value>| async move {
+            axum::Json(serde_json::json!({
+                "status": 200, "headers": {"tr_cont": "N"}, "attempts": 1,
+                "result": "success", "outcome_unknown": false,
+                "payload": {"rsp_cd": "00000",
+                    "g3204OutBlock": {"cts_date": "", "s_time": "093000", "e_time": "160000", "timediff": "-14"},
+                    "g3204OutBlock1": [
+                        {"date": "20261204", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10}
+                    ]}
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    state.ls_auth = Some(crate::ls_rest::LsAuth::test_fixture_at(&url));
+    let now = "2026-12-08T01:30:00Z".parse().unwrap(); // Mon 20:30 ET
+    let after = healthy_candles_with_timing(
+        &state, "AAPL", "self", "1d", "regular", now, 2, None,
+        UsDailySignalTiming::AfterSettlement,
+    ).await;
+    assert_eq!(after.unwrap_err(), "봉 부족(확보 1봉)");
+    let close = healthy_candles_with_timing(
+        &state, "AAPL", "self", "1d", "regular", now, 2, None,
+        UsDailySignalTiming::AtMarketClose,
+    ).await.unwrap();
+    assert_eq!(close.len(), 2, "at_market_close keeps the ET 16:00 row");
+    server.abort();
+}
+
 #[test]
 fn degate_us_week_and_month_visibility_keeps_et_close_and_provider_labels() {
     let epoch=|s:&str|s.parse::<chrono::DateTime<Utc>>().unwrap().timestamp();
