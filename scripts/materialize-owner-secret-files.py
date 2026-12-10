@@ -96,9 +96,18 @@ SERVICE_MAPPINGS = {
         "LS_PROD_APP": "ls-prod-app",
         "LS_PROD_SEC": "ls-prod-sec",
     },
+    # core-engine consumes exactly these nine owner files; broker keys, account
+    # passwords and other services' keys never belong in this directory.
     "core-engine": {
         "KIS_PROD_APP": "kis-prod-app",
         "KIS_PROD_SEC": "kis-prod-sec",
+        "KIS_HTS_ID": "kis-hts-id",
+        "KIS_PROD_ACCOUNT": "kis-prod-account",
+        "KIS_USER_AGENT": "kis-user-agent",
+        "LS_PROD_ACCOUNT": "ls-prod-account",
+        "KIWOOM_PROD_ACCOUNT": "kiwoom-prod-account",
+        "KIWOOM_PROD_APP_KEY": "kiwoom-prod-app-key",
+        "KIWOOM_PROD_SECRET_KEY": "kiwoom-prod-secret-key",
     },
 }
 

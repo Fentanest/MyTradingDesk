@@ -452,8 +452,6 @@ services:
       dockerfile: core-engine-rust/Dockerfile
       args:
         VCS_REF: ${IMAGE_REVISION:-unversioned}
-    env_file:
-      - .env
     environment:
       PORT: 2998
       RUST_LOG: ${RUST_LOG:-info}
@@ -469,32 +467,17 @@ services:
       CANDLE_UPDATE_AT: ${CANDLE_UPDATE_AT:-20:10}
       CANDLE_UPDATE_AT_KRX: ${CANDLE_UPDATE_AT_KRX:-20:10}
       CANDLE_UPDATE_AT_NXT: ${CANDLE_UPDATE_AT_NXT:-20:30}
-      # 한투 앱키·시크릿은 owner 파일(kis-prod-app/kis-prod-sec)로 받는다. env_file(.env)이
-      # 같은 이름을 넘기지 않도록 빈 값으로 마스킹한다.
+      # 브로커 키·계좌·HTS ID는 owner 파일(data/secrets/core-engine/)로만 읽는다. 이 서비스에는
+      # env_file 이 없고 비밀 env 항목도 두지 않는다(타 서비스 비밀값 전체 주입 방지).
       CORE_ENGINE_CREDENTIALS_DIR: /run/secrets/core-engine
-      KIS_PROD_APP: ""
-      KIS_PROD_SEC: ""
-      KIS_HTS_ID: ${KIS_HTS_ID:-}
-      KIS_PROD_ACCOUNT: ${KIS_PROD_ACCOUNT:-}
       KIS_PRODUCT_CODE: ${KIS_PRODUCT_CODE:-01}
-      KIS_USER_AGENT: ${KIS_USER_AGENT:-}
       # LS REST는 중앙 egress만 발신한다. core는 caller HMAC과 account 식별만 보유.
-      LS_PROD_APP: ""
-      LS_PROD_SEC: ""
-      # P2: 기존 env_file에 남은 폐기 번호 키가 core로 전달되지 않도록 마스킹한다.
-      LS_WS_APP_1: ""
-      LS_WS_SEC_1: ""
-      LS_WS_APP_2: ""
-      LS_WS_SEC_2: ""
-      LS_WS_APP_3: ""
-      LS_WS_SEC_3: ""
-      KIS_WS_APP_1: ""
-      KIS_WS_SEC_1: ""
-      KIS_WS_APP_2: ""
-      KIS_WS_SEC_2: ""
-      KIS_WS_APP_3: ""
-      KIS_WS_SEC_3: ""
       LS_PROD_URL: ""
+      # 비비밀 운영 설정은 명시한다(env_file 제거 뒤에도 운영값 유지).
+      FILL_NOTICE_SOURCE: ${FILL_NOTICE_SOURCE:-socket}
+      KIWOOM_PROD_URL: ${KIWOOM_PROD_URL:-https://api.kiwoom.com}
+      KIWOOM_PROD_WS_URL: ${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}
+      LS_PROD_WS_URL: ${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}
       LS_COORDINATOR_URL: http://ls-coordinator:2996
       LS_COORDINATOR_CALLER: core-engine
       LS_COORDINATOR_AUTH_SECRET_FILE: /run/secrets/ls_coordinator_core_engine

@@ -1,7 +1,9 @@
 //! Loads production KIS credentials and account settings from environment variables.
-//! WTS-KEY-FILES: the app key/secret come from owner files `kis-prod-app` /
-//! `kis-prod-sec` under `CORE_ENGINE_CREDENTIALS_DIR` (Compose masks the env
-//! names). A missing file keeps the env value, so an absent key behaves as before.
+//! CREDENTIAL-OWNER: the five KIS values `kis-prod-app`, `kis-prod-sec`,
+//! `kis-hts-id`, `kis-prod-account` and `kis-user-agent` come from owner files
+//! under `CORE_ENGINE_CREDENTIALS_DIR` (Compose no longer injects `.env` wholesale).
+//! A missing file keeps the env value, so an absent key behaves as before; a file
+//! that is a symlink, non-regular, world-readable or empty fails closed.
 //! Broker paper-account keys are intentionally absent; dry-run watch jobs use a
 //! separate simulated portfolio contract and never select a KIS mock endpoint.
 
@@ -76,6 +78,9 @@ impl KisConfig {
         for (name, dst) in [
             ("kis-prod-app", &mut self.my_app),
             ("kis-prod-sec", &mut self.my_sec),
+            ("kis-hts-id", &mut self.my_htsid),
+            ("kis-prod-account", &mut self.my_acct_stock),
+            ("kis-user-agent", &mut self.my_agent),
         ] {
             if let Some(value) = read_owner_credential_file(&dir.join(name))? {
                 *dst = value;
@@ -91,6 +96,23 @@ impl KisConfig {
         override_env(&mut self.my_acct_stock, &["KIS_PROD_ACCOUNT"]);
         override_env(&mut self.my_prod, &["KIS_PRODUCT_CODE"]);
         override_env(&mut self.my_agent, &["KIS_USER_AGENT"]);
+    }
+}
+
+/// Reads one owner credential file from `CORE_ENGINE_CREDENTIALS_DIR`.
+///
+/// An unset/blank directory means no owner file (`Ok(None)`). File errors
+/// (symlink, wrong mode, non-regular, empty) propagate so callers fail closed
+/// instead of silently falling back to an environment value.
+pub(crate) fn read_core_owner_credential(filename: &str) -> Result<Option<String>> {
+    let dir = std::env::var("CORE_ENGINE_CREDENTIALS_DIR").ok();
+    read_core_owner_credential_in(dir.as_deref(), filename)
+}
+
+fn read_core_owner_credential_in(dir: Option<&str>, filename: &str) -> Result<Option<String>> {
+    match dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+        Some(dir) => read_owner_credential_file(&Path::new(dir).join(filename)),
+        None => Ok(None),
     }
 }
 
@@ -169,15 +191,24 @@ mod tests {
         let mut cfg = KisConfig {
             my_app: "env-app".into(),
             my_sec: "env-sec".into(),
+            my_htsid: "env-hts".into(),
+            my_acct_stock: "env-account".into(),
+            my_agent: "env-agent".into(),
             ..KisConfig::default()
         };
         write(&root, "kis-prod-app", "file-app\n", 0o600);
         write(&root, "kis-prod-sec", "file-sec\n", 0o600);
+        write(&root, "kis-hts-id", "file-hts\n", 0o600);
+        write(&root, "kis-prod-account", "file-account\n", 0o640);
+        write(&root, "kis-user-agent", "file-agent\n", 0o600);
         cfg.apply_credential_files(&root).unwrap();
         assert_eq!(
             cfg.creds_for(Mode::Prod),
             Some(("file-app".into(), "file-sec".into()))
         );
+        assert_eq!(cfg.my_htsid, "file-hts");
+        assert_eq!(cfg.my_acct_stock, "file-account");
+        assert_eq!(cfg.my_agent, "file-agent");
 
         // Missing files: nothing configured stays nothing configured (orders disabled).
         let empty = root.join("empty");
@@ -186,9 +217,60 @@ mod tests {
         unset.apply_credential_files(&empty).unwrap();
         assert_eq!(unset.creds_for(Mode::Prod), None);
 
-        // A world-readable key file fails closed.
+        // A world-readable identity/account file fails closed too.
+        write(&root, "kis-prod-account", "file-account", 0o644);
+        assert!(KisConfig::default().apply_credential_files(&root).is_err());
+
+        // A world-readable app secret file fails closed.
+        write(&root, "kis-prod-account", "file-account", 0o600);
         write(&root, "kis-prod-sec", "file-sec", 0o644);
         assert!(KisConfig::default().apply_credential_files(&root).is_err());
+    }
+
+    #[test]
+    fn credential_owner_helper_reads_only_the_named_file_from_the_directory() {
+        let test_temp = crate::test_temp::TestTempDir::new("core-owner-helper");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        write(&root, "ls-prod-account", "account-from-file\n", 0o600);
+        let dir = root.to_str().unwrap();
+
+        assert_eq!(
+            read_core_owner_credential_in(Some(dir), "ls-prod-account")
+                .unwrap()
+                .as_deref(),
+            Some("account-from-file")
+        );
+        // Missing file, unset dir and blank dir all mean "no owner file".
+        assert_eq!(
+            read_core_owner_credential_in(Some(dir), "kiwoom-prod-account").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_core_owner_credential_in(None, "ls-prod-account").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_core_owner_credential_in(Some("  "), "ls-prod-account").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn credential_owner_helper_fails_closed_on_symlink_and_empty_file() {
+        let test_temp = crate::test_temp::TestTempDir::new("core-owner-helper-bad");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        write(&root, "outside", "linked", 0o600);
+        std::os::unix::fs::symlink(root.join("outside"), root.join("dir/ls-prod-account")).unwrap();
+        let dir = root.join("dir");
+        let err = read_core_owner_credential_in(dir.to_str(), "ls-prod-account").unwrap_err();
+        assert!(err.to_string().contains("open credential file"), "{err}");
+
+        std::fs::remove_file(dir.join("ls-prod-account")).unwrap();
+        write(&dir, "kiwoom-prod-app-key", "", 0o600);
+        let err = read_core_owner_credential_in(dir.to_str(), "kiwoom-prod-app-key").unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
     }
 
     #[test]
