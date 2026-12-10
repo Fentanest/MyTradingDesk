@@ -376,8 +376,6 @@ pub(super) fn market_date_key_for_timestamp(timestamp: &str, us: bool) -> Option
 
 /// WTS #33: trade dates whose rate schedule a late reconciliation may need —
 /// today plus the (up to 30) latest dates of fills whose costs are not settled.
-/// Wired by the evaluation/gateway schedule request once the L7 overlap clears.
-#[allow(dead_code)]
 pub(super) fn fill_trade_dates(fills: &[super::WatchBotFill], us: bool) -> Vec<String> {
     let now = chrono::Utc::now().timestamp();
     let today = if us {
@@ -395,7 +393,7 @@ pub(super) fn fill_trade_dates(fills: &[super::WatchBotFill], us: bool) -> Vec<S
     let mut dates = fills
         .iter()
         .filter(|fill| !fill.cost_settled)
-        .filter_map(|fill| market_date_key_for_timestamp(&fill.timestamp, us))
+        .filter_map(|fill| super::reconcile::fill_trade_date_key(fill, us))
         .filter(|date| *date != today)
         .collect::<Vec<_>>();
     // The gateway takes at most 31 dates: today and the 30 latest fill dates.
@@ -757,6 +755,48 @@ mod tests {
         let dates = fill_trade_dates(&fills, false);
         assert!(dates.contains(&"20261015".to_string()), "{dates:?}");
         assert!(!dates.contains(&"20261016".to_string()), "{dates:?}");
+    }
+
+    // WTS #33: `fill_trade_dates` and `reconcile::fill_trade_date_key` must
+    // produce the exact same date key when a broker's US order date rolls over
+    // before midnight ET (e.g. Kiwoom US after 20:30 ET).
+    #[test]
+    fn wts33_fill_trade_dates_matches_reconcile_key_for_kiwoom_us_rollover() {
+        let kiwoom_fill = super::super::WatchBotFill {
+            provider: "kiwoom".into(),
+            stock_code: "AAPL".into(),
+            timestamp: "2026-12-07T20:35:00-05:00".into(),
+            cost_settled: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            market_date_key_for_timestamp(&kiwoom_fill.timestamp, true).as_deref(),
+            Some("20261207")
+        );
+        let lookup_key = super::super::reconcile::fill_trade_date_key(&kiwoom_fill, true);
+        assert_eq!(lookup_key.as_deref(), Some("20261208"));
+        let requested = fill_trade_dates(std::slice::from_ref(&kiwoom_fill), true);
+        assert!(
+            requested.contains(&"20261208".to_string()),
+            "expected broker order date 20261208 in {requested:?}"
+        );
+        assert!(
+            !requested.contains(&"20261207".to_string()),
+            "ET civil date 20261207 must not diverge from reconcile key: {requested:?}"
+        );
+
+        let kis_fill = super::super::WatchBotFill {
+            provider: "kis".into(),
+            stock_code: "AAPL".into(),
+            timestamp: "2026-12-07T20:35:00-05:00".into(),
+            cost_settled: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::super::reconcile::fill_trade_date_key(&kis_fill, true).as_deref(),
+            Some("20261207")
+        );
+        assert!(fill_trade_dates(&[kis_fill], true).contains(&"20261207".to_string()));
     }
 
     // Decision 12: US ETN SEC billing unconfirmed -> estimated at the published
