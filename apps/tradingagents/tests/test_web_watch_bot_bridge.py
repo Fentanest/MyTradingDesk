@@ -504,3 +504,14 @@ def test_watch_job_endpoint_does_not_cache_partial_failure_and_recovers_on_retry
     assert cached.status_code == 200
     assert cached.json() == retry.json()
     assert len(attempts) == 2
+
+
+def test_watch_job_intents_follows_reloaded_default_config_results_dir(tmp_path, monkeypatch):
+    import importlib
+
+    import tradingagents.default_config as default_config_module
+    from tradingagents.web import app as web_app
+
+    reloaded = importlib.reload(default_config_module)
+    monkeypatch.setitem(reloaded.DEFAULT_CONFIG, "results_dir", str(tmp_path))
+    assert web_app._watch_job_intents.file_path() == tmp_path / "watch_job_intents.json"

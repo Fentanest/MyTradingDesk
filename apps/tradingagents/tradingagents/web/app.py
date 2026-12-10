@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from markdown import markdown
 from pydantic import BaseModel, ConfigDict, Field
 
+from tradingagents import default_config as _default_config
 from tradingagents.credential_observability import credential_status
 from tradingagents.dataflows.alpha_vantage_transport import (
     alpha_vantage_quota_status,
@@ -257,7 +258,7 @@ _watch_job_lock = threading.Lock()
 
 
 def _watch_job_intents_root() -> Path:
-    return Path(DEFAULT_CONFIG["results_dir"])
+    return Path(_default_config.DEFAULT_CONFIG["results_dir"])
 
 
 _watch_job_intents = WatchJobIntentStore(_watch_job_intents_root)
