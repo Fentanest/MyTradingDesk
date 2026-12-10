@@ -53,7 +53,7 @@ type overseasPreparedCall struct {
 	Provider   string               `json:"provider"`
 	Operation  string               `json:"operation"`
 	Resource   string               `json:"resource"`
-	Session    string               `json:"session,omitempty"`
+	Session    string               `json:"-"`
 	Selector   string               `json:"selector,omitempty"`
 	HTTPMethod string               `json:"http_method,omitempty"`
 	Body       map[string]any       `json:"body,omitempty"`
