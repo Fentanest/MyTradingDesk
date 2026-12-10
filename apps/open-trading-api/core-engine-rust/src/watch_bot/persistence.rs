@@ -3513,6 +3513,54 @@ mod tests {
         );
     }
 
+    // WTS #70: measure the real cost of byte-chain verification and full replay
+    // at three delta depths. Timing is recorded, never asserted, so CI load
+    // cannot make the contract flaky.
+    #[test]
+    fn n7f_chain_verification_and_replay_cost_by_delta_depth() {
+        fn durable_bytes(path: &Path) -> u64 {
+            let mut total = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+            if let Ok(entries) = std::fs::read_dir(workspace_delta_dir(path)) {
+                for entry in entries {
+                    total += entry.unwrap().metadata().unwrap().len();
+                }
+            }
+            total
+        }
+
+        let identity = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+        for target in [1usize, 16, 48] {
+            let (test_temp, workspace, path) =
+                workspace_with_delta_chain(&format!("n7f-chain-cost-{target}"), target as u64);
+            let root = test_temp.path().join("data");
+            let bytes = durable_bytes(&path);
+
+            let started = std::time::Instant::now();
+            let durable = verify_workspace_chain_bytes(&path).unwrap();
+            let verify_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(durable.delta_records, target, "durable delta count at depth {target}");
+
+            let started = std::time::Instant::now();
+            let recovered =
+                replay_workspace_after_publication_failure(root.to_str().unwrap(), &identity).unwrap();
+            let replay_ms = started.elapsed().as_secs_f64() * 1_000.0;
+            let head = recovered.persistence_head.as_ref().unwrap();
+            assert_eq!(head.delta_records, target);
+            assert_eq!(head.chain_sha256, durable.chain_sha256);
+            assert_eq!(head.raw_sha256, durable.raw_sha256);
+            assert_eq!(recovered.updated_at, format!("revision-{target}"));
+            assert_eq!(recovered.job_revision_clock, target as u64);
+            assert_eq!(
+                serde_json::to_value(&recovered).unwrap(),
+                serde_json::to_value(&workspace).unwrap()
+            );
+            eprintln!(
+                "[N7F-CHAIN-COST] deltas={} durable_bytes={} verify_ms={:.3} replay_ms={:.3}",
+                target, bytes, verify_ms, replay_ms
+            );
+        }
+    }
+
     #[test]
     fn workspace_byte_budget_compacts_before_crossing_limit() {
         let test_temp = isolated_path("byte-budget");

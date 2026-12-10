@@ -287,11 +287,24 @@ func overviewBrokerOf(caches []portfoliomodel.OverviewCache, ref string) string 
 }
 
 // pricingOverlaysOnDisk: some saved account pricing directory exists (or the
-// directory cannot be listed), so user input may exist.
+// directory cannot be listed), or a rotation pointer/generation directory is
+// present, so user input or a generation-bound runtime may exist. A damaged
+// pointer or unreadable generations directory is treated as present so the
+// caller fails closed instead of answering with the official default.
 func pricingOverlaysOnDisk(dataRoot string) bool {
 	entries, err := os.ReadDir(filepath.Join(dataRoot, "settings", "accounts"))
-	if os.IsNotExist(err) {
-		return false
+	if err != nil && !os.IsNotExist(err) {
+		return true
 	}
-	return err != nil || len(entries) > 0
+	if len(entries) > 0 {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(dataRoot, "portfolio", "rotation", "active-generation.json")); err == nil || !os.IsNotExist(err) {
+		return true
+	}
+	generations, err := os.ReadDir(filepath.Join(dataRoot, "portfolio", "generations"))
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	return len(generations) > 0
 }

@@ -4,7 +4,11 @@ import os
 from dataclasses import dataclass, fields, replace
 from typing import Any, get_args, get_origin
 
-from .providers.context_scope_presets import KR_SCOPE_PROFILE_PRESETS, US_SCOPE_PROFILE_PRESETS
+from .providers.context_scope_presets import (
+    KR_SCOPE_PROFILE_PRESETS,
+    US_SCOPE_PROFILE_PRESETS,
+)
+
 
 def _parse_bool(raw: str) -> bool:
     lowered = raw.strip().lower()
@@ -13,6 +17,13 @@ def _parse_bool(raw: str) -> bool:
     if lowered in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"Unsupported boolean literal: {raw}")
+
+
+def parse_nonnegative_int(raw: str | None, default: int) -> int:
+    try:
+        return max(0, int(raw)) if raw is not None else default
+    except ValueError:
+        return default
 
 
 def _parse_env_value(raw: str, annotation: Any, current: Any) -> Any:
@@ -51,7 +62,11 @@ def _apply_profile_env_overrides(prefix: str, profile: Any) -> Any:
         raw = os.getenv(env_key)
         if raw in (None, ""):
             continue
-        overrides[field.name] = _parse_env_value(raw, field.type, getattr(profile, field.name))
+        current = getattr(profile, field.name)
+        if field.name in {"reddit_look_back_days", "stocktwits_look_back_days"}:
+            overrides[field.name] = parse_nonnegative_int(raw, current)
+        else:
+            overrides[field.name] = _parse_env_value(raw, field.type, current)
     if not overrides:
         return profile
     return replace(profile, **overrides)
@@ -142,8 +157,10 @@ class UsContextScopeProfile:
     company_news_limit: int
     global_news_limit: int
     global_news_look_back_days: int
+    stocktwits_look_back_days: int
     stocktwits_limit: int
     stocktwits_timeout_seconds: float
+    reddit_look_back_days: int
     reddit_limit_per_sub: int
     reddit_timeout_seconds: float
     reddit_inter_request_delay: float

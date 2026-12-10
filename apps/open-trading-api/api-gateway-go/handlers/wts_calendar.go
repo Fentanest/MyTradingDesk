@@ -83,10 +83,26 @@ type WTSCalendar struct {
 	root            string
 	mu              sync.Mutex
 	cacheGen        uint64 // guarded by mu; advances on every pointer change
+	// loadMu is the single-flight owner of the request-path fallback replay, so
+	// concurrent requests after an unforeseen change share one 38 MB read.
+	loadMu sync.Mutex
+	// prepared is the generation already evaluated at the published generation's
+	// importExpires. The date boundary swaps it in instead of replaying the file.
+	prepared atomic.Pointer[wtsPreparedGeneration]
 	// One fully validated generation, immutable after publication. Disk reads
 	// and row revalidation run off-lock; mu only reads or swaps this pointer, so
 	// a request never waits behind another request's 38 MB re-read.
 	*wtsSnapshotCache
+}
+
+// wtsPreparedGeneration is a validated generation built with its clock at the
+// boundary where the published generation expires. It is published by
+// storeCacheIf from the generation it was built for, and only once the expiry
+// instant is reached: before it, "today" still belongs to the old market day.
+type wtsPreparedGeneration struct {
+	gen    uint64
+	expiry time.Time
+	cache  *wtsSnapshotCache
 }
 
 // wtsSnapshotCache groups the validated artifact, its file identities and its
@@ -197,12 +213,10 @@ func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
 		}
 		return cache.snapshot, nil
 	}
-	_, gen := s.cachedSnapshot()
-	cache, err := s.loadSnapshot()
+	cache, err := s.snapshotAt(time.Now())
 	if err != nil {
-		return nil, s.failedLoad(gen, err)
+		return nil, err
 	}
-	s.storeCacheIf(gen, cache)
 	return cache.snapshot, nil
 }
 
@@ -216,13 +230,43 @@ func (s *WTSCalendar) readinessSnapshot() (LiveCalendarReader, bool, error) {
 		}
 		return cache.snapshot, cache.hasImport, nil
 	}
-	_, gen := s.cachedSnapshot()
-	cache, err := s.loadSnapshot()
+	cache, err := s.snapshotAt(time.Now())
 	if err != nil {
-		return nil, false, s.failedLoad(gen, err)
+		return nil, false, err
 	}
-	s.storeCacheIf(gen, cache)
 	return cache.snapshot, cache.hasImport, nil
+}
+
+// snapshotAt returns the generation valid at now. The published generation is
+// still checked against the files it was read from on every call; only the
+// replay behind a *known* expiry is avoided, by publishing the generation that
+// was already evaluated at that expiry. Without one (unforeseen file/contract
+// change) one request replays and the concurrent waiters reuse its publication.
+func (s *WTSCalendar) snapshotAt(now time.Time) (*wtsSnapshotCache, error) {
+	if p := s.prepared.Load(); p != nil && !now.Before(p.expiry) && now.Before(p.cache.importExpires) {
+		_, gen := s.cachedSnapshot()
+		// Keep the replay's own identity guards: the boundary swap must not
+		// publish a generation whose artifact, contract or import inputs changed.
+		info, statErr := os.Stat(s.path())
+		c, contractErr := loadSlotContract()
+		if p.gen == gen && statErr == nil && sameWTSFile(p.cache.info, info) &&
+			contractErr == nil && c.hash == p.cache.contractHash && p.cache.officialCacheCurrentAt(now) &&
+			mcalFilesCurrent(p.cache.importFiles) && s.storeCacheIf(gen, p.cache) {
+			s.prepared.CompareAndSwap(p, nil)
+			return p.cache, nil
+		}
+	}
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+	cache, gen := s.cachedSnapshot()
+	next, err := s.loadSnapshotAt(now)
+	if err != nil {
+		return nil, s.failedLoad(gen, err)
+	}
+	if next != cache {
+		s.storeCacheIf(gen, next)
+	}
+	return next, nil
 }
 
 // A receive or a newer load can replace the publication between our stat and
@@ -239,9 +283,10 @@ func (s *WTSCalendar) failedLoad(gen uint64, err error) error {
 	return err
 }
 
-// loadSnapshot performs the full disk read and row revalidation without holding
-// s.mu. It returns an immutable generation; callers publish it with storeCache.
-func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
+// loadSnapshotAt performs the full disk read and row revalidation without
+// holding s.mu. It evaluates every time-dependent row at now, which lets the
+// boundary generation be built early with the clock of the instant it replaces.
+func (s *WTSCalendar) loadSnapshotAt(now time.Time) (*wtsSnapshotCache, error) {
 	info, err := os.Stat(s.path())
 	if err != nil {
 		return nil, err
@@ -254,7 +299,7 @@ func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
 		return nil, err
 	}
 	previous, _ := s.cachedSnapshot()
-	if previous != nil && previous.snapshot != nil && previous.importCacheCurrent() && previous.officialCacheCurrent() && sameWTSFile(previous.info, info) && previous.contractHash == c.hash {
+	if previous != nil && previous.snapshot != nil && previous.importCacheCurrentAt(now) && previous.officialCacheCurrentAt(now) && sameWTSFile(previous.info, info) && previous.contractHash == c.hash {
 		return previous, nil
 	}
 	raw, err := os.ReadFile(s.path())
@@ -269,7 +314,7 @@ func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
 		return nil, fmt.Errorf("wts_calendar_generation_changed")
 	}
 	digest := calendarHash(raw)
-	if previous != nil && previous.snapshot != nil && previous.importCacheCurrent() && previous.officialCacheCurrent() && digest == previous.digest && c.hash == previous.contractHash {
+	if previous != nil && previous.snapshot != nil && previous.importCacheCurrentAt(now) && previous.officialCacheCurrentAt(now) && digest == previous.digest && c.hash == previous.contractHash {
 		next := *previous
 		next.info = after
 		return &next, nil
@@ -315,7 +360,6 @@ func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
 		}
 		official[d.OfficialGeneration] = native
 	}
-	now := time.Now()
 	importFiles := map[string]os.FileInfo{}
 	if frozenInfo != nil {
 		importFiles[filepath.Join(slotContractDir(), wtsFrozenFile)] = frozenInfo
@@ -422,7 +466,7 @@ func (s *WTSCalendar) loadSnapshot() (*wtsSnapshotCache, error) {
 	cache := &wtsSnapshotCache{
 		info: after, digest: digest, contractHash: c.hash, snapshot: result,
 		hasImport: hasImport || frozenInfo != nil, importFiles: importFiles, importExpires: importExpires,
-		hasOfficial: len(official) > 0, officialFiles: map[string]os.FileInfo{}, officialCheckedAt: time.Now(),
+		hasOfficial: len(official) > 0, officialFiles: map[string]os.FileInfo{}, officialCheckedAt: now,
 	}
 	for _, native := range official {
 		for p, info := range native.files {
@@ -484,7 +528,7 @@ func (s *WTSCalendar) Start(_ *Deps) {
 	// do not pay the disk revalidation. A missing or invalid artifact stays
 	// fail-closed; the ordinary receive below handles it.
 	if _, err := os.Stat(s.path()); err == nil {
-		if cache, err := s.loadSnapshot(); err == nil {
+		if cache, err := s.loadSnapshotAt(time.Now()); err == nil {
 			s.storeCache(cache)
 		}
 	}
@@ -495,6 +539,78 @@ func (s *WTSCalendar) Start(_ *Deps) {
 			time.Sleep(time.Until(next))
 		}
 	}()
+	go s.prepareBoundaries()
+}
+
+const (
+	// wtsBoundaryLead builds the next generation while the published one is
+	// still valid; wtsBoundaryPoll is the maintenance loop's clock granularity.
+	wtsBoundaryLead = 30 * time.Second
+	wtsBoundaryPoll = 5 * time.Second
+)
+
+// prepareBoundaries keeps a generation evaluated at the published generation's
+// importExpires ready. Requests swap it in at the boundary, so the two daily
+// date changes never replay the 38 MB artifact on the request path.
+func (s *WTSCalendar) prepareBoundaries() {
+	for {
+		time.Sleep(s.prepareBoundary())
+	}
+}
+
+// prepareBoundary is one maintenance step; it returns the next poll delay.
+func (s *WTSCalendar) prepareBoundary() time.Duration {
+	if s.collecting.Load() {
+		// The receive's refreshSnapshot publishes the replacement generation.
+		return wtsBoundaryPoll
+	}
+	cache, gen := s.cachedSnapshot()
+	if cache == nil || !cache.hasImport || cache.importExpires.IsZero() {
+		s.prepared.Store(nil)
+		return wtsBoundaryPoll
+	}
+	expiry := cache.importExpires
+	prepared := s.prepared.Load()
+	if prepared != nil && prepared.gen != gen {
+		s.prepared.CompareAndSwap(prepared, nil)
+		prepared = nil
+	}
+	if prepared == nil {
+		now := time.Now()
+		if !now.Before(expiry) {
+			// The boundary is already gone (late start, failed earlier build).
+			// Evaluating at that past instant would publish rows whose next
+			// expiry is also in the past, so hand off to the request path's
+			// single-flight reload evaluated at the current instant instead.
+			return wtsBoundaryPoll
+		}
+		wait := time.Until(expiry.Add(-wtsBoundaryLead))
+		if wait > wtsBoundaryPoll {
+			wait = wtsBoundaryPoll
+		}
+		if wait > 0 {
+			return wait
+		}
+		next, err := s.loadSnapshotAt(expiry)
+		if err != nil {
+			log.Printf("WTS calendar boundary generation failed: %v", err)
+			return wtsBoundaryPoll
+		}
+		s.prepared.Store(&wtsPreparedGeneration{gen: gen, expiry: expiry, cache: next})
+		return 0
+	}
+	now := time.Now()
+	if now.Before(prepared.expiry) {
+		return wtsBoundaryPoll
+	}
+	// A generation may be served only from its own boundary until its own
+	// importExpires, never past it: a late publish must reload at the current
+	// instant instead of extending the prepared generation's life.
+	if now.Before(prepared.cache.importExpires) {
+		s.storeCacheIf(gen, prepared.cache)
+	}
+	s.prepared.CompareAndSwap(prepared, nil)
+	return 0
 }
 
 // Bound startup recovery to twelve five-minute retries; manual success also
@@ -561,7 +677,7 @@ func (s *WTSCalendar) collectOnce(now time.Time) (bool, error) {
 // just written (or revoked) is visible before collecting clears.
 func (s *WTSCalendar) refreshSnapshot() {
 	previous, _ := s.cachedSnapshot()
-	cache, err := s.loadSnapshot()
+	cache, err := s.loadSnapshotAt(time.Now())
 	if err != nil {
 		s.storeCache(nil)
 		if previous != nil {
@@ -911,11 +1027,10 @@ func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string
 	return d, nil
 }
 
-func (c *wtsSnapshotCache) officialCacheCurrent() bool {
+func (c *wtsSnapshotCache) officialCacheCurrentAt(now time.Time) bool {
 	if c == nil || !c.hasOfficial {
 		return true
 	}
-	now := time.Now()
 	if now.Before(c.officialCheckedAt) {
 		return false
 	}
@@ -932,10 +1047,9 @@ func (c *wtsSnapshotCache) officialCacheCurrent() bool {
 	return true
 }
 
-func (c *wtsSnapshotCache) importCacheCurrent() bool {
+func (c *wtsSnapshotCache) importCacheCurrentAt(now time.Time) bool {
 	if c == nil || !c.hasImport {
 		return true
 	}
-	now := time.Now()
 	return now.After(c.officialCheckedAt) && now.Before(c.importExpires) && mcalFilesCurrent(c.importFiles)
 }

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -97,6 +98,7 @@ type PortfolioGeneration struct {
 	rotationDraining    bool
 	beforeCandidateCopy func()
 	afterForwardExport  func()
+	runtimeLock         *os.File
 	deps                *Deps
 }
 
@@ -112,6 +114,19 @@ func NewPortfolioGeneration(deps *Deps, bundle PortfolioGenerationBundle) (*Port
 	g := &PortfolioGeneration{active: &bundle, deps: deps}
 	g.installLegacyPointers(&bundle)
 	return g, nil
+}
+
+// Close releases the process-wide shared runtime lock. A CLI writer can then
+// acquire the exclusive lock and prove the gateway is offline.
+func (g *PortfolioGeneration) Close() error {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	lock := g.runtimeLock
+	g.runtimeLock = nil
+	g.mu.Unlock()
+	return portfoliomodel.ReleaseFileLock(lock)
 }
 
 func validatePortfolioGenerationBundle(bundle *PortfolioGenerationBundle) error {
@@ -190,6 +205,9 @@ func (g *PortfolioGeneration) AdmitGeneration(generationID string, fn func() err
 	if g.active == nil || g.active.Generation.ID != generationID {
 		return fmt.Errorf("portfolio generation changed")
 	}
+	if g.writesBlockedLocked() {
+		return pricingmodel.ErrKeyFingerprintMismatch
+	}
 	if g.rotation != nil {
 		state := g.rotation.State()
 		switch state.Phase {
@@ -206,6 +224,13 @@ func (g *PortfolioGeneration) AdmitGeneration(generationID string, fn func() err
 	return fn()
 }
 
+func (g *PortfolioGeneration) writesBlockedLocked() bool {
+	if g == nil || g.active == nil || g.active.PricingSettings == nil {
+		return false
+	}
+	return g.active.PricingSettings.WritesLocked() || g.active.Generation.KeyFingerprint != g.active.PricingSettings.KeyFingerprint()
+}
+
 func (g *PortfolioGeneration) CheckGeneration(generationID string) error {
 	if g == nil {
 		return fmt.Errorf("portfolio generation runtime unavailable")
@@ -214,6 +239,9 @@ func (g *PortfolioGeneration) CheckGeneration(generationID string) error {
 	defer g.mu.Unlock()
 	if g.active == nil || g.active.Generation.ID != generationID {
 		return fmt.Errorf("portfolio generation changed")
+	}
+	if g.writesBlockedLocked() {
+		return pricingmodel.ErrKeyFingerprintMismatch
 	}
 	state := portfoliomodel.RotationState{}
 	if g.rotation != nil {
@@ -333,6 +361,9 @@ func (g *PortfolioGeneration) AdmitGenerationMutation(generationID, surface, old
 	if g.active == nil || g.active.Generation.ID != generationID {
 		return fmt.Errorf("portfolio generation changed")
 	}
+	if g.writesBlockedLocked() {
+		return pricingmodel.ErrKeyFingerprintMismatch
+	}
 	if g.rotation == nil {
 		return fn()
 	}
@@ -417,6 +448,11 @@ func (g *PortfolioGeneration) applyRotationMutation(bundle *PortfolioGenerationB
 		var state portfolioAutomationState
 		if err := json.Unmarshal(mutation.Payload, &state); err != nil {
 			return err
+		}
+		if bundle == g.candidate && state.CurrentDay != nil {
+			if err := portfoliomodel.RewriteCaptureDayStateForGeneration(bundle.Snapshots, state.CurrentDay, g.rotationRefs); err != nil {
+				return err
+			}
 		}
 		return bundle.AutomationStore.writeStatePinned(state)
 	case "portfolio.automation.ledger":
@@ -635,33 +671,81 @@ func ConfigurePortfolio(deps *Deps, keyFile string) error {
 	if err != nil {
 		return err
 	}
-	snapshots := portfoliomodel.NewStore(deps.DataRoot)
-	overview := portfoliomodel.NewOverviewStore(deps.DataRoot)
-	service := portfoliomodel.NewService(newGatewayPortfolioSources(deps), key, nil)
-	refresh := portfoliomodel.NewRefreshCoordinator(service, overview, nil)
 	contract, err := pricingmodel.LoadFile(pricingContractPath())
 	if err != nil {
 		return fmt.Errorf("pricing contract unavailable: %w", err)
 	}
-	settings, err := pricingmodel.NewStore(deps.DataRoot, contract, key, nil)
+	rotationRoot := filepath.Join(deps.DataRoot, "portfolio", "rotation")
+	runtimeLock, err := portfoliomodel.AcquireRuntimeLockShared(rotationRoot)
+	if err != nil {
+		return fmt.Errorf("portfolio rotation runtime lock unavailable: %w", err)
+	}
+	releaseLockOnError := true
+	defer func() {
+		if releaseLockOnError {
+			_ = portfoliomodel.ReleaseFileLock(runtimeLock)
+		}
+	}()
+
+	activeRoot := deps.DataRoot
+	pointer, pointerErr := portfoliomodel.ReadActiveGenerationPointer(rotationRoot)
+	switch {
+	case errors.Is(pointerErr, os.ErrNotExist):
+		pointerErr = nil
+		pointer = portfoliomodel.ActiveGenerationPointer{}
+	case pointerErr != nil:
+		// A damaged pointer must never fall back to the pre-rotation root.
+		return fmt.Errorf("portfolio active generation pointer is unreadable: %w", pointerErr)
+	default:
+		if !portfoliomodel.ValidGenerationID(pointer.ID) {
+			return fmt.Errorf("portfolio active generation pointer is invalid")
+		}
+		activeRoot = filepath.Join(deps.DataRoot, "portfolio", "generations", pointer.ID)
+		info, err := os.Lstat(activeRoot)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("portfolio active generation root is unavailable: %s", pointer.ID)
+		}
+	}
+
+	snapshots := portfoliomodel.NewStore(activeRoot)
+	overview := portfoliomodel.NewOverviewStore(activeRoot)
+	service := portfoliomodel.NewService(newGatewayPortfolioSources(deps), key, nil)
+	refresh := portfoliomodel.NewRefreshCoordinator(service, overview, nil)
+	var settings *pricingmodel.Store
+	if pointerErr == nil && pointer.ID != "" {
+		fingerprintPath := filepath.Join(activeRoot, "settings", "pricing-key-fingerprint.json")
+		info, statErr := os.Lstat(fingerprintPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("portfolio generation pricing fingerprint is unavailable")
+		}
+		settings, err = pricingmodel.NewStoreForGeneration(activeRoot, contract, key, pointer.ID, pointer.KeySelector, nil)
+	} else {
+		settings, err = pricingmodel.NewStore(activeRoot, contract, key, nil)
+	}
 	if err != nil {
 		return fmt.Errorf("pricing settings unavailable: %w", err)
 	}
 	known := knownAccountsFromRefresh(refresh)
 	settings.SetKnownAccounts(known)
 	fingerprint := settings.KeyFingerprint()
+	generation := portfoliomodel.RotationGeneration{ID: generationID(fingerprint), KeySelector: "startup", KeyFingerprint: fingerprint, SourceManifestHash: "sha256:" + strings.Repeat("0", 64)}
+	if pointerErr == nil && pointer.ID != "" {
+		generation = pointer.RotationGeneration
+	}
 	bundle := PortfolioGenerationBundle{
-		Generation: portfoliomodel.RotationGeneration{ID: generationID(fingerprint), KeySelector: "startup", KeyFingerprint: fingerprint, SourceManifestHash: "sha256:" + strings.Repeat("0", 64)},
-		DataRoot:   deps.DataRoot, Service: service, Snapshots: snapshots, Overview: overview, Refresh: refresh,
+		Generation: generation,
+		DataRoot:   activeRoot, Service: service, Snapshots: snapshots, Overview: overview, Refresh: refresh,
 		PricingContract: contract, PricingSettings: settings, KnownAccounts: known,
-		AutomationStore: newPortfolioAutomationStore(deps.DataRoot), AuditRoot: deps.DataRoot,
+		AutomationStore: newPortfolioAutomationStore(activeRoot), AuditRoot: deps.DataRoot,
 		Operator: deps.Operator,
 	}
-	generation, err := NewPortfolioGeneration(deps, bundle)
+	manager, err := NewPortfolioGeneration(deps, bundle)
 	if err != nil {
 		return err
 	}
-	deps.PortfolioGeneration = generation
+	manager.runtimeLock = runtimeLock
+	releaseLockOnError = false
+	deps.PortfolioGeneration = manager
 	deps.PortfolioAutomation = NewPortfolioAutomation(deps, nil)
 	return nil
 }

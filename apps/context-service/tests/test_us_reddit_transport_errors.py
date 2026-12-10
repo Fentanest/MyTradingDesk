@@ -12,15 +12,14 @@ import xml.etree.ElementTree as ET
 from urllib.error import URLError
 
 import pytest
-
-from service.providers.adapters import us_reddit
-
 from us_reddit_test_support import (
     bytes_response,
     patch_urlopen,
     raising_response,
     record_sleeps,
 )
+
+from service.providers.adapters import us_reddit
 
 
 @pytest.mark.parametrize(
@@ -50,7 +49,7 @@ def test_total_failure_yields_the_placeholder_block_not_an_exception(monkeypatch
     record_sleeps(monkeypatch)
     patch_urlopen(monkeypatch, URLError("connection refused"))
 
-    payload = us_reddit.fetch_reddit_posts("NVDA", inter_request_delay=0)
+    payload = us_reddit.fetch_reddit_posts("NVDA", inter_request_delay=0, access_mode="rss")
 
     assert payload == "<Reddit unavailable for NVDA: feed request failed>"
 
@@ -60,7 +59,7 @@ def test_partial_failure_keeps_the_per_subreddit_placeholder_line(monkeypatch):
     monkeypatch.setattr(
         us_reddit,
         "_fetch_combined_rss",
-        lambda *args: {"stocks": [], "investing": [
+        lambda *args: us_reddit._SearchPage({"stocks": [], "investing": [
             {
                 "title": "NVDA pops",
                 "score": None,
@@ -69,11 +68,11 @@ def test_partial_failure_keeps_the_per_subreddit_placeholder_line(monkeypatch):
                 "selftext": "",
                 "source": "rss",
             }
-        ]},
+        ]}, True, us_reddit._clock.et_now()),
     )
 
     payload = us_reddit.fetch_reddit_posts(
-        "NVDA", subreddits=("stocks", "investing"), inter_request_delay=0
+        "NVDA", subreddits=("stocks", "investing"), inter_request_delay=0, access_mode="rss"
     )
 
     assert "r/stocks: <no posts found mentioning NVDA in the past 7 days>" in payload

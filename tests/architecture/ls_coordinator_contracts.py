@@ -130,11 +130,17 @@ def test_only_central_egress_receives_ls_rest_credentials():
     assert mount in services["ls-coordinator"]["volumes"]
     assert all(mount not in (service.get("volumes") or [])
                for name, service in services.items() if name != "ls-coordinator")
-    for name in ("core-engine", "ls-market-feed"):
-        env = services[name]["environment"]
-        assert env["LS_PROD_APP"] == "", name
-        assert env["LS_PROD_SEC"] == "", name
-        assert env["LS_PROD_URL"] == "", name
+    # CREDENTIAL-OWNER: core-engine no longer carries any LS app key env (the
+    # owner file is `ls-prod-account` only); the feed keeps its empty masks
+    # because it runs as UID 65532 and reads broker keys from env aliases.
+    core_env = services["core-engine"]["environment"]
+    assert "LS_PROD_APP" not in core_env
+    assert "LS_PROD_SEC" not in core_env
+    assert core_env["LS_PROD_URL"] == ""
+    feed_env = services["ls-market-feed"]["environment"]
+    assert feed_env["LS_PROD_APP"] == ""
+    assert feed_env["LS_PROD_SEC"] == ""
+    assert feed_env["LS_PROD_URL"] == ""
     for name in ("context-service", "tradingagents-web", "tradingagents-cli", "api-gateway"):
         env = services[name]["environment"]
         assert "LS_PROD_APP" not in env, name
@@ -205,9 +211,9 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
         "tests/architecture/ls_coordinator_contracts.py",
         "tests/architecture/compose_contracts.py",
     }
-    # Numbered key literals remain only in rejection tests and empty Compose masks.
+    # CREDENTIAL-OWNER: numbered key literals are gone from Compose (no empty
+    # masks left); only rejection tests still name them.
     assert ws_credential_owners == {
-        "docker-compose.yml",
         "tests/architecture/ls_coordinator_contracts.py",
         "tests/architecture/env_contracts.py",
     }
@@ -360,39 +366,21 @@ def test_ls_numbered_keys_are_masked_or_absent_from_compose():
         assert all(value == "" for key, value in env.items() if key.startswith("LS_WS_")), name
 
 
-def test_obsolete_numbered_credentials_are_masked_after_env_file_merge(tmp_path):
-    """P2A-R1: a stale synthetic env_file must not inject its 12 credentials."""
+def test_obsolete_numbered_credentials_are_masked_after_env_file_merge():
+    """P2A-R1: no WTS service merges .env wholesale, so a stale `.env` on disk
+    cannot inject the 12 obsolete numbered credentials into any service."""
     services = _compose()["services"]
     keys = [f"{broker}_WS_{field}_{slot}"
             for broker in ("LS", "KIS")
             for field in ("APP", "SEC") for slot in range(1, 4)]
-    env_file = tmp_path / ".env"
-    env_file.write_text("".join(f"{key}=obsolete-synthetic-{key}\n" for key in keys))
-    # Extract the actual env_file/override boundary; config never starts a container.
-    boundary = {}
-    for name, service in services.items():
-        if service.get("env_file"):
-            assert service["env_file"] == [".env"], name
-            boundary[name] = {
-                "image": "synthetic-env-boundary",
-                "env_file": service["env_file"],
-                "environment": {key: value for key, value in service.get("environment", {}).items()
-                                if key in keys},
-            }
-    assert "core-engine" in boundary
-    compose_file = tmp_path / "compose.yml"
-    compose_file.write_text(yaml.safe_dump({"services": boundary}))
-    result = subprocess.run(
-        ["docker", "compose", "--project-name", "p2a-fix1-env-regression",
-         "--env-file", str(env_file), "-f", str(compose_file), "config", "--format", "json"],
-        cwd=tmp_path, env={"PATH": os.environ["PATH"]},
-        capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    resolved = json.loads(result.stdout)["services"]
+    # CREDENTIAL-OWNER: every service (core-engine included) dropped env_file.
+    boundary = [name for name, service in services.items() if service.get("env_file")]
+    assert not boundary, boundary
+    # If a service ever opts back into env_file, it must explicitly mask these
+    # keys; otherwise the stale values would reach its process environment.
     for name in boundary:
-        effective = resolved[name]["environment"]
-        assert all(effective.get(key, "") == "" for key in keys), name
+        env = services[name].get("environment") or {}
+        assert all(env.get(key, "") == "" for key in keys), name
 
 
 def test_kis_single_realtime_key_reaches_only_feed():

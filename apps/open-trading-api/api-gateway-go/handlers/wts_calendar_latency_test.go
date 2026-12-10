@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,6 +270,128 @@ func TestWTSCalendarCollectFailureRevokesBeforeReturn(t *testing.T) {
 	}
 	if p := (&OrderAuthority{Calendar: s}).Session("kr", at); p.Venues["krx"].State != "Unknown" {
 		t.Fatalf("held row retained order authority: %+v", p)
+	}
+}
+
+// The known import expiry is a market midnight. The boundary generation is
+// built with its clock at that expiry, so "today" is already the new market day
+// instead of a replay of the old file on the request path.
+func TestWTSCalendarBoundaryServesPreparedGeneration(t *testing.T) {
+	boundary := time.Date(2026, 10, 6, 0, 0, 0, 0, kstZone)
+	base := boundary.Add(-2 * time.Hour)
+	served := mcalProducerFiles(t, base)
+	s := NewWTSCalendar(t.TempDir())
+	srv := newWTSLatencyServer(t, served, nil)
+	warmWTSLatencyCalendar(t, s, srv, base)
+	// A scope missing from the latest check still settles past dates; the row on
+	// the day before the boundary therefore flips exactly at the boundary.
+	wtsLatencyMissingScope(t, s.root, "krx/2026")
+
+	key := [3]string{"kr", "krx", "20261005"}
+	before, err := s.loadSnapshotAt(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.importExpires.Equal(boundary) {
+		t.Fatalf("expiry is not the KR midnight: %v", before.importExpires)
+	}
+	if e := before.snapshot[key]; e.State != calendarUnverified {
+		t.Fatalf("pre-boundary row is not revoked: %+v", e)
+	}
+	expected, err := NewWTSCalendar(s.root).loadSnapshotAt(boundary.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := expected.snapshot[key]; want.State != calendarConfirmedOpen || !mcalAdmitted(want) {
+		t.Fatalf("post-boundary replay is not confirmed: %+v", want)
+	}
+
+	// Build the boundary generation off the request path exactly as the
+	// maintenance step does: evaluated at the expiry, not at the build clock.
+	preparedCache, err := s.loadSnapshotAt(boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preparedCache.importExpires.After(boundary) {
+		t.Fatalf("prepared generation kept the expired clock: %v", preparedCache.importExpires)
+	}
+	armPrepared := func() *wtsPreparedGeneration {
+		s.storeCache(before)
+		_, gen := s.cachedSnapshot()
+		p := &wtsPreparedGeneration{gen: gen, expiry: boundary, cache: preparedCache}
+		s.prepared.Store(p)
+		return p
+	}
+
+	// Served from its boundary until its own expiry.
+	armed := armPrepared()
+	start := time.Now()
+	got, err := s.snapshotAt(boundary.Add(time.Second))
+	elapsed := time.Since(start)
+	t.Logf("boundary snapshotAt took %s", elapsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != preparedCache {
+		t.Fatal("prepared generation was not served at the boundary")
+	}
+	if cached, _ := s.cachedSnapshot(); cached != preparedCache {
+		t.Fatal("prepared generation was not published at the boundary")
+	}
+	if served := s.prepared.Load(); served == armed {
+		t.Fatal("served prepared generation was not consumed")
+	}
+	if gotRow, want := preparedCache.snapshot[key], expected.snapshot[key]; !reflect.DeepEqual(gotRow, want) {
+		t.Fatalf("boundary result differs from the recomputed instant:\n got %+v\nwant %+v", gotRow, want)
+	}
+
+	// Past its own expiry it is never served or published: the call reloads at
+	// that instant instead of extending the prepared generation's life.
+	armPrepared()
+	got, err = s.snapshotAt(preparedCache.importExpires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == preparedCache {
+		t.Fatal("prepared generation served past its own expiry")
+	}
+	if cached, _ := s.cachedSnapshot(); cached == preparedCache {
+		t.Fatal("expired prepared generation remained published")
+	}
+
+	// A boundary already gone when the maintenance step runs is not evaluated
+	// at that past instant; the single-flight request reload owns that case.
+	late := *before
+	late.importExpires = time.Now().Add(-time.Second)
+	s.storeCache(&late)
+	s.prepared.Store(nil)
+	if wait := s.prepareBoundary(); wait == 0 {
+		t.Fatal("prepared a generation for a boundary that already passed")
+	}
+	if s.prepared.Load() != nil {
+		t.Fatal("late boundary prepared a past-clock generation")
+	}
+}
+
+func wtsLatencyMissingScope(t *testing.T, root, key string) {
+	t.Helper()
+	path := filepath.Join(root, "shared/market-calendar-import/freshness.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f mcalFreshness
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	clock, ok := f.Scopes[key]
+	if !ok {
+		t.Fatalf("missing scope %s", key)
+	}
+	clock.Validity = "missing"
+	f.Scopes[key] = clock
+	if err := writeCalendarAtomic(path, f); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -16,6 +16,26 @@ func writeCredentialForTest(t *testing.T, root, name, value string, mode os.File
 	return path
 }
 
+// N14-G: the offline rotation CLI must never inherit ambient .env/environment
+// secrets through the credential-directory loader.
+func TestCredentialFilesLoadCredentialDirOnlyIgnoresEnvironmentSecrets(t *testing.T) {
+	root := t.TempDir()
+	writeCredentialForTest(t, root, "kis-prod-account", "11112222", 0o600)
+	t.Setenv("KIS_PROD_APP", "ambient-app-key")
+	t.Setenv("KIS_PRODUCT_CODE", "99")
+	t.Setenv("KIWOOM_PRODUCT_CODE", "")
+	cfg, err := LoadCredentialDirOnly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MyApp != "" || cfg.KiwoomProdApp != "" || cfg.TossProdAppKey != "" {
+		t.Fatalf("environment secret leaked into the rotation config: %+v", cfg)
+	}
+	if cfg.MyAcctStock != "11112222" || cfg.MyProd != "99" || cfg.KiwoomProductCode != "01" {
+		t.Fatalf("credential/product code mismatch: %+v", cfg)
+	}
+}
+
 func TestCredentialFilesLoadOnlyExactOwnerFiles(t *testing.T) {
 	root := t.TempDir()
 	writeCredentialForTest(t, root, "kis-prod-app", "app\n", 0o600)

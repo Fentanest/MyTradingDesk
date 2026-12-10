@@ -115,6 +115,11 @@ func main() {
 		log.Printf("market-data bus (Redis) enabled: %s", os.Getenv("REDIS_URL"))
 	}
 	deps.CandleBatchPolicy = handlers.CandleBatchPolicyFromEnv()
+	defer func() {
+		if deps.PortfolioGeneration != nil {
+			_ = deps.PortfolioGeneration.Close()
+		}
+	}()
 
 	app := fiber.New(gatewayFiberConfig())
 
@@ -232,6 +237,9 @@ func main() {
 		_ = app.Shutdown()
 	}()
 	if err := app.Listen(":" + port); err != nil {
+		if deps.PortfolioGeneration != nil {
+			_ = deps.PortfolioGeneration.Close()
+		}
 		log.Fatal(err)
 	}
 }

@@ -142,6 +142,7 @@ type AccountMessage = { account: string; text: string };
 export function writeFailureText(cause: unknown): string {
   if (!(cause instanceof ApiError)) return "저장 결과를 확인하지 못했습니다. 다시 조회해 주세요";
   if (cause.statusCode === 401 || cause.statusCode === 403) return "관리자 인증 실패";
+  if (cause.statusCode === 423) return "키 불일치로 설정이 잠겨 있어 저장할 수 없습니다";
   if (cause.statusCode === 409) return "저장 실패 · 다시 조회 후 시도";
   if (cause.statusCode >= 400 && cause.statusCode < 500) return "저장 실패";
   return "저장 결과를 확인하지 못했습니다. 다시 조회해 주세요";
@@ -239,6 +240,7 @@ export function PricingSettingsPanel() {
   const selectedSettings = settings && ((settings.selected_account_ref ?? "") === selectedAccount || settings.accounts_status === "unavailable") ? settings : null;
   const rows = useMemo(() => selectedSettings?.rows ?? [], [selectedSettings]);
   const locked = busy || loading;
+  const writesLocked = !!settings?.writes_locked;
   const accountNote = settings ? pricingAccountListNote(settings) : "";
   const kisAccountType = settings && accountConfirmed && settings.pricing_profile?.account_type === "branch_managed" ? "branch_managed" : "bankis_direct";
 
@@ -357,9 +359,9 @@ export function PricingSettingsPanel() {
           <input className="ds-input" style={{ width: 120 }} aria-label={`${pricingRowLabel(row)} ${inputName} (${isRate ? "%" : row.default.currency})`} inputMode="decimal" value={drafts[row.row_id] ?? ""} placeholder={(isRate ? ratioToPercent(defaultInput) : defaultInput) || ""} onChange={(event) => setDrafts((current) => ({ ...current, [row.row_id]: event.target.value }))} />
           <span>{isRate ? "%" : row.default.currency}</span>
           <span className="ds-muted">기본 {defaultShown}</span>
-          <button className="ds-btn ds-btn--primary" disabled={locked || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
+          <button className="ds-btn ds-btn--primary" disabled={locked || writesLocked || !drafts[row.row_id]?.trim()} onClick={() => void saveRow(row)}>저장</button>
         </div></details>
-        {overridden ? <button className="ds-btn ds-btn--utility ds-btn--sm" disabled={locked} onClick={() => void restoreRow(row)}>기본값으로</button> : null}
+        {overridden ? <button className="ds-btn ds-btn--utility ds-btn--sm" disabled={locked || writesLocked} onClick={() => void restoreRow(row)}>기본값으로</button> : null}
       </div> : <span className="ds-muted">{pricingEditNote(row, !!selectedAccount, accountConfirmed)}</span>,
     };
   }
@@ -387,9 +389,9 @@ export function PricingSettingsPanel() {
               <details>
                 <summary className="ds-btn ds-btn--utility" style={{ listStyle: "none" }}>관리자 설정 <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary>
                 <div className="ds-field" style={{ marginTop: 8, gap: 8 }}>
-                  <button className="ds-btn ds-btn--utility" disabled={locked || !selectedAccount || !accountConfirmed || settings?.writes_locked} onClick={() => void restoreAll()}>전체 기본값 복원</button>
+                  <button className="ds-btn ds-btn--utility" disabled={locked || writesLocked || !selectedAccount || !accountConfirmed} onClick={() => void restoreAll()}>전체 기본값 복원</button>
                   {selectedBroker === "kis" ? <label className="ds-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>한국투자증권 계좌 요율 유형
-                    <select className="ds-select" aria-label="한국투자증권 계좌 요율 유형" value={kisAccountType} disabled={locked} onChange={(event) => void saveKISProfile(event.target.value)}>
+                    <select className="ds-select" aria-label="한국투자증권 계좌 요율 유형" value={kisAccountType} disabled={locked || writesLocked} onChange={(event) => void saveKISProfile(event.target.value)}>
                       <option value="bankis_direct">뱅키스 계좌(기본)</option>
                       <option value="branch_managed">영업점 관리 계좌</option>
                     </select>
@@ -398,6 +400,7 @@ export function PricingSettingsPanel() {
               </details>
             </div>
           </div>
+          {writesLocked ? <p role="alert" className="ds-negative" data-testid="pricing-writes-locked-note">계좌 식별 키가 변경되어 비용 설정 저장이 잠겼습니다. 키 회전 도구로 기존 이력과 설정을 이관한 뒤 다시 시작하세요.</p> : null}
           {rows.some(row => ["commission_only_tax_unavailable", "fund_tax_type_unavailable"].includes(pricingCalculationCode(row))) &&
             <p className="ds-caption" data-testid="pricing-fund-tax-note">ETF·ETN 세금은 종목별 과세 유형을 확인한 뒤 계산합니다. 수수료 적용 여부는 각 행에 표시합니다.</p>}
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>

@@ -247,6 +247,45 @@ def test_materializer_env_escaped_double_quote_matches_compose(tmp_path):
     assert values["KIS_PROD_APP"] == "lit\\\\$x" and not interpolated
 
 
+def test_core_engine_has_no_env_file_and_only_owner_file_credentials():
+    # CREDENTIAL-OWNER: no WTS service injects .env wholesale after core-engine's
+    # env_file removal, so other services' secrets can never reach this process.
+    services = _load_compose()["services"]
+    for name, service in services.items():
+        assert "env_file" not in service, f"{name} still injects .env wholesale"
+    core = services["core-engine"]
+    env = core["environment"]
+    forbidden = {
+        "KIS_PROD_APP", "KIS_PROD_SEC", "KIS_HTS_ID", "KIS_PROD_ACCOUNT", "KIS_USER_AGENT",
+        "KIWOOM_PROD_APP_KEY", "KIWOOM_PROD_SECRET_KEY", "KIWOOM_PROD_ACCOUNT",
+        "LS_PROD_ACCOUNT", "LS_PROD_APP", "LS_PROD_SEC", "LS_PROD_ACCOUNT_PASSWORD",
+        "TOSSINVEST_PROD_APP_KEY", "TOSSINVEST_PROD_SECRET_KEY",
+    }
+    assert forbidden.isdisjoint(env)
+    assert not any(key.endswith("_API_KEY") for key in env)
+    assert env["CORE_ENGINE_CREDENTIALS_DIR"] == "/run/secrets/core-engine"
+    assert env["FILL_NOTICE_SOURCE"] == "${FILL_NOTICE_SOURCE:-socket}"
+    assert env["KIWOOM_PROD_URL"] == "${KIWOOM_PROD_URL:-}"
+    assert env["KIWOOM_PROD_WS_URL"] == "${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}"
+    assert env["LS_PROD_WS_URL"] == "${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}"
+    # LS REST stays on the central coordinator-only egress boundary.
+    assert env["LS_PROD_URL"] == ""
+    assert env["KIS_PRODUCT_CODE"] == "${KIS_PRODUCT_CODE:-01}"
+    module = _materializer()
+    assert module.SERVICE_MAPPINGS["core-engine"] == {
+        "KIS_PROD_APP": "kis-prod-app",
+        "KIS_PROD_SEC": "kis-prod-sec",
+        "KIS_HTS_ID": "kis-hts-id",
+        "KIS_PROD_ACCOUNT": "kis-prod-account",
+        "KIS_USER_AGENT": "kis-user-agent",
+        "LS_PROD_ACCOUNT": "ls-prod-account",
+        "KIWOOM_PROD_ACCOUNT": "kiwoom-prod-account",
+        "KIWOOM_PROD_APP_KEY": "kiwoom-prod-app-key",
+        "KIWOOM_PROD_SECRET_KEY": "kiwoom-prod-secret-key",
+    }
+    assert module.SERVICE_DIRECTORIES["core-engine"] == Path("core-engine")
+
+
 _DEPLOY_DOCKER_MOCK = r'''#!/usr/bin/env python3
 import csv, json, os, sys
 args = sys.argv[1:]
