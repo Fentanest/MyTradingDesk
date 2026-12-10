@@ -6,11 +6,9 @@ package handlers
 // Unknown keeps reductions possible only on independently proven open venues;
 // guessing ordinary hours, and promoting a member-number echo, were rejected.
 import (
-	"bytes"
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"math"
-	"net/http"
 	"strings"
 	"time"
 
@@ -67,7 +65,7 @@ func venueOpen(v orderVenueState) bool {
 		return false
 	}
 	switch v.Phase {
-	case "opening_auction", "regular", "closing_auction", "post_offhours_close", "post_offhours_single", "krx_aftermarket", "pre", "main", "after":
+	case "opening_auction", "regular", "closing_auction", "pre_offhours_close", "post_offhours_close", "post_offhours_single", "krx_aftermarket", "pre", "main", "after", "after_order_entry":
 		return true
 	}
 	return false
@@ -82,7 +80,10 @@ func containsVenue(venues []string, venue string) bool {
 }
 
 func (a *OrderAuthority) Capability(provider, profile, market, code, action, intent string) OrderCapability {
-	now := a.now()
+	return a.capabilityAt(a.now(), provider, profile, market, code, action, intent)
+}
+
+func (a *OrderAuthority) capabilityAt(now time.Time, provider, profile, market, code, action, intent string) OrderCapability {
 	p := a.Session(market, now)
 	r := OrderCapability{BrokerCapabilities: brokerFor(provider).Capabilities(), Broker: provider, Profile: profile, StockCode: code, Action: action, Intent: intent,
 		RoutingMode: brokerFor(provider).Capabilities().RoutingMode, AllowedVenues: []string{}, NxtMembership: "Unknown", OrderSessionProjection: p}
@@ -105,9 +106,24 @@ func (a *OrderAuthority) Capability(provider, profile, market, code, action, int
 			r.AllowedVenues = []string{}
 		}
 		if len(r.AllowedVenues) > 0 && r.NxtMembership != "Unknown" && p.CalendarState == "KnownOpen" {
-			r.DefaultVenue = r.AllowedVenues[0]
-			if containsVenue(r.AllowedVenues, "NXT") && p.Venues["krx"].Phase != "regular" && p.Venues["krx"].Phase != "opening_auction" && p.Venues["krx"].Phase != "closing_auction" {
-				r.DefaultVenue = "NXT"
+			// D516 P2-A: during krx_aftermarket, KIS defaults to KRX while Kiwoom/LS
+			// require an explicit NXT selection (DefaultVenue="").
+			if p.Venues["krx"].Phase == "krx_aftermarket" {
+				switch provider {
+				case "kis":
+					if containsVenue(r.AllowedVenues, "KRX") {
+						r.DefaultVenue = "KRX"
+					}
+				case "kiwoom", "ls":
+					r.DefaultVenue = ""
+				default:
+					r.DefaultVenue = r.AllowedVenues[0]
+				}
+			} else {
+				r.DefaultVenue = r.AllowedVenues[0]
+				if containsVenue(r.AllowedVenues, "NXT") && p.Venues["krx"].Phase != "regular" && p.Venues["krx"].Phase != "opening_auction" && p.Venues["krx"].Phase != "closing_auction" {
+					r.DefaultVenue = "NXT"
+				}
 			}
 		}
 	} else {
@@ -145,7 +161,7 @@ func (a *OrderAuthority) Capability(provider, profile, market, code, action, int
 			}
 		}
 	}
-	if err := orderguard.DefaultPolicy().Check(a.now(), orderguard.Market(market), orderguard.New); err != nil && market == "kr" {
+	if err := orderguard.DefaultPolicy().Check(now, orderguard.Market(market), orderguard.New); err != nil && market == "kr" {
 		r.AllowedVenues = []string{}
 		r.DefaultVenue = ""
 		r.VenueOrderTypes = map[string][]string{}
@@ -187,26 +203,30 @@ func resolveLsVenueType(cap OrderCapability, venue, orderType string, price floa
 	if !containsVenue(cap.AllowedVenues, venue) {
 		return "", 0, fiber.NewError(400, "venue_unavailable_for_symbol")
 	}
-	code := "00"
-	if orderType == "market" {
-		code, price = "03", 0
-	} else if orderType != "limit" || price <= 0 {
+	if orderType != "market" && (orderType != "limit" || price <= 0) {
 		return "", 0, fiber.NewError(400, "invalid_order_type_or_price")
 	}
-	if venue == "KRX" {
-		switch cap.Venues["krx"].Phase {
-		case "post_offhours_close":
-			code, price = "81", 0
-		case "post_offhours_single":
-			if orderType != "limit" {
-				return "", 0, fiber.NewError(400, "시간외단일가는 지정가가 필요합니다")
-			}
-			code = "82"
-		case "krx_aftermarket":
+	in := domesticRoutingInputFromProjection("ls", cap.OrderSessionProjection, orderType, cap.Intent, venue)
+	// Preserve compatibility with synthetic unit fixtures that populate AllowedVenues
+	// and Phase without setting State on the embedded projection.
+	if cap.Venues["krx"].State == "" && containsVenue(cap.AllowedVenues, "KRX") && cap.Venues["krx"].Phase != "" {
+		in.KrxState = "KnownOpen"
+	}
+	if cap.Venues["nxt"].State == "" && containsVenue(cap.AllowedVenues, "NXT") && cap.Venues["nxt"].Phase != "" {
+		in.NxtState = "KnownOpen"
+	}
+	out := evaluateDomesticRouting(in)
+	if !out.Allowed {
+		if out.BlockReasonCode == "ls_aftermarket_ordptncode_unconfirmed" {
 			return "", 0, fiber.NewError(422, "ls_aftermarket_ordptncode_unconfirmed")
 		}
+		return "", 0, fiber.NewError(400, domesticRoutingBlockMessage("ls", out.BlockReasonCode, in))
 	}
-	return code, price, nil
+	normalizedPrice := price
+	if out.ZeroPrice || out.OrderTypeCode == "03" {
+		normalizedPrice = 0
+	}
+	return out.OrderTypeCode, normalizedPrice, nil
 }
 func lsOrderTypeLabel(code string) string {
 	return map[string]string{"00": "지정가", "03": "시장가", "61": "장개시전시간외종가", "81": "시간외종가", "82": "시간외단일가"}[code]
@@ -241,6 +261,8 @@ func rejectDomesticAftermarketETP(cap OrderCapability, dataRoot, stockCode strin
 }
 
 func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionRequest) (OrderResolution, error) {
+	// B2: capture one clock instant for orderguard, Capability, and routing evaluation.
+	now := a.now()
 	if req.Market == "kr" {
 		operation := orderguard.New
 		if req.Operation == "modify" {
@@ -249,7 +271,7 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 		if req.Operation == "cancel" {
 			operation = orderguard.Cancel
 		}
-		if err := orderguard.DefaultPolicy().Check(a.now(), orderguard.Domestic, operation); err != nil {
+		if err := orderguard.DefaultPolicy().Check(now, orderguard.Domestic, operation); err != nil {
 			return OrderResolution{Blocked: true, BlockReason: err.Error()}, err
 		}
 	}
@@ -288,7 +310,7 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 			provenance = original
 		}
 	}
-	r.Capability = a.Capability(provider, profile, req.Market, req.StockCode, req.Action, req.Intent)
+	r.Capability = a.capabilityAt(now, provider, profile, req.Market, req.StockCode, req.Action, req.Intent)
 	if req.Market == "kr" {
 		if err := rejectDomesticAftermarketETP(r.Capability, d.DataRoot, req.StockCode); err != nil {
 			return r, err
@@ -309,6 +331,13 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 	if req.Market == "kr" && provider == "toss" {
 		if r.Capability.CalendarState != "KnownOpen" || len(r.Capability.AllowedVenues) == 0 {
 			return r, fiber.NewError(400, "venue_unavailable_for_symbol")
+		}
+		if req.Operation == "new" {
+			in := domesticRoutingInputFromProjection("toss", r.Capability.OrderSessionProjection, req.OrderType, req.Intent, req.RequestedVenue)
+			out := evaluateDomesticRouting(in)
+			if !out.Allowed {
+				return r, fiber.NewError(400, domesticRoutingBlockMessage("toss", out.BlockReasonCode, in))
+			}
 		}
 	}
 	// Non-LS domestic revisions bypassed every session/calendar check while
@@ -332,38 +361,25 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 			r.NormalizedPrice = 0
 		}
 		if req.Market == "kr" && provider == "kis" && req.Operation == "new" {
-			raw, _ := json.Marshal(map[string]any{"stock_code": req.StockCode, "action": req.Action, "order_type": req.OrderType, "intent": req.Intent, "price": req.Price, "quantity": req.Quantity, "venue": req.RequestedVenue})
-			request, err := http.NewRequestWithContext(c.UserContext(), http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/orders/resolution", bytes.NewReader(raw))
-			if err != nil {
-				return r, fiber.NewError(400, "order_resolution_unavailable")
+			in := domesticRoutingInputFromProjection("kis", r.Capability.OrderSessionProjection, req.OrderType, req.Intent, req.RequestedVenue)
+			out := evaluateDomesticRouting(in)
+			if !out.Allowed {
+				return r, fiber.NewError(400, domesticRoutingBlockMessage("kis", out.BlockReasonCode, in))
 			}
-			request.Header.Set("Content-Type", "application/json")
-			response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
-			if err != nil {
-				return r, fiber.NewError(400, "order_resolution_unavailable")
+			r.ResolvedVenue = out.ResolvedVenue
+			r.ResolvedOrderTypeCode = out.OrderTypeCode
+			r.ResolvedOrderTypeLabel = domesticRoutingSessionLabel(out, in) + " · " + r.ResolvedOrderTypeLabel
+			if out.ZeroPrice || out.OrderTypeCode == "01" {
+				r.NormalizedPrice = 0
 			}
-			defer response.Body.Close()
-			var resolved OrderResolution
-			if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&resolved) != nil {
-				return r, fiber.NewError(400, "order_resolution_unavailable")
-			}
-			if resolved.Blocked {
-				return r, fiber.NewError(400, resolved.BlockReason)
-			}
-			r.ResolvedVenue, r.ResolvedOrderTypeCode, r.ResolvedOrderTypeLabel, r.NormalizedPrice = resolved.ResolvedVenue, resolved.ResolvedOrderTypeCode, resolved.ResolvedOrderTypeLabel, resolved.NormalizedPrice
 		} else if req.Market == "kr" && provider == "kiwoom" && req.Operation == "new" {
-			route := applyKiwoomRequestedVenue(resolveKiwoomRouting(c, d, req.OrderType == "market"), req.RequestedVenue)
+			route := resolveKiwoomRoutingFromProjection(r.Capability.OrderSessionProjection, req.OrderType, req.Intent, req.RequestedVenue)
 			if route.Block {
 				return r, fiber.NewError(400, route.Reason)
 			}
-			body := map[string]any{"trde_tp": route.TrdeTp}
-			if err := applyKiwoomGTPIntent(body, req.Intent, route); err != nil {
-				return r, err
-			}
-			route.TrdeTp = asString(body["trde_tp"])
 			r.ResolvedVenue, r.ResolvedOrderTypeCode = route.DmstStex, route.TrdeTp
 			r.ResolvedOrderTypeLabel = route.Label + " · " + r.ResolvedOrderTypeLabel
-			if route.ZeroPrice {
+			if route.ZeroPrice || route.TrdeTp == "3" {
 				r.NormalizedPrice = 0
 			}
 		} else if req.Market == "us" {

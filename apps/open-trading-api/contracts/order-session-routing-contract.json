@@ -1,0 +1,1918 @@
+{
+  "version": 1,
+  "extends": [
+    "domestic-session-contract.json",
+    "us-session-contract.json",
+    "us-broker-order-window-contract.json"
+  ],
+  "domestic_routing": {
+    "brokers": [
+      "kis",
+      "kiwoom",
+      "ls",
+      "toss"
+    ],
+    "axis_states": [
+      "KnownOpen",
+      "KnownClosed",
+      "Unknown"
+    ],
+    "requested_venues": [
+      "",
+      "KRX",
+      "NXT",
+      "SOR"
+    ],
+    "intents": [
+      "limit",
+      "market",
+      "pre_offhours_close",
+      "limit_ioc",
+      "limit_fok",
+      "best_limit",
+      "best_limit_ioc",
+      "best_limit_fok",
+      "priority_limit",
+      "limit_gtp",
+      "best_limit_gtp",
+      "priority_limit_gtp"
+    ],
+    "krx_continuous_phases": [
+      "opening_auction",
+      "regular",
+      "closing_auction"
+    ],
+    "krx_offhours_phases": [
+      "post_offhours_close",
+      "post_offhours_single",
+      "krx_aftermarket",
+      "pre_offhours_close"
+    ],
+    "nxt_open_phases": [
+      "pre",
+      "main",
+      "after"
+    ],
+    "sor_required_phases": {
+      "krx": "regular",
+      "nxt": "main"
+    },
+    "broker_codes": {
+      "kis": {
+        "continuous": {
+          "limit": "00",
+          "market": "01"
+        },
+        "pre_offhours_close": "05",
+        "post_offhours_close": "06",
+        "aftermarket": {
+          "limit": "41",
+          "limit_ioc": "42",
+          "limit_fok": "43",
+          "best_limit": "44",
+          "best_limit_ioc": "45",
+          "best_limit_fok": "46",
+          "priority_limit": "47"
+        },
+        "nxt_gtp": {
+          "limit_gtp": "27",
+          "best_limit_gtp": "28",
+          "priority_limit_gtp": "29"
+        },
+        "supports_sor": true,
+        "legacy_post_single_block_reason": "session_closed"
+      },
+      "kiwoom": {
+        "continuous": {
+          "limit": "0",
+          "market": "3"
+        },
+        "pre_offhours_close": "61",
+        "post_offhours_close": "81",
+        "aftermarket_block_reason": "kiwoom_aftermarket_order_code_unconfirmed",
+        "nxt_gtp": {
+          "limit_gtp": "40",
+          "best_limit_gtp": "46",
+          "priority_limit_gtp": "47"
+        },
+        "supports_sor": true,
+        "legacy_post_single_block_reason": "abolished_kiwoom_trde_tp_62"
+      },
+      "ls": {
+        "continuous": {
+          "limit": "00",
+          "market": "03"
+        },
+        "pre_offhours_close": "61",
+        "post_offhours_close": "81",
+        "legacy_post_single": "82",
+        "aftermarket_block_reason": "ls_aftermarket_ordptncode_unconfirmed",
+        "supports_sor": false
+      },
+      "toss": {
+        "account_level": true,
+        "continuous": {
+          "limit": "LIMIT",
+          "market": "MARKET"
+        },
+        "supports_sor": false
+      }
+    }
+  },
+  "execution_window_allowlist": {
+    "kr": {
+      "kis": {
+        "continuous_codes": [
+          "00",
+          "01",
+          "02",
+          "03",
+          "04",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "16"
+        ],
+        "continuous_windows": {
+          "krx": [
+            "opening_auction",
+            "regular",
+            "closing_auction"
+          ],
+          "nxt": [
+            "pre",
+            "main",
+            "after_order_entry",
+            "after_execution"
+          ]
+        },
+        "special_codes": {
+          "22": {
+            "axis": "krx",
+            "windows": [
+              "regular"
+            ],
+            "require_venue": "KRX"
+          },
+          "05": {
+            "axis": "krx",
+            "windows": [
+              "pre_offhours_close"
+            ]
+          },
+          "06": {
+            "axis": "krx",
+            "windows": [
+              "post_offhours_close"
+            ]
+          },
+          "41": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "42": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "43": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "44": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "45": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "46": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "47": {
+            "axis": "krx",
+            "windows": [
+              "krx_aftermarket"
+            ]
+          },
+          "27": {
+            "axis": "nxt",
+            "windows": [
+              "pre"
+            ]
+          },
+          "28": {
+            "axis": "nxt",
+            "windows": [
+              "pre"
+            ]
+          },
+          "29": {
+            "axis": "nxt",
+            "windows": [
+              "pre"
+            ]
+          }
+        }
+      },
+      "kiwoom": {
+        "continuous_codes": [
+          "0",
+          "3",
+          "5",
+          "6",
+          "7",
+          "10",
+          "13",
+          "16",
+          "20",
+          "23",
+          "26",
+          "28",
+          "29",
+          "30",
+          "31"
+        ],
+        "continuous_windows": {
+          "krx": [
+            "opening_auction",
+            "regular",
+            "closing_auction"
+          ],
+          "nxt": [
+            "pre",
+            "main",
+            "after_order_entry",
+            "after_execution"
+          ]
+        },
+        "special_codes": {
+          "61": {
+            "axis": "krx",
+            "windows": [
+              "pre_offhours_close"
+            ]
+          },
+          "81": {
+            "axis": "krx",
+            "windows": [
+              "post_offhours_close"
+            ]
+          },
+          "40": {
+            "axis": "nxt",
+            "windows": [
+              "pre"
+            ]
+          },
+          "46": {
+            "axis": "nxt",
+            "windows": [
+              "pre"
+            ]
+          },
+          "47": {
+            "axis": "nxt",
+            "windows": [
+              "pre"
+            ]
+          }
+        }
+      },
+      "ls": {
+        "continuous_codes": [
+          "00",
+          "03",
+          "05",
+          "06",
+          "07",
+          "12"
+        ],
+        "continuous_windows": {
+          "krx": [
+            "opening_auction",
+            "regular",
+            "closing_auction"
+          ],
+          "nxt": [
+            "pre",
+            "main",
+            "after_order_entry",
+            "after_execution"
+          ]
+        },
+        "special_codes": {
+          "61": {
+            "axis": "krx",
+            "windows": [
+              "pre_offhours_close"
+            ]
+          },
+          "81": {
+            "axis": "krx",
+            "windows": [
+              "post_offhours_close"
+            ]
+          },
+          "82": {
+            "axis": "krx",
+            "windows": [
+              "post_offhours_single"
+            ]
+          }
+        }
+      },
+      "toss": {
+        "continuous_codes": [
+          "LIMIT",
+          "MARKET"
+        ],
+        "continuous_windows": {
+          "krx": [
+            "opening_auction",
+            "regular",
+            "closing_auction"
+          ],
+          "nxt": [
+            "pre",
+            "main",
+            "after_order_entry",
+            "after_execution"
+          ]
+        },
+        "special_codes": {}
+      }
+    },
+    "us": {
+      "session_windows": {
+        "daytime": [
+          "daytime_previous",
+          "daytime_current",
+          "daytime"
+        ],
+        "non_daytime": [
+          "premarket",
+          "regular",
+          "after"
+        ]
+      }
+    }
+  },
+  "parity_cases": [
+    {
+      "id": "d515_kis_pre_overlap_auto_limit_routes_krx_auction",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_continuous",
+        "resolved_venue": "KRX",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kiwoom_pre_overlap_auto_market_routes_krx_auction",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_continuous",
+        "resolved_venue": "KRX",
+        "order_type_code": "3",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_ls_pre_overlap_auto_limit_routes_krx_auction",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_continuous",
+        "resolved_venue": "KRX",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kis_pre_overlap_explicit_krx_limit_preserves_auction",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_continuous",
+        "resolved_venue": "KRX",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kis_pre_overlap_explicit_pre_offhours_close_uses_zero_price",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "KRX",
+        "intent": "pre_offhours_close"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_pre_offhours",
+        "resolved_venue": "KRX",
+        "order_type_code": "05",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kiwoom_pre_overlap_explicit_pre_offhours_close_uses_zero_price",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "KRX",
+        "intent": "pre_offhours_close"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_pre_offhours",
+        "resolved_venue": "KRX",
+        "order_type_code": "61",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_ls_pre_overlap_explicit_pre_offhours_close_uses_zero_price",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "KRX",
+        "intent": "pre_offhours_close"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_pre_offhours",
+        "resolved_venue": "KRX",
+        "order_type_code": "61",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kis_pre_overlap_explicit_nxt_limit_allowed_with_gtp_flag",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": true,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kiwoom_pre_overlap_explicit_nxt_gtp_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "NXT",
+        "intent": "limit_gtp"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_gtp",
+        "resolved_venue": "NXT",
+        "order_type_code": "40",
+        "zero_price": false,
+        "gtp_allowed": true,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_ls_pre_overlap_explicit_nxt_limit_has_no_gtp",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_ls_pre_overlap_explicit_nxt_gtp_rejected",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": true,
+        "requested_venue": "NXT",
+        "intent": "limit_gtp"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d515_kis_post_pre_offhours_explicit_nxt_gtp_allowed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "best_limit_gtp"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_gtp",
+        "resolved_venue": "NXT",
+        "order_type_code": "28",
+        "zero_price": false,
+        "gtp_allowed": true,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d515_kis_post_pre_offhours_explicit_pre_offhours_close_rejected",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "pre_offhours_close"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d516_kis_aftermarket_auto_limit_routes_krx",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_aftermarket",
+        "resolved_venue": "KRX",
+        "order_type_code": "41",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d516_kis_aftermarket_auto_priority_limit_routes_krx",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "priority_limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_aftermarket",
+        "resolved_venue": "KRX",
+        "order_type_code": "47",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d516_kis_aftermarket_explicit_krx_market_rejected",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d516_kiwoom_aftermarket_auto_blocked_unconfirmed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "kiwoom_aftermarket_order_code_unconfirmed"
+      }
+    },
+    {
+      "id": "d516_ls_aftermarket_auto_blocked_unconfirmed",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "ls_aftermarket_ordptncode_unconfirmed"
+      }
+    },
+    {
+      "id": "d516_kiwoom_aftermarket_explicit_nxt_limit_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "0",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d516_n3_kis_aftermarket_explicit_nxt_market_allowed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "01",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d516_n3_kiwoom_aftermarket_explicit_nxt_market_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "3",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d516_n3_ls_aftermarket_explicit_nxt_market_allowed",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "03",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d516_kis_aftermarket_explicit_nxt_closed_holiday_blocked",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "krx_aftermarket",
+        "nxt_state": "KnownClosed",
+        "nxt_phase": "closed",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "market_closed"
+      }
+    },
+    {
+      "id": "d517_kis_krx_lead_explicit_nxt_closed_blocked",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "closed",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "venue_closed"
+      }
+    },
+    {
+      "id": "d517_kis_nxt_pre_only_explicit_krx_closed_blocked",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "closed",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "venue_closed"
+      }
+    },
+    {
+      "id": "d517_kiwoom_nxt_after_order_only_explicit_krx_closed_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "closed",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "venue_closed"
+      }
+    },
+    {
+      "id": "d517_kis_closing_auction_nxt_restricted_explicit_nxt_blocked",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "closing_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "restricted_order_entry",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "venue_closed"
+      }
+    },
+    {
+      "id": "d517_kis_sor_regular_main_allowed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "sor_continuous",
+        "resolved_venue": "SOR",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d517_kiwoom_sor_regular_main_market_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "sor_continuous",
+        "resolved_venue": "SOR",
+        "order_type_code": "3",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d517_ls_sor_regular_main_not_supported",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "venue_not_supported"
+      }
+    },
+    {
+      "id": "d517_kiwoom_sor_outside_regular_main_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "opening_auction",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "venue_closed"
+      }
+    },
+    {
+      "id": "d517_kis_post_offhours_close_explicit_krx_limit_allowed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_post_close",
+        "resolved_venue": "KRX",
+        "order_type_code": "06",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d517_kiwoom_post_offhours_close_explicit_krx_limit_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_post_close",
+        "resolved_venue": "KRX",
+        "order_type_code": "81",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d517_ls_post_offhours_close_explicit_krx_limit_allowed",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_post_close",
+        "resolved_venue": "KRX",
+        "order_type_code": "81",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d517_kis_post_offhours_close_explicit_krx_market_rejected",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d517_kiwoom_post_offhours_close_explicit_krx_market_rejected",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d517_ls_post_offhours_close_explicit_krx_market_rejected",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d517_kis_post_offhours_close_auto_routes_nxt_when_nxt_open",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d517_kiwoom_post_offhours_close_auto_routes_krx_when_nxt_closed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "KnownClosed",
+        "nxt_phase": "closed",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_post_close",
+        "resolved_venue": "KRX",
+        "order_type_code": "81",
+        "zero_price": true,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d518_ls_legacy_post_single_explicit_krx_limit_allowed",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_single",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_legacy_post_single",
+        "resolved_venue": "KRX",
+        "order_type_code": "82",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "d518_ls_legacy_post_single_explicit_krx_market_rejected",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_single",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "d518_kiwoom_legacy_post_single_explicit_krx_abolished",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_single",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "abolished_kiwoom_trde_tp_62"
+      }
+    },
+    {
+      "id": "d518_kis_legacy_post_single_explicit_krx_closed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_single",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "after",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "session_closed"
+      }
+    },
+    {
+      "id": "n6_krx_open_nxt_unknown_auto_allows_krx",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_continuous",
+        "resolved_venue": "KRX",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "n6_krx_open_nxt_unknown_explicit_krx_allows_krx",
+      "input": {
+        "broker": "ls",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "krx_continuous",
+        "resolved_venue": "KRX",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "n6_krx_open_nxt_unknown_explicit_nxt_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_open_nxt_unknown_explicit_sor_unverified",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n2_krx_unknown_nxt_open_pre_auto_blocked_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_unknown_nxt_open_pre_explicit_krx_blocked_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_unknown_nxt_open_pre_explicit_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "nxt_continuous",
+        "resolved_venue": "NXT",
+        "order_type_code": "00",
+        "zero_price": false,
+        "gtp_allowed": true,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "n6_krx_unknown_nxt_open_pre_explicit_sor_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_both_unknown_auto_unverified",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_both_unknown_explicit_krx_unverified",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_both_unknown_explicit_nxt_unverified",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_both_unknown_explicit_sor_unverified",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_closed_nxt_unknown_auto_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownClosed",
+        "krx_phase": "closed",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_closed_nxt_unknown_explicit_krx_market_closed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownClosed",
+        "krx_phase": "closed",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "market_closed"
+      }
+    },
+    {
+      "id": "n6_krx_closed_nxt_unknown_explicit_nxt_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownClosed",
+        "krx_phase": "closed",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_closed_nxt_unknown_explicit_sor_unverified",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownClosed",
+        "krx_phase": "closed",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "n6_krx_offhours_nxt_unknown_auto_does_not_bypass",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "post_offhours_close",
+        "nxt_state": "Unknown",
+        "nxt_phase": "unknown",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "toss_account_level_regular_auto_limit_allowed",
+      "input": {
+        "broker": "toss",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "account_level",
+        "resolved_venue": "",
+        "order_type_code": "LIMIT",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "toss_account_level_nxt_pre_sor_market_allowed",
+      "input": {
+        "broker": "toss",
+        "krx_state": "KnownOpen",
+        "krx_phase": "closed",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "SOR",
+        "intent": "market"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "account_level",
+        "resolved_venue": "",
+        "order_type_code": "MARKET",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "toss_account_level_holiday_blocked",
+      "input": {
+        "broker": "toss",
+        "krx_state": "KnownClosed",
+        "krx_phase": "closed",
+        "nxt_state": "KnownClosed",
+        "nxt_phase": "closed",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "market_closed"
+      }
+    },
+    {
+      "id": "toss_account_level_krx_unknown_auto_unverified",
+      "input": {
+        "broker": "toss",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    },
+    {
+      "id": "toss_account_level_explicit_nxt_when_krx_unknown_allowed",
+      "input": {
+        "broker": "toss",
+        "krx_state": "Unknown",
+        "krx_phase": "unknown",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": true,
+        "decision": "account_level",
+        "resolved_venue": "",
+        "order_type_code": "LIMIT",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": ""
+      }
+    },
+    {
+      "id": "toss_account_level_unsupported_gtp_intent_rejected",
+      "input": {
+        "broker": "toss",
+        "krx_state": "KnownOpen",
+        "krx_phase": "closed",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "pre",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "NXT",
+        "intent": "limit_gtp"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_order_intent"
+      }
+    },
+    {
+      "id": "validation_unsupported_broker_fail_closed",
+      "input": {
+        "broker": "unknown_broker",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "unsupported_broker"
+      }
+    },
+    {
+      "id": "validation_invalid_requested_venue_fail_closed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "BOGUS",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "invalid_requested_venue"
+      }
+    },
+    {
+      "id": "validation_invalid_intent_fail_closed",
+      "input": {
+        "broker": "kiwoom",
+        "krx_state": "KnownOpen",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "",
+        "intent": "lmit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "invalid_order_intent"
+      }
+    },
+    {
+      "id": "validation_invalid_axis_state_fail_closed",
+      "input": {
+        "broker": "kis",
+        "krx_state": "Open",
+        "krx_phase": "regular",
+        "nxt_state": "KnownOpen",
+        "nxt_phase": "main",
+        "krx_pre_offhours_active": false,
+        "requested_venue": "KRX",
+        "intent": "limit"
+      },
+      "expected": {
+        "allowed": false,
+        "decision": "",
+        "resolved_venue": "",
+        "order_type_code": "",
+        "zero_price": false,
+        "gtp_allowed": false,
+        "block_reason_code": "calendar_unverified"
+      }
+    }
+  ]
+}

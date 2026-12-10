@@ -79,6 +79,7 @@ mod master;
 mod n16_writer_receipt_adapter;
 mod n18_order_guard;
 mod order_response;
+mod order_routing_contract;
 mod order_execution_window;
 mod n18_supervised;
 mod observability;
