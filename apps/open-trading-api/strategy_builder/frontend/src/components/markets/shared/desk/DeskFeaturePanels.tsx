@@ -36,7 +36,7 @@ import type {
 import { COMMUNITY_SOURCE_ORDER, deskCommunityHay, sortCommunitySources } from "./community-order";
 import { deskDirClass } from "./DeskPanels";
 import { DeskFinancialSourceBadges } from "./DeskFinancialSourceBadges";
-import { DeskProductInfoSection } from "./DeskProductInfoSection";
+import { DeskProductInfoSection, isNonStockProductInfo } from "./DeskProductInfoSection";
 import { DeskResizable } from "./DeskResizable";
 import { DeskOrderNumberInput } from "./DeskOrderNumberInput";
 import {
@@ -909,7 +909,7 @@ export function DeskStockInfoPanel({
   // 비주식 상품(ETF·ETN 등)은 주식 전용 4섹션 대신 공용 상품 정보 카드를 쓴다.
   // 뉴스·AI 분석 보고서는 상품과 무관하게 유지한다.
   const productInfo = data?.productInfo;
-  const isNonStock = !!productInfo && productInfo.productType !== "stock";
+  const isNonStock = isNonStockProductInfo(productInfo);
 
   // 재무 요약: `stockInfo.financials` 가 1순위, 없으면 이미 받아둔 5개년 재무
   // 응답을 그대로 재사용한다(같은 값을 두 번 부르지 않는다 — 규칙 7).

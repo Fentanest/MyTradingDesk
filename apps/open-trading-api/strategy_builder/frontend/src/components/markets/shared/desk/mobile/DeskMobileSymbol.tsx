@@ -21,6 +21,7 @@ import {
   type DeskOrderMutationConfirmation,
 } from "../DeskFeaturePanels";
 import { DeskFinancialsPanel } from "../DeskFinancialsPanel";
+import { isNonStockProductInfo } from "../DeskProductInfoSection";
 import { DeskFlowPanel } from "../DeskFlowPanel";
 import { DeskPanelBoundary } from "../DeskPanelBoundary";
 import { DeskRetryButton, DeskOrderBook, DeskOrderbookMetaStrip, DeskTape, deskDirClass } from "../DeskPanels";
@@ -138,9 +139,11 @@ function DeskMobileTabContent({
     return (
       <div className="ds-stack ds-desk-mobile-info">
         <DeskStockInfoPanel data={controller.merged.stockInfo} financials={controller.merged.financials5y} news={controller.merged.news} agentReports={controller.merged.agentReports} theme={theme} infoStatus={controller.slot("stockInfo")} financialsStatus={controller.slot("financials")} newsStatus={controller.slot("news")} agentsStatus={controller.slot("agents")} onRetryInfo={controller.retryStockInfo} />
-        {controller.merged.financials
-          ? <DeskFinancialsPanel data={controller.merged.financials} theme={theme} storagePrefix={storagePrefix} resizable={false} />
-          : <DeskEmptyCard title="재무제표" subject="재무제표" status={controller.slot("financials")} rows={6} />}
+        {!isNonStockProductInfo(controller.merged.stockInfo?.productInfo) && (
+          controller.merged.financials
+            ? <DeskFinancialsPanel data={controller.merged.financials} theme={theme} storagePrefix={storagePrefix} resizable={false} />
+            : <DeskEmptyCard title="재무제표" subject="재무제표" status={controller.slot("financials")} rows={6} />
+        )}
       </div>
     );
   }

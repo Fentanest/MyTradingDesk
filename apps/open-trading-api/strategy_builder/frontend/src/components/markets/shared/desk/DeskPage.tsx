@@ -80,6 +80,7 @@ import {
   DeskEmptyCard,
 } from "./DeskEmptyState";
 import { DeskFinancialsPanel } from "./DeskFinancialsPanel";
+import { isNonStockProductInfo } from "./DeskProductInfoSection";
 import { DeskFlowPanel } from "./DeskFlowPanel";
 import { DeskLayout } from "./DeskLayout";
 import { DeskPanelBoundary } from "./DeskPanelBoundary";
@@ -665,9 +666,11 @@ export default function DeskPage({
               agentsStatus={slot("agents")}
               onRetryInfo={controller.retryStockInfo}
             />
-            {merged.financials
-              ? <DeskFinancialsPanel data={merged.financials} theme={theme} storagePrefix={storagePrefix} />
-              : <DeskEmptyCard title="재무제표" subject="재무제표" status={slot("financials")} rows={6} />}
+            {!isNonStockProductInfo(merged.stockInfo?.productInfo) && (
+              merged.financials
+                ? <DeskFinancialsPanel data={merged.financials} theme={theme} storagePrefix={storagePrefix} />
+                : <DeskEmptyCard title="재무제표" subject="재무제표" status={slot("financials")} rows={6} />
+            )}
           </div>
         ) : tab === "flow" ? (
           (merged.flow || P.id === "kr")

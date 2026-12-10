@@ -10,6 +10,7 @@ import {
   DeskProductInfoRefreshController,
   DeskProductInfoSectionView,
   formatFetchedAt,
+  isNonStockProductInfo,
 } from "./DeskProductInfoSection";
 import { mergeUsEtfOverviewFacts } from "./live/stock-info";
 
@@ -50,6 +51,14 @@ function view(info: DeskProductInfo, extras: { refreshing?: boolean; refreshFail
     onRefresh: () => {},
   }));
 }
+
+test("비주식 상품 판별은 ETF·ETN 만 true, 주식/미확인은 false", () => {
+  assert.equal(isNonStockProductInfo(productInfo({ productType: "etf" })), true);
+  assert.equal(isNonStockProductInfo(productInfo({ productType: "etn" })), true);
+  assert.equal(isNonStockProductInfo(productInfo({ productType: "stock" })), false);
+  assert.equal(isNonStockProductInfo(undefined), false);
+  assert.equal(isNonStockProductInfo(null), false);
+});
 
 test("국장 ETF 카드는 숫자·짧은 한국어·스냅샷 시각과 구성종목 표를 그린다", () => {
   const html = view(productInfo());
