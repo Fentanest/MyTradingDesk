@@ -214,9 +214,18 @@ async fn engine_main() -> i32 {
             let mut timer = tokio::time::interval(std::time::Duration::from_secs(3600));
             loop {
                 timer.tick().await;
-                let path = PathBuf::from(&state.data_root).join("shared/catalog/kr/symbols.json");
+                let catalog_dir = PathBuf::from(&state.data_root).join("shared/catalog/kr");
+                let path = catalog_dir.join("symbols.json");
                 if let Err(error) = master::refresh_kis_domestic(&state.http, &path).await {
                     tracing::warn!("KIS domestic master refresh: {error}");
+                }
+                let bonds_path = catalog_dir.join("bonds.json");
+                if let Err(error) = master::refresh_kis_bonds(&state.http, &bonds_path).await {
+                    tracing::warn!("KIS bonds master refresh: {error}");
+                }
+                let fo_path = catalog_dir.join("domestic-fo.json");
+                if let Err(error) = master::refresh_kis_domestic_fo(&state.http, &fo_path).await {
+                    tracing::warn!("KIS domestic FO master refresh: {error}");
                 }
             }
         });
@@ -1169,11 +1178,56 @@ pub(crate) fn default_mode() -> String {
     "prod".to_string()
 }
 async fn symbols_collect(State(state): State<Arc<EngineState>>) -> Json<Value> {
-    let path = PathBuf::from(&state.data_root).join("shared/catalog/kr/symbols.json");
+    let catalog_dir = PathBuf::from(&state.data_root).join("shared/catalog/kr");
+    let path = catalog_dir.join("symbols.json");
     match master::refresh_kis_domestic(&state.http, &path).await {
-        Ok(count) => Json(
-            json!({"status":"success","source":"kis-master","count":count,"path":path.display().to_string()}),
-        ),
+        Ok(count) => {
+            let mut warnings = Vec::new();
+            let bonds_count = match master::refresh_kis_bonds(
+                &state.http,
+                &catalog_dir.join("bonds.json"),
+            )
+            .await
+            {
+                Ok(n) => Some(n),
+                Err(error) => {
+                    tracing::warn!("KIS bonds master refresh: {error}");
+                    warnings.push(format!("bonds: {error}"));
+                    None
+                }
+            };
+            let fo_count = match master::refresh_kis_domestic_fo(
+                &state.http,
+                &catalog_dir.join("domestic-fo.json"),
+            )
+            .await
+            {
+                Ok(n) => Some(n),
+                Err(error) => {
+                    tracing::warn!("KIS domestic FO master refresh: {error}");
+                    warnings.push(format!("domestic_fo: {error}"));
+                    None
+                }
+            };
+            let mut resp = json!({
+                "status": "success",
+                "source": "kis-master",
+                "count": count,
+                "path": path.display().to_string(),
+            });
+            if let Some(obj) = resp.as_object_mut() {
+                if let Some(n) = bonds_count {
+                    obj.insert("bonds_count".to_string(), json!(n));
+                }
+                if let Some(n) = fo_count {
+                    obj.insert("fo_count".to_string(), json!(n));
+                }
+                if !warnings.is_empty() {
+                    obj.insert("catalog_warnings".to_string(), json!(warnings));
+                }
+            }
+            Json(resp)
+        }
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
 }

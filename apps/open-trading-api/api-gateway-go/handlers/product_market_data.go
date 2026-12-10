@@ -243,6 +243,8 @@ type NormalizedBondMetrics struct {
 	CouponRate            string `json:"coupon_rate,omitempty"`
 	AccruedInterest       string `json:"accrued_interest,omitempty"`
 	FaceValue             string `json:"face_value,omitempty"`
+	IssueDate             string `json:"issue_date,omitempty"`
+	CategoryName          string `json:"category_name,omitempty"`
 	Duration              string `json:"duration,omitempty"`
 	Convexity             string `json:"convexity,omitempty"`
 	InterestPaymentMethod string `json:"interest_payment_method,omitempty"`

@@ -345,6 +345,35 @@ func TestAutomaticMarketDataAllowlistIsExact(t *testing.T) {
 	}
 }
 
+func TestAllowedAutomaticMarketDataBondTuples(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		method  string
+		path    string
+		trID    string
+		allowed bool
+	}{
+		{"bond price GET", http.MethodGet, "/uapi/domestic-bond/v1/quotations/inquire-price", "FHKBJ773400C0", true},
+		{"bond issue-info GET", http.MethodGet, "/uapi/domestic-bond/v1/quotations/issue-info", "CTPF1101R", true},
+		{"bond search-bond-info GET", http.MethodGet, "/uapi/domestic-bond/v1/quotations/search-bond-info", "CTPF1114R", true},
+		{"bond price POST denied", http.MethodPost, "/uapi/domestic-bond/v1/quotations/inquire-price", "FHKBJ773400C0", false},
+		{"bond issue-info POST denied", http.MethodPost, "/uapi/domestic-bond/v1/quotations/issue-info", "CTPF1101R", false},
+		{"bond search-bond-info POST denied", http.MethodPost, "/uapi/domestic-bond/v1/quotations/search-bond-info", "CTPF1114R", false},
+		{"bond price/issue cross tuple denied", http.MethodGet, "/uapi/domestic-bond/v1/quotations/inquire-price", "CTPF1101R", false},
+		{"bond issue/search cross tuple denied", http.MethodGet, "/uapi/domestic-bond/v1/quotations/issue-info", "CTPF1114R", false},
+		{"bond search/price cross tuple denied", http.MethodGet, "/uapi/domestic-bond/v1/quotations/search-bond-info", "FHKBJ773400C0", false},
+		{"bond orderbook still denied", http.MethodGet, "/uapi/domestic-bond/v1/quotations/inquire-asking-price", "FHKBJ773401C0", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allowedAutomaticMarketData(tc.method, tc.path, tc.trID); got != tc.allowed {
+				t.Fatalf("allowedAutomaticMarketData(%s, %s, %s) = %v, want %v", tc.method, tc.path, tc.trID, got, tc.allowed)
+			}
+		})
+	}
+}
+
 func TestPortfolioReadAllowlistIsExactFourGETTuples(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range []struct {

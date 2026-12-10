@@ -32,12 +32,20 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 
 	overseasSearch := lsOverseasSymbolSearchHandler(overseasStore)
 	g.Get("/search", func(c *fiber.Ctx) error {
-		switch strings.ToLower(strings.TrimSpace(c.Query("market", "kr"))) {
+		market := strings.ToLower(strings.TrimSpace(c.Query("market", "kr")))
+		rawProductType := strings.TrimSpace(c.Query("product_type"))
+		switch market {
 		case "us":
-			return overseasSearch(c)
+			if rawProductType == "" {
+				return overseasSearch(c)
+			}
+			return searchUSWithProductType(c, overseasStore, sharedCatalogStores(d.DataRoot).us, rawProductType)
 		case "kr":
 		default:
 			return errJSON(c, fiber.StatusBadRequest, "시장을 확인해 주세요.")
+		}
+		if rawProductType != "" {
+			return searchKRWithProductType(c, sharedCatalogStores(d.DataRoot), rawProductType)
 		}
 		q := strings.TrimSpace(c.Query("q"))
 		if q == "" {
@@ -153,6 +161,9 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
+		stores := sharedCatalogStores(d.DataRoot)
+		_, _ = stores.krBonds.load()
+		_, _ = stores.krFO.load()
 		kospiCount, kosdaqCount := countExchanges(all)
 		return c.JSON(fiber.Map{
 			"success":      true,
@@ -263,6 +274,144 @@ type lsOverseasSymbolStore struct {
 	probes  map[string]*lsOverseasProbe
 }
 
+type lsOverseasSearchResult struct {
+	scored          []scoredLSOverseasSymbol
+	fetchedAt       time.Time
+	stale           bool
+	hasMaster       bool
+	loadErr         error
+	probeIncomplete bool
+	probeFound      bool
+	matchesExchange func(lsOverseasSymbol) bool
+}
+
+func collectLSOverseasSearch(
+	ctx context.Context,
+	store *lsOverseasSymbolStore,
+	q, natcode, exchangeFilter string,
+	limitHint int,
+) lsOverseasSearchResult {
+	exgubun := lsOverseasExchangeGroup(exchangeFilter)
+	venue := lsOverseasSearchVenue(exchangeFilter)
+	matchesExchange := func(row lsOverseasSymbol) bool {
+		if venue != "" {
+			return row.Exchange == venue
+		}
+		if exgubun == "0" {
+			return true
+		}
+		return lsOverseasRowGroup(row) == exgubun
+	}
+	profile := "prod"
+
+	scored := make([]scoredLSOverseasSymbol, 0, limitHint)
+	seen := map[string]int{}
+	add := func(row lsOverseasSymbol, score int) {
+		row.Symbol = strings.ToUpper(strings.TrimSpace(row.Symbol))
+		if row.Symbol == "" {
+			return
+		}
+		if row.Exchange == "" {
+			row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
+		}
+		row = enrichLSOverseasSymbol(row)
+		// Every source (master, probe, assist table) obeys the requested venue.
+		if !matchesExchange(row) {
+			return
+		}
+		key := strings.TrimSpace(row.KeySymbol)
+		if key == "" {
+			key = row.Exchange + ":" + row.Symbol
+		}
+		key = strings.ToUpper(key)
+		if at, dup := seen[key]; dup {
+			// A confirmed venue completes an unconfirmed row with the same key.
+			if scored[at].row.Exchange == "" && row.Exchange != "" {
+				scored[at].row.Exchange = row.Exchange
+				scored[at].row.ExchangeName = row.ExchangeName
+				if score > scored[at].score {
+					scored[at].score = score
+				}
+			}
+			return
+		}
+		seen[key] = len(scored)
+		scored = append(scored, scoredLSOverseasSymbol{score: score, row: row})
+	}
+
+	upperQuery := strings.ToUpper(q)
+	items, fetchedAt, stale, loadErr := store.load(ctx, profile, natcode, exgubun)
+	hasMaster := loadErr == nil || stale
+	masterHasTicker := false
+	probeIncomplete, probeFound := false, false
+	for _, row := range items {
+		if strings.EqualFold(row.Symbol, upperQuery) && row.Exchange != "" && matchesExchange(row) {
+			masterHasTicker = true
+			break
+		}
+	}
+	if !masterHasTicker && looksLikeLSOverseasTicker(upperQuery) {
+		var timeout <-chan struct{}
+		if hasMaster {
+			wait, cancel := context.WithTimeout(context.Background(), lsOverseasProbeWait)
+			defer cancel()
+			timeout = wait.Done()
+		}
+		probes := []*lsOverseasProbe{}
+		for _, exchcd := range lsOverseasProbeExchanges(exgubun) {
+			probes = append(probes, store.probe(profile, exchcd, upperQuery))
+		}
+		for _, probe := range probes {
+			select {
+			case <-probe.done:
+			default:
+				select {
+				case <-probe.done:
+				case <-timeout:
+					probeIncomplete = true
+					continue
+				}
+			}
+			if errors.Is(probe.err, errLSOverseasSymbolNotFound) {
+				continue
+			}
+			if probe.err != nil {
+				probeIncomplete = true
+				continue
+			}
+			if confirmed := enrichLSOverseasSymbol(probe.row); confirmed.Exchange == "" {
+				probeIncomplete = true
+			} else {
+				probeFound = probeFound || matchesExchange(confirmed)
+			}
+			add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
+		}
+	}
+	for _, row := range items {
+		if !lsOverseasContains(row, q) {
+			continue
+		}
+		add(row, lsOverseasScore(row, q, upperQuery))
+	}
+	for _, row := range lsSearchAssistOverseasSymbols() {
+		if !lsOverseasContains(row, q) {
+			continue
+		}
+		add(row, lsOverseasScore(row, q, upperQuery))
+	}
+
+	return lsOverseasSearchResult{
+		scored:          scored,
+		fetchedAt:       fetchedAt,
+		stale:           stale,
+		hasMaster:       hasMaster,
+		loadErr:         loadErr,
+		probeIncomplete: probeIncomplete,
+		probeFound:      probeFound,
+		matchesExchange: matchesExchange,
+	}
+}
+
 func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		q := strings.TrimSpace(c.Query("q"))
@@ -290,128 +439,10 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			natcode = "US"
 		}
 		exchangeFilter := strings.TrimSpace(c.Query("exchange", "all"))
-		exgubun := lsOverseasExchangeGroup(exchangeFilter)
-		venue := lsOverseasSearchVenue(exchangeFilter)
-		matchesExchange := func(row lsOverseasSymbol) bool {
-			if venue != "" {
-				return row.Exchange == venue
-			}
-			if exgubun == "0" {
-				return true
-			}
-			return lsOverseasRowGroup(row) == exgubun
-		}
-		profile := "prod"
-
-		scored := make([]scoredLSOverseasSymbol, 0, limit)
-		seen := map[string]int{}
-		add := func(row lsOverseasSymbol, score int) {
-			row.Symbol = strings.ToUpper(strings.TrimSpace(row.Symbol))
-			if row.Symbol == "" {
-				return
-			}
-			if row.Exchange == "" {
-				row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
-			}
-			row = enrichLSOverseasSymbol(row)
-			// Every source (master, probe, assist table) obeys the requested venue.
-			if !matchesExchange(row) {
-				return
-			}
-			key := strings.TrimSpace(row.KeySymbol)
-			if key == "" {
-				key = row.Exchange + ":" + row.Symbol
-			}
-			key = strings.ToUpper(key)
-			if at, dup := seen[key]; dup {
-				// A confirmed venue completes an unconfirmed row with the same key.
-				if scored[at].row.Exchange == "" && row.Exchange != "" {
-					scored[at].row.Exchange = row.Exchange
-					scored[at].row.ExchangeName = row.ExchangeName
-					if score > scored[at].score {
-						scored[at].score = score
-					}
-				}
-				return
-			}
-			seen[key] = len(scored)
-			scored = append(scored, scoredLSOverseasSymbol{score: score, row: row})
-		}
-
-		upperQuery := strings.ToUpper(q)
-		items, fetchedAt, stale, loadErr := store.load(c.Context(), profile, natcode, exgubun)
-		// A master (fresh or expired) is a complete listing; without one only
-		// the probe and assist table were searched.
-		hasMaster := loadErr == nil || stale
-		// g3104 only verifies the exact ticker. When the loaded master (fresh or
-		// expired) already has it there is no probe. Otherwise the probe is for
-		// listings g3190 omits (2026-10-21 live master: no SPY, DIA, IWM, GLD,
-		// VOO, ARKK) and for a cold master: with a master the search waits at most
-		// lsOverseasProbeWait and a later result is merged by the next search;
-		// without one it waits for the probe as before.
-		masterHasTicker := false
-		probeIncomplete, probeFound := false, false
-		for _, row := range items {
-			if strings.EqualFold(row.Symbol, upperQuery) && row.Exchange != "" && matchesExchange(row) {
-				masterHasTicker = true
-				break
-			}
-		}
-		if !masterHasTicker && looksLikeLSOverseasTicker(upperQuery) {
-			var timeout <-chan struct{} // nil: wait (cold); closed: stop waiting
-			if hasMaster {
-				wait, cancel := context.WithTimeout(context.Background(), lsOverseasProbeWait)
-				defer cancel()
-				timeout = wait.Done()
-			}
-			probes := []*lsOverseasProbe{}
-			for _, exchcd := range lsOverseasProbeExchanges(exgubun) {
-				probes = append(probes, store.probe(profile, exchcd, upperQuery))
-			}
-			for _, probe := range probes {
-				select {
-				case <-probe.done:
-				default:
-					select {
-					case <-probe.done:
-					case <-timeout:
-						// Still running in store.probes; the next same search
-						// merges its result.
-						probeIncomplete = true
-						continue
-					}
-				}
-				if errors.Is(probe.err, errLSOverseasSymbolNotFound) {
-					continue
-				}
-				if probe.err != nil {
-					// Not kept by store.probe, so the next same search asks LS again.
-					probeIncomplete = true
-					continue
-				}
-				if confirmed := enrichLSOverseasSymbol(probe.row); confirmed.Exchange == "" {
-					// g3104 named no venue: the listing exists but its venue is unconfirmed.
-					probeIncomplete = true
-				} else {
-					probeFound = probeFound || matchesExchange(confirmed)
-				}
-				add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
-			}
-		}
-		for _, row := range items {
-			if !lsOverseasContains(row, q) {
-				continue
-			}
-			add(row, lsOverseasScore(row, q, upperQuery))
-		}
-		for _, row := range lsSearchAssistOverseasSymbols() {
-			if !lsOverseasContains(row, q) {
-				continue
-			}
-			add(row, lsOverseasScore(row, q, upperQuery))
-		}
-		if !hasMaster && loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
-			return errJSON(c, fiber.StatusBadGateway, loadErr.Error())
+		res := collectLSOverseasSearch(c.Context(), store, q, natcode, exchangeFilter, limit)
+		scored := res.scored
+		if !res.hasMaster && res.loadErr != errLSOverseasSymbolsLoading && len(scored) == 0 {
+			return errJSON(c, fiber.StatusBadGateway, res.loadErr.Error())
 		}
 
 		sort.SliceStable(scored, func(i, j int) bool {
@@ -436,16 +467,16 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			"total":           len(out),
 			"items":           out,
 		}
-		if hasMaster {
-			response["master_fetched_at"] = fetchedAt.Format(time.RFC3339)
+		if res.hasMaster {
+			response["master_fetched_at"] = res.fetchedAt.Format(time.RFC3339)
 		}
-		if stale {
+		if res.stale {
 			response["stale"] = true
 		}
-		if !hasMaster {
+		if !res.hasMaster {
 			response["partial"] = true
-			response["warning"] = loadErr.Error()
-		} else if probeIncomplete && !probeFound {
+			response["warning"] = res.loadErr.Error()
+		} else if res.probeIncomplete && !res.probeFound {
 			response["partial"] = true
 		}
 		// Rows without a confirmed venue are listings, not misses: say so.
@@ -1337,4 +1368,406 @@ func symbolsUSCollectHandler(d *Deps) fiber.Handler {
 			return c.JSON(failed)
 		}
 	}
+}
+
+func parseSearchProductTypes(raw, market string) map[string]bool {
+	allowed := map[string]bool{}
+	for _, token := range strings.Split(raw, ",") {
+		normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(token), "-", "_"))
+		if normalized == "" {
+			continue
+		}
+		if market == "kr" {
+			if normalized == "all" {
+				allowed["stock"] = true
+				allowed["etf"] = true
+				allowed["etn"] = true
+				allowed["domestic_bond"] = true
+				allowed["domestic_fo"] = true
+				continue
+			}
+			switch normalized {
+			case "stock", "etf", "etn", "domestic_bond", "domestic_fo":
+				allowed[normalized] = true
+			}
+		} else {
+			if normalized == "all" {
+				allowed["stock"] = true
+				allowed["etf"] = true
+				allowed["etn"] = true
+				continue
+			}
+			switch normalized {
+			case "stock", "etf", "etn":
+				allowed[normalized] = true
+			}
+		}
+	}
+	return allowed
+}
+
+type krSearchCandidate struct {
+	score int
+	code  string
+	item  fiber.Map
+}
+
+func rankKRSearchMatch(code, name, extra, lowerQuery string) int {
+	lowerCode := strings.ToLower(code)
+	lowerName := strings.ToLower(name)
+	switch {
+	case lowerCode == lowerQuery:
+		return 400
+	case strings.HasPrefix(lowerCode, lowerQuery):
+		return 300
+	case strings.HasPrefix(lowerName, lowerQuery):
+		return 200
+	case strings.Contains(lowerCode, lowerQuery) || strings.Contains(lowerName, lowerQuery):
+		return 100
+	case extra != "" && strings.Contains(strings.ToLower(extra), lowerQuery):
+		return 80
+	default:
+		return 0
+	}
+}
+
+func searchKRWithProductType(c *fiber.Ctx, stores *catalogStores, rawProductType string) error {
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" {
+		q = strings.TrimSpace(c.Query("query"))
+	}
+	limit := c.QueryInt("limit", 30)
+	if limit < 1 {
+		limit = 30
+	}
+	exchange := strings.ToLower(strings.TrimSpace(c.Query("exchange")))
+	allowed := parseSearchProductTypes(rawProductType, "kr")
+
+	all, err := stores.kr.load()
+	if err != nil {
+		return errJSON(c, fiber.StatusInternalServerError, err.Error())
+	}
+	state := stores.kr.searchState()
+
+	var (
+		bonds          []DomesticBondMaster
+		bondsCollected bool
+		fos            []DomesticFOMaster
+		foCollected    bool
+		uncollected    bool
+	)
+	if allowed["domestic_bond"] {
+		bonds, bondsCollected = stores.krBonds.load()
+		if !bondsCollected {
+			uncollected = true
+		}
+	}
+	if allowed["domestic_fo"] {
+		fos, foCollected = stores.krFO.load()
+		if !foCollected {
+			uncollected = true
+		}
+	}
+	if uncollected {
+		state["partial"] = true
+		state["partial_reason"] = "catalog_uncollected"
+		state["warning"] = "채권·선물옵션 마스터 미수집 — 설정에서 마스터 수집 후 검색 가능"
+	}
+
+	if q == "" {
+		state["query"], state["total"], state["items"] = "", 0, []fiber.Map{}
+		return c.JSON(state)
+	}
+
+	lowerQuery := strings.ToLower(q)
+	candidates := make([]krSearchCandidate, 0, limit)
+
+	if allowed["stock"] || allowed["etf"] || allowed["etn"] {
+		for _, s := range all {
+			if exchange != "" && exchange != "all" && exchange != normalizeExchange(s.Market) {
+				continue
+			}
+			pt := classifyDomesticMasterSymbol(s)
+			if !allowed[pt] {
+				continue
+			}
+			score := rankKRSearchMatch(s.Code, s.Name, "", lowerQuery)
+			if score == 0 {
+				continue
+			}
+			row := normalizeSymbol(s)
+			row["product_type"] = pt
+			row["product_label"] = deskProductLabel(pt)
+			candidates = append(candidates, krSearchCandidate{score: score, code: s.Code, item: row})
+		}
+	}
+
+	allowKRXNonEquity := exchange == "" || exchange == "all" || exchange == "krx"
+	if allowed["domestic_bond"] && allowKRXNonEquity {
+		for _, bond := range bonds {
+			score := rankKRSearchMatch(bond.Code, bond.Name, "", lowerQuery)
+			if score == 0 {
+				continue
+			}
+			row := fiber.Map{
+				"code":          bond.Code,
+				"name":          bond.Name,
+				"exchange":      "krx",
+				"exchange_name": "KRX",
+				"product_type":  "domestic_bond",
+				"product_label": "채권",
+			}
+			candidates = append(candidates, krSearchCandidate{score: score, code: bond.Code, item: row})
+		}
+	}
+
+	if allowed["domestic_fo"] && allowKRXNonEquity {
+		for _, fo := range fos {
+			score := rankKRSearchMatch(fo.Code, fo.Name, fo.StandardCode+" "+fo.UnderlyingName, lowerQuery)
+			if score == 0 {
+				continue
+			}
+			row := fiber.Map{
+				"code":          fo.Code,
+				"name":          fo.Name,
+				"exchange":      "krx",
+				"exchange_name": "KRX",
+				"product_type":  "domestic_fo",
+				"product_label": krFOProductLabel(fo),
+			}
+			candidates = append(candidates, krSearchCandidate{score: score, code: fo.Code, item: row})
+		}
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		return candidates[i].code < candidates[j].code
+	})
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+
+	items := make([]fiber.Map, 0, len(candidates))
+	for _, candidate := range candidates {
+		items = append(items, candidate.item)
+	}
+	state["query"], state["total"], state["items"] = q, len(items), items
+	return c.JSON(state)
+}
+
+func normalizeUSCatalogExchange(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "NASD", "NAS", "NASDAQ":
+		return "NAS"
+	case "NYSE", "NYS":
+		return "NYS"
+	case "AMEX", "AMS":
+		return "AMS"
+	default:
+		return strings.ToUpper(strings.TrimSpace(raw))
+	}
+}
+
+type typedUSOverseasSymbol struct {
+	score       int
+	row         lsOverseasSymbol
+	productType string
+}
+
+func searchUSWithProductType(
+	c *fiber.Ctx,
+	overseasStore *lsOverseasSymbolStore,
+	usStore *usSymbolStore,
+	rawProductType string,
+) error {
+	q := strings.TrimSpace(c.Query("q"))
+	if q == "" {
+		q = strings.TrimSpace(c.Query("query"))
+	}
+	limit := c.QueryInt("limit", 20)
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+
+	usCatalog := usStore.load()
+	usCatalogCollected := len(usCatalog) > 0
+
+	if q == "" {
+		response := fiber.Map{
+			"source": "ls",
+			"query":  "",
+			"total":  0,
+			"items":  []fiber.Map{},
+		}
+		if !usCatalogCollected {
+			response["partial"] = true
+			response["partial_reason"] = "catalog_uncollected"
+			response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+		}
+		return c.JSON(response)
+	}
+
+	natcode := strings.ToUpper(strings.TrimSpace(c.Query("natcode", "US")))
+	if natcode == "" {
+		natcode = "US"
+	}
+	exchangeFilter := strings.TrimSpace(c.Query("exchange", "all"))
+	allowed := parseSearchProductTypes(rawProductType, "us")
+
+	byPair := make(map[string]string, len(usCatalog))
+	bySymbol := make(map[string]string, len(usCatalog))
+	for _, cat := range usCatalog {
+		sym := strings.ToUpper(strings.TrimSpace(cat.Symbol))
+		if sym == "" {
+			continue
+		}
+		pt := classifyUSMasterSymbol(cat)
+		exch := normalizeUSCatalogExchange(cat.Exchange)
+		if exch != "" {
+			byPair[sym+"|"+exch] = pt
+		}
+		if _, exists := bySymbol[sym]; !exists || pt != "stock" {
+			bySymbol[sym] = pt
+		}
+	}
+	classifyRow := func(symbol, exchange string) string {
+		sym := strings.ToUpper(strings.TrimSpace(symbol))
+		exch := normalizeUSCatalogExchange(exchange)
+		if pt, ok := byPair[sym+"|"+exch]; ok {
+			return pt
+		}
+		if pt, ok := bySymbol[sym]; ok {
+			return pt
+		}
+		return "stock"
+	}
+
+	res := collectLSOverseasSearch(c.Context(), overseasStore, q, natcode, exchangeFilter, limit)
+	upperQuery := strings.ToUpper(q)
+
+	merged := make([]typedUSOverseasSymbol, 0, len(res.scored)+limit)
+	seenPair := map[string]bool{}
+	for _, item := range res.scored {
+		sym := strings.ToUpper(strings.TrimSpace(item.row.Symbol))
+		exch := normalizeUSCatalogExchange(item.row.Exchange)
+		pairKey := sym + "|" + exch
+		seenPair[pairKey] = true
+		pt := classifyRow(sym, exch)
+		merged = append(merged, typedUSOverseasSymbol{
+			score:       item.score,
+			row:         item.row,
+			productType: pt,
+		})
+	}
+
+	// Supplement with US catalog entries (e.g. SPY, VOO, DIA, IWM, GLD, ARKK)
+	// while preserving LS priority and Korean aliases on duplicate (symbol, exchange).
+	for _, cat := range usCatalog {
+		sym := strings.ToUpper(strings.TrimSpace(cat.Symbol))
+		if sym == "" {
+			continue
+		}
+		exch := normalizeUSCatalogExchange(cat.Exchange)
+		exchCD := lsOverseasExchCDForInput(exch)
+		row := enrichLSOverseasSymbol(lsOverseasSymbol{
+			KeySymbol:    exchCD + sym,
+			Symbol:       sym,
+			Exchange:     exch,
+			ExchangeName: lsOverseasExchangeName(exch),
+			ExchCD:       exchCD,
+			KoreanName:   strings.TrimSpace(cat.NameKo),
+			EnglishName:  strings.TrimSpace(cat.NameEn),
+			Currency:     "USD",
+		})
+		if !res.matchesExchange(row) {
+			continue
+		}
+		if !lsOverseasContains(row, q) {
+			continue
+		}
+		pairKey := sym + "|" + normalizeUSCatalogExchange(row.Exchange)
+		if seenPair[pairKey] {
+			continue
+		}
+		seenPair[pairKey] = true
+		merged = append(merged, typedUSOverseasSymbol{
+			score:       lsOverseasScore(row, q, upperQuery),
+			row:         row,
+			productType: classifyUSMasterSymbol(cat),
+		})
+	}
+
+	filtered := make([]typedUSOverseasSymbol, 0, len(merged))
+	for _, item := range merged {
+		if allowed[item.productType] {
+			filtered = append(filtered, item)
+		}
+	}
+
+	if !res.hasMaster && res.loadErr != errLSOverseasSymbolsLoading && len(filtered) == 0 && !usCatalogCollected {
+		return errJSON(c, fiber.StatusBadGateway, res.loadErr.Error())
+	}
+
+	sort.SliceStable(filtered, func(i, j int) bool {
+		if filtered[i].score != filtered[j].score {
+			return filtered[i].score > filtered[j].score
+		}
+		return filtered[i].row.Symbol < filtered[j].row.Symbol
+	})
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+
+	out := make([]fiber.Map, 0, len(filtered))
+	for _, item := range filtered {
+		row := normalizeLSOverseasSymbol(item.row)
+		row["product_type"] = item.productType
+		row["product_label"] = deskProductLabel(item.productType)
+		out = append(out, row)
+	}
+
+	response := fiber.Map{
+		"source":          "ls",
+		"source_tr":       "g3104+g3190",
+		"query":           q,
+		"natcode":         natcode,
+		"exchange_filter": exchangeFilter,
+		"total":           len(out),
+		"items":           out,
+	}
+	if res.hasMaster {
+		response["master_fetched_at"] = res.fetchedAt.Format(time.RFC3339)
+	}
+	if res.stale {
+		response["stale"] = true
+	}
+	if !res.hasMaster {
+		response["partial"] = true
+		response["warning"] = res.loadErr.Error()
+	} else if res.probeIncomplete && !res.probeFound {
+		response["partial"] = true
+	}
+	unconfirmed := 0
+	for _, item := range filtered {
+		if item.row.Exchange == "" {
+			unconfirmed++
+		}
+	}
+	if unconfirmed > 0 {
+		response["partial"] = true
+		if response["warning"] == nil {
+			response["warning"] = fmt.Sprintf("거래소 미확인 %d건 — 티커로 검색하면 거래소를 확인합니다", unconfirmed)
+		}
+	}
+	if !usCatalogCollected {
+		response["partial"] = true
+		response["partial_reason"] = "catalog_uncollected"
+		response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+	}
+	return c.JSON(response)
 }

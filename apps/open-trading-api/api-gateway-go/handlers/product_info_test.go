@@ -17,12 +17,21 @@ type deskProductTestAdapter struct {
 	calls      []ProductMarketDataRequest
 	snapshots  map[string]ProductMarketDataEnvelope
 	components map[string]ProductMarketDataEnvelope
+	envelopes  map[string]ProductMarketDataEnvelope // keyed by product+"|"+operation
+	errs       map[string]error                     // keyed by product+"|"+operation
 	snapErr    map[string]error
 	compErr    map[string]error
 }
 
 func (a *deskProductTestAdapter) Fetch(_ context.Context, request ProductMarketDataRequest) (ProductMarketDataEnvelope, error) {
 	a.calls = append(a.calls, request)
+	key := request.Product + "|" + request.Operation
+	if err, ok := a.errs[key]; ok && err != nil {
+		return ProductMarketDataEnvelope{}, err
+	}
+	if env, ok := a.envelopes[key]; ok {
+		return env, nil
+	}
 	if request.Operation == "snapshot" {
 		if err := a.snapErr[request.Product]; err != nil {
 			return ProductMarketDataEnvelope{}, err
@@ -385,15 +394,330 @@ func TestDeskProductInfoExplicitUnsupportedFamilies(t *testing.T) {
 	deps := deskProductTestDeps(t, "kr", adapter, false)
 
 	for productType, label := range map[string]string{
-		"elw": "ELW", "domestic_fo": "국내 선물·옵션", "overseas_fo": "해외 선물·옵션", "domestic_bond": "국내 채권",
+		"elw": "ELW", "overseas_fo": "해외 선물·옵션",
 	} {
 		info := getDeskProductInfo(t, deps, "market=kr&symbol=005930&product_type="+productType)
-		if info.ProductType != productType || info.ProductLabel != label || info.SupportStatus != "unsupported" || info.Notice != label+" 정보는 아직 표시할 수 없습니다" {
+		if info.ProductType != productType || info.ProductLabel != label || info.OrderSupported || info.SupportStatus != "unsupported" || info.Notice != label+" 정보는 아직 표시할 수 없습니다" {
 			t.Fatalf("%s=%#v", productType, info)
 		}
 	}
 	if len(adapter.calls) != 0 {
 		t.Fatalf("unsupported families called adapter: %#v", adapter.calls)
+	}
+}
+
+func stubFastInvestorFlowSlot(t *testing.T) *int {
+	t.Helper()
+	origSleep := investorFlowSleep
+	investorFlowRateLimiter.mu.Lock()
+	origNext := investorFlowRateLimiter.nextRun
+	investorFlowRateLimiter.nextRun = time.Now().Add(time.Millisecond)
+	investorFlowRateLimiter.mu.Unlock()
+	sleepCalls := 0
+	investorFlowSleep = func(time.Duration) {
+		sleepCalls++
+	}
+	t.Cleanup(func() {
+		investorFlowSleep = origSleep
+		investorFlowRateLimiter.mu.Lock()
+		investorFlowRateLimiter.nextRun = origNext
+		investorFlowRateLimiter.mu.Unlock()
+	})
+	return &sleepCalls
+}
+
+func writeStage2KRCatalogs(t *testing.T, root string, bonds []DomesticBondMaster, fos []DomesticFOMaster) {
+	t.Helper()
+	krDir := filepath.Join(root, "shared", "catalog", "kr")
+	if err := os.MkdirAll(krDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if bonds != nil {
+		raw, _ := json.Marshal(bonds)
+		if err := os.WriteFile(filepath.Join(krDir, "bonds.json"), raw, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fos != nil {
+		raw, _ := json.Marshal(fos)
+		if err := os.WriteFile(filepath.Join(krDir, "domestic-fo.json"), raw, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func loadFixtureDoc(t *testing.T, relPath string) map[string]any {
+	t.Helper()
+	root := filepath.Clean(filepath.Join("..", "..", "..", ".."))
+	raw, err := os.ReadFile(filepath.Join(root, relPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := decodeProductMarketDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestDeskProductInfoKRBondReplayCodeTablesThrottleAndNoPartialCache(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	sleepCalls := stubFastInvestorFlowSlot(t)
+
+	quotePayload, err := normalizeKISProductMarket(
+		ProductMarketDataRequest{Broker: "kis", Product: "bond_security", Operation: "snapshot", Symbol: "KR2033022D33"},
+		loadFixtureDoc(t, "apps/open-trading-api/tests/fixtures/product-market-data/kis/bond-security-quote.json"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuePayload, err := normalizeKISProductMarket(
+		ProductMarketDataRequest{Broker: "kis", Product: "bond_security", Operation: "instrument_detail", Symbol: "KR2033022D33"},
+		loadFixtureDoc(t, "apps/open-trading-api/tests/fixtures/product-market-data/kis/bond-security-issue-info.json"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basicPayload, err := normalizeKISProductMarket(
+		ProductMarketDataRequest{Broker: "kis", Product: "bond_security", Operation: "bond_metrics", Symbol: "KR2033022D33"},
+		loadFixtureDoc(t, "apps/open-trading-api/tests/fixtures/product-market-data/kis/bond-security-basic-info.json"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := &deskProductTestAdapter{
+		envelopes: map[string]ProductMarketDataEnvelope{
+			"bond_security|snapshot":          deskTestEnvelope("bond_security", "snapshot", quotePayload),
+			"bond_security|instrument_detail": deskTestEnvelope("bond_security", "instrument_detail", issuePayload),
+			"bond_security|bond_metrics":      deskTestEnvelope("bond_security", "bond_metrics", basicPayload),
+		},
+		errs: map[string]error{
+			"bond_security|bond_metrics": errors.New("temporary metrics error"),
+		},
+	}
+	deps := deskProductTestDeps(t, "kr", adapter, false)
+	writeStage2KRCatalogs(t, deps.DataRoot, []DomesticBondMaster{
+		{Code: "KR2033022D33", Name: "국고01125-3909(19-6)", ListedDate: "20190910", IssueDate: "20190910", MaturityDate: "20390910"},
+	}, nil)
+
+	// First call: 1 of 3 TRs fails -> partial response returned, MUST NOT be cached.
+	partial := getDeskProductInfo(t, deps, "market=kr&symbol=KR2033022D33")
+	if partial.ProductType != "domestic_bond" || partial.OrderSupported || partial.SupportStatus != "partial" || partial.SnapshotNature != "rest_snapshot" {
+		t.Fatalf("partial bond=%#v", partial)
+	}
+	if partial.Name != "국고01125-3909(19-6)" {
+		t.Fatalf("bond name=%q", partial.Name)
+	}
+	if fact := deskFact(t, partial, "face_value"); fact.Value != "10000" || fact.Status != "available" {
+		t.Fatalf("CTPF1101R papr lost: %#v", fact)
+	}
+	if len(adapter.calls) != 3 {
+		t.Fatalf("expected 3 bond TR calls, got %d", len(adapter.calls))
+	}
+	if *sleepCalls < 2 {
+		t.Fatalf("expected investorFlow rate limiter wait on bond calls, got %d", *sleepCalls)
+	}
+
+	// Recover third TR: since partial failure was not cached, immediate next call hits provider.
+	delete(adapter.errs, "bond_security|bond_metrics")
+	full := getDeskProductInfo(t, deps, "market=kr&symbol=KR2033022D33")
+	if full.SupportStatus != "supported" || full.OrderSupported || full.Components.Status != "unsupported" {
+		t.Fatalf("full bond=%#v", full)
+	}
+	if len(adapter.calls) != 6 {
+		t.Fatalf("partial bond failure was incorrectly cached: calls=%d", len(adapter.calls))
+	}
+	if fact := deskFact(t, full, "face_value"); fact.Value != "10000" {
+		t.Fatalf("face_value=%#v", fact)
+	}
+	if fact := deskFact(t, full, "category"); fact.Value != "국채" {
+		t.Fatalf("category=%#v", fact)
+	}
+	if fact := deskFact(t, full, "issuer"); fact.Value != "대한민국정부" {
+		t.Fatalf("issuer=%#v", fact)
+	}
+	if fact := deskFact(t, full, "issue_date"); fact.Value != "2019-09-10" {
+		t.Fatalf("issue_date=%#v", fact)
+	}
+	if fact := deskFact(t, full, "interest_payment_method"); fact.Value != "할인채" {
+		t.Fatalf("interest_payment_method=%#v", fact)
+	}
+	if fact := deskFact(t, full, "redemption_method"); fact.Value != "만기일시상환" {
+		t.Fatalf("redemption_method=%#v", fact)
+	}
+	if fact := deskFact(t, full, "trading_status"); fact.Value != "정상" {
+		t.Fatalf("trading_status=%#v", fact)
+	}
+
+	// Verify official KIS bond code tables directly.
+	if got := mapBondInterestPaymentMethod("03"); got != "이표채(확정금리)" {
+		t.Fatalf("03=%q", got)
+	}
+	if got := mapBondInterestPaymentMethod("29"); got != "기타(변동금리)" {
+		t.Fatalf("29=%q", got)
+	}
+	if got := mapBondInterestPaymentMethod("99"); got != "" {
+		t.Fatalf("unknown interest code must not leak raw value: %q", got)
+	}
+	if got := mapBondRedemptionMethod("11"); got != "만기일시상환" {
+		t.Fatalf("11=%q", got)
+	}
+	if got := mapBondRedemptionMethod("12"); got != "분할상환" {
+		t.Fatalf("12=%q", got)
+	}
+	if got := mapBondTradingStatus("N"); got != "정상" {
+		t.Fatalf("N=%q", got)
+	}
+	if got := mapBondTradingStatus("Y"); got != "거래정지" {
+		t.Fatalf("Y=%q", got)
+	}
+}
+
+func TestDeskProductInfoKRBondUnconnectedMasterFallback(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	deps := deskProductTestDeps(t, "kr", nil, false)
+	writeStage2KRCatalogs(t, deps.DataRoot, []DomesticBondMaster{
+		{Code: "KR2033022D33", Name: "국고01125-3909(19-6)", ListedDate: "20190910", IssueDate: "20190910", MaturityDate: "20390910"},
+	}, nil)
+
+	withMaster := getDeskProductInfo(t, deps, "market=kr&symbol=KR2033022D33")
+	if withMaster.SupportStatus != "partial" || withMaster.SnapshotNature != "catalog_only" || withMaster.OrderSupported {
+		t.Fatalf("withMaster=%#v", withMaster)
+	}
+	if fact := deskFact(t, withMaster, "maturity_date"); fact.Value != "2039-09-10" {
+		t.Fatalf("maturity=%#v", fact)
+	}
+
+	withoutMaster := getDeskProductInfo(t, deps, "market=kr&symbol=KR9999999999")
+	if withoutMaster.SupportStatus != "unsupported" || withoutMaster.SnapshotNature != "none" || withoutMaster.OrderSupported {
+		t.Fatalf("withoutMaster=%#v", withoutMaster)
+	}
+}
+
+func TestDeskProductInfoKRDomesticFOIndexStockCommodityAndAmbiguousCodes(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	stubFastInvestorFlowSlot(t)
+
+	// Normalize FHMIF10000000 with output2 fallback for underlying and futs_sdpr fallback for prev_close,
+	// omitting multiplier/tick_size/settlement_price to verify zero fabrication.
+	optDoc := map[string]any{
+		"rt_cd": "0",
+		"output1": map[string]any{
+			"hts_kor_isnm":      "코스피200 C 202609 440.0",
+			"futs_prpr":         "12.50",
+			"futs_prdy_vrss":    "0.80",
+			"futs_prdy_ctrt":    "6.84",
+			"futs_sdpr":         "11.70",
+			"acml_vol":          "4500",
+			"hts_thpr":          "12.42",
+			"basis":             "0.15",
+			"hts_otst_stpl_qty": "18200",
+			"acpr":              "440.00",
+			"hts_ints_vltl":     "18.25",
+			"delta_val":         "0.51",
+			"gama":              "0.02",
+			"theta":             "-0.11",
+			"vega":              "0.08",
+			"rho":               "0.01",
+		},
+		"output2": map[string]any{
+			"hts_kor_isnm": "코스피200",
+		},
+	}
+	optPayload, err := normalizeKISProductMarket(
+		ProductMarketDataRequest{Broker: "kis", Product: "domestic_index_option", Operation: "derivative_metrics", Symbol: "201W09440"},
+		optDoc,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optPayload.Contract.Underlying != "코스피200" || optPayload.Snapshot.PrevClose != "11.70" {
+		t.Fatalf("output2/futs_sdpr fallback failed: contract=%#v snapshot=%#v", optPayload.Contract, optPayload.Snapshot)
+	}
+
+	stockFutPayload := ProductMarketDataPayload{
+		Snapshot: &NormalizedSnapshot{Name: "삼성전자 F 202609", LastPrice: "72500", Change: "500", ChangeRate: "0.69", Volume: "12000"},
+	}
+
+	adapter := &deskProductTestAdapter{
+		envelopes: map[string]ProductMarketDataEnvelope{
+			"domestic_index_option|derivative_metrics": deskTestEnvelope("domestic_index_option", "derivative_metrics", optPayload),
+			"domestic_stock_future|snapshot":           deskTestEnvelope("domestic_stock_future", "snapshot", stockFutPayload),
+		},
+		errs: map[string]error{},
+	}
+	deps := deskProductTestDeps(t, "kr", adapter, false)
+	writeStage2KRCatalogs(t, deps.DataRoot, nil, []DomesticFOMaster{
+		{Code: "201W09440", StandardCode: "KR4201W94401", Name: "코스피200 C 202609 440.0", FOSubtype: "domestic_index_option", OptionType: "call", StrikePrice: "440.00", ContractMonthCode: "1", UnderlyingName: "코스피200"},
+		{Code: "111W09", StandardCode: "KR4111W90001", Name: "삼성전자 F 202609", FOSubtype: "domestic_stock_future", ContractMonthCode: "1", UnderlyingName: "삼성전자"},
+		{Code: "211W09700", StandardCode: "KR4211W97001", Name: "삼성전자 콜", FOSubtype: "domestic_stock_option", OptionType: "call", StrikePrice: "70000", ContractMonthCode: "1", UnderlyingName: "삼성전자"},
+		{Code: "175W09", StandardCode: "KR4175W90001", Name: "미국달러선물최근월물테스트", FOSubtype: "domestic_commodity_future", ContractMonthCode: "1", UnderlyingName: "미국달러"},
+	})
+
+	// 1) 9-char domestic index option with FHMIF10000000 + master metadata + honest unsupported_fields.
+	opt := getDeskProductInfo(t, deps, "market=kr&symbol=201W09440")
+	if opt.ProductType != "domestic_fo" || opt.OrderSupported || opt.SupportStatus != "supported" || opt.SnapshotNature != "rest_snapshot" {
+		t.Fatalf("index option=%#v", opt)
+	}
+	if deskFact(t, opt, "underlying").Value != "코스피200" || deskFact(t, opt, "option_type").Value != "콜옵션" || deskFact(t, opt, "contract_month").Value != "최근월물" {
+		t.Fatalf("option master facts=%#v", opt.Facts)
+	}
+	if deskFact(t, opt, "delta").Value != "0.51" || deskFact(t, opt, "implied_volatility").Value != "18.25%" {
+		t.Fatalf("option greeks=%#v", opt.Facts)
+	}
+	// Missing multiplier/tick_size/settlement_price must be in unsupported_fields, not fabricated in facts.
+	for _, absentKey := range []string{"multiplier", "tick_size", "settlement_price"} {
+		deskFactAbsent(t, opt, absentKey)
+	}
+	if len(opt.UnsupportedFields) != 3 {
+		t.Fatalf("expected 3 unsupported fields for absent multiplier/tick_size/settlement_price, got %#v", opt.UnsupportedFields)
+	}
+
+	// 2) Domestic stock future -> FHMIF10010000 snapshot + unsupported_fields.
+	sf := getDeskProductInfo(t, deps, "market=kr&symbol=111W09")
+	if sf.ProductType != "domestic_fo" || sf.OrderSupported || sf.SupportStatus != "partial" || sf.SnapshotNature != "rest_snapshot" {
+		t.Fatalf("stock future=%#v", sf)
+	}
+	if deskFact(t, sf, "last_price").Value != "72500" || len(sf.UnsupportedFields) != 4 {
+		t.Fatalf("stock future facts=%#v unsupported=%#v", sf.Facts, sf.UnsupportedFields)
+	}
+
+	callsBeforeCatalogOnly := len(adapter.calls)
+
+	// 3) Domestic stock option & commodity future -> 0 KIS calls + catalog_only.
+	so := getDeskProductInfo(t, deps, "market=kr&symbol=211W09700")
+	com := getDeskProductInfo(t, deps, "market=kr&symbol=175W09")
+	if so.SupportStatus != "partial" || so.SnapshotNature != "catalog_only" || so.OrderSupported {
+		t.Fatalf("stock option=%#v", so)
+	}
+	if com.SupportStatus != "partial" || com.SnapshotNature != "catalog_only" || com.OrderSupported {
+		t.Fatalf("commodity future=%#v", com)
+	}
+
+	// 4) Ambiguous new KRX alphanumeric code without master -> 0 KIS calls + safe catalog_only.
+	ambiguous := getDeskProductInfo(t, deps, "market=kr&symbol=A0169000&product_type=domestic_fo")
+	if ambiguous.SupportStatus != "partial" || ambiguous.SnapshotNature != "catalog_only" || ambiguous.OrderSupported {
+		t.Fatalf("ambiguous=%#v", ambiguous)
+	}
+	if len(adapter.calls) != callsBeforeCatalogOnly {
+		t.Fatalf("catalog_only FO paths must make 0 KIS calls: before=%d after=%d", callsBeforeCatalogOnly, len(adapter.calls))
+	}
+}
+
+func TestDeskProductInfoOrderSupportedForEquityAndETF(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	adapter := deskTestETFAdapter()
+	deps := deskProductTestDeps(t, "kr", adapter, false)
+	etfTaxSources.Delete(deps.DataRoot)
+
+	stock := getDeskProductInfo(t, deps, "market=kr&symbol=005930")
+	if !stock.OrderSupported || stock.Name != "삼성전자" {
+		t.Fatalf("stock=%#v", stock)
+	}
+	etf := getDeskProductInfo(t, deps, "market=kr&symbol=069500")
+	if !etf.OrderSupported || etf.Name != "KODEX 200" {
+		t.Fatalf("etf=%#v", etf)
 	}
 }
 

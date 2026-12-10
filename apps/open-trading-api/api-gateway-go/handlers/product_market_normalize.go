@@ -152,18 +152,27 @@ func normalizeKISDomesticDerivative(request ProductMarketDataRequest, doc map[st
 	if len(row) == 0 {
 		row = firstMarketMap(doc["output"])
 	}
+	output2 := firstMarketMap(doc["output2"])
+	prevClose := absoluteMarketDecimalFields(row, "futs_prdy_clpr", "futs_sdpr")
+	if prevClose == "" {
+		prevClose = absoluteMarketDecimal(output2["futs_sdpr"])
+	}
+	underlying := mapString(row, "bstp_cls_code")
+	if underlying == "" {
+		underlying = mapString(output2, "hts_kor_isnm", "bstp_cls_code")
+	}
 	snapshot := &NormalizedSnapshot{
 		Name: mapString(row, "hts_kor_isnm"), Currency: "KRW",
 		LastPrice: absoluteMarketDecimal(row["futs_prpr"]), Change: marketDecimal(row["futs_prdy_vrss"]),
 		ChangeRate: marketDecimal(row["futs_prdy_ctrt"]), Volume: marketDecimal(row["acml_vol"]),
-		PrevClose: absoluteMarketDecimal(row["futs_prdy_clpr"]), Open: absoluteMarketDecimal(row["futs_oprc"]),
+		PrevClose: prevClose, Open: absoluteMarketDecimal(row["futs_oprc"]),
 		High: absoluteMarketDecimal(row["futs_hgpr"]), Low: absoluteMarketDecimal(row["futs_lwpr"]),
 		ObservedAt:   mapString(row, "stck_cntg_hour", "aspr_acpt_hour"),
 		OpenInterest: marketDecimal(row["hts_otst_stpl_qty"]), SettlementPrice: absoluteMarketDecimal(row["sttl_price"]),
 		Basis: marketDecimal(row["basis"]),
 	}
 	contract := &NormalizedDerivativeContract{
-		Underlying: mapString(row, "bstp_cls_code"), ContractMonth: mapString(row, "futs_mtrt_date"),
+		Underlying: underlying, ContractMonth: mapString(row, "futs_mtrt_date"),
 		Expiry: mapString(row, "expr_date"), LastTrade: mapString(row, "futs_last_tr_date"),
 		Strike: absoluteMarketDecimal(row["acpr"]), OptionType: mapString(row, "optn_kind_code"),
 		Multiplier: marketDecimal(row["ctrt_size"]), TickSize: marketDecimal(row["tick_size"]), Exchange: "KRX",
@@ -371,13 +380,22 @@ func normalizeKISBondSecurity(request ProductMarketDataRequest, doc map[string]a
 		if currency == "" {
 			currency = "KRW"
 		}
-		return ProductMarketDataPayload{Instrument: &NormalizedInstrument{
-			Name: mapString(row, "prdt_name"), EnglishName: mapString(row, "prdt_eng_name"),
-			SecurityType: request.Product, Market: "KRX", Currency: currency,
-			Status: mapString(row, "bond_tr_stop_dvsn_cd"), ISIN: mapString(row, "pdno"),
-			ListedDate: mapString(row, "lstg_dt"), MaturityDate: mapString(row, "expd_dt", "rdpt_dt"),
-			Issuer: mapString(row, "issu_istt_name"),
-		}}, nil
+		return ProductMarketDataPayload{
+			Instrument: &NormalizedInstrument{
+				Name: mapString(row, "prdt_name"), EnglishName: mapString(row, "prdt_eng_name"),
+				SecurityType: request.Product, Market: "KRX", Currency: currency,
+				Status: mapString(row, "bond_tr_stop_dvsn_cd"), ISIN: mapString(row, "pdno"),
+				ListedDate: mapString(row, "lstg_dt"), MaturityDate: mapString(row, "expd_dt", "rdpt_dt"),
+				Issuer: mapString(row, "issu_istt_name"),
+			},
+			Bond: &NormalizedBondMetrics{
+				FaceValue:             marketDecimal(row["papr"]),
+				IssueDate:             mapString(row, "issu_dt"),
+				CategoryName:          mapString(row, "bond_clsf_kor_name"),
+				CouponRate:            marketDecimal(row["srfc_inrt"]),
+				InterestPaymentMethod: mapString(row, "bond_int_dfrm_mthd_cd"),
+			},
+		}, nil
 	case "bond_metrics":
 		yield := marketDecimalFields(row, "bond_expd_asrc_erng_rt", "expd_asrc_erng_rt")
 		yieldType := ""
@@ -388,6 +406,8 @@ func normalizeKISBondSecurity(request ProductMarketDataRequest, doc map[string]a
 			Yield: yield, YieldType: yieldType,
 			CouponRate:            marketDecimalFields(row, "ksd_rcvg_bond_srfc_inrt", "srfc_inrt"),
 			FaceValue:             marketDecimal(row["papr"]),
+			IssueDate:             mapString(row, "issu_dt"),
+			CategoryName:          mapString(row, "bond_clsf_kor_name"),
 			InterestPaymentMethod: mapString(row, "bond_int_dfrm_mthd_cd", "ksd_bond_int_dfrm_dvsn_cd"),
 			RedemptionMethod:      mapString(row, "ksd_prca_rdpt_mthd_cd"),
 		}}, nil

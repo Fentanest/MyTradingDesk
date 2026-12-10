@@ -376,8 +376,6 @@ services:
       LS_COORDINATOR_URL: http://ls-coordinator:2996
       REDIS_URL: redis://redis:6379/0
       DATA_ROOT: /app/data
-      # GATEWAY_UNUSED_TR_ROUTES defaults to register. Set observe only with
-      # deployment approval; journal: /app/data/retired-routes/observations.jsonl.
       # N14-R1b read-only request-shape diagnosis; opt-in for the next trading day.
       FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-on}
       MARKET_CANDLE_CAPTURE_ENABLED: ${MARKET_CANDLE_CAPTURE_ENABLED:-false}

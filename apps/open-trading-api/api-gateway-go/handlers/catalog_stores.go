@@ -11,8 +11,10 @@ import (
 )
 
 type catalogStores struct {
-	kr *symbolStore
-	us *usSymbolStore
+	kr      *symbolStore
+	us      *usSymbolStore
+	krBonds *krBondStore
+	krFO    *krFOStore
 }
 
 var catalogStoreRegistry sync.Map // data root -> *catalogStores
@@ -21,7 +23,12 @@ func sharedCatalogStores(root string) *catalogStores {
 	if stores, ok := catalogStoreRegistry.Load(root); ok {
 		return stores.(*catalogStores)
 	}
-	stores, _ := catalogStoreRegistry.LoadOrStore(root, &catalogStores{kr: &symbolStore{root: root}, us: newUSSymbolStore(root)})
+	stores, _ := catalogStoreRegistry.LoadOrStore(root, &catalogStores{
+		kr:      &symbolStore{root: root},
+		us:      newUSSymbolStore(root),
+		krBonds: newKRBondStore(root),
+		krFO:    newKRFOStore(root),
+	})
 	return stores.(*catalogStores)
 }
 
