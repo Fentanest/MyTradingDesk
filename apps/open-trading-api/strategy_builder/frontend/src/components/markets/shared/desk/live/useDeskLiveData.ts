@@ -58,6 +58,7 @@ import {
 import { getWatchBotJob, listWatchBotJobs } from "@/lib/api/watch-bot";
 import { getServerWebSessionView, getWebSessionView, subscribeWebSession, webSessionChain, webSessionGeneration } from "@/lib/api/web-session";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { getDeskProductInfo, type DeskProductType } from "@/lib/api/product-info";
 import { normalizeOverseasExchangeCode } from "@/lib/overseas-stocks";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
@@ -505,6 +506,8 @@ export function useDeskLiveData({
   entryVisible = true,
   minuteIntentAt,
   usAuthority,
+  readOnlyProduct = false,
+  productType,
 }: {
   market: MarketId;
   code: string;
@@ -516,6 +519,10 @@ export function useDeskLiveData({
   entryVisible?: boolean;
   minuteIntentAt?: number;
   usAuthority?: Readonly<SessionAuthority>;
+  /** 조회 전용 상품군 — 종목별 주식 도메인·context-service 4패널을 전면 차단한다. */
+  readOnlyProduct?: boolean;
+  /** 상품 정보 단독 조회에 쓸 상품군(URL 직접 진입 추론 포함). */
+  productType?: DeskProductType;
 }): {
   entry: DeskEntryState;
   reportEntryDisplay: (key: string, kind: "chart" | "quote", data: DeskEntryDisplay) => void;
@@ -1309,13 +1316,16 @@ export function useDeskLiveData({
   // 받아야 페이지가 첫 종목을 선택할 수 있으므로 quote만 빈 code에서도 돈다.
   const quoteReady = enabled;
   const ready = enabled && code.length > 0;
+  // 조회 전용 상품은 종목별 주식 도메인(hero·candles·orderbook·intraday·technical·
+  // flow·news·community·financials·agents·spark seed·orderbook stream)을 전면 차단한다.
+  const equityReady = ready && !readOnlyProduct;
   const historySession = rules.historySession(session);
   const candleSession = rules.candleSession(session, timeframe);
   // 스트림 연결 여부의 단일 상수. false로 바뀌는 렌더에서 모든 SSE와 체결통보
   // WS effect cleanup이 즉시 실행되고, true 복귀 렌더에서 같은 문맥으로 재연결된다.
   const streamReady = ready && pageVisible;
   const orderbookStreamSession = resolveDeskOrderbookStreamSession(market, session, usAuthority);
-  const orderbookStreamReady = streamReady && Boolean(adapter.openOrderbookStream) && orderbookStreamSession != null;
+  const orderbookStreamReady = !readOnlyProduct && streamReady && Boolean(adapter.openOrderbookStream) && orderbookStreamSession != null;
   // 세션·종목·스트림 가용성이 바뀌면 시세 파이프 생존 스탬프를 깨끗이 지운다.
   // 주간거래·휴장·세션 전환에서 이전 세션의 파이프 생존이 새 세션 연결 배지로
   // 새면 안 된다. 데이터 신선도(`quote`)/파이프(`quotePipe`) 둘 다 즉시 false.
@@ -1325,16 +1335,16 @@ export function useDeskLiveData({
     freshRef.current.quoteFrameSeen = false;
     setStreamAlive(prev => prev.quote || prev.quotePipe ? { ...prev, quote: false, quotePipe: false } : prev);
   }, [identity, session, streamReady]);
-  const flowReady = ready && flowActive;
+  const flowReady = equityReady && flowActive;
   // The selected today panel owns an independent read. A hidden chart cannot
   // acknowledge display while this tab is open; waiting for it strands loading.
-  const intradayReady = ready && entryVisible && pageVisible &&
+  const intradayReady = equityReady && entryVisible && pageVisible &&
     (tab === "intraday" || (entry.context === entryContext && deskEntryReady(entry)));
 
   // Bound the initial prerequisites, including a successful response not adopted by the display.
   // Polls and display acknowledgements must not restart this selection's 20-second clock.
   useEffect(() => {
-    if (!ready || !entryVisible) return;
+    if (!equityReady || !entryVisible) return;
     const key = entry.key;
     const timer = window.setTimeout(() => {
       const current = entryRef.current;
@@ -1351,7 +1361,7 @@ export function useDeskLiveData({
       }));
     }, DESK_HTTP_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [market, ready, entryVisible, entry.key]);
+  }, [market, equityReady, entryVisible, entry.key]);
   // 계좌·주문은 사용자가 인증된 상태로 실제 데스크를 보고 있을 때만 폴링한다.
   // 숨은 페이지·로그아웃·비활성 feed에서 KIS 계좌 API를 무조건 깨우지 않는다.
   const executionReady = ready && pageVisible && authenticated;
@@ -1489,7 +1499,11 @@ export function useDeskLiveData({
 
   useEffect(() => {
     if (!quoteReady) return;
-    return runDomain("quote", code ? adapter.fetchQuote : adapter.fetchWatchlist ?? adapter.fetchQuote, () => {
+    // 조회 전용 상품 코드는 시세 요청에서 제외하고 워치리스트 시세만 유지한다.
+    const fetcher = readOnlyProduct
+      ? adapter.fetchWatchlist ?? adapter.fetchQuote
+      : code ? adapter.fetchQuote : adapter.fetchWatchlist ?? adapter.fetchQuote;
+    return runDomain("quote", fetcher, () => {
       const now = Date.now();
       // 스트림이 신선하고, 마지막 폴이 바닥 주기 안이면 이번 회차는 쉰다.
       return (
@@ -1497,19 +1511,19 @@ export function useDeskLiveData({
         now - freshRef.current.quotePollAt < QUOTE_POLL_FLOOR_MS
       );
     });
-  }, [quoteReady, code, session, adapter, runDomain]);
+  }, [quoteReady, code, session, adapter, runDomain, readOnlyProduct]);
 
   // hero 도 세션 민감 도메인이 됐다 — fetchHero 가 활성 세션을 `market=` 으로
   // 넘겨 조회하므로(예전엔 J 고정) 탭 전환에 재조회가 걸려야 한다.
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("hero", adapter.fetchHero);
-  }, [ready, session, adapter, runDomain]);
+  }, [equityReady, session, adapter, runDomain]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("candles", adapter.fetchCandles);
-  }, [ready, candleSession, timeframe, adapter, runDomain, candleRefreshTick, usAuthority?.authority_generation]);
+  }, [equityReady, candleSession, timeframe, adapter, runDomain, candleRefreshTick, usAuthority?.authority_generation]);
 
   // N15-R3-2: consume the server-issued F lifetime (local-clock relative, so a
   // skewed browser clock cannot stretch it). At expiry the value is withdrawn
@@ -1532,7 +1546,7 @@ export function useDeskLiveData({
   }, [sessionFormingBar]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("orderbook", adapter.fetchOrderbook, () => {
       // LS 스트림이 사다리·강도를 모두 싣는 동안 REST 스냅샷은 완전히 쉰다.
       // 종전 10초 바닥 폴은 LS REST 응답을 먼저 반환해, 주석에 적었던 KIS 전용
@@ -1542,7 +1556,7 @@ export function useDeskLiveData({
       return freshRef.current.bookAt != null &&
         performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
     });
-  }, [ready, session, adapter, runDomain]);
+  }, [equityReady, session, adapter, runDomain]);
 
   // ── 시세 스트림(SSE) ──────────────────────────────────────────────────
   // 연결은 **구독 전 종목 1개**. 선택 종목이 구독 목록 안에 있으면 종목을 바꿔도
@@ -1553,8 +1567,8 @@ export function useDeskLiveData({
   // overlay 는 폴마다 새 배열을 만들지만 정렬된 **문자열 키**가 같으면 effect 가
   // 다시 돌지 않는다 — 기존 데스크 liveStreamCodesKey 와 같은 선례.
   const selectedCode = useMemo(
-    () => (adapter.normalizeCode ? adapter.normalizeCode(code) : code),
-    [adapter, code],
+    () => (readOnlyProduct ? "" : adapter.normalizeCode ? adapter.normalizeCode(code) : code),
+    [adapter, code, readOnlyProduct],
   );
   const streamCodesKey = useMemo(() => {
     const rows = watchlist ?? [];
@@ -1743,7 +1757,7 @@ export function useDeskLiveData({
 
   useEffect(() => {
     const fetchSparkSeed = adapter.fetchSparkSeed;
-    if (!ready || !fetchSparkSeed) return;
+    if (!equityReady || !fetchSparkSeed) return;
     const codes = streamCodesKey.split(",").filter(Boolean);
     if (codes.length === 0) return;
 
@@ -1873,7 +1887,7 @@ export function useDeskLiveData({
       if (timer != null) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [ready, session, adapter, streamCodesKey, sparkStore]);
+  }, [equityReady, session, adapter, streamCodesKey, sparkStore]);
 
   // ── 호가 스트림(SSE) ──────────────────────────────────────────────────
   // 연결은 **선택 종목 1개**. 이 연결의 체결(tick) 이벤트에서는 체결강도만
@@ -1955,7 +1969,7 @@ export function useDeskLiveData({
   // 늦게 도착해도 리듀서가 시각으로 잘라 합치므로 그 사이 받은 실시간 체결을 덮지 않는다.
   // 실패·미제공·기록 없음은 빈 목록을 정상처럼 두지 않고 고정 문구(tapeNote)로 밝힌다.
   useEffect(() => {
-    if (!ready || !adapter.fetchRecentTrades) return;
+    if (!equityReady || !adapter.fetchRecentTrades) return;
     const key = streamContextKey;
     const entered = enterTapeContext(tapeStore, key, createTapeReducer);
     if (entered === "skip") return;
@@ -1994,12 +2008,12 @@ export function useDeskLiveData({
       cancelled = true;
       controller.abort();
     };
-  }, [ready, adapter, streamContextKey, code, exchange, tapeStore]);
+  }, [equityReady, adapter, streamContextKey, code, exchange, tapeStore]);
 
   // 체결 테이프 전용 스트림 — `openQuoteStream` 이 없는 시장(us)만 사용한다.
   // 둘 다 열면 같은 md:tick 채널을 두 연결로 받게 되므로 배타적이다.
   useEffect(() => {
-    if (!streamReady || adapter.openQuoteStream || !adapter.openTapeStream) return;
+    if (!equityReady || adapter.openQuoteStream || !adapter.openTapeStream) return;
     return adapter.openTapeStream(
       makeCtx(),
       (trades, syncedAt) => {
@@ -2017,7 +2031,7 @@ export function useDeskLiveData({
         );
       },
     );
-  }, [streamReady, adapter, makeCtx]);
+  }, [equityReady, adapter, makeCtx]);
 
   useEffect(() => {
     if (!intradayReady) return;
@@ -2055,7 +2069,7 @@ export function useDeskLiveData({
   const loadIntradayHistory = useCallback(
     async (date?: string) => {
       const fetcher = adapter.fetchIntradayHistory;
-      if (!ready || !fetcher) return;
+      if (!equityReady || !fetcher) return;
       const contextKey = intradayHistoryContext;
       const cacheKey = `${contextKey}:${date ?? "__latest__"}`;
       const cached = intradayHistoryCache.get(cacheKey);
@@ -2108,14 +2122,14 @@ export function useDeskLiveData({
       intradayHistoryCache,
       intradayHistoryContext,
       makeCtx,
-      ready,
+      equityReady,
     ],
   );
 
   useEffect(() => {
     intradayHistoryContextRef.current = intradayHistoryContext;
     intradayHistoryRequestRef.current += 1;
-    if (!ready) return;
+    if (!equityReady) return;
     if (!adapter.fetchIntradayHistory) {
       setOverlay((prev) => ({
         ...prev,
@@ -2127,7 +2141,7 @@ export function useDeskLiveData({
       return;
     }
     void loadIntradayHistory();
-  }, [ready, adapter, intradayHistoryContext, loadIntradayHistory]);
+  }, [equityReady, adapter, intradayHistoryContext, loadIntradayHistory]);
 
   const selectIntradayHistoryDate = useCallback(
     (date: string) => {
@@ -2140,9 +2154,9 @@ export function useDeskLiveData({
   // 넘겨 계산한다. deps 에 session 이 빠져 있어서 탭을 바꿔도 재조회가 안 걸렸고,
   // 폴 주기(5분) 내내 **직전 축 지표**가 새 탭에 그대로 남아 있었다(규칙 12).
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("technical", adapter.fetchTechnical);
-  }, [ready, historySession, adapter, runDomain]);
+  }, [equityReady, historySession, adapter, runDomain]);
 
   // 수급도 세션 민감 도메인이다 — 시간대별 투자자 추이의 거래소 축(K/N/U)이
   // 세션 탭에서 나오므로, 탭 전환 즉시 기준선을 새 문맥으로 다시 채워야
@@ -2181,14 +2195,14 @@ export function useDeskLiveData({
   }, [streamReady, flowReady, session, adapter, makeCtx]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("news", adapter.fetchNews);
-  }, [ready, adapter, runDomain]);
+  }, [equityReady, adapter, runDomain]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("community", adapter.fetchCommunity);
-  }, [ready, adapter, runDomain]);
+  }, [equityReady, adapter, runDomain]);
 
   // 기업정보(개요·공시·리포트·재무 요약)는 **재무와 별도 도메인**이다. 패널
   // 콜드 빌드가 6~17초라 같은 effect 에 묶으면 재무 카드까지 그만큼 늦고, 실패도
@@ -2200,19 +2214,39 @@ export function useDeskLiveData({
   }, []);
   useEffect(() => {
     if (!ready) return;
-    return runDomain("stockInfo", adapter.fetchStockInfo);
+    if (!readOnlyProduct) return runDomain("stockInfo", adapter.fetchStockInfo);
+    // 조회 전용 상품은 context-service 4패널 대신 상품 정보 단독 1건만 조회한다.
+    const controller = new AbortController();
+    setStatus(prev => ({ ...prev, stockInfo: { origin: "sample", loading: true } }));
+    getDeskProductInfo(market, code, {
+      ...(productType ? { productType } : {}),
+      signal: controller.signal,
+    })
+      .then(productInfo => {
+        if (controller.signal.aborted) return;
+        setOverlay(prev => ({
+          ...prev,
+          stockInfo: { facts: [], financials: [], filings: [], reports: [], productInfo },
+        }));
+        setStatus(prev => ({ ...prev, stockInfo: { origin: "live", syncedAt: nowTimeLabel() } }));
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setStatus(prev => ({ ...prev, stockInfo: { origin: "sample", error: errorMessage(error, "상품 정보 조회 실패") } }));
+      });
+    return () => controller.abort();
     // stockInfoRetry: 「다시 시도」 버튼이 같은 도메인을 새로 시작한다.
-  }, [ready, adapter, runDomain, stockInfoRetry]);
+  }, [ready, readOnlyProduct, productType, code, market, adapter, runDomain, stockInfoRetry]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("financials", adapter.fetchFinancials);
-  }, [ready, adapter, runDomain]);
+  }, [equityReady, adapter, runDomain]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!equityReady) return;
     return runDomain("agents", adapter.fetchAgents);
-  }, [ready, adapter, runDomain]);
+  }, [equityReady, adapter, runDomain]);
 
   useEffect(() => {
     if (!executionReady) return;
@@ -2345,11 +2379,25 @@ export function useDeskLiveData({
     bookPipeNote,
   ]);
 
+  // 조회 전용 상품은 `DeskFeaturePanels.tsx` 를 건드리지 않고도 영구 스켈레톤이
+  // 없도록 뉴스·AI 보고서를 빈 배열로 확정하고 재무를 숨긴다(첫 프레임부터).
   const displayedOverlay = useMemo(() => ({
-    ...overlay, watchlist, ...(market === "kr" && !flowReady ? { flow: undefined, peers: undefined } : {}),
-  }), [market, flowReady, overlay, watchlist]);
-  const displayedStatus = useMemo<DeskLiveStatus>(() => market === "kr" && !flowReady
-    ? { ...status, flow: { origin: "sample", idle: true } } : status, [market, flowReady, status]);
+    ...overlay,
+    ...(readOnlyProduct ? { news: [], agentReports: [], financials: undefined } : {}),
+    watchlist,
+    ...(market === "kr" && !flowReady ? { flow: undefined, peers: undefined } : {}),
+  }), [market, flowReady, overlay, watchlist, readOnlyProduct]);
+  const displayedStatus = useMemo<DeskLiveStatus>(() => {
+    const base = market === "kr" && !flowReady
+      ? { ...status, flow: { origin: "sample" as const, idle: true } } : status;
+    if (!readOnlyProduct) return base;
+    return {
+      ...base,
+      news: { origin: "sample", empty: true },
+      agents: { origin: "sample", empty: true },
+      financials: { origin: "sample", empty: true },
+    };
+  }, [market, flowReady, status, readOnlyProduct]);
   return {
     entry,
     reportEntryDisplay,

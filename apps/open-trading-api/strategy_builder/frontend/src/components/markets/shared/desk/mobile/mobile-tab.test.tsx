@@ -23,7 +23,7 @@ test("mobile today reaches the shared controller while other tabs and cleanup ke
   const cases: [boolean, DeskMobileTabId, DeskTabId][] = [
     [true, "intraday", "intraday"], [true, "orderbook", "chart"],
     [true, "tape", "chart"], [true, "orders", "chart"],
-    [true, "technical", "chart"], [true, "info", "chart"],
+    [true, "technical", "chart"], [true, "info", "info"],
     [true, "community", "chart"], [true, "account", "chart"],
     [true, "flow", "flow"], [true, "intraday", "intraday"],
     [false, "intraday", "chart"], [false, "flow", "chart"],

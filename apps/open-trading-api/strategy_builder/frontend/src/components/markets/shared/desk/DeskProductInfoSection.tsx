@@ -22,10 +22,10 @@ import { getDeskProductInfo, type DeskProductInfo } from "@/lib/api/product-info
 /**
  * 비주식 상품(ETF·ETN 등)인가 — 주식 전용 재무·개요 섹션을 숨길지 판단한다.
  * `productInfo` 가 없거나 `productType === "stock"` 이면 주식 화면 그대로다.
+ * 판정 단일 원천은 순수 TS 모듈(`@/lib/desk-product`)이며, 무접촉
+ * `DeskFeaturePanels.tsx` import 호환을 위해 여기서 re-export 한다.
  */
-export function isNonStockProductInfo(productInfo?: DeskProductInfo | null): boolean {
-  return Boolean(productInfo && productInfo.productType !== "stock");
-}
+export { isNonStockProductInfo } from "@/lib/desk-product";
 
 export type DeskProductInfoLoader = (
   current: DeskProductInfo,
@@ -135,7 +135,7 @@ export function DeskProductInfoSection({
   if (!controllerRef.current) {
     controllerRef.current = new DeskProductInfoRefreshController(
       info,
-      (current, signal) => getDeskProductInfo(current.market, current.symbol, { refresh: true, signal }),
+      (current, signal) => getDeskProductInfo(current.market, current.symbol, { productType: current.productType, refresh: true, signal }),
       () => forceRender((value) => value + 1),
       onUpdated,
     );

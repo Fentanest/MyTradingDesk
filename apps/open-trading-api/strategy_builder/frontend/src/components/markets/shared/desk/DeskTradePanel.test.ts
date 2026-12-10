@@ -89,3 +89,16 @@ test("같은 주문 버튼은 시장 이름 대신 지원 주문유형 목록을
     }
   }
 });
+
+test("조회 전용 상품은 주문 입력 대신 잠금 카드만 그린다", () => {
+  const controller = {
+    orderUnsupported: true,
+    symbolUnconfirmed: false,
+    state: {},
+  } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"];
+  const html = renderToStaticMarkup(createElement(DeskTradePanel, { presentation: KR_PRESENTATION, controller }));
+  assert.match(html, /data-testid="order-ticket-unsupported"/);
+  assert.match(html, /조회 전용/);
+  assert.match(html, /이 상품군은 데스크 주문을 지원하지 않습니다/);
+  assert.doesNotMatch(html, /주문 전송|주문 점검|매수가능|주문 가능/);
+});

@@ -352,6 +352,8 @@ export type DeskOrderController = {
   brokerReady: boolean;
   disabledReason: string | null;
   symbolUnconfirmed?: boolean;
+  /** 조회 전용 상품군 — 신규 주문 입력 UI 대신 잠금 카드를 그린다. */
+  orderUnsupported?: boolean;
   /** 현재 티켓 입력까지 포함한 제출 차단 사유. 정정·취소에는 적용하지 않는다. */
   submitDisabledReason: string | null;
   /** Display only: background read failures never dismiss the consent prompt. */
@@ -400,6 +402,7 @@ export function useDeskOrderController({
   position,
   enabled,
   keyboardShortcuts = true,
+  orderUnsupported = false,
   onRefresh,
   onCheckOrders,
 }: {
@@ -416,10 +419,14 @@ export function useDeskOrderController({
   enabled: boolean;
   /** 모바일은 입력 UI가 단축키를 등가 대체하므로 전역 B/S/비중 키를 등록하지 않는다. */
   keyboardShortcuts?: boolean;
+  /** 조회 전용 상품 — 신규 주문·사전점검·매수가능·단축키를 전면 차단한다. */
+  orderUnsupported?: boolean;
   onRefresh: () => void;
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
 }): DeskOrderController {
   const code = market === "kr" ? normalizeDomesticStockCode(selectedCode) : selectedCode;
+  // 조회 전용 상품은 주문 관련 조회/키보드/제출을 전면 차단한다(취소·정정은 별도 경로).
+  const effectiveEnabled = enabled && !orderUnsupported;
   const instrumentKey = orderInstrumentKey(market, code, exchange, session);
   const { authenticated, mode } = useAuth();
   const liveOrders = useLiveOrders();
@@ -440,7 +447,7 @@ export function useDeskOrderController({
   currentLockKey.current = lockKey;
   useEffect(() => { setUnlockCheck(null); }, [lockKey]);
   const executionKey = JSON.stringify([provider, profile, selectionRevision, hydrated, authenticated, mode]);
-  const orderCapabilityKey = JSON.stringify([executionKey, market, code, scopedState.side, enabled]);
+  const orderCapabilityKey = JSON.stringify([executionKey, market, code, scopedState.side, effectiveEnabled]);
   const latestCapabilityKey = useRef(orderCapabilityKey);
   latestCapabilityKey.current = orderCapabilityKey;
   // 렌더부터 제외한다. effect의 정리/재조회가 실행되기 전에도 이전 정책을
@@ -453,7 +460,7 @@ export function useDeskOrderController({
   capabilitySelection.current = { manual: state.venueManual, venue: state.lsVenue, invalid: state.venueInvalid };
   const requestOptions = useMemo<MutationRequestOptions>(() => ({ headers: { "X-Execution-Broker": provider, "X-Execution-Profile": profile } }), [provider, profile]);
   useEffect(() => {
-    if (!enabled || !hydrated || !code) return;
+    if (!effectiveEnabled || !hydrated || !code) return;
     let cancelled = false;
     dispatch({ type: "patch", patch: { orderCapability: null } });
     const refresh = async () => {
@@ -478,7 +485,7 @@ export function useDeskOrderController({
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5_000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [code, enabled, hydrated, instrumentKey, market, requestOptions, state.side, provider, profile, orderCapabilityKey]);
+  }, [code, effectiveEnabled, hydrated, instrumentKey, market, requestOptions, state.side, provider, profile, orderCapabilityKey]);
   const confirmOrder = useCallback((accepted: boolean) => {
     confirmationRef.current?.(accepted); confirmationRef.current = null;
     dispatch({ type: "patch", patch: { confirmation: null } });
@@ -545,7 +552,7 @@ export function useDeskOrderController({
       : "";
 
   useEffect(() => {
-    if (!enabled || market !== "us" || !capabilitySession || !capabilityKey) {
+    if (!effectiveEnabled || market !== "us" || !capabilitySession || !capabilityKey) {
       return;
     }
     let cancelled = false;
@@ -579,11 +586,11 @@ export function useDeskOrderController({
     return () => {
       cancelled = true;
     };
-  }, [capabilityKey, capabilitySession, enabled, market]);
+  }, [capabilityKey, capabilitySession, effectiveEnabled, market]);
 
   useEffect(() => {
     if (
-      !enabled ||
+      !effectiveEnabled ||
       market !== "us" ||
       !brokerCapabilities?.overseas_reference ||
       !authenticated ||
@@ -639,7 +646,7 @@ export function useDeskOrderController({
     return () => {
       cancelled = true;
     };
-  }, [authenticated, code, enabled, exchange, market, mode, brokerCapabilities?.overseas_reference, usEtDate, usReferenceKey]);
+  }, [authenticated, code, effectiveEnabled, exchange, market, mode, brokerCapabilities?.overseas_reference, usEtDate, usReferenceKey]);
 
   const parsedPrice = parseOrderPrice(state.price, market);
   const quantity = Number.parseInt(state.quantity.replaceAll(",", ""), 10) || 0;
@@ -653,7 +660,7 @@ export function useDeskOrderController({
   const buyablePrice = market === "kr" && state.priceType === "market" ? 0 : effectivePrice;
   const deferredPrice = useDeferredValue(buyablePrice);
   const brokerReady =
-    enabled &&
+    effectiveEnabled &&
     !!brokerCapabilities && (!brokerCapabilities.requires_account_auth || authenticated);
   const buyableKey = JSON.stringify([
     executionKey, market, code, exchange, session, capabilitySession, state.side,
@@ -671,7 +678,7 @@ export function useDeskOrderController({
   const buyableLoading = buyableEligible && (!buyableCurrent || state.buyableLoading);
   const displayBuyable = buyableEligible && state.buyableDisplay?.key === buyableDisplayKey
     ? state.buyableDisplay.value : null;
-  const currentReference = enabled && brokerCapabilities?.overseas_reference &&
+  const currentReference = effectiveEnabled && brokerCapabilities?.overseas_reference &&
     state.usReference?.key === usReferenceKey ? state.usReference : null;
 
   useEffect(() => {
@@ -762,7 +769,7 @@ export function useDeskOrderController({
   );
 
   useEffect(() => {
-    if (!enabled || symbolUnconfirmed || keyboardShortcuts === false) return;
+    if (!effectiveEnabled || symbolUnconfirmed || keyboardShortcuts === false) return;
     const handler = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -791,7 +798,7 @@ export function useDeskOrderController({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [symbolUnconfirmed, applyRatio, enabled, keyboardShortcuts, quantity]);
+  }, [symbolUnconfirmed, applyRatio, effectiveEnabled, keyboardShortcuts, quantity]);
 
   const usRoute = usRouteAt(
     state.clockMs,
@@ -923,6 +930,8 @@ export function useDeskOrderController({
   const fingerprint = JSON.stringify([market, code, symbolUnconfirmed, provider, profile, selectionRevision, hydrated, venue, state.side, state.priceType, quantity, requestPrice, state.dryRun, state.confirmLive, state.orderCapability?.capability_revision, usRoute.route, capabilitySession, state.usCapability?.key, state.usCapability?.value?.policy]);
   const closedRevision = useRef<string | null>(null);
   useEffect(() => {
+    // 조회 전용 상품은 panelVenue 사전점검 HTTP 를 전면 차단한다.
+    if (!effectiveEnabled || orderUnsupported) return;
     // 기본 수량·실시간 현재가 시드는 주문 입력이 아니다(모바일 티켓이 닫혀 있어도 실행됨).
     if (!state.orderInputTouched) return;
     if (symbolUnconfirmed || !hydrated || market !== "kr" || state.orderCapability?.routing_mode !== "sor_supported" || !code || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)) return;
@@ -946,7 +955,7 @@ export function useDeskOrderController({
       });
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [code, requestPrice, fingerprint, hydrated, market, quantity, symbolUnconfirmed, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue]);
+  }, [code, requestPrice, fingerprint, hydrated, market, quantity, symbolUnconfirmed, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue, effectiveEnabled, orderUnsupported]);
   const latestFingerprint = useRef(fingerprint);
   latestFingerprint.current = fingerprint;
   const skipRef = useRef(false);
@@ -989,6 +998,8 @@ export function useDeskOrderController({
   }, [effectivePrice, hydrated, market, name, requestOptions, state.dryRun]);
 
   const submit = useCallback(async () => {
+    // 조회 전용 상품은 제출 경로에 절대 진입하지 않는다.
+    if (orderUnsupported) return;
     const invalid = validate();
     if (invalid) {
       setError(invalid);
@@ -1087,7 +1098,7 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { submitting: false } });
     }
-  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, productCode, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, validate, venue]);
+  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, productCode, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, orderUnsupported, validate, venue]);
 
   const requireMutationSafety = useCallback((label: string): boolean => {
     if (!state.dryRun && !liveOrders.enabled) { setError(liveOrders.message); return false; }
@@ -1240,6 +1251,7 @@ export function useDeskOrderController({
     brokerReady,
     disabledReason,
     symbolUnconfirmed,
+    orderUnsupported,
     submitDisabledReason,
     liveConsentRequired: mode === "prod" && !state.dryRun && !state.confirmLive,
     accountPending: !sellQuantityKnown || !!account.stale,
@@ -1300,6 +1312,15 @@ export function DeskTradePanel({
     return <div className="ds-card ds-card--flush">
       <div className="ds-card-head">주문</div>
       <p className="ds-ob-note" role="status">{WATCHLIST_SYMBOL_UNCONFIRMED}</p>
+    </div>;
+  }
+  if (controller.orderUnsupported) {
+    return <div className="ds-card ds-card--flush" data-testid="order-ticket-unsupported">
+      <div className="ds-card-head">
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>주문</span>
+        <span className="ds-badge ds-badge--muted">조회 전용</span>
+      </div>
+      <p className="ds-ob-note" role="status">이 상품군은 데스크 주문을 지원하지 않습니다</p>
     </div>;
   }
   const { state } = controller;

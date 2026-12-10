@@ -80,3 +80,30 @@ test('us search preserves the GAP ticker and re-search guidance in the displayed
     '조회 실패 · 일부 결과만 표시');
   assert.equal(searchResultNotice(result), warning);
 });
+
+test('catalog_uncollected partial does not schedule an identical retry', async () => {
+  let calls = 0;
+  const result = await searchWithPartialRetry(
+    async () => ({ partial: true, partial_reason: 'catalog_uncollected', calls: ++calls }),
+    {},
+    async () => { throw new Error('retry must be skipped for catalog_uncollected'); },
+  );
+  assert.equal(calls, 1);
+  assert.equal(result.partial_reason, 'catalog_uncollected');
+});
+
+test('kr desk search attaches the product_type filter and parses row badges', async (t) => {
+  let url = '';
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    url = String(input);
+    return Response.json({
+      partial: false,
+      items: [{ code: '069500', name: 'KODEX 200', exchange: 'kospi', product_type: 'etf', product_label: 'ETF' }],
+    });
+  });
+  const result = await searchDeskSymbols('kr', 'KODEX', 8, {}, 'etf_etn');
+  assert.equal(new URL(url).searchParams.get('product_type'), 'etf,etn');
+  assert.equal(result.items[0]?.productType, 'etf');
+  assert.equal(result.items[0]?.productLabel, 'ETF');
+});
+
