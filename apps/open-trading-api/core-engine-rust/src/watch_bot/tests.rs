@@ -804,6 +804,9 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
         )]),
         fund_tax: None,
         cost_settled: false,
+        estimated_fee_amount: None,
+        estimated_tax_amount: None,
+        folded_cost_reserve: None,
     }];
     let history = vec![GatewayOrderHistoryOrder {
         order_date: crate::util::today_kst_date().format("%Y%m%d").to_string(),

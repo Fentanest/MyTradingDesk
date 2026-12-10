@@ -45,6 +45,7 @@
 
 import { koreanOnlyText } from "@/lib/api/client";
 import type { ContextPanelMeta, ContextPanelResponse } from "@/lib/api/context";
+import { getDeskProductInfo, type DeskProductInfo } from "@/lib/api/product-info";
 import { formatKrw } from "@/lib/markets/shared/desk-format";
 import type { DeskStockInfo } from "../types";
 import {
@@ -539,17 +540,39 @@ function settledPanel(
   return null;
 }
 
+/* ── 비주식 상품: 미장 공통 항목만 보조 병합 ───────────────────────────── */
+
+/**
+ * 미장 ETF/ETN 은 KIS 원천을 부르지 않는다(U5). 대신 이미 받은
+ * `company-overview` 에서 **주식 지표가 아닌 공통 항목**만 상품 정보 카드에
+ * 보탠다. PER·선행 PER·PBR·EPS·베타 같은 주식 지표는 ETF 판단에 쓰지 않는다.
+ */
+const US_ETF_COMMON_LABELS = new Set(["종목명", "시가총액", "52주 최고", "52주 최저", "200일 평균"]);
+
+export function mergeUsEtfOverviewFacts(
+  product: DeskProductInfo,
+  overview: ContextPanelResponse | null,
+): DeskProductInfo {
+  if (!overview) return product;
+  const existing = new Set(product.facts.map((fact) => fact.label));
+  const added = buildFacts(overview, "us")
+    .filter((fact) => US_ETF_COMMON_LABELS.has(fact.label) && !existing.has(fact.label))
+    .map((fact) => ({ key: `overview:${fact.label}`, label: fact.label, value: fact.value, status: "available" as const }));
+  return added.length === 0 ? product : { ...product, facts: [...product.facts, ...added] };
+}
+
 export async function fetchContextStockInfo(
   market: ContextMarket,
   ticker: string,
   signal?: AbortSignal,
 ): Promise<DeskDomainPatch> {
-  // 네 패널 병렬 — 하나가 늦거나 죽어도 나머지는 화면에 닿는다.
-  const [overviewResult, officialResult, reportsResult, financialsResult] = await Promise.allSettled([
+  // 네 패널 + 상품 정보 병렬 — 하나가 늦거나 죽어도 나머지는 화면에 닿는다.
+  const [overviewResult, officialResult, reportsResult, financialsResult, productResult] = await Promise.allSettled([
     loadContextPanel(market, ticker, "company-overview", signal),
     loadContextPanel(market, ticker, "official", signal),
     loadContextPanel(market, ticker, "reports", signal),
     loadContextPanel(market, ticker, "financials", signal),
+    getDeskProductInfo(market, ticker, signal ? { signal } : {}),
   ]);
 
   const notes: string[] = [];
@@ -557,6 +580,8 @@ export async function fetchContextStockInfo(
   const official = settledPanel(officialResult, CONTEXT_PANEL_LABELS.official, notes);
   const reportsPanel = settledPanel(reportsResult, CONTEXT_PANEL_LABELS.reports, notes);
   const financialsPanel = settledPanel(financialsResult, CONTEXT_PANEL_LABELS.financials, notes);
+  const productInfo = productResult.status === "fulfilled" ? productResult.value : null;
+  const isNonStock = productInfo != null && productInfo.productType !== "stock";
 
   const financialSourceBadges = summaryFinancialSourceBadges(financialsPanel);
   const stockInfo: DeskStockInfo = {
@@ -570,11 +595,14 @@ export async function fetchContextStockInfo(
         ? buildKrReports(reportsPanel)
         : buildUsReports(reportsPanel, ticker)
       : [],
+    ...(productInfo
+      ? { productInfo: isNonStock && market === "us" ? mergeUsEtfOverviewFacts(productInfo, overview) : productInfo }
+      : {}),
   };
 
   const filled =
     stockInfo.facts.length + stockInfo.financials.length + stockInfo.filings.length + stockInfo.reports.length;
-  if (filled === 0) {
+  if (filled === 0 && !isNonStock) {
     throw new Error(notes[0] ?? "기업정보 패널이 모두 비어 있습니다");
   }
 

@@ -338,6 +338,24 @@ func (s *etfTaxSource) symbolInfo(ctx context.Context, symbol string, fetch bool
 	return fresh, true
 }
 
+// TaxTypeOnly answers the domestic ETF tax type from the KIS stock-info code
+// only. It never calls KOFIA: the desk product card does not need 과표기준가,
+// so this path reuses the same once-per-KST-day KIS cache and 30-minute retry.
+func (s *etfTaxSource) TaxTypeOnly(ctx context.Context, symbol string, fetch bool) etfTaxFacts {
+	if s == nil {
+		return etfTaxFacts{TaxType: "unknown", Reason: "etf_tax_source_unavailable"}
+	}
+	info, ok := s.symbolInfo(ctx, symbol, fetch)
+	if !ok {
+		return etfTaxFacts{TaxType: "unknown", Reason: "kis_product_info_unavailable"}
+	}
+	taxType, mapped := s.codes[info.TaxCode]
+	if !mapped {
+		return etfTaxFacts{TaxType: "unknown", Code: info.TaxCode, Reason: "tax_code_unmapped"}
+	}
+	return etfTaxFacts{TaxType: taxType, Code: info.TaxCode}
+}
+
 // Facts answers one listed ETF. dates are civil trade dates (YYYYMMDD); fetch
 // false reads only stored/cached facts (portfolio projections never call out).
 func (s *etfTaxSource) Facts(ctx context.Context, symbol string, dates []string, fetch bool) etfTaxFacts {

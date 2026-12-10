@@ -152,14 +152,28 @@ type NormalizedInstrument struct {
 }
 
 type NormalizedFundMetrics struct {
-	TaxEvidence   *portfoliomodel.RawTaxEvidence `json:"tax_evidence,omitempty"`
-	NAV           string                         `json:"nav,omitempty"`
-	PreviousNAV   string                         `json:"previous_nav,omitempty"`
-	TrackingError string                         `json:"tracking_error,omitempty"`
-	Disparity     string                         `json:"disparity,omitempty"`
-	Leverage      string                         `json:"leverage,omitempty"`
-	IndexName     string                         `json:"index_name,omitempty"`
-	IndexValue    string                         `json:"index_value,omitempty"`
+	TaxEvidence       *portfoliomodel.RawTaxEvidence `json:"tax_evidence,omitempty"`
+	NAV               string                         `json:"nav,omitempty"`
+	PreviousNAV       string                         `json:"previous_nav,omitempty"`
+	TrackingError     string                         `json:"tracking_error,omitempty"`
+	Disparity         string                         `json:"disparity,omitempty"`
+	Leverage          string                         `json:"leverage,omitempty"`
+	IndexName         string                         `json:"index_name,omitempty"`
+	IndexValue        string                         `json:"index_value,omitempty"`
+	NAVChange         string                         `json:"nav_change,omitempty"`
+	NAVChangeRate     string                         `json:"nav_change_rate,omitempty"`
+	NetAssets         string                         `json:"net_assets,omitempty"`
+	CUUnitCount       string                         `json:"cu_unit_count,omitempty"`
+	ComponentCount    string                         `json:"component_count,omitempty"`
+	DividendCycle     string                         `json:"dividend_cycle,omitempty"`
+	CategoryName      string                         `json:"category_name,omitempty"`
+	SectorName        string                         `json:"sector_name,omitempty"`
+	TargetIndexCode   string                         `json:"target_index_code,omitempty"`
+	LPOrderable       string                         `json:"lp_orderable,omitempty"`
+	LPHoldingRate     string                         `json:"lp_holding_rate,omitempty"`
+	LPHoldingVolume   string                         `json:"lp_holding_volume,omitempty"`
+	ListedShares      string                         `json:"listed_shares,omitempty"`
+	CirculatingShares string                         `json:"circulating_shares,omitempty"`
 }
 
 type NormalizedDerivativeMetrics struct {
@@ -242,10 +256,12 @@ type NormalizedIndicatorMetrics struct {
 }
 
 type NormalizedComponent struct {
-	Symbol string `json:"symbol"`
-	Name   string `json:"name,omitempty"`
-	Weight string `json:"weight,omitempty"`
-	Price  string `json:"price,omitempty"`
+	Symbol     string `json:"symbol"`
+	Name       string `json:"name,omitempty"`
+	Weight     string `json:"weight,omitempty"`
+	Price      string `json:"price,omitempty"`
+	EvalAmount string `json:"eval_amount,omitempty"`
+	ChangeRate string `json:"change_rate,omitempty"`
 }
 
 func RegisterProductMarketData(g fiber.Router, d *Deps) {

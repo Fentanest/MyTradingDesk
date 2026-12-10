@@ -36,6 +36,7 @@ import type {
 import { COMMUNITY_SOURCE_ORDER, deskCommunityHay, sortCommunitySources } from "./community-order";
 import { deskDirClass } from "./DeskPanels";
 import { DeskFinancialSourceBadges } from "./DeskFinancialSourceBadges";
+import { DeskProductInfoSection, isNonStockProductInfo } from "./DeskProductInfoSection";
 import { DeskResizable } from "./DeskResizable";
 import { DeskOrderNumberInput } from "./DeskOrderNumberInput";
 import {
@@ -905,6 +906,10 @@ export function DeskStockInfoPanel({
   const facts = data?.facts;
   const filings = data?.filings;
   const reports = data?.reports;
+  // 비주식 상품(ETF·ETN 등)은 주식 전용 4섹션 대신 공용 상품 정보 카드를 쓴다.
+  // 뉴스·AI 분석 보고서는 상품과 무관하게 유지한다.
+  const productInfo = data?.productInfo;
+  const isNonStock = isNonStockProductInfo(productInfo);
 
   // 재무 요약: `stockInfo.financials` 가 1순위, 없으면 이미 받아둔 5개년 재무
   // 응답을 그대로 재사용한다(같은 값을 두 번 부르지 않는다 — 규칙 7).
@@ -940,7 +945,9 @@ export function DeskStockInfoPanel({
 
   return (
     <div className="ds-stack">
+      {isNonStock && productInfo && <DeskProductInfoSection info={productInfo} />}
       {/* ① 종목 개요 — context `company-overview` 의 key_facts */}
+      {!isNonStock && (
       <div className="ds-card">
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>종목 개요</span>
         {facts ? (
@@ -972,6 +979,7 @@ export function DeskStockInfoPanel({
           </>
         )}
       </div>
+      )}
 
       {/* ② 뉴스 헤드라인 — **원문 링크가 있는** 매체 헤드라인.
           종전 KIS 헤드라인은 제목만 주고 URL 이 없어 기사를 열 수 없었다.
@@ -1034,6 +1042,7 @@ export function DeskStockInfoPanel({
       </div>
 
       {/* ③ 공시 / 원문 · 증권사 리포트 — 둘 다 원문 링크 목록이라 나란히 둔다 */}
+      {!isNonStock && (
       <div className="ds-grid-2" style={{ alignItems: "start" }}>
         <div className="ds-card ds-card--flush">
           <DeskInfoCardHead title="공시 / 원문" caption={filings ? `${filings.length}건` : undefined} />
@@ -1123,8 +1132,10 @@ export function DeskStockInfoPanel({
           )}
         </div>
       </div>
+      )}
 
       {/* ④ 재무 요약(표) · 최근 5개년 재무(막대) — 같은 재무 응답의 두 얼굴 */}
+      {!isNonStock && (
       <div className="ds-grid-2" style={{ alignItems: "start" }}>
         <div className="ds-card ds-card--flush">
           <DeskInfoCardHead
@@ -1186,6 +1197,7 @@ export function DeskStockInfoPanel({
           )}
         </div>
       </div>
+      )}
 
       {/* ⑤ TradingAgents 실행 API의 분석 보고서 연결 */}
       <div className="ds-card ds-card--flush">

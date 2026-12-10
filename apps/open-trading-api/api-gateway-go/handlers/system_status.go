@@ -59,10 +59,6 @@ type systemStatusCache struct {
 	expires time.Time
 }
 
-type gatewaySystemStatus struct {
-	RetiredRoutes *RetiredRoutesStatus `json:"retired_routes,omitempty"`
-}
-
 func RegisterSystem(g fiber.Router, d *Deps, configLoaded bool) {
 	cache := &systemStatusCache{}
 	g.Get("/status", func(c *fiber.Ctx) error {
@@ -167,10 +163,6 @@ func collectSystemStatus(d *Deps, configLoaded bool, now time.Time) map[string]a
 		"api_usage":        apiUsageStatus(results["alpha-vantage-quota"]),
 		"credentials":      credentials,
 		"watch_bot_cycles": watchBotCycleSummary(results["core-engine"].payload),
-	}
-	if d.RetiredRoutes != nil {
-		retired := d.RetiredRoutes.Status()
-		status["gateway"] = gatewaySystemStatus{RetiredRoutes: &retired}
 	}
 	if d.WTSCalendar != nil {
 		status["official_calendar"] = d.WTSCalendar.collectionStatus()

@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -116,8 +115,6 @@ func main() {
 		log.Printf("market-data bus (Redis) enabled: %s", os.Getenv("REDIS_URL"))
 	}
 	deps.CandleBatchPolicy = handlers.CandleBatchPolicyFromEnv()
-	deps.RetiredRoutes = handlers.NewRetiredRoutes(os.Getenv("GATEWAY_UNUSED_TR_ROUTES"), dataRoot)
-	defer deps.RetiredRoutes.Close()
 	defer func() {
 		if deps.PortfolioGeneration != nil {
 			_ = deps.PortfolioGeneration.Close()
@@ -131,7 +128,6 @@ func main() {
 	deps.WebSessions = handlers.NewWebSessions(deps.Operator, os.Getenv("WTS_PUBLIC_ORIGIN"))
 	handlers.RegisterWebSessions(app, deps)
 	app.Use(logger.New())
-	registerObservedUnusedTRRoutes(app, deps)
 	app.Use(gatewayCORS())
 	app.Use(handlers.RejectLegacyTradeMode)
 	app.Use(handlers.RejectDisplayAcquisition)
@@ -173,13 +169,14 @@ func main() {
 	handlers.RegisterOverseasStockOrderGenerated(overseasOrder, deps)
 	overseasAccount := overseasStock.Group("/account", handlers.RequireExecutionProvider(deps))
 	handlers.RegisterOverseasStockAccountGenerated(overseasAccount, deps)
-	registerUnusedTRRoutes(api, deps)
+	registerProductGroupRoutes(api, deps)
 	handlers.RegisterProductMarketData(api.Group("/market-data"), deps)
 	handlers.RegisterStrategies(api.Group("/strategies"), deps)
 	handlers.RegisterAutoTrading(api.Group("/auto-trading"), deps)
 	handlers.RegisterFiles(api.Group("/files"), deps)
 	handlers.RegisterSymbols(api.Group("/symbols"), deps)
 	handlers.RegisterMarketTrends(api.Group("/markets"), deps)
+	handlers.RegisterDeskProductInfo(api.Group("/markets"), deps)
 	handlers.RegisterMarketRedis(api.Group("/markets/realtime"), deps)
 	// 미장(해외주식) 차트 — LS g3203/g3204를 코어엔진 경유로. 기존 KIS 해외 차트
 	// 라우트와 나란히 추가되는 경로다(프론트 전환은 다음 라운드).
@@ -240,7 +237,6 @@ func main() {
 		_ = app.Shutdown()
 	}()
 	if err := app.Listen(":" + port); err != nil {
-		deps.RetiredRoutes.Close()
 		if deps.PortfolioGeneration != nil {
 			_ = deps.PortfolioGeneration.Close()
 		}
@@ -272,48 +268,10 @@ func gatewayCORS() fiber.Handler {
 	})
 }
 
-func registerObservedUnusedTRRoutes(app *fiber.App, deps *handlers.Deps) {
-	if deps.RetiredRoutes.Mode() != "observe" {
-		return
-	}
-	// LS routes need the same CORS/legacy gates because they run before the
-	// catch-all. Retired routes intentionally do not run those gates.
-	api := app.Group("/api")
-	handlers.RegisterLSFutureMarketData(
-		api.Group("/domestic-fo/quote", onlyLSPath("/api/domestic-fo/quote/ls-summary", gatewayCORS()), onlyLSPath("/api/domestic-fo/quote/ls-summary", handlers.RejectLegacyTradeMode)),
-		api.Group("/overseas-fo/quote", onlyLSPath("/api/overseas-fo/quote/ls-proxy/", gatewayCORS()), onlyLSPath("/api/overseas-fo/quote/ls-proxy/", handlers.RejectLegacyTradeMode)), deps,
-	)
-	for _, group := range []string{"domestic-bond", "domestic-fo", "overseas-fo", "elw", "etfetn"} {
-		app.All("/api/"+group+"/*", deps.RetiredRoutes.Handler(group))
-	}
-}
-
-func onlyLSPath(path string, next fiber.Handler) fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		// Fiber matches using a case-folded path without trailing slashes
-		// unless these routing options are enabled. Ctx.Path() is unmodified.
-		config := c.App().Config()
-		actual := c.Path()
-		expected := path
-		if !config.CaseSensitive {
-			actual = strings.ToLower(actual)
-			expected = strings.ToLower(expected)
-		}
-		if !config.StrictRouting {
-			actual = strings.TrimRight(actual, "/")
-		}
-		if (!strings.HasSuffix(expected, "/") && actual == expected) || (strings.HasSuffix(expected, "/") && strings.HasPrefix(actual, expected) && len(actual) > len(expected) && !strings.Contains(actual[len(expected):], "/")) {
-			return next(c)
-		}
-		return c.Next()
-	}
-}
-
-// This call sequence is the pre-switch registration order in register mode.
-func registerUnusedTRRoutes(api fiber.Router, deps *handlers.Deps) {
-	if deps.RetiredRoutes.Mode() != "register" {
-		return
-	}
+// registerProductGroupRoutes keeps the former unused-TR stock/product group
+// routes registered unconditionally. The observe-only middleware is gone; the
+// LS futures routes stay first so they win over the generated KIS routes.
+func registerProductGroupRoutes(api fiber.Router, deps *handlers.Deps) {
 	domesticBond := api.Group("/domestic-bond")
 	handlers.RegisterDomesticBondQuoteGenerated(domesticBond.Group("/quote"), deps)
 	handlers.RegisterDomesticBondOrderGenerated(domesticBond.Group("/order", handlers.RequireExecutionProvider(deps)), deps)
