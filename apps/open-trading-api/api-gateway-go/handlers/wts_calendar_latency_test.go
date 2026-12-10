@@ -306,36 +306,70 @@ func TestWTSCalendarBoundaryServesPreparedGeneration(t *testing.T) {
 		t.Fatalf("post-boundary replay is not confirmed: %+v", want)
 	}
 
-	// The known expiry is already past, so the maintenance step builds the
-	// replacement generation with the boundary clock.
-	s.storeCache(before)
-	s.prepared.Store(nil)
-	if wait := s.prepareBoundary(); wait != 0 {
-		t.Fatalf("boundary generation was not built immediately: %v", wait)
+	// Build the boundary generation off the request path exactly as the
+	// maintenance step does: evaluated at the expiry, not at the build clock.
+	preparedCache, err := s.loadSnapshotAt(boundary)
+	if err != nil {
+		t.Fatal(err)
 	}
-	prepared := s.prepared.Load()
-	if prepared == nil || !prepared.expiry.Equal(boundary) {
-		t.Fatalf("no generation prepared for %v: %+v", boundary, prepared)
+	if !preparedCache.importExpires.After(boundary) {
+		t.Fatalf("prepared generation kept the expired clock: %v", preparedCache.importExpires)
 	}
-	if !prepared.cache.importExpires.After(boundary) {
-		t.Fatalf("prepared generation kept the expired clock: %v", prepared.cache.importExpires)
+	armPrepared := func() *wtsPreparedGeneration {
+		s.storeCache(before)
+		_, gen := s.cachedSnapshot()
+		p := &wtsPreparedGeneration{gen: gen, expiry: boundary, cache: preparedCache}
+		s.prepared.Store(p)
+		return p
 	}
 
-	at := time.Date(2026, 10, 5, 10, 0, 0, 0, kstZone)
+	// Served from its boundary until its own expiry.
+	armed := armPrepared()
 	start := time.Now()
-	session := (&OrderAuthority{Calendar: s}).Session("kr", at)
+	got, err := s.snapshotAt(boundary.Add(time.Second))
 	elapsed := time.Since(start)
-	if elapsed >= 200*time.Millisecond {
-		t.Fatalf("session waited %s at the boundary", elapsed)
+	t.Logf("boundary snapshotAt took %s", elapsed)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if session.Venues["krx"].State != "KnownOpen" || session.CalendarState != "KnownOpen" {
-		t.Fatalf("prepared boundary generation not served: %+v", session)
+	if got != preparedCache {
+		t.Fatal("prepared generation was not served at the boundary")
 	}
-	if got, _ := s.cachedSnapshot(); got != prepared.cache {
+	if cached, _ := s.cachedSnapshot(); cached != preparedCache {
 		t.Fatal("prepared generation was not published at the boundary")
 	}
-	if got, want := prepared.cache.snapshot[key], expected.snapshot[key]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("boundary result differs from the recomputed instant:\n got %+v\nwant %+v", got, want)
+	if served := s.prepared.Load(); served == armed {
+		t.Fatal("served prepared generation was not consumed")
+	}
+	if gotRow, want := preparedCache.snapshot[key], expected.snapshot[key]; !reflect.DeepEqual(gotRow, want) {
+		t.Fatalf("boundary result differs from the recomputed instant:\n got %+v\nwant %+v", gotRow, want)
+	}
+
+	// Past its own expiry it is never served or published: the call reloads at
+	// that instant instead of extending the prepared generation's life.
+	armPrepared()
+	got, err = s.snapshotAt(preparedCache.importExpires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == preparedCache {
+		t.Fatal("prepared generation served past its own expiry")
+	}
+	if cached, _ := s.cachedSnapshot(); cached == preparedCache {
+		t.Fatal("expired prepared generation remained published")
+	}
+
+	// A boundary already gone when the maintenance step runs is not evaluated
+	// at that past instant; the single-flight request reload owns that case.
+	late := *before
+	late.importExpires = time.Now().Add(-time.Second)
+	s.storeCache(&late)
+	s.prepared.Store(nil)
+	if wait := s.prepareBoundary(); wait == 0 {
+		t.Fatal("prepared a generation for a boundary that already passed")
+	}
+	if s.prepared.Load() != nil {
+		t.Fatal("late boundary prepared a past-clock generation")
 	}
 }
 

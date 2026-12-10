@@ -243,7 +243,7 @@ func (s *WTSCalendar) readinessSnapshot() (LiveCalendarReader, bool, error) {
 // was already evaluated at that expiry. Without one (unforeseen file/contract
 // change) one request replays and the concurrent waiters reuse its publication.
 func (s *WTSCalendar) snapshotAt(now time.Time) (*wtsSnapshotCache, error) {
-	if p := s.prepared.Load(); p != nil && !now.Before(p.expiry) {
+	if p := s.prepared.Load(); p != nil && !now.Before(p.expiry) && now.Before(p.cache.importExpires) {
 		_, gen := s.cachedSnapshot()
 		// Keep the replay's own identity guards: the boundary swap must not
 		// publish a generation whose artifact, contract or import inputs changed.
@@ -576,6 +576,14 @@ func (s *WTSCalendar) prepareBoundary() time.Duration {
 		prepared = nil
 	}
 	if prepared == nil {
+		now := time.Now()
+		if !now.Before(expiry) {
+			// The boundary is already gone (late start, failed earlier build).
+			// Evaluating at that past instant would publish rows whose next
+			// expiry is also in the past, so hand off to the request path's
+			// single-flight reload evaluated at the current instant instead.
+			return wtsBoundaryPoll
+		}
 		wait := time.Until(expiry.Add(-wtsBoundaryLead))
 		if wait > wtsBoundaryPoll {
 			wait = wtsBoundaryPoll
@@ -591,10 +599,16 @@ func (s *WTSCalendar) prepareBoundary() time.Duration {
 		s.prepared.Store(&wtsPreparedGeneration{gen: gen, expiry: expiry, cache: next})
 		return 0
 	}
-	if time.Now().Before(expiry) {
+	now := time.Now()
+	if now.Before(prepared.expiry) {
 		return wtsBoundaryPoll
 	}
-	s.storeCacheIf(gen, prepared.cache)
+	// A generation may be served only from its own boundary until its own
+	// importExpires, never past it: a late publish must reload at the current
+	// instant instead of extending the prepared generation's life.
+	if now.Before(prepared.cache.importExpires) {
+		s.storeCacheIf(gen, prepared.cache)
+	}
 	s.prepared.CompareAndSwap(prepared, nil)
 	return 0
 }
