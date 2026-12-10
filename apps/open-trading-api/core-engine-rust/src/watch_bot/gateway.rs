@@ -386,16 +386,23 @@ pub(super) async fn fetch_gateway_order_schedule(
     market: &str,
     symbols: &[String],
     basis_dates: &[String],
+    trade_dates: &[String],
 ) -> Result<super::cost_schedule::OrderScheduleResponse, String> {
     let mut merged: Option<super::cost_schedule::OrderScheduleResponse> = None;
+    let trade_dates_query = if trade_dates.is_empty() {
+        String::new()
+    } else {
+        format!("&trade_dates={}", trade_dates.join(","))
+    };
     for chunk in symbols.chunks(200) {
         let url = format!(
-            "{}/api/portfolio/pricing/order-schedule?broker={}&market={}&symbols={}&basis_dates={}",
+            "{}/api/portfolio/pricing/order-schedule?broker={}&market={}&symbols={}&basis_dates={}{}",
             gateway_base.trim_end_matches('/'),
             broker,
             market,
             chunk.join(","),
             basis_dates.join(","),
+            trade_dates_query,
         );
         let parsed: super::cost_schedule::OrderScheduleResponse =
             gateway_get_json(client, url, user_id, mode, "체결 비용표").await?;
@@ -1671,6 +1678,141 @@ mod tests {
     fn orderbook_axis_follows_the_live_order_router() {
         assert_eq!(watch_bot_orderbook_axis_at(kst_ts(10, 0)), ("J", "krx"));
         assert_eq!(watch_bot_orderbook_axis_at(kst_ts(17, 0)), ("NX", "nxt"));
+    }
+
+    /// WTS #33: `fetch_gateway_order_schedule` forwards `trade_dates` when
+    /// present (omitting the parameter when empty), parses `schedules_by_date`,
+    /// and `JobCostPolicy::for_stock_on_date` selects the fill-date rate.
+    #[tokio::test]
+    async fn wts33_order_schedule_forwards_trade_dates_and_selects_fill_date_rate() {
+        use axum::{extract::OriginalUri, routing::get, Json, Router};
+        use std::sync::{Arc, Mutex};
+
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = captured.clone();
+        let app = Router::new().route(
+            "/api/portfolio/pricing/order-schedule",
+            get(move |OriginalUri(uri): OriginalUri| {
+                let seen = seen.clone();
+                async move {
+                    let query = uri.query().unwrap_or_default().to_string();
+                    let has_trade_date = query.contains("trade_dates=20261015");
+                    seen.lock().unwrap().push(query);
+                    let mut item = serde_json::json!({
+                        "symbol": "005930",
+                        "status": "classified",
+                        "instrument_type": "stock",
+                        "schedule": {
+                            "commission": {
+                                "KRX": {
+                                    "status": "resolved",
+                                    "charge": {
+                                        "notional_rate": "0.0005",
+                                        "rounding_mode": "down",
+                                        "rounding_increment": "1",
+                                        "calculation_order": ["rate", "round"]
+                                    }
+                                }
+                            },
+                            "sell_status": "available",
+                            "sell_charges": []
+                        }
+                    });
+                    if has_trade_date {
+                        item["schedules_by_date"] = serde_json::json!({
+                            "20261015": {
+                                "commission": {
+                                    "KRX": {
+                                        "status": "resolved",
+                                        "charge": {
+                                            "notional_rate": "0.0003",
+                                            "rounding_mode": "down",
+                                            "rounding_increment": "1",
+                                            "calculation_order": ["rate", "round"]
+                                        }
+                                    }
+                                },
+                                "sell_status": "available",
+                                "sell_charges": []
+                            }
+                        });
+                    }
+                    Json(serde_json::json!({
+                        "data": {
+                            "basis": "latest",
+                            "items": [item]
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let symbols = vec!["005930".to_string()];
+        let basis_dates = vec!["20261115".to_string()];
+        let trade_dates = vec!["20261015".to_string(), "20261115".to_string()];
+
+        let dated_response = super::fetch_gateway_order_schedule(
+            &client,
+            &base,
+            "fixture",
+            "prod",
+            "kiwoom",
+            "kr",
+            &symbols,
+            &basis_dates,
+            &trade_dates,
+        )
+        .await
+        .unwrap();
+        let policy = super::super::cost_schedule::JobCostPolicy::scheduled_for_test(
+            Some(false),
+            Some("KRX"),
+            dated_response,
+        );
+        assert_eq!(
+            policy
+                .for_stock_on_date("005930", None, Some("20261015"))
+                .fee_amount(1_000_000, 1),
+            Some(300)
+        );
+        assert_eq!(
+            policy
+                .for_stock_on_date("005930", None, Some("20261115"))
+                .fee_amount(1_000_000, 1),
+            Some(500)
+        );
+
+        let empty_trade_dates: Vec<String> = Vec::new();
+        super::fetch_gateway_order_schedule(
+            &client,
+            &base,
+            "fixture",
+            "prod",
+            "kiwoom",
+            "kr",
+            &symbols,
+            &basis_dates,
+            &empty_trade_dates,
+        )
+        .await
+        .unwrap();
+
+        server.abort();
+        let queries = captured.lock().unwrap();
+        assert_eq!(queries.len(), 2);
+        assert!(
+            queries[0].contains("trade_dates=20261015,20261115"),
+            "query={}",
+            queries[0]
+        );
+        assert!(
+            !queries[1].contains("trade_dates="),
+            "empty trade_dates must omit parameter: {}",
+            queries[1]
+        );
     }
 }
 

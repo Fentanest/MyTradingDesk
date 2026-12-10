@@ -796,6 +796,7 @@ impl WatchBotManager {
                     market,
                     &symbols,
                     &super::cost_schedule::fund_tax_basis_dates(&updated.fills),
+                    &super::cost_schedule::fill_trade_dates(&updated.fills, market == "us"),
                 )
                 .await
                 {

@@ -779,8 +779,12 @@ pub(super) fn fill_order_date(fill: &WatchBotFill) -> String {
 /// WTS #33: the trade date whose rate schedule prices this fill. The broker's
 /// own order date wins when it has the 8-digit civil form; otherwise the
 /// market's civil date of the fill timestamp.
-fn fill_trade_date_key(fill: &WatchBotFill, us: bool) -> Option<String> {
-    let order_date = fill_order_date(fill);
+pub(super) fn fill_trade_date_key(fill: &WatchBotFill, us: bool) -> Option<String> {
+    let order_date = if fill.stock_code.trim().is_empty() {
+        intent_order_date(&fill.timestamp, if us { "us" } else { "kr" }, &fill.provider)
+    } else {
+        fill_order_date(fill)
+    };
     if order_date.len() == 8 && order_date.bytes().all(|byte| byte.is_ascii_digit()) {
         return Some(order_date);
     }
