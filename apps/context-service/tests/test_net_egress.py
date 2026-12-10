@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import importlib
 import socket
 import sys
 import types
 
 import pytest
 import urllib3.util.connection
-from service import net_egress
+
+net_egress = importlib.import_module("service.net_egress")
 
 
 @pytest.fixture(autouse=True)
