@@ -783,6 +783,7 @@ export interface UpdateWatchBotWorkspaceSettingsRequest {
 export interface UpsertWatchBotJobRequest {
   block_buy_on_vi?: boolean;
   id?: string;
+  client_request_id?: string;
   name: string;
   strategy_id: string;
   strategy_name: string;

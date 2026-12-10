@@ -30,6 +30,7 @@ ticker / signal)을 읽어 core-engine watch-bot 잡으로 변환·생성한다.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from typing import Any, Dict, List, Optional, Sequence
@@ -43,7 +44,26 @@ __all__ = [
     "build_watch_bot_builder_state",
     "build_watch_bot_job_request",
     "create_watch_bot_jobs",
+    "derive_watch_bot_client_request_id",
 ]
+
+_MAX_CLIENT_REQUEST_ID_LEN = 128
+
+
+def derive_watch_bot_client_request_id(
+    client_request_id: str,
+    *,
+    target: str,
+    run_id: str | None = None,
+) -> str:
+    """Derive a deterministic <=128-char core ``client_request_id`` per target."""
+    token = client_request_id.strip()
+    scope = (run_id or "").strip()
+    raw = f"ta:{scope}:{target}:{token}" if scope else f"ta:{target}:{token}"
+    if len(raw) <= _MAX_CLIENT_REQUEST_ID_LEN:
+        return raw
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return f"ta:{target}:{digest}"
 
 # 게이트웨이 watch-bot 워크스페이스 프리픽스 (api-gateway-go RegisterAutoTrading).
 _WORKSPACE_PATH = {
@@ -240,6 +260,7 @@ def build_watch_bot_job_request(
     execution_provider: str = _DEFAULT_BROKER,
     quantity_per_trade: int = 1,
     enabled: Optional[bool] = None,
+    client_request_id: str | None = None,
 ) -> Dict[str, Any]:
     """리포트 → watch-bot upsert 요청 바디(dict).
 
@@ -303,6 +324,11 @@ def build_watch_bot_job_request(
         request["protective_stop_price"] = int(round(stop_loss))
     if price_target is not None and round(price_target) >= 1:
         request["protective_take_profit_price"] = int(round(price_target))
+    if client_request_id is not None and client_request_id.strip():
+        token = client_request_id.strip()
+        if len(token) > _MAX_CLIENT_REQUEST_ID_LEN:
+            token = derive_watch_bot_client_request_id(token, target=target)
+        request["client_request_id"] = token
 
     return request
 
@@ -346,6 +372,8 @@ def create_watch_bot_jobs(
     base_url: Optional[str] = None,
     timeout: float = 30.0,
     post: Any = None,
+    client_request_id: str | None = None,
+    run_id: str | None = None,
 ) -> List[Dict[str, Any]]:
     """리포트로부터 dry/live 감시봇 잡을 생성한다.
 
@@ -358,6 +386,7 @@ def create_watch_bot_jobs(
     if not normalized:
         raise ValueError("targets에는 'dry' 또는 'live'가 최소 하나 필요합니다")
 
+    effective_run_id = run_id if run_id is not None else str(report.get("run_id") or "")
     requests_by_target = [
         (
             target,
@@ -366,6 +395,15 @@ def create_watch_bot_jobs(
                 target=target,
                 execution_provider=execution_provider,
                 quantity_per_trade=quantity_per_trade,
+                client_request_id=(
+                    derive_watch_bot_client_request_id(
+                        client_request_id,
+                        target=target,
+                        run_id=effective_run_id,
+                    )
+                    if client_request_id is not None and client_request_id.strip()
+                    else None
+                ),
             ),
         )
         for target in normalized

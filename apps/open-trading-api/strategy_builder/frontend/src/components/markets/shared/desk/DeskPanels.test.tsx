@@ -5,7 +5,9 @@ import test from "node:test";
 import type { ComponentProps, MemoExoticComponent, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DeskWatchlistSidebar } from "./DeskPanels";
+import { DeskOrderActivityPanel } from "./DeskFeaturePanels";
 import { KR_PRESENTATION, US_PRESENTATION } from "./presentation";
+import type { DeskOrder } from "./types";
 
 const react = createRequire(import.meta.url)("react") as typeof import("react");
 type SidebarProps = ComponentProps<typeof DeskWatchlistSidebar>;
@@ -151,4 +153,133 @@ test("관심 종목 줄은 공용 보조 관측을 종가 옆에 덧붙이고, �
   }));
   assert.doesNotMatch(kr, /data-desk-secondary-quote/);
   assert.match(kr, /마지막 체결 · 2026\. 12\. 04\. 19:59:59 KST/);
+});
+
+type OrderActivityProps = ComponentProps<typeof DeskOrderActivityPanel>;
+const { type: OrderActivity } = DeskOrderActivityPanel as MemoExoticComponent<(props: OrderActivityProps) => ReactElement>;
+
+function collectNodes(node: unknown): ReactElement<Record<string, unknown>>[] {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(collectNodes);
+  const el = node as ReactElement<Record<string, unknown>>;
+  return [el, ...collectNodes(el.props?.children)];
+}
+
+test("D519: DeskOrderActivityPanel defaults to account-wide and toggles '이 종목만' across both KR and US desks", (t) => {
+  for (const tc of [
+    {
+      name: "us",
+      presentation: US_PRESENTATION,
+      selectedCode: " aapl ",
+      emptySelectedCode: "NVDA",
+      orders: [
+        { time: "10:02:00", code: "AAPL", side: "매수", priceType: "지정가", price: 230, qty: 3, openQty: 2, status: "부분체결", orderNo: "u1", fromPending: true },
+        { time: "10:01:00", code: "MSFT", side: "매도", priceType: "지정가", price: 420, qty: 5, openQty: 5, status: "접수", orderNo: "u2", fromPending: true },
+        { time: "09:31:00", code: "MSFT", side: "매수", priceType: "지정가", price: 418, qty: 1, openQty: 0, status: "체결", orderNo: "u3" },
+      ] as DeskOrder[],
+      included: "AAPL",
+      excluded: "MSFT",
+    },
+    {
+      name: "kr",
+      presentation: KR_PRESENTATION,
+      selectedCode: " A005930 ",
+      emptySelectedCode: "035420",
+      orders: [
+        { time: "10:02:00", code: "005930", side: "매수", priceType: "지정가", price: 70000, qty: 3, openQty: 2, status: "부분체결", orderNo: "k1", fromPending: true },
+        { time: "10:01:00", code: "A000660", side: "매도", priceType: "지정가", price: 200000, qty: 5, openQty: 5, status: "접수", orderNo: "k2", fromPending: true },
+        { time: "09:31:00", code: "000660", side: "매수", priceType: "지정가", price: 199000, qty: 1, openQty: 0, status: "체결", orderNo: "k3" },
+      ] as DeskOrder[],
+      included: "005930",
+      excluded: "000660",
+    },
+  ]) {
+    const states: unknown[] = [];
+    let cursor = 0;
+    const stateMock = t.mock.method(react, "useState", (initial: unknown) => {
+      const slot = cursor++;
+      if (!(slot in states)) states[slot] = initial;
+      return [states[slot], (value: unknown) => { states[slot] = value; }];
+    });
+    const props: OrderActivityProps = {
+      presentation: tc.presentation,
+      selectedCode: tc.selectedCode,
+      orders: tc.orders,
+      meta: { syncedAt: "10:02:00 동기화", authRequired: false, syncing: false },
+      status: { phase: "live" },
+      historyStatus: { phase: "live" },
+    };
+    const renderTree = () => { cursor = 0; return OrderActivity(props); };
+    const renderHtml = () => renderToStaticMarkup(renderTree());
+    const findButton = (label: string) => collectNodes(renderTree()).find((n) => n.type === "button" && n.props.children === label);
+
+    // 1. Default scope is 계좌 전체: both open and history show all symbols + 종목 column.
+    const allHtml = renderHtml();
+    assert.match(allHtml, /<th>종목<\/th>/, tc.name);
+    assert.match(allHtml, new RegExp(tc.included), tc.name);
+    assert.match(allHtml, new RegExp(tc.excluded), tc.name);
+    assert.match(allHtml.split("최근 주문/체결 내역")[0], /2건/, tc.name);
+    assert.match(allHtml.split("최근 주문/체결 내역")[1], /3건/, tc.name);
+    assert.equal(findButton("계좌 전체")?.props["aria-pressed"], true, tc.name);
+    assert.equal(findButton("이 종목만")?.props["aria-pressed"], false, tc.name);
+
+    // 2. Toggle to '이 종목만': both pending and history filter to selectedCode.
+    (findButton("이 종목만")?.props.onClick as () => void)();
+    const symbolHtml = renderHtml();
+    assert.match(symbolHtml, new RegExp(tc.included), tc.name);
+    assert.doesNotMatch(symbolHtml, new RegExp(tc.excluded), tc.name);
+    assert.match(symbolHtml.split("최근 주문/체결 내역")[0], /1건/, tc.name);
+    assert.match(symbolHtml.split("최근 주문/체결 내역")[1], /1건/, tc.name);
+
+    // 3. Symbol with 0 matching orders shows honest empty states on both cards.
+    props.selectedCode = tc.emptySelectedCode;
+    const emptySymbolHtml = renderHtml();
+    assert.match(emptySymbolHtml, /선택 종목의 미체결 주문이 없습니다\./, tc.name);
+    assert.match(emptySymbolHtml, /선택 종목의 주문\/체결 내역이 없습니다\./, tc.name);
+    assert.match(emptySymbolHtml.split("최근 주문/체결 내역")[0], /0건/, tc.name);
+    assert.match(emptySymbolHtml.split("최근 주문/체결 내역")[1], /0건/, tc.name);
+
+    // 4. Toggle back to '계좌 전체' restores all rows.
+    props.selectedCode = tc.selectedCode;
+    (findButton("계좌 전체")?.props.onClick as () => void)();
+    const restoredHtml = renderHtml();
+    assert.match(restoredHtml, new RegExp(tc.included), tc.name);
+    assert.match(restoredHtml, new RegExp(tc.excluded), tc.name);
+    assert.match(restoredHtml.split("최근 주문/체결 내역")[1], /3건/, tc.name);
+
+    // 5. Missing selectedCode disables '이 종목만' and keeps account-wide rows.
+    props.selectedCode = "";
+    assert.equal(findButton("이 종목만")?.props.disabled, true, tc.name);
+    assert.match(renderHtml(), new RegExp(tc.excluded), tc.name);
+
+    stateMock.mock.restore();
+  }
+
+  // US single-letter ticker "A" must not have leading A stripped like KR codes.
+  const states: unknown[] = [];
+  let cursor = 0;
+  const stateMock = t.mock.method(react, "useState", (initial: unknown) => {
+    const slot = cursor++;
+    if (!(slot in states)) states[slot] = initial;
+    return [states[slot], (value: unknown) => { states[slot] = value; }];
+  });
+  const props: OrderActivityProps = {
+    presentation: US_PRESENTATION,
+    selectedCode: "A",
+    orders: [
+      { time: "10:00:00", code: "A", side: "매수", priceType: "지정가", price: 130, qty: 1, openQty: 1, status: "접수", orderNo: "a1", fromPending: true },
+      { time: "10:01:00", code: "AAPL", side: "매수", priceType: "지정가", price: 230, qty: 1, openQty: 1, status: "접수", orderNo: "a2", fromPending: true },
+    ],
+    meta: { syncedAt: "10:01:00 동기화", authRequired: false, syncing: false },
+    status: { phase: "live" },
+    historyStatus: { phase: "live" },
+  };
+  const renderTree = () => { cursor = 0; return OrderActivity(props); };
+  const btn = collectNodes(renderTree()).find((n) => n.type === "button" && n.props.children === "이 종목만");
+  (btn?.props.onClick as () => void)();
+  cursor = 0;
+  const html = renderToStaticMarkup(OrderActivity(props));
+  assert.match(html, />A<\/td>/);
+  assert.doesNotMatch(html, /AAPL/);
+  stateMock.mock.restore();
 });

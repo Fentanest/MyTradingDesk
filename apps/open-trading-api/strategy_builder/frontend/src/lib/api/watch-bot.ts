@@ -1,6 +1,13 @@
 import { screenText } from "@/lib/api/client";
 import { apiDelete, apiGet, apiPost, getStoredExecutionBroker } from "./client";
 import { type WatchBotWorkspaceKind } from "@/lib/watch-bot-profile";
+import {
+  isUncertainWatchBotCreateError,
+  promoteWatchBotIntentKey,
+  watchBotCreateIntentKey,
+  watchBotCreateIntents,
+  WatchBotServerRejectionError,
+} from "@/lib/watch-bot/create-intent";
 import type { WatchBotExecutionCapabilities } from "@/lib/watch-bot/execution-capabilities";
 import type {
   UpsertWatchBotJobRequest,
@@ -43,7 +50,7 @@ function unwrapEnvelope<T>(
   fallbackMessage: string,
 ): T {
   if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, fallbackMessage));
+    throw new WatchBotServerRejectionError(screenText(response.message, fallbackMessage));
   }
   return response.data;
 }
@@ -335,15 +342,48 @@ export async function upsertWatchBotJob(
   request: UpsertWatchBotJobRequest,
 ): Promise<WatchBotPersistedJob> {
   const workspace = watchBotWorkspaceEndpoint(kind);
-  const response = await apiPost<WatchBotEnvelope<WatchBotPersistedJob>>(
-    `${workspace.prefix}/jobs`,
-    {
-      ...request,
-      execution_provider: getStoredExecutionBroker(),
-      execution_profile: workspace.executionProfile,
-    },
-  );
-  return normalizeJob(unwrapEnvelope(response, "자동매매 작업 저장 실패"));
+  const broker = getStoredExecutionBroker();
+  const isCreate = !(request.id ?? "").trim();
+
+  if (!isCreate) {
+    const { client_request_id: _omitted, ...updateRequest } = request;
+    void _omitted;
+    const response = await apiPost<WatchBotEnvelope<WatchBotPersistedJob>>(
+      `${workspace.prefix}/jobs`,
+      {
+        ...updateRequest,
+        execution_provider: broker,
+        execution_profile: workspace.executionProfile,
+      },
+    );
+    return normalizeJob(unwrapEnvelope(response, "자동매매 작업 저장 실패"));
+  }
+
+  const explicitKey = request.client_request_id?.trim() || null;
+  const managedIntentKey = explicitKey
+    ? null
+    : watchBotCreateIntentKey(kind, broker, request);
+  const clientRequestId =
+    explicitKey ?? watchBotCreateIntents.acquire(managedIntentKey!);
+  try {
+    const response = await apiPost<WatchBotEnvelope<WatchBotPersistedJob>>(
+      `${workspace.prefix}/jobs`,
+      {
+        ...request,
+        client_request_id: clientRequestId,
+        execution_provider: broker,
+        execution_profile: workspace.executionProfile,
+      },
+    );
+    const saved = normalizeJob(unwrapEnvelope(response, "자동매매 작업 저장 실패"));
+    if (managedIntentKey) watchBotCreateIntents.release(managedIntentKey);
+    return saved;
+  } catch (error) {
+    if (managedIntentKey && !isUncertainWatchBotCreateError(error)) {
+      watchBotCreateIntents.release(managedIntentKey);
+    }
+    throw error;
+  }
 }
 
 // G4 — dry→live 수동 승격. live UI(3004)가 dry 워크스페이스를 cross-prefix로 읽고,
@@ -401,9 +441,12 @@ export async function promoteDryJobToLive(
     ...carried
   } = c;
   /* eslint-enable @typescript-eslint/no-unused-vars */
+  const intentKey = promoteWatchBotIntentKey(sourceKind, targetKind, dryJobId);
+  const clientRequestId = watchBotCreateIntents.acquire(intentKey);
   const request: UpsertWatchBotJobRequest = {
     ...carried,
     id: "",
+    client_request_id: clientRequestId,
     name: `${c.name} (승격)`,
     builder_state: dryBuilderState ?? undefined,
     // Safety gate: the promoted job lands in live *disabled* and unconfirmed —
@@ -412,7 +455,16 @@ export async function promoteDryJobToLive(
     enabled: false,
     live_confirmed: false,
   };
-  return upsertWatchBotJob(targetKind, request);
+  try {
+    const created = await upsertWatchBotJob(targetKind, request);
+    watchBotCreateIntents.release(intentKey);
+    return created;
+  } catch (error) {
+    if (!isUncertainWatchBotCreateError(error)) {
+      watchBotCreateIntents.release(intentKey);
+    }
+    throw error;
+  }
 }
 
 export async function deleteWatchBotJob(

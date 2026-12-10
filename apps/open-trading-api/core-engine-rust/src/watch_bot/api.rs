@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
+use axum::http::StatusCode;
+use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::analytics::{
     aggregate_workspace_equity_tail, merge_distinct_account_snapshot, merge_workspace_performance,
@@ -16,14 +19,83 @@ use super::{
     default_buy_sizing_basis, default_execution_profile, default_execution_provider,
     default_paper_starting_cash, default_position_limit_basis, default_quantity_per_trade,
     default_sell_sizing_basis, default_signal_timeframe, default_strategy_kind, default_true,
-    UpsertWatchBotJobRequest, WatchBotAccountSnapshot, WatchBotDashboardResponse,
-    WatchBotDashboardStockRow, WatchBotJobConfig, WatchBotJobRuntime, WatchBotMoney,
-    WatchBotOrderTimelineEntry, WatchBotOwnershipLedger, WatchBotPerformanceSummary,
-    WatchBotPersistedJob, WatchBotPortfolioAccount, WatchBotPortfolioPosition, WatchBotRiskPolicy,
-    WatchBotStockDetailResponse, WatchBotWorkspaceFile, WatchBotWorkspaceSettingsResponse,
-    DEFAULT_COOLDOWN_SECONDS, DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS,
-    WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+    UpsertWatchBotJobRequest, WatchBotAccountSnapshot, WatchBotCreateIntentRecord,
+    WatchBotDashboardResponse, WatchBotDashboardStockRow, WatchBotJobConfig, WatchBotJobRuntime,
+    WatchBotMoney, WatchBotOrderTimelineEntry, WatchBotOwnershipLedger,
+    WatchBotPerformanceSummary, WatchBotPersistedJob, WatchBotPortfolioAccount,
+    WatchBotPortfolioPosition, WatchBotRiskPolicy, WatchBotStockDetailResponse,
+    WatchBotWorkspaceFile, WatchBotWorkspaceSettingsResponse, DEFAULT_COOLDOWN_SECONDS,
+    DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
 };
+
+pub(super) const CREATE_INTENT_MAX_ID_CHARS: usize = 128;
+pub(super) const CREATE_INTENT_TTL_HOURS: i64 = 24;
+pub(super) const CLIENT_REQUEST_ID_INVALID_ERR: &str =
+    "생성 요청 식별자는 1자 이상 128자 이하여야 합니다";
+pub(super) const CLIENT_REQUEST_ID_CONFLICT_ERR: &str =
+    "같은 생성 요청 식별자가 다른 작업 설정으로 이미 사용되었습니다";
+pub(super) const CLIENT_REQUEST_ID_DELETED_ERR: &str =
+    "같은 생성 요청 식별자로 만들었던 작업이 이미 삭제되어 다시 만들 수 없습니다";
+
+pub(crate) fn upsert_error_http_status(message: &str) -> Option<StatusCode> {
+    if message.contains("미장 일봉 신호 시점") || message == CLIENT_REQUEST_ID_INVALID_ERR {
+        Some(StatusCode::BAD_REQUEST)
+    } else if message == CLIENT_REQUEST_ID_CONFLICT_ERR || message == CLIENT_REQUEST_ID_DELETED_ERR
+    {
+        Some(StatusCode::CONFLICT)
+    } else {
+        None
+    }
+}
+
+pub(super) fn is_create_intent_active(
+    record: &WatchBotCreateIntentRecord,
+    now_utc: DateTime<Utc>,
+) -> bool {
+    let Ok(created_at) = DateTime::parse_from_rfc3339(&record.created_at) else {
+        return false;
+    };
+    now_utc.signed_duration_since(created_at.with_timezone(&Utc))
+        < Duration::hours(CREATE_INTENT_TTL_HOURS)
+}
+
+pub(super) fn prune_expired_create_intents(
+    intents: &mut Vec<WatchBotCreateIntentRecord>,
+    now_utc: DateTime<Utc>,
+) {
+    intents.retain(|record| is_create_intent_active(record, now_utc));
+}
+
+pub(super) fn upsert_request_digest(
+    request: &UpsertWatchBotJobRequest,
+    user_id: &str,
+    mode: &str,
+    workspace_kind: &str,
+) -> Result<String, String> {
+    let mut canonical = request.clone();
+    canonical.user_id = user_id.to_string();
+    canonical.mode = mode.to_string();
+    canonical.workspace_kind = workspace_kind.to_string();
+    canonical.id.clear();
+    canonical.name = canonical.name.trim().to_string();
+    canonical.strategy_id = canonical.strategy_id.trim().to_string();
+    canonical.strategy_name = canonical.strategy_name.trim().to_string();
+    canonical.strategy_kind = canonical.strategy_kind.trim().to_string();
+    canonical.client_request_id = None;
+    canonical.live_confirmed = false;
+    if canonical.block_buy_on_vi.is_none() {
+        canonical.block_buy_on_vi = canonical.block_buy_on_market_halt;
+    }
+    let mut value =
+        serde_json::to_value(&canonical).map_err(|error| format!("요청 정규화 실패: {error}"))?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("client_request_id");
+        object.remove("live_confirmed");
+    }
+    let bytes =
+        serde_jcs::to_vec(&value).map_err(|error| format!("요청 다이제스트 계산 실패: {error}"))?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
 
 pub(super) fn normalize_execution_provider(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -709,6 +781,13 @@ pub(super) fn normalize_upsert_request(
     mode: &str,
     workspace_kind: &str,
 ) -> Result<(), String> {
+    if let Some(raw_client_request_id) = request.client_request_id.as_deref() {
+        let trimmed = raw_client_request_id.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > CREATE_INTENT_MAX_ID_CHARS {
+            return Err(CLIENT_REQUEST_ID_INVALID_ERR.to_string());
+        }
+        request.client_request_id = Some(trimmed.to_string());
+    }
     if request.name.trim().is_empty() {
         return Err("작업 이름을 입력해야 합니다".to_string());
     }

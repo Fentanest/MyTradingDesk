@@ -36,6 +36,8 @@ mod management_tests;
 #[cfg(test)]
 mod d513_tests;
 #[cfg(test)]
+mod job_idempotency_tests;
+#[cfg(test)]
 mod u11_f12_job_policy_tests;
 mod ls_fill_hub;
 pub(crate) use ls_fill_hub::{fill_notice_mode, FillNoticeMode};
@@ -78,6 +80,7 @@ use self::analytics::{
 };
 #[cfg(test)]
 use self::analytics::{merge_workspace_account_snapshot, rebase_dry_run_job_for_starting_cash};
+pub(crate) use self::api::upsert_error_http_status;
 use self::api::{
     build_dashboard_response, build_settings_response, build_stock_detail_response,
     build_upserted_job, normalize_upsert_request,
@@ -137,6 +140,7 @@ pub use self::model::{
     ApprovalDecisionRequest, ApprovalPolicyAdmissionRequest, JobActionRequest, ProtectRebaseRequest,
     JournalUpsertRequest, KillSwitchRequest, OwnershipAdmissionRequest, UpsertWatchBotJobRequest,
     WatchBotAccountPosition, WatchBotAccountSnapshot, WatchBotApprovalCandidate,
+    WatchBotCreateIntentRecord,
     WatchBotDashboardResponse, WatchBotDashboardStockRow, WatchBotEquityPoint,
     WatchBotEffectivePolicyView, WatchBotEquityTailPoint, WatchBotEvent, WatchBotExecutionPlan,
     WatchBotExecutionPolicy,

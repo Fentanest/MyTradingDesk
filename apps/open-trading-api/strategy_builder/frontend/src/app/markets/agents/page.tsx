@@ -75,7 +75,8 @@ import {
   type StatusTone,
 } from "./agents-display";
 import { createNameLookups, lookupAgentTicker, agentTickerRegistrationError, type AgentTickerLookup } from "./ticker-names";
-import { isUncertainFailure, newRequestId, pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { isUncertainFailure, pendingSubmits, resendConfirmText, settlesOnError, type PendingSubmit } from "./pending-submit";
+import { agentsWatchJobIntentKey, agentsWatchJobIntents } from "@/lib/watch-bot/create-intent";
 import { PendingChoiceDialog, type PendingChoice } from "./PendingChoiceDialog";
 import styles from "./agents.module.css";
 import { formatNumber, formatKstTimestamp } from "@/generated/frontend-shared/utils/desk-format";
@@ -216,8 +217,6 @@ export default function AgentsBoardPage() {
     queriedTicker: null,
   });
   const lookupSeq = useRef(0);
-  // 결과를 모르는 워치봇 작업 요청 — 같은 입력으로 다시 누르면 같은 번호로 보내 중복 생성을 막는다.
-  const uncertainWatchJob = useRef<{ id: string; key: string } | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [tickerCheck, setTickerCheck] = useState<{ input: string; result: AgentTickerLookup | "checking" } | null>(null);
   const [tickerNames, setTickerNames] = useState<Record<string, string | null>>({});
@@ -639,17 +638,18 @@ export default function AgentsBoardPage() {
       "watch-job",
       async () => {
         const request = { targets, execution_provider: mutation.watch.executionProvider, quantity_per_trade: quantity };
-        const key = JSON.stringify([selected.run_id, request]);
-        const pending = uncertainWatchJob.current?.key === key ? uncertainWatchJob.current : { id: newRequestId(), key };
-        uncertainWatchJob.current = pending;
+        const key = agentsWatchJobIntentKey(selected.run_id, request);
+        const clientRequestId = agentsWatchJobIntents.acquire(key);
         let response;
         try {
-          response = await createTradingAgentsWatchJob(selected.run_id, { ...request, client_request_id: pending.id });
+          response = await createTradingAgentsWatchJob(selected.run_id, { ...request, client_request_id: clientRequestId });
         } catch (error) {
-          if (!isUncertainFailure(error)) uncertainWatchJob.current = null;
+          if (!isUncertainFailure(error)) agentsWatchJobIntents.release(key);
           throw error;
         }
-        uncertainWatchJob.current = null;
+        if (response.results.every((result) => result.ok)) {
+          agentsWatchJobIntents.release(key);
+        }
         const summary = response.results
           .map((result) => `${WATCH_TARGET_LABELS[result.target] ?? result.target}: ${result.ok ? "성공" : "실패"}`)
           .join(" · ");

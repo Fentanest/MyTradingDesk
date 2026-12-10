@@ -47,6 +47,7 @@ import {
   DeskSkeletonRows,
   type DeskSlotStatus,
 } from "./DeskEmptyState";
+import { normalizeDomesticOrderCode } from "@/lib/domestic-stock-code";
 import { todayPlot } from "./live/today-intraday";
 import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
 import { emptySeriesNote, emptyTodaySeriesNote } from "./live/series-empty";
@@ -446,10 +447,20 @@ function orderReadUnsupported(reason?: string): boolean {
   return !!reason && /모의.*(미지원|지원하지|TR 이 아닙니다)/.test(reason);
 }
 
+function normalizeOrderScopeCode(code: string | undefined, marketId: MarketPresentation["id"]): string {
+  const trimmed = (code ?? "").trim().toUpperCase();
+  if (!trimmed) return "";
+  if (marketId === "kr") {
+    return normalizeDomesticOrderCode(trimmed) || trimmed;
+  }
+  return trimmed;
+}
+
 // memo — 우측 레일 상시 표시 패널이다. 페이지가 라이브 스냅샷(5Hz)을 소비하는
 // 지금, 주문 목록은 15초 폴로만 바뀌므로 그 사이 재조정을 막는다(규칙 14).
 function DeskOrderActivityPanelImpl({
   presentation,
+  selectedCode,
   orders,
   meta,
   status = DESK_SLOT_PENDING,
@@ -461,6 +472,8 @@ function DeskOrderActivityPanelImpl({
   requestConfirmation,
 }: {
   presentation: MarketPresentation;
+  /** 현재 선택된 종목 코드. '이 종목만' 공용 필터(D519)에 사용한다. */
+  selectedCode?: string;
   /** 주문 목록이 아직 없으면 `undefined`. 빈 배열은 "주문이 없음"이다. */
   orders?: DeskOrder[];
   meta?: DeskOrderMeta;
@@ -480,6 +493,7 @@ function DeskOrderActivityPanelImpl({
   /** 모바일 확인 시트 어댑터. 미지정(데스크톱)이면 기존 window.confirm을 유지한다. */
   requestConfirmation?: (request: DeskOrderMutationConfirmation) => Promise<boolean>;
 }) {
+  const [scope, setScope] = useState<"all" | "symbol">("all");
   const [editingOrderNo, setEditingOrderNo] = useState<string | null>(null);
   const [editQuantity, setEditQuantity] = useState("");
   const [editPrice, setEditPrice] = useState("");
@@ -504,13 +518,20 @@ function DeskOrderActivityPanelImpl({
     );
   }
 
+  const normalizedSelected = normalizeOrderScopeCode(selectedCode, presentation.id);
+  const effectiveScope: "all" | "symbol" = scope === "symbol" && normalizedSelected ? "symbol" : "all";
+  const scopedOrders = effectiveScope === "symbol"
+    ? orders.filter((o) => normalizeOrderScopeCode(o.code, presentation.id) === normalizedSelected)
+    : orders;
+
   // 미체결 수량 미확인(null) 행은 미체결 조회가 확인한 접수·부분체결 행만 미체결로 둔다(취소 가능).
   // 이력에만 있는 미확인 행은 체결됐을 수도 있으므로 미체결 표에 올리지 않는다.
-  const open = orders.filter((o) => (o.openQty == null
+  const open = scopedOrders.filter((o) => (o.openQty == null
     ? o.fromPending === true && (o.status === "접수" || o.status === "부분체결")
     : o.openQty > 0)
     && o.status !== "취소" && o.status !== "거부");
   const qtyText = (value: number | null) => value == null ? "—" : `${presentation.qty(value)}주`;
+  const symbolText = (code: string | undefined) => normalizeOrderScopeCode(code, presentation.id) || "—";
   // 폴 전체 실패는 남아 있는 목록의 이전 성공 상태보다 우선한다.
   const pendingState = status.phase === "failed" ? status : meta.pendingStatus;
   const historyState = status.phase === "failed" ? status : historyStatus;
@@ -561,6 +582,32 @@ function DeskOrderActivityPanelImpl({
 
   return (
     <div className="ds-stack">
+      {/* 국장·미장 공용 범위 필터 (D519: 기본 계좌 전체, '이 종목만' 토글) */}
+      <div className="ds-row" style={{ justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }} data-order-scope-filter="">
+        <div className="ds-row" role="group" aria-label="주문 내역 범위" style={{ gap: 4 }}>
+          <button
+            type="button"
+            className={`ds-btn ds-btn--sm ${effectiveScope === "all" ? "ds-btn--primary" : "ds-btn--utility"}`}
+            aria-pressed={effectiveScope === "all"}
+            onClick={() => setScope("all")}
+          >
+            계좌 전체
+          </button>
+          <button
+            type="button"
+            className={`ds-btn ds-btn--sm ${effectiveScope === "symbol" ? "ds-btn--primary" : "ds-btn--utility"}`}
+            aria-pressed={effectiveScope === "symbol"}
+            disabled={!normalizedSelected}
+            onClick={() => { if (normalizedSelected) setScope("symbol"); }}
+          >
+            이 종목만
+          </button>
+        </div>
+        {effectiveScope === "symbol" && normalizedSelected && (
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{normalizedSelected}</span>
+        )}
+      </div>
+
       {/* ① 미체결내역 */}
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
@@ -576,13 +623,17 @@ function DeskOrderActivityPanelImpl({
         </div>
         {pendingUncertain && <div className="ds-ob-note">{pendingNote}</div>}
         {open.length === 0 ? (
-          pendingUncertain ? null : <div className="ds-ob-note">미체결 주문이 없습니다.</div>
+          pendingUncertain ? null : (
+            <div className="ds-ob-note">
+              {effectiveScope === "symbol" ? "선택 종목의 미체결 주문이 없습니다." : "미체결 주문이 없습니다."}
+            </div>
+          )
         ) : (
           <div className="ds-table-scroll">
             <table className="ds-table">
               <thead>
                 <tr>
-                  <th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th>구분</th>
+                  <th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th>종목</th><th>구분</th>
                   <th className="ds-t-right">주문가</th>
                   <th className="ds-t-right">주문량</th>
                   <th className="ds-t-right">미체결</th>
@@ -599,6 +650,7 @@ function DeskOrderActivityPanelImpl({
                 return (
                 <tr key={orderKey}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
+                  <td className="ds-data-sm" style={{ fontWeight: 600 }}>{symbolText(o.code)}</td>
                   <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>
@@ -685,7 +737,7 @@ function DeskOrderActivityPanelImpl({
       <div className="ds-card ds-card--flush">
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>최근 주문/체결 내역</span>
-          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? (orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${orders.length}건`}</span>
+          <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{historyUncertain ? (orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "확인 중") : `${scopedOrders.length}건`}</span>
           {/* 체결 이력 소스가 없는 구성이면 그 사실을 카드 안에 남긴다 —
               미체결만 보이면서 "최근 체결 내역"이라고 적으면 거짓말이 된다. */}
           {historyUncertain && (
@@ -694,11 +746,18 @@ function DeskOrderActivityPanelImpl({
             </span>
           )}
         </div>
+        {scopedOrders.length === 0 ? (
+          historyUncertain ? null : (
+            <div className="ds-ob-note">
+              {effectiveScope === "symbol" ? "선택 종목의 주문/체결 내역이 없습니다." : "주문/체결 내역이 없습니다."}
+            </div>
+          )
+        ) : (
         <div className="ds-table-scroll">
           <table className="ds-table">
             <thead>
               <tr>
-                <th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th>구분</th><th>유형</th>
+                <th>시각 ({presentation.id === "us" ? "ET" : "KST"})</th><th>종목</th><th>구분</th><th>유형</th>
                 <th className="ds-t-right">주문가</th>
                 <th className="ds-t-right">주문량</th>
                 <th className="ds-t-right">체결량</th>
@@ -706,13 +765,14 @@ function DeskOrderActivityPanelImpl({
               </tr>
             </thead>
             <tbody>
-              {orders.map((o, i) => (
+              {scopedOrders.map((o, i) => (
                 // 주문번호가 있는 행은 그것이 identity — 병합/재정렬에도 행이 유지된다.
                 <tr key={o.orderNo ?? `i-${i}`}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                     {o.time}
                     {o.fromNotice && <span className="ds-badge ds-badge--muted" style={{ marginLeft: 4 }}>실시간</span>}
                   </td>
+                  <td className="ds-data-sm" style={{ fontWeight: 600 }}>{symbolText(o.code)}</td>
                   <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.priceTypeLabel || o.priceType}</td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
@@ -728,6 +788,7 @@ function DeskOrderActivityPanelImpl({
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </div>
   );

@@ -72,6 +72,7 @@ function DeskMobileOrders({ controller }: { controller: DeskController }) {
     <>
       <DeskOrderActivityPanel
         presentation={controller.presentation}
+        selectedCode={controller.selected}
         orders={controller.merged.orders}
         meta={controller.merged.orderMeta}
         status={controller.slot("orders")}
