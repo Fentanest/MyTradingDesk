@@ -205,7 +205,7 @@ func (g *PortfolioGeneration) AdmitGeneration(generationID string, fn func() err
 	if g.active == nil || g.active.Generation.ID != generationID {
 		return fmt.Errorf("portfolio generation changed")
 	}
-	if g.active.PricingSettings != nil && g.active.PricingSettings.WritesLocked() {
+	if g.writesBlockedLocked() {
 		return pricingmodel.ErrKeyFingerprintMismatch
 	}
 	if g.rotation != nil {
@@ -224,6 +224,13 @@ func (g *PortfolioGeneration) AdmitGeneration(generationID string, fn func() err
 	return fn()
 }
 
+func (g *PortfolioGeneration) writesBlockedLocked() bool {
+	if g == nil || g.active == nil || g.active.PricingSettings == nil {
+		return false
+	}
+	return g.active.PricingSettings.WritesLocked() || g.active.Generation.KeyFingerprint != g.active.PricingSettings.KeyFingerprint()
+}
+
 func (g *PortfolioGeneration) CheckGeneration(generationID string) error {
 	if g == nil {
 		return fmt.Errorf("portfolio generation runtime unavailable")
@@ -233,7 +240,7 @@ func (g *PortfolioGeneration) CheckGeneration(generationID string) error {
 	if g.active == nil || g.active.Generation.ID != generationID {
 		return fmt.Errorf("portfolio generation changed")
 	}
-	if g.active.PricingSettings != nil && g.active.PricingSettings.WritesLocked() {
+	if g.writesBlockedLocked() {
 		return pricingmodel.ErrKeyFingerprintMismatch
 	}
 	state := portfoliomodel.RotationState{}
@@ -354,7 +361,7 @@ func (g *PortfolioGeneration) AdmitGenerationMutation(generationID, surface, old
 	if g.active == nil || g.active.Generation.ID != generationID {
 		return fmt.Errorf("portfolio generation changed")
 	}
-	if g.active.PricingSettings != nil && g.active.PricingSettings.WritesLocked() {
+	if g.writesBlockedLocked() {
 		return pricingmodel.ErrKeyFingerprintMismatch
 	}
 	if g.rotation == nil {
@@ -706,6 +713,11 @@ func ConfigurePortfolio(deps *Deps, keyFile string) error {
 	refresh := portfoliomodel.NewRefreshCoordinator(service, overview, nil)
 	var settings *pricingmodel.Store
 	if pointerErr == nil && pointer.ID != "" {
+		fingerprintPath := filepath.Join(activeRoot, "settings", "pricing-key-fingerprint.json")
+		info, statErr := os.Lstat(fingerprintPath)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("portfolio generation pricing fingerprint is unavailable")
+		}
 		settings, err = pricingmodel.NewStoreForGeneration(activeRoot, contract, key, pointer.ID, pointer.KeySelector, nil)
 	} else {
 		settings, err = pricingmodel.NewStore(activeRoot, contract, key, nil)

@@ -65,7 +65,7 @@ func VerifyPortfolioKeyRotation(sourceRoot, candidateRoot, auditRoot, contractPa
 	// 3-scope v2 snapshot identity and value equality.
 	snapshotOK, snapshotDetail := verifyRotationSnapshots(source, candidate, mappings)
 	add("snapshots_v2", snapshotOK, snapshotDetail)
-	legacyOK, legacyDetail, err := verifyRotationLegacyV1(sourceRoot, candidateRoot, source, candidate, oldByNew)
+	legacyOK, legacyDetail, err := verifyRotationLegacyV1(sourceRoot, candidateRoot, source, candidate, newByOld)
 	if err != nil {
 		add("snapshots_v1", false, err.Error())
 	} else {
@@ -127,7 +127,23 @@ func VerifyPortfolioKeyRotation(sourceRoot, candidateRoot, auditRoot, contractPa
 }
 
 func verifyRotationSnapshots(source, candidate *portfoliomodel.Store, mappings []portfoliomodel.AccountRefMapping) (bool, string) {
+	for _, snapshotScope := range portfoliomodel.SnapshotScopes {
+		srcAll, err := source.Histories(snapshotScope)
+		if err != nil {
+			return false, "source histories unreadable"
+		}
+		candAll, err := candidate.Histories(snapshotScope)
+		if err != nil {
+			return false, "candidate histories unreadable"
+		}
+		if len(srcAll) != len(candAll) {
+			return false, fmt.Sprintf("scope %s account count differs (%d/%d)", snapshotScope, len(srcAll), len(candAll))
+		}
+	}
 	for _, mapping := range mappings {
+		if mapping.Broker == "" {
+			continue
+		}
 		for _, snapshotScope := range portfoliomodel.SnapshotScopes {
 			srcHistory, err := source.History(mapping.Broker, mapping.OldRef, snapshotScope)
 			if err != nil {
@@ -173,48 +189,121 @@ func equalFloatPointer(left, right *float64) bool {
 	return *left == *right
 }
 
-func verifyRotationLegacyV1(sourceRoot, candidateRoot string, source, candidate *portfoliomodel.Store, oldByNew map[string]string) (bool, string, error) {
-	raw, err := os.ReadFile(filepath.Join(candidateRoot, "portfolio", "account-ref-generation-manifest.json"))
-	if errors.Is(err, os.ErrNotExist) {
+func verifyRotationLegacyV1(sourceRoot, candidateRoot string, source, candidate *portfoliomodel.Store, newByOld map[string]string) (bool, string, error) {
+	base := filepath.Join(sourceRoot, "portfolio", "snapshots")
+	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
 		return true, "", nil
+	} else if err != nil {
+		return false, "", err
 	}
+	logicalByPhysical := map[string]string{}
+	if raw, err := os.ReadFile(filepath.Join(sourceRoot, "portfolio", "account-ref-generation-manifest.json")); err == nil {
+		var manifest portfoliomodel.GenerationCopyManifest
+		if json.Unmarshal(raw, &manifest) != nil || manifest.SchemaVersion != 1 {
+			return false, "", errors.New("source generation manifest is invalid")
+		}
+		for _, alias := range manifest.LegacyAliases {
+			key := alias.Broker + "\x00" + alias.PhysicalRef
+			if existing, ok := logicalByPhysical[key]; ok && existing != alias.LogicalRef {
+				return false, "", errors.New("source legacy alias is ambiguous")
+			}
+			logicalByPhysical[key] = alias.LogicalRef
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, "", err
+	}
+	checked := 0
+	if err := filepath.WalkDir(base, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		relative, err := filepath.Rel(base, path)
+		if err != nil {
+			return err
+		}
+		parts := strings.Split(filepath.ToSlash(relative), "/")
+		if len(parts) != 4 {
+			return fmt.Errorf("invalid legacy snapshot path")
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var identity struct {
+			SchemaVersion int    `json:"schema_version"`
+			Broker        string `json:"broker"`
+			AccountRef    string `json:"account_ref"`
+			Scope         string `json:"scope"`
+			LogicalDate   string `json:"logical_date"`
+		}
+		if json.Unmarshal(raw, &identity) != nil || identity.SchemaVersion != 1 {
+			return nil
+		}
+		if identity.Broker != parts[0] || identity.AccountRef != parts[1] || identity.Scope != parts[2] {
+			return errors.New("legacy snapshot identity mismatch")
+		}
+		logical := parts[1]
+		if mapped := logicalByPhysical[parts[0]+"\x00"+parts[1]]; mapped != "" {
+			logical = mapped
+		}
+		newRef, ok := newByOld[logical]
+		if !ok {
+			return errors.New("source legacy alias is unmapped")
+		}
+		srcRaw, _, err := source.ReadLegacyV1(parts[0], logical, parts[2], identity.LogicalDate)
+		if err != nil {
+			return errors.New("source legacy snapshot is unreadable")
+		}
+		candRaw, _, err := candidate.ReadLegacyV1(parts[0], newRef, parts[2], identity.LogicalDate)
+		if err != nil || !bytes.Equal(srcRaw, candRaw) {
+			return fmt.Errorf("legacy %s %s differs", parts[2], identity.LogicalDate)
+		}
+		checked++
+		return nil
+	}); err != nil {
+		return false, "", err
+	}
+	candidateCount, err := countLegacyV1(candidateRoot)
 	if err != nil {
 		return false, "", err
 	}
-	var manifest portfoliomodel.GenerationCopyManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil || manifest.SchemaVersion != 1 {
-		return false, "", errors.New("candidate generation manifest is invalid")
-	}
-	for _, alias := range manifest.LegacyAliases {
-		oldRef := oldByNew[alias.LogicalRef]
-		if oldRef == "" {
-			return false, "", errors.New("candidate legacy alias is unmapped")
-		}
-		for _, snapshotScope := range portfoliomodel.SnapshotScopes {
-			entries, err := os.ReadDir(filepath.Join(sourceRoot, "portfolio", "snapshots", alias.Broker, alias.PhysicalRef, snapshotScope))
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return false, "", err
-			}
-			for _, entry := range entries {
-				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasSuffix(entry.Name(), ".v2.json") {
-					continue
-				}
-				date := strings.TrimSuffix(entry.Name(), ".json")
-				srcRaw, _, err := source.ReadLegacyV1(alias.Broker, oldRef, snapshotScope, date)
-				if err != nil {
-					return false, "", fmt.Errorf("source legacy snapshot is unreadable")
-				}
-				candRaw, _, err := candidate.ReadLegacyV1(alias.Broker, alias.LogicalRef, snapshotScope, date)
-				if err != nil || !bytes.Equal(srcRaw, candRaw) {
-					return false, fmt.Sprintf("legacy %s %s differs", snapshotScope, date), nil
-				}
-			}
-		}
+	if candidateCount != checked {
+		return false, fmt.Sprintf("legacy v1 file count differs (%d/%d)", checked, candidateCount), nil
 	}
 	return true, "", nil
+}
+
+func countLegacyV1(root string) (int, error) {
+	base := filepath.Join(root, "portfolio", "snapshots")
+	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	count := 0
+	err := filepath.WalkDir(base, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var identity struct {
+			SchemaVersion int `json:"schema_version"`
+		}
+		if json.Unmarshal(raw, &identity) == nil && identity.SchemaVersion == 1 {
+			count++
+		}
+		return nil
+	})
+	return count, err
 }
 
 func verifyRotationPerformanceDays(source, candidate *portfoliomodel.Store, srcDays, candDays []portfoliomodel.CaptureDayState, newByOld map[string]string) (bool, string) {
@@ -279,6 +368,9 @@ func equalPerformanceSnapshot(left, right portfoliomodel.Snapshot) bool {
 
 func verifyRotationTWR(source, candidate *portfoliomodel.Store, mappings []portfoliomodel.AccountRefMapping, srcDays, candDays []portfoliomodel.CaptureDayState) (bool, string) {
 	for _, mapping := range mappings {
+		if mapping.Broker == "" {
+			continue
+		}
 		srcHistory, err := source.History(mapping.Broker, mapping.OldRef, "global")
 		if err != nil {
 			return false, "source global history unreadable"
@@ -341,10 +433,48 @@ func verifyRotationPricing(sourceRoot, candidateRoot, contractPath string, sourc
 			return false, "", errors.New("source pricing settings are unreadable")
 		}
 	}
+	accountCount := func(root string) (int, error) {
+		entries, err := os.ReadDir(filepath.Join(root, "settings", "accounts"))
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		count := 0
+		for _, entry := range entries {
+			if entry.IsDir() {
+				count++
+			}
+		}
+		return count, nil
+	}
+	sourceAccounts, err := accountCount(sourceRoot)
+	if err != nil {
+		return false, "", errors.New("source pricing account directory is unreadable")
+	}
+	candidateAccounts, err := accountCount(candidateRoot)
+	if err != nil {
+		return false, "", errors.New("candidate pricing account directory is unreadable")
+	}
+	if sourceAccounts != candidateAccounts {
+		return false, fmt.Sprintf("pricing account count differs (%d/%d)", sourceAccounts, candidateAccounts), nil
+	}
 	for _, mapping := range mappings {
-		srcOverlay, srcErr := readPricingOverlay(sourceRoot, mapping.OldRef)
+		rawOverlay, srcErr := readPricingOverlay(sourceRoot, mapping.OldRef)
 		if srcErr != nil {
 			return false, "", srcErr
+		}
+		srcOverlay := rawOverlay
+		if srcSettings != nil {
+			normalized, _, err := srcSettings.Read(mapping.OldRef)
+			if err != nil {
+				return false, "", errors.New("source pricing overlay is unreadable")
+			}
+			if !reflect.DeepEqual(rawOverlay.PricingProfile, normalized.PricingProfile) || !reflect.DeepEqual(rawOverlay.Overrides, normalized.Overrides) {
+				return false, fmt.Sprintf("source pricing normalization differs for %s", mapping.OldRef), nil
+			}
+			srcOverlay = normalized
 		}
 		candOverlay, _, err := candSettings.Read(mapping.NewRef)
 		if err != nil {
@@ -353,7 +483,7 @@ func verifyRotationPricing(sourceRoot, candidateRoot, contractPath string, sourc
 		if !reflect.DeepEqual(srcOverlay.PricingProfile, candOverlay.PricingProfile) || !reflect.DeepEqual(srcOverlay.Overrides, candOverlay.Overrides) {
 			return false, fmt.Sprintf("pricing overlay differs for %s", mapping.NewRef), nil
 		}
-		if srcSettings != nil && mapping.OldRef != mapping.NewRef {
+		if srcSettings != nil {
 			srcRevision, err := srcSettings.Revision(mapping.OldRef)
 			if err != nil {
 				return false, "", errors.New("source pricing revision is unavailable")
@@ -455,26 +585,57 @@ func verifyRotationAutomation(sourceRoot, candidateRoot string, newByOld map[str
 		return false, "automation current_day presence differs", nil
 	}
 	if srcState.CurrentDay != nil {
-		if srcState.CurrentDay.LogicalDate != candState.CurrentDay.LogicalDate || len(srcState.CurrentDay.Expected) != len(candState.CurrentDay.Expected) || len(srcState.CurrentDay.Accounts) != len(candState.CurrentDay.Accounts) {
+		srcDay, candDay := srcState.CurrentDay, candState.CurrentDay
+		if srcDay.LogicalDate != candDay.LogicalDate || len(srcDay.Expected) != len(candDay.Expected) || len(srcDay.Accounts) != len(candDay.Accounts) {
 			return false, "automation current_day shape differs", nil
 		}
-		for index, expected := range candState.CurrentDay.Expected {
-			if expected.AccountRef == "" {
-				continue
+		candAccounts := map[string]portfoliomodel.CaptureAccountState{}
+		for _, account := range candDay.Accounts {
+			key := account.Broker + "\x00" + account.AccountRef
+			if _, ok := candAccounts[key]; ok {
+				return false, "automation current_day duplicate account", nil
 			}
-			oldRef := ""
-			for sourceRef, mapped := range newByOld {
-				if mapped == expected.AccountRef {
-					oldRef = sourceRef
-					break
+			candAccounts[key] = account
+		}
+		matched := 0
+		for _, srcAccount := range srcDay.Accounts {
+			wantRef := srcAccount.AccountRef
+			if wantRef != "" {
+				mapped, ok := newByOld[wantRef]
+				if !ok {
+					return false, "automation current_day account is unmapped", nil
 				}
+				wantRef = mapped
 			}
-			if oldRef == "" {
-				return false, "automation current_day account is unmapped", nil
+			candAccount, ok := candAccounts[srcAccount.Broker+"\x00"+wantRef]
+			if !ok {
+				return false, "automation current_day account is missing", nil
 			}
-			if candState.CurrentDay.Accounts[index].AccountRef != expected.AccountRef {
+			if candAccount.Broker != srcAccount.Broker || candAccount.AccountRef != wantRef || candAccount.State != srcAccount.State || candAccount.Reason != srcAccount.Reason {
+				return false, "automation current_day account differs", nil
+			}
+			matched++
+		}
+		if matched != len(candDay.Accounts) {
+			return false, "automation current_day has extra accounts", nil
+		}
+		unknownRef := false
+		for index := range candDay.Expected {
+			if candDay.Expected[index] != candDay.Accounts[index].Registration {
 				return false, "automation current_day account pair differs", nil
 			}
+			if candDay.Expected[index].AccountRef == "" {
+				unknownRef = true
+			}
+		}
+		if unknownRef {
+			if candDay.ConfigurationGeneration != "" {
+				return false, "automation current_day generation is unexpected", nil
+			}
+		} else if len(candDay.ConfigurationGeneration) != 64 {
+			return false, "automation current_day generation is invalid", nil
+		} else if _, err := hex.DecodeString(candDay.ConfigurationGeneration); err != nil {
+			return false, "automation current_day generation is invalid", nil
 		}
 	}
 	return true, "", nil

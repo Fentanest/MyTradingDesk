@@ -148,7 +148,8 @@ func archiveCompletedRotation(root string, old RotationGeneration, raw []byte) e
 	if err != nil {
 		return err
 	}
-	if pointer.ID != state.Candidate.ID || pointer.ID != old.ID || pointer.RotationGeneration != state.Candidate || state.Candidate != old {
+	if pointer.ID != state.Candidate.ID || pointer.RotationGeneration != state.Candidate ||
+		pointer.ID != old.ID || pointer.KeyFingerprint != old.KeyFingerprint || pointer.KeySelector != old.KeySelector || pointer.AppliedLSN != old.AppliedLSN {
 		return errors.New("completed rotation does not match active generation")
 	}
 	history := filepath.Join(root, "history")

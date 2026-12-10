@@ -7,6 +7,7 @@ package main
 // key material or account numbers.
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -305,6 +306,13 @@ func readFingerprint(root string) (*fingerprintFile, error) {
 	var metadata fingerprintFile
 	if err := json.Unmarshal(raw, &metadata); err != nil {
 		return nil, errors.New("pricing key fingerprint is invalid")
+	}
+	// Older stores wrote the bare 64-character hex digest. Normalize it the
+	// same way the pricing store does so a legacy generation is not refused.
+	if !strings.HasPrefix(metadata.Fingerprint, "sha256:") && len(metadata.Fingerprint) == 64 {
+		if _, err := hex.DecodeString(metadata.Fingerprint); err == nil {
+			metadata.Fingerprint = "sha256:" + strings.ToLower(metadata.Fingerprint)
+		}
 	}
 	return &metadata, nil
 }
@@ -621,6 +629,8 @@ func runApply(args []string) error {
 			return errors.New("rotation state and active generation pointer disagree")
 		}
 		old = pointer.RotationGeneration
+		// This round's scan is the authority for old and candidate identity.
+		old.SourceManifestHash = manifest.SourceManifestHash
 	} else {
 		old = portfoliomodel.RotationGeneration{
 			ID:                 "gen-startup-" + strings.TrimPrefix(oldFingerprint, "sha256:")[:8],
@@ -637,7 +647,7 @@ func runApply(args []string) error {
 		ID:                 generationID,
 		KeySelector:        keySelector,
 		KeyFingerprint:     newFingerprint,
-		SourceManifestHash: old.SourceManifestHash,
+		SourceManifestHash: manifest.SourceManifestHash,
 		AppliedLSN:         old.AppliedLSN,
 	}
 	candidateRoot := filepath.Join(generationsRoot(opts.dataRoot), candidate.ID)
@@ -796,7 +806,10 @@ func runResume(args []string) error {
 	if opts.complete {
 		if state.Phase != portfoliomodel.RotationReady {
 			report.Message = "only a Ready rotation can be completed"
-			return emitReport(opts, report)
+			if err := emitReport(opts, report); err != nil {
+				return err
+			}
+			return errors.New("only a Ready rotation can be completed")
 		}
 		activeRoot, _, err := resolveActiveRoot(opts.dataRoot)
 		if err != nil {
@@ -814,6 +827,15 @@ func runResume(args []string) error {
 		newKey, err := readKeyFile(opts.newKeyFile)
 		if err != nil {
 			return err
+		}
+		if pricingmodel.KeyFingerprint(oldKey) != state.Old.KeyFingerprint {
+			return errors.New("old key does not match the durable rotation state")
+		}
+		if pricingmodel.KeyFingerprint(newKey) != state.Candidate.KeyFingerprint {
+			return errors.New("new key does not match the durable rotation state")
+		}
+		if manifest.SourceManifestHash != state.Old.SourceManifestHash {
+			return errors.New("source manifest hash does not match the durable rotation state")
 		}
 		identities, err := collectIdentities(opts)
 		if err != nil {

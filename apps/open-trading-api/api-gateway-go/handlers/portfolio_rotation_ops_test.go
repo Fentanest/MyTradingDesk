@@ -5,11 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
 )
@@ -225,6 +231,49 @@ func TestConfigurePortfolioBindsActiveGenerationAndLocksWritesOnKeyMismatch(t *t
 	if _, err := deps.PortfolioSnapshots.History("kiwoom", mappings[0].NewRef, "global"); err != nil {
 		t.Fatalf("read path was blocked: %v", err)
 	}
+	lockedHandle, releaseLocked, err := deps.PortfolioGeneration.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLocked()
+	lockedNow := time.Now().UTC()
+	triplet := []portfoliomodel.Snapshot{}
+	for _, snapshotScope := range portfoliomodel.SnapshotScopes {
+		row := snapshot
+		row.Scope, row.LogicalDate = snapshotScope, "2099-01-04"
+		triplet = append(triplet, row)
+	}
+	if _, err := lockedHandle.Snapshots.CaptureTriplet(triplet); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked CaptureTriplet was admitted: %v", err)
+	}
+	if err := lockedHandle.Snapshots.PrepareCaptureDay("2099-01-05", []string{"kiwoom"}, lockedNow); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked PrepareCaptureDay was admitted: %v", err)
+	}
+	cache, ok := lockedHandle.Refresh.Latest()
+	if !ok {
+		t.Fatal("locked fixture overview is missing")
+	}
+	if err := lockedHandle.Overview.Write(cache); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked OverviewStore.Write was admitted: %v", err)
+	}
+	if _, err := lockedHandle.Refresh.RefreshPinned(context.Background(), portfoliomodel.RefreshFastBalance, portfoliomodel.Request{}); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked RefreshPinned was admitted: %v", err)
+	}
+	if err := lockedHandle.AutomationStore.writeState(portfolioAutomationState{SchemaVersion: 2, UpdatedAt: lockedNow}); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked automation state write was admitted: %v", err)
+	}
+	if err := lockedHandle.AutomationStore.appendLedger(portfolioAutomationLedgerRecord{SchemaVersion: 2, At: lockedNow, LogicalDate: "2099-01-04", Phase: "result", ResultClass: "partial"}); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked automation ledger write was admitted: %v", err)
+	}
+	if _, err := lockedHandle.PricingSettings.SavePatch(mappings[0].NewRef, "kiwoom", "kiwoom.kr.stock.krx", map[string]string{"/notional_rate": "0.0002"}); !errors.Is(err, pricingmodel.ErrKeyFingerprintMismatch) {
+		t.Fatalf("locked pricing save was admitted: %v", err)
+	}
+	if _, _, err := lockedHandle.PricingSettings.Read(mappings[0].NewRef); err != nil {
+		t.Fatalf("pricing read path was blocked: %v", err)
+	}
+	if _, err := lockedHandle.Overview.Read(portfoliomodel.RefreshFastBalance); err != nil {
+		t.Fatalf("overview read path was blocked: %v", err)
+	}
 
 	if err := deps.PortfolioGeneration.Close(); err != nil {
 		t.Fatal(err)
@@ -237,5 +286,237 @@ func TestConfigurePortfolioBindsActiveGenerationAndLocksWritesOnKeyMismatch(t *t
 	if err := ConfigurePortfolio(deps, newKeyFile); err == nil {
 		_ = deps.PortfolioGeneration.Close()
 		t.Fatal("damaged pointer fell back to the pre-rotation root")
+	}
+}
+
+func performRequest(t *testing.T, app *fiber.App, method, path, body string) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	request := httptest.NewRequest(method, path, reader)
+	if body != "" {
+		request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	}
+	response, err := app.Test(request, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, raw
+}
+
+func scrubVolatile(value any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"as_of", "next_refresh_at", "valuation_generation", "holding_generation", "calculated_at", "stale", "recalc_identity", "observed_at", "quoted_at", "next_revaluation_at", "projection_as_of"} {
+			delete(typed, key)
+		}
+		for _, child := range typed {
+			scrubVolatile(child)
+		}
+	case []any:
+		for _, child := range typed {
+			scrubVolatile(child)
+		}
+	}
+}
+
+func normalizedResponseData(t *testing.T, raw []byte, oldRef, newRef string) map[string]any {
+	t.Helper()
+	if oldRef != "" && newRef != "" {
+		raw = bytes.ReplaceAll(raw, []byte(oldRef), []byte(newRef))
+	}
+	var envelope struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("response envelope: %v body=%s", err, raw)
+	}
+	scrubVolatile(envelope.Data)
+	return envelope.Data
+}
+
+func TestRotationRoutesKeepPerformancePricingAndScheduleAcrossNewKey(t *testing.T) {
+	deps, _, newKey, mappings, candidate := rotationOpsFixture(t)
+	control, _ := newTestOperatorControl(t)
+	deps.Operator = control
+	app := fiber.New()
+	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+	RegisterPortfolio(app.Group("/api/portfolio", control.RequireOperator), deps)
+	oldRef, newRef := mappings[0].OldRef, mappings[0].NewRef
+	type endpoint struct {
+		name, path, body string
+	}
+	preEndpoints := []endpoint{
+		{name: "performance", path: "/api/portfolio/performance"},
+		{name: "public", path: "/api/portfolio/public-performance"},
+		{name: "pricing", path: "/api/portfolio/pricing/settings?account_ref=" + oldRef},
+		{name: "projection", path: "/api/portfolio/projection", body: `{"account_ref":"` + oldRef + `","venue_axis":"KRX","prices":[]}`},
+		{name: "schedule", path: "/api/portfolio/pricing/order-schedule?broker=kiwoom&market=kr&symbols=005930"},
+	}
+	before := map[string]map[string]any{}
+	for _, item := range preEndpoints {
+		status, raw := performRequest(t, app, http.MethodGet, item.path, "")
+		if item.body != "" {
+			status, raw = performRequest(t, app, http.MethodPost, item.path, item.body)
+		}
+		if status != http.StatusOK {
+			t.Fatalf("pre %s status=%d body=%s", item.name, status, raw)
+		}
+		before[item.name] = normalizedResponseData(t, raw, oldRef, newRef)
+		if item.name == "pricing" && before[item.name]["writes_locked"] != false {
+			t.Fatalf("pre pricing writes_locked=%v", before[item.name]["writes_locked"])
+		}
+	}
+
+	contractPath, err := filepath.Abs("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRICING_CONTRACT_FILE", contractPath)
+	prepareCandidateForTest(t, deps, mappings, candidate)
+	publishPointerForTest(t, deps, candidate)
+	keyFile := writeKeyFile(t, t.TempDir(), newKey)
+	if err := ConfigurePortfolio(deps, keyFile); err != nil {
+		t.Fatal(err)
+	}
+	defer deps.PortfolioGeneration.Close()
+
+	postEndpoints := []endpoint{
+		{name: "performance", path: "/api/portfolio/performance"},
+		{name: "public", path: "/api/portfolio/public-performance"},
+		{name: "pricing", path: "/api/portfolio/pricing/settings?account_ref=" + newRef},
+		{name: "projection", path: "/api/portfolio/projection", body: `{"account_ref":"` + newRef + `","venue_axis":"KRX","prices":[]}`},
+		{name: "schedule", path: "/api/portfolio/pricing/order-schedule?broker=kiwoom&market=kr&symbols=005930"},
+	}
+	for _, item := range postEndpoints {
+		status, raw := performRequest(t, app, http.MethodGet, item.path, "")
+		if item.body != "" {
+			status, raw = performRequest(t, app, http.MethodPost, item.path, item.body)
+		}
+		if status != http.StatusOK {
+			t.Fatalf("post %s status=%d body=%s", item.name, status, raw)
+		}
+		after := normalizedResponseData(t, raw, oldRef, newRef)
+		if !reflect.DeepEqual(before[item.name], after) {
+			t.Fatalf("%s differs across rotation:\nbefore=%#v\nafter=%#v", item.name, before[item.name], after)
+		}
+		if item.name == "pricing" && after["writes_locked"] != false {
+			t.Fatalf("post pricing writes_locked=%v", after["writes_locked"])
+		}
+	}
+
+	// A write on the new key must be accepted (writes_locked=false).
+	rowID := "kiwoom.kr.stock.krx"
+	binding := OperatorBinding{OperationClass: "pricing_settings_update", Scope: OperatorScope{RequestID: "pricing:" + newRef + ":" + rowID}, IdempotencyKey: "rotation-route-patch-001"}
+	challenge, err := control.IssueChallenge(operatorPrincipal, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(pricingMutationBody{IdempotencyKey: binding.IdempotencyKey, ChallengeID: challenge.ID, Patch: map[string]string{"/notional_rate": "0.0002"}})
+	request := httptest.NewRequest(http.MethodPatch, "/api/portfolio/pricing/settings/"+newRef+"/rows/"+rowID, bytes.NewReader(payload))
+	request.Header.Set(fiber.HeaderAuthorization, "Bearer "+strings.Repeat("a", 64))
+	request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	response, err := app.Test(request, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("post rotation pricing patch status=%d body=%s", response.StatusCode, body)
+	}
+	overlay, _, err := deps.PricingSettings.Read(newRef)
+	if err != nil || len(overlay.Overrides) == 0 {
+		t.Fatalf("post rotation overlay=%#v err=%v", overlay, err)
+	}
+}
+
+func TestOrderScheduleFailsClosedOnCorruptRotationPointer(t *testing.T) {
+	dataRoot := t.TempDir()
+	deps := &Deps{DataRoot: dataRoot}
+	contractPath, err := filepath.Abs("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRICING_CONTRACT_FILE", contractPath)
+	rotationRoot := filepath.Join(dataRoot, "portfolio", "rotation")
+	if err := os.MkdirAll(rotationRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rotationRoot, "active-generation.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, t.TempDir(), []byte("0123456789abcdef0123456789abcdef"))
+	if err := ConfigurePortfolio(deps, keyFile); err == nil {
+		_ = deps.PortfolioGeneration.Close()
+		t.Fatal("corrupt rotation pointer was accepted")
+	}
+	if deps.PortfolioGeneration != nil {
+		t.Fatal("corrupt rotation pointer left a portfolio generation")
+	}
+	app := fiber.New()
+	RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+	status, body := performRequest(t, app, http.MethodGet, "/api/portfolio/pricing/order-schedule?broker=kis&market=kr&symbols=005930", "")
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("schedule status=%d body=%s", status, body)
+	}
+}
+
+func TestVerifyLegacyV1RequiresCandidateAlias(t *testing.T) {
+	root := t.TempDir()
+	sourceRoot := filepath.Join(root, "source")
+	candidateRoot := filepath.Join(root, "candidate")
+	oldRef := "acct_abcdefghijklmnopqrstuvwx"
+	newRef := "acct_ABCDEFGHIJKLMNOPQRSTUVWX"
+	raw := []byte(`{"schema_version":1,"broker":"kis","account_ref":"` + oldRef + `","scope":"global","logical_date":"2026-09-01"}` + "\n")
+	for _, base := range []string{sourceRoot, candidateRoot} {
+		path := filepath.Join(base, "portfolio", "snapshots", "kis", oldRef, "global", "2026-09-01.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newByOld := map[string]string{oldRef: newRef}
+	if ok, _, err := verifyRotationLegacyV1(sourceRoot, candidateRoot, portfoliomodel.NewStore(sourceRoot), portfoliomodel.NewStore(candidateRoot), newByOld); err == nil && ok {
+		t.Fatal("missing candidate manifest/alias passed legacy verification")
+	}
+	manifest := portfoliomodel.GenerationCopyManifest{SchemaVersion: 1, LegacyAliases: []portfoliomodel.LegacySnapshotAlias{{Broker: "kis", LogicalRef: newRef, PhysicalRef: oldRef}}}
+	manifestRaw, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(candidateRoot, "portfolio", "account-ref-generation-manifest.json"), append(manifestRaw, '\n'), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail, err := verifyRotationLegacyV1(sourceRoot, candidateRoot, portfoliomodel.NewStore(sourceRoot), portfoliomodel.NewStore(candidateRoot), newByOld); err != nil || !ok {
+		t.Fatalf("legacy verification detail=%s err=%v", detail, err)
+	}
+}
+
+func TestConfigurePortfolioRejectsMissingGenerationFingerprint(t *testing.T) {
+	deps, _, newKey, mappings, candidate := rotationOpsFixture(t)
+	contractPath, err := filepath.Abs("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRICING_CONTRACT_FILE", contractPath)
+	candidateRoot := prepareCandidateForTest(t, deps, mappings, candidate)
+	publishPointerForTest(t, deps, candidate)
+	if err := os.Remove(filepath.Join(candidateRoot, "settings", "pricing-key-fingerprint.json")); err != nil {
+		t.Fatal(err)
+	}
+	keyFile := writeKeyFile(t, t.TempDir(), newKey)
+	if err := ConfigurePortfolio(deps, keyFile); err == nil {
+		_ = deps.PortfolioGeneration.Close()
+		t.Fatal("missing generation fingerprint was recreated and accepted")
+	}
+	if deps.PortfolioGeneration != nil {
+		t.Fatal("failed configuration left a portfolio generation")
 	}
 }
