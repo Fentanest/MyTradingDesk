@@ -434,7 +434,8 @@ func verifyRotationPricing(sourceRoot, candidateRoot, contractPath string, sourc
 		}
 	}
 	accountCount := func(root string) (int, error) {
-		entries, err := os.ReadDir(filepath.Join(root, "settings", "accounts"))
+		accountsRoot := filepath.Join(root, "settings", "accounts")
+		entries, err := os.ReadDir(accountsRoot)
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil
 		}
@@ -443,9 +444,20 @@ func verifyRotationPricing(sourceRoot, candidateRoot, contractPath string, sourc
 		}
 		count := 0
 		for _, entry := range entries {
-			if entry.IsDir() {
-				count++
+			if !entry.IsDir() {
+				continue
 			}
+			info, err := os.Lstat(filepath.Join(accountsRoot, entry.Name(), "cost-pricing-overrides.json"))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+				return 0, fmt.Errorf("pricing override must be a regular file")
+			}
+			count++
 		}
 		return count, nil
 	}
@@ -465,36 +477,80 @@ func verifyRotationPricing(sourceRoot, candidateRoot, contractPath string, sourc
 		if srcErr != nil {
 			return false, "", srcErr
 		}
-		srcOverlay := rawOverlay
-		if srcSettings != nil {
-			normalized, _, err := srcSettings.Read(mapping.OldRef)
-			if err != nil {
-				return false, "", errors.New("source pricing overlay is unreadable")
-			}
-			if !reflect.DeepEqual(rawOverlay.PricingProfile, normalized.PricingProfile) || !reflect.DeepEqual(rawOverlay.Overrides, normalized.Overrides) {
-				return false, fmt.Sprintf("source pricing normalization differs for %s", mapping.OldRef), nil
-			}
-			srcOverlay = normalized
+		candidateRaw, err := readPricingOverlay(candidateRoot, mapping.NewRef)
+		if err != nil {
+			return false, "", err
 		}
-		candOverlay, _, err := candSettings.Read(mapping.NewRef)
+		// The disk store must be byte-semantically identical apart from AccountRef.
+		if !equalRawPricingOverlay(rawOverlay, candidateRaw) {
+			return false, fmt.Sprintf("pricing overlay file differs for %s", mapping.NewRef), nil
+		}
+		if srcSettings == nil {
+			// No source fingerprint: the source cannot be normalized by a Store,
+			// but the candidate must still read and compute a revision.
+			candOverlay, _, err := candSettings.Read(mapping.NewRef)
+			if err != nil {
+				return false, "", errors.New("candidate pricing overlay is unreadable")
+			}
+			if !reflect.DeepEqual(candOverlay.PricingProfile, rawOverlay.PricingProfile) || !overridesSubset(candOverlay.Overrides, rawOverlay.Overrides) {
+				return false, fmt.Sprintf("candidate pricing normalization differs for %s", mapping.NewRef), nil
+			}
+			if _, err := candSettings.Revision(mapping.NewRef); err != nil {
+				return false, "", errors.New("candidate pricing revision is unavailable")
+			}
+			continue
+		}
+		srcOverlay, srcWarnings, err := srcSettings.Read(mapping.OldRef)
+		if err != nil {
+			return false, "", errors.New("source pricing overlay is unreadable")
+		}
+		candOverlay, candWarnings, err := candSettings.Read(mapping.NewRef)
 		if err != nil {
 			return false, "", errors.New("candidate pricing overlay is unreadable")
 		}
-		if !reflect.DeepEqual(srcOverlay.PricingProfile, candOverlay.PricingProfile) || !reflect.DeepEqual(srcOverlay.Overrides, candOverlay.Overrides) {
+		if !reflect.DeepEqual(srcOverlay.PricingProfile, candOverlay.PricingProfile) || !reflect.DeepEqual(srcOverlay.Overrides, candOverlay.Overrides) || !reflect.DeepEqual(srcWarnings, candWarnings) {
 			return false, fmt.Sprintf("pricing overlay differs for %s", mapping.NewRef), nil
 		}
-		if srcSettings != nil {
-			srcRevision, err := srcSettings.Revision(mapping.OldRef)
-			if err != nil {
-				return false, "", errors.New("source pricing revision is unavailable")
-			}
-			candRevision, err := candSettings.Revision(mapping.NewRef)
-			if err != nil || srcRevision != candRevision {
-				return false, fmt.Sprintf("pricing revision differs for %s", mapping.NewRef), nil
-			}
+		srcRevision, err := srcSettings.Revision(mapping.OldRef)
+		if err != nil {
+			return false, "", errors.New("source pricing revision is unavailable")
+		}
+		candRevision, err := candSettings.Revision(mapping.NewRef)
+		if err != nil || srcRevision != candRevision {
+			return false, fmt.Sprintf("pricing revision differs for %s", mapping.NewRef), nil
 		}
 	}
 	return true, "", nil
+}
+
+func equalRawPricingOverlay(left, right pricingmodel.Overlay) bool {
+	if left.SchemaVersion != right.SchemaVersion || left.Broker != right.Broker || !reflect.DeepEqual(left.PricingProfile, right.PricingProfile) {
+		return false
+	}
+	return reflect.DeepEqual(normalizeOverrides(left.Overrides), normalizeOverrides(right.Overrides))
+}
+
+func normalizeOverrides(overrides []pricingmodel.Override) []pricingmodel.Override {
+	if len(overrides) == 0 {
+		return []pricingmodel.Override{}
+	}
+	return overrides
+}
+
+func overridesSubset(normalized, raw []pricingmodel.Override) bool {
+	for _, candidate := range normalized {
+		found := false
+		for _, original := range raw {
+			if reflect.DeepEqual(candidate, original) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func readPricingOverlay(dataRoot, ref string) (pricingmodel.Overlay, error) {

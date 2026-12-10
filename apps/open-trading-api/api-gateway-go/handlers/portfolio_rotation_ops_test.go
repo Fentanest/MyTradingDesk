@@ -520,3 +520,121 @@ func TestConfigurePortfolioRejectsMissingGenerationFingerprint(t *testing.T) {
 		t.Fatal("failed configuration left a portfolio generation")
 	}
 }
+
+func TestRotationVerifyPricingAcceptsLegacyNullAndOrphanOverrides(t *testing.T) {
+	cases := map[string]struct {
+		overlay       func(ref string) string
+		wantWarnings  []string
+		wantOverrides int
+	}{
+		"legacy-null": {
+			overlay: func(ref string) string {
+				return `{"schema_version":1,"account_ref":"` + ref + `","broker":"kiwoom","overrides":null}`
+			},
+			wantOverrides: 0,
+		},
+		"orphan-override": {
+			overlay: func(ref string) string {
+				return `{"schema_version":1,"account_ref":"` + ref + `","broker":"kiwoom","overrides":[` +
+					`{"row_id":"deprecated.kr.fee","patch":{"/notional_rate":"0.001"}},` +
+					`{"row_id":"kiwoom.kr.stock.krx","patch":{"/notional_rate":"0.0003"}}]}`
+			},
+			wantWarnings:  []string{"orphan_override:deprecated.kr.fee"},
+			wantOverrides: 1,
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			deps, oldKey, newKey, mappings, candidate := rotationOpsFixture(t)
+			oldRef, newRef := mappings[0].OldRef, mappings[0].NewRef
+			overlayPath := filepath.Join(deps.DataRoot, "settings", "accounts", oldRef, "cost-pricing-overrides.json")
+			if err := os.WriteFile(overlayPath, []byte(testCase.overlay(oldRef)+"\n"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			// An empty account directory is not an overlay and must not change the count.
+			if err := os.MkdirAll(filepath.Join(deps.DataRoot, "settings", "accounts", "acct_ZZZZZZZZZZZZZZZZZZZZZZZZ"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			contractPath, err := filepath.Abs("../../contracts/cost-pricing-defaults.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidateRoot := prepareCandidateForTest(t, deps, mappings, candidate)
+			report, err := VerifyPortfolioKeyRotation(deps.DataRoot, candidateRoot, deps.DataRoot, contractPath, oldKey, newKey, mappings)
+			if err != nil || !report.OK {
+				t.Fatalf("report=%#v err=%v", report, err)
+			}
+			contract, err := pricingmodel.LoadFile(contractPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srcSettings, err := pricingmodel.NewStore(deps.DataRoot, contract, oldKey, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candSettings, err := pricingmodel.NewStoreForGeneration(candidateRoot, contract, newKey, candidate.ID, candidate.KeySelector, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srcOverlay, srcWarnings, err := srcSettings.Read(oldRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candOverlay, candWarnings, err := candSettings.Read(newRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(srcWarnings, candWarnings) || len(srcWarnings) != len(testCase.wantWarnings) {
+				t.Fatalf("warnings src=%v cand=%v want=%v", srcWarnings, candWarnings, testCase.wantWarnings)
+			}
+			for index := range testCase.wantWarnings {
+				if srcWarnings[index] != testCase.wantWarnings[index] {
+					t.Fatalf("warnings src=%v want=%v", srcWarnings, testCase.wantWarnings)
+				}
+			}
+			if !reflect.DeepEqual(srcOverlay.Overrides, candOverlay.Overrides) || len(candOverlay.Overrides) != testCase.wantOverrides {
+				t.Fatalf("overrides src=%#v cand=%#v", srcOverlay.Overrides, candOverlay.Overrides)
+			}
+			srcRevision, err := srcSettings.Revision(oldRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candRevision, err := candSettings.Revision(newRef)
+			if err != nil || srcRevision != candRevision {
+				t.Fatalf("revision src=%s cand=%s err=%v", srcRevision, candRevision, err)
+			}
+		})
+	}
+}
+
+func TestRotationVerifyPricingRejectsTamperedCandidateOverlay(t *testing.T) {
+	deps, oldKey, newKey, mappings, candidate := rotationOpsFixture(t)
+	contractPath, err := filepath.Abs("../../contracts/cost-pricing-defaults.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidateRoot := prepareCandidateForTest(t, deps, mappings, candidate)
+	path := filepath.Join(candidateRoot, "settings", "accounts", mappings[0].NewRef, "cost-pricing-overrides.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overlay pricingmodel.Overlay
+	if err := json.Unmarshal(raw, &overlay); err != nil {
+		t.Fatal(err)
+	}
+	if len(overlay.Overrides) != 1 {
+		t.Fatalf("candidate overlay=%#v", overlay)
+	}
+	overlay.Overrides[0].Patch["/notional_rate"] = "0.0009"
+	tampered, err := json.Marshal(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(tampered, '\n'), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyPortfolioKeyRotation(deps.DataRoot, candidateRoot, deps.DataRoot, contractPath, oldKey, newKey, mappings); err == nil {
+		t.Fatal("tampered candidate pricing overlay passed verification")
+	}
+}
