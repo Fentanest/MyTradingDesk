@@ -12,7 +12,7 @@ import (
 
 func TestNetworkSelection(t *testing.T) {
 	for _, tc := range []struct{ network, addr, want string }{
-		{"tcp", "openapi.koreainvestment.com:9443", "tcp4"},
+		{"tcp", "api.example.invalid:9443", "tcp4"},
 		{"tcp", "210.107.75.32:9443", "tcp4"},
 		{"tcp", "[::ffff:210.107.75.32]:9443", "tcp4"},
 		{"tcp", "[::1]:443", "tcp"},

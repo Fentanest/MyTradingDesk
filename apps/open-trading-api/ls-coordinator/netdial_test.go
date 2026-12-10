@@ -8,7 +8,7 @@ import (
 
 func TestIPv4NetworkSelection(t *testing.T) {
 	for _, tc := range []struct{ network, addr, want string }{
-		{"tcp", "openapi.ls-sec.co.kr:8080", "tcp4"},
+		{"tcp", "api.example.invalid:8080", "tcp4"},
 		{"tcp", "210.107.75.32:8080", "tcp4"},
 		{"tcp", "[::1]:8080", "tcp"},
 		{"tcp4", "[::1]:8080", "tcp4"},
@@ -25,7 +25,7 @@ func TestIPv4DialWrapperNarrowsOnlyHostnames(t *testing.T) {
 		seen = network
 		return nil, nil
 	})
-	_, _ = wrapped(context.Background(), "tcp", "openapi.ls-sec.co.kr:8080")
+	_, _ = wrapped(context.Background(), "tcp", "api.example.invalid:8080")
 	if seen != "tcp4" {
 		t.Fatalf("hostname dial network = %q, want tcp4", seen)
 	}
