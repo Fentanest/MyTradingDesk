@@ -20,6 +20,8 @@ COPY api-gateway-go/ ./
 # 정적 바이너리 빌드
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
     go build -mod=readonly -ldflags="-w -s" -o api-gateway .
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
+    go build -mod=readonly -ldflags="-w -s" -o portfolio-key-rotate ./cmd/portfolio-key-rotate
 
 # 런타임 이미지
 FROM alpine:3.20
@@ -33,6 +35,7 @@ ENV TZ=Asia/Seoul
 
 WORKDIR /app
 COPY --from=builder /src/api-gateway-go/api-gateway ./
+COPY --from=builder /src/api-gateway-go/portfolio-key-rotate ./
 COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy.json
 COPY contracts/order-response-contract.json /app/contracts/order-response-contract.json
 COPY contracts/cost-pricing-defaults.json /app/contracts/cost-pricing-defaults.json

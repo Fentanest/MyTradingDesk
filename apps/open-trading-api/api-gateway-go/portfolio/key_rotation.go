@@ -7,6 +7,7 @@ package portfolio
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,11 +15,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
+
+var generationIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 type RotationPhase string
 
@@ -73,21 +78,52 @@ type AccountRefRotation struct {
 	failpoint func(string) error
 }
 
+// RotationOpenOptions extends the durable rotation boundary without changing
+// the historical OpenAccountRefRotation contract.
+type RotationOpenOptions struct {
+	// AllowSameKeyForRemap admits an account-number change under one HMAC key.
+	// Callers must still prove at least one OldRef != NewRef mapping.
+	AllowSameKeyForRemap bool
+	// ArchiveCompleted moves a published/retiring rotation into history before
+	// opening the next rotation on the same root.
+	ArchiveCompleted bool
+}
+
 func OpenAccountRefRotation(root string, old, candidate RotationGeneration) (*AccountRefRotation, error) {
+	return OpenAccountRefRotationWithOptions(root, old, candidate, RotationOpenOptions{})
+}
+
+func OpenAccountRefRotationWithOptions(root string, old, candidate RotationGeneration, opts RotationOpenOptions) (*AccountRefRotation, error) {
 	root = filepath.Clean(strings.TrimSpace(root))
-	if root == "." || !validRotationGeneration(old) || !validRotationGeneration(candidate) || old.ID == candidate.ID || old.KeyFingerprint == candidate.KeyFingerprint || old.SourceManifestHash != candidate.SourceManifestHash {
+	sameKey := old.KeyFingerprint == candidate.KeyFingerprint
+	if root == "." || !validRotationGeneration(old) || !validRotationGeneration(candidate) || old.ID == candidate.ID || (sameKey && !opts.AllowSameKeyForRemap) || old.SourceManifestHash != candidate.SourceManifestHash {
 		return nil, errors.New("invalid rotation generations")
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(filepath.Join(root, "rotation-state.json")); err == nil {
-		return nil, errors.New("rotation state already exists; resume it")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	lock, err := acquireRotationLock(root)
 	if err != nil {
+		return nil, err
+	}
+	releaseLock := func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	}
+	statePath := filepath.Join(root, "rotation-state.json")
+	raw, err := os.ReadFile(statePath)
+	switch {
+	case err == nil:
+		if !opts.ArchiveCompleted {
+			releaseLock()
+			return nil, errors.New("rotation state already exists; resume it")
+		}
+		if err := archiveCompletedRotation(root, old, raw); err != nil {
+			releaseLock()
+			return nil, err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		releaseLock()
 		return nil, err
 	}
 	r := &AccountRefRotation{root: root, lockFile: lock, admission: true, state: RotationState{SchemaVersion: 1, Phase: RotationPrepared, Old: old, Candidate: candidate, NextLSN: old.AppliedLSN}}
@@ -98,11 +134,56 @@ func OpenAccountRefRotation(root string, old, candidate RotationGeneration) (*Ac
 	return r, nil
 }
 
+// archiveCompletedRotation moves the previous round's durable state into
+// history/ only when the pointer proves that round was fully published.
+func archiveCompletedRotation(root string, old RotationGeneration, raw []byte) error {
+	var state RotationState
+	if json.Unmarshal(raw, &state) != nil || state.SchemaVersion != 1 || !validRotationGeneration(state.Old) || !validRotationGeneration(state.Candidate) || !validRotationPhase(state.Phase) {
+		return errors.New("invalid durable rotation state")
+	}
+	if state.Phase != RotationPublished && state.Phase != RotationRetiring {
+		return errors.New("previous rotation is not complete")
+	}
+	pointer, err := readActiveGenerationPointer(root)
+	if err != nil {
+		return err
+	}
+	if pointer.ID != state.Candidate.ID || pointer.ID != old.ID || pointer.RotationGeneration != state.Candidate || state.Candidate != old {
+		return errors.New("completed rotation does not match active generation")
+	}
+	history := filepath.Join(root, "history")
+	if err := os.MkdirAll(history, 0o700); err != nil {
+		return err
+	}
+	for _, name := range []string{"migration.wal.jsonl", "rotation-state.json"} {
+		source := filepath.Join(root, name)
+		if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		suffix := ".state.json"
+		if name == "migration.wal.jsonl" {
+			suffix = ".wal.jsonl"
+		}
+		if err := os.Rename(source, filepath.Join(history, old.ID+suffix)); err != nil {
+			return err
+		}
+	}
+	if err := syncDirectory(history); err != nil {
+		return err
+	}
+	return syncDirectory(root)
+}
+
 // ResumeAccountRefRotation restores only durable local state. Replaying the
 // WAL into each store remains explicit so a caller must supply that store's
 // lock-aware idempotent apply function before advancing.
 func ResumeAccountRefRotation(root string) (*AccountRefRotation, error) {
 	root = filepath.Clean(strings.TrimSpace(root))
+	if root == "." {
+		return nil, errors.New("invalid rotation root")
+	}
 	raw, err := os.ReadFile(filepath.Join(root, "rotation-state.json"))
 	if err != nil {
 		return nil, err
@@ -123,28 +204,33 @@ func ResumeAccountRefRotation(root string) (*AccountRefRotation, error) {
 	pointer, pointerErr := readActiveGenerationPointer(root)
 	if pointerErr == nil {
 		if pointer.ID == state.Old.ID {
-			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-			_ = lock.Close()
-			return nil, errors.New("active generation pointer regressed to old generation")
-		}
-		if pointer.RotationGeneration != state.Candidate {
-			if !validRotationGeneration(pointer.RotationGeneration) || pointer.AppliedLSN != state.Candidate.AppliedLSN || pointer.SourceManifestHash != state.Candidate.SourceManifestHash {
+			// The previous generation's pointer legitimately stays active until
+			// publication. Only a pointer that regressed after publish is corrupt.
+			if state.Phase == RotationPublished || state.Phase == RotationRetiring {
 				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 				_ = lock.Close()
-				return nil, errors.New("active generation pointer does not match durable rotation state")
+				return nil, errors.New("active generation pointer regressed to old generation")
 			}
-			state.Candidate = pointer.RotationGeneration
-		}
-		// The pointer is the publication commit record. A crash after its rename
-		// but before rotation-state persistence must resume as Published, never
-		// reopen the Ready candidate or the old runtime bundle.
-		if state.Phase != RotationRetiring {
-			state.Phase = RotationPublished
-		}
-		if err := durableJSON(filepath.Join(root, "rotation-state.json"), state); err != nil {
-			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-			_ = lock.Close()
-			return nil, err
+		} else {
+			if pointer.RotationGeneration != state.Candidate {
+				if !validRotationGeneration(pointer.RotationGeneration) || pointer.AppliedLSN != state.Candidate.AppliedLSN || pointer.SourceManifestHash != state.Candidate.SourceManifestHash {
+					_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+					_ = lock.Close()
+					return nil, errors.New("active generation pointer does not match durable rotation state")
+				}
+				state.Candidate = pointer.RotationGeneration
+			}
+			// The pointer is the publication commit record. A crash after its rename
+			// but before rotation-state persistence must resume as Published, never
+			// reopen the Ready candidate or the old runtime bundle.
+			if state.Phase != RotationRetiring {
+				state.Phase = RotationPublished
+			}
+			if err := durableJSON(filepath.Join(root, "rotation-state.json"), state); err != nil {
+				_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+				_ = lock.Close()
+				return nil, err
+			}
 		}
 	} else if state.Phase == RotationPublished || state.Phase == RotationRetiring {
 		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
@@ -178,8 +264,169 @@ func acquireRotationLock(root string) (*os.File, error) {
 	return lock, nil
 }
 
+// validGenerationID keeps a generation identifier safe to join under the
+// generations/ directory. Path separators and the two dot entries are rejected
+// before any path construction or removal.
+func validGenerationID(id string) bool {
+	if id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+		return false
+	}
+	return generationIDPattern.MatchString(id)
+}
+
+// ValidGenerationID exposes the path-safety predicate for callers that only
+// have a pointer id.
+func ValidGenerationID(id string) bool { return validGenerationID(id) }
+
+// NewGenerationID derives a unique generation identifier from the current time,
+// a random nonce, and the leading eight hex characters of the key fingerprint.
+func NewGenerationID(now time.Time, keyFingerprint string) (string, error) {
+	hexPart, ok := strings.CutPrefix(strings.TrimSpace(keyFingerprint), "sha256:")
+	if !ok || len(hexPart) < 8 {
+		return "", errors.New("invalid key fingerprint for generation id")
+	}
+	if _, err := hex.DecodeString(hexPart[:8]); err != nil {
+		return "", errors.New("invalid key fingerprint for generation id")
+	}
+	nonce := make([]byte, 4)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("gen-%s-%s-%s", now.UTC().Format("20060102T150405Z"), hex.EncodeToString(nonce), strings.ToLower(hexPart[:8])), nil
+}
+
+// AcquireRuntimeLockShared lets the running gateway hold a shared lock for its
+// whole lifetime; an offline writer taking LOCK_EX can then prove it is alone.
+func AcquireRuntimeLockShared(rotationRoot string) (*os.File, error) {
+	return acquireRuntimeLock(rotationRoot, syscall.LOCK_SH)
+}
+
+func AcquireRuntimeLockExclusive(rotationRoot string) (*os.File, error) {
+	return acquireRuntimeLock(rotationRoot, syscall.LOCK_EX)
+}
+
+func acquireRuntimeLock(rotationRoot string, mode int) (*os.File, error) {
+	root := filepath.Clean(strings.TrimSpace(rotationRoot))
+	if root == "." {
+		return nil, errors.New("invalid rotation root")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(root, "runtime.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("portfolio rotation runtime is busy: %w", err)
+	}
+	return file, nil
+}
+
+func ReleaseFileLock(file *os.File) error {
+	if file == nil {
+		return nil
+	}
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	return file.Close()
+}
+
+// ProbeRuntimeLockHeld reports whether another process holds the runtime lock.
+// It is read-only: an exclusive attempt that fails immediately is released.
+func ProbeRuntimeLockHeld(rotationRoot string) (bool, error) {
+	path := filepath.Join(filepath.Clean(strings.TrimSpace(rotationRoot)), "runtime.lock")
+	file, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return true, nil
+		}
+		return false, err
+	}
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	return false, nil
+}
+
 func validRotationGeneration(g RotationGeneration) bool {
-	return strings.TrimSpace(g.ID) != "" && strings.TrimSpace(g.KeySelector) != "" && strings.HasPrefix(g.KeyFingerprint, "sha256:") && strings.HasPrefix(g.SourceManifestHash, "sha256:")
+	return validGenerationID(g.ID) && strings.TrimSpace(g.KeySelector) != "" && strings.HasPrefix(g.KeyFingerprint, "sha256:") && strings.HasPrefix(g.SourceManifestHash, "sha256:")
+}
+
+// ReadActiveGenerationPointer exposes the durable publication truth to the
+// offline rotation CLI without opening a mutable rotation.
+func ReadActiveGenerationPointer(root string) (ActiveGenerationPointer, error) {
+	root = filepath.Clean(strings.TrimSpace(root))
+	if root == "." {
+		return ActiveGenerationPointer{}, errors.New("invalid rotation root")
+	}
+	return readActiveGenerationPointer(root)
+}
+
+// OpaqueAccountRef is the production account-reference pseudonym, shared by the
+// rotation CLI and tests so both derive identical refs.
+func OpaqueAccountRef(key []byte, broker, identity string) string {
+	return opaqueAccountRef(key, broker, identity)
+}
+
+// AbortAccountRefRotation discards only a not-yet-published rotation. It never
+// touches active-generation.json and refuses once the candidate is durable.
+func AbortAccountRefRotation(root string) (RotationState, error) {
+	root = filepath.Clean(strings.TrimSpace(root))
+	if root == "." {
+		return RotationState{}, errors.New("invalid rotation root")
+	}
+	lock, err := acquireRotationLock(root)
+	if err != nil {
+		return RotationState{}, err
+	}
+	defer func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	}()
+	raw, err := os.ReadFile(filepath.Join(root, "rotation-state.json"))
+	if err != nil {
+		return RotationState{}, err
+	}
+	var state RotationState
+	if json.Unmarshal(raw, &state) != nil || state.SchemaVersion != 1 || !validRotationGeneration(state.Old) || !validRotationGeneration(state.Candidate) || !validRotationPhase(state.Phase) {
+		return RotationState{}, errors.New("invalid durable rotation state")
+	}
+	pointer, pointerErr := readActiveGenerationPointer(root)
+	if pointerErr == nil {
+		if pointer.ID == state.Candidate.ID {
+			return RotationState{}, errors.New("rotation is already published; abort is not available")
+		}
+	} else if !errors.Is(pointerErr, os.ErrNotExist) {
+		return RotationState{}, pointerErr
+	}
+	if state.Phase == RotationPublished || state.Phase == RotationRetiring {
+		return RotationState{}, errors.New("rotation is already published; abort is not available")
+	}
+	for _, name := range []string{"migration.wal.jsonl", "rotation-state.json"} {
+		path := filepath.Join(root, name)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return RotationState{}, err
+		}
+	}
+	if err := syncDirectory(root); err != nil {
+		return RotationState{}, err
+	}
+	return state, nil
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }
 
 func validRotationPhase(phase RotationPhase) bool {

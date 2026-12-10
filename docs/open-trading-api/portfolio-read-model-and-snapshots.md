@@ -71,6 +71,38 @@ HMAC key와 broker/계좌 identity로 `acct_...` ref를 만든다. key는
 최초 기동 시 원자 기록한다. 이후 지문이 다르면 읽기는 허용하지만 모든 설정 쓰기를
 잠근다. 계좌번호·마스킹 계좌번호는 설정 DTO에도 없다.
 
+### 오프라인 키·계좌 회전 도구
+
+이미지에는 `/app/portfolio-key-rotate`가 함께 들어간다. `api-gateway`가
+`<dataRoot>/portfolio/rotation/runtime.lock`을 공유 잠금으로 잡고 있는 동안에는
+`apply`·`resume`·`abort`가 즉시 거절되므로 회전은 게이트웨이를 멈춘 뒤에만 한다.
+`status`·`plan`·`verify`는 읽기 전용이다.
+
+1. `docker compose stop api-gateway`
+2. `plan --old-key-file <현재 키> --new-key-file <새 키> [--account-map-file <매핑>]`로
+   지문·표면별 파일 수·`old_ref → new_ref` 대응표·orphan을 확인한다.
+3. `apply ...`가 격리 세대(`portfolio/generations/<generation_id>`)를 만들고
+   스냅샷·수익률·설정·overview·자동화·감사 바이트를 전후 대조한 뒤
+   `active-generation.json`을 내구 공개한다.
+4. `portfolio-account-hmac-key` 파일을 새 키로 교체하고 `api-gateway`를 다시 올린다.
+   공개 후에는 이전 세대로 되돌리지 않는다. 되돌림이 필요하면 새 키를 old, 이전 키를
+   new로 두고 `apply`를 다시 실행해 `gen3` 같은 새 세대를 전진 발행한다.
+5. 중단된 미공개 회차는 `resume`으로 단계·검증 상태를 보고, `Ready`면
+   `resume --complete`, 폐기면 `abort`로 `generations/<candidate_id>`를 지운다.
+   `Published`/`Retiring`은 `abort`가 거절하며 `active-generation.json`은 바뀌지 않는다.
+
+입력은 문자열 인자가 아니라 파일 경로만 받는다. 키·매핑 파일은 `O_NOFOLLOW` 정규
+파일, `0600`/`0640`, 크기 상한을 검사하고, `--new-key-file`·`--account-map-file`·
+`--out-report`는 `--credentials-dir`(`/run/secrets/api-gateway`)와
+`<dataRoot>/portfolio/` 내부에 두면 거절한다(allowlist 기동 치명 오류 방지).
+`--credentials-dir`는 `.env`나 `os.Environ()`을 섞지 않고 allowlist 파일만 읽는다.
+
+토스처럼 `AccountNo:AccountSeq` 조합이 필요한 계좌나 계좌번호 자체가 바뀌는 경우에는
+`--account-map-file`에 broker별 `old_identity`/`new_identity`를 적는다. 계좌번호가
+바뀌면 `.env`와 `materialize-owner-secret-files.py`도 함께 갱신해 게이트웨이와 코어가
+같은 값을 쓰게 한 뒤 재기동한다. 증권사 앱키만 바뀌고 계좌번호가 같으면 `account_ref`는
+변하지 않는다.
+
 Overview cache는 아래 두 파일로 분리해 tempfile write, file `fsync`, atomic rename,
 directory `fsync`로 저장한다.
 

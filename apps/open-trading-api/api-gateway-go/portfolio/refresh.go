@@ -115,6 +115,11 @@ func (c *RefreshCoordinator) RefreshPinned(ctx context.Context, mode RefreshMode
 	if c == nil || c.service == nil || c.store == nil {
 		return OverviewCache{}, fmt.Errorf("portfolio refresh runtime unavailable")
 	}
+	if c.admission != nil {
+		if err := c.admission.CheckGeneration(c.generationID); err != nil {
+			return OverviewCache{}, err
+		}
+	}
 	if !validRefreshMode(mode) {
 		return OverviewCache{}, fmt.Errorf("invalid portfolio refresh mode")
 	}

@@ -367,9 +367,25 @@ func (s *Store) writeCaptureDay(day CaptureDayState) error {
 	return write()
 }
 
+// ApplyCaptureDayMutation replays a capture-day write into a selected
+// generation. It rewrites refs, re-reads candidate intents, sorts both parallel
+// slices, and recomputes the configuration generation.
 func (s *Store) ApplyCaptureDayMutation(payload json.RawMessage, refs map[string]string) error {
 	var day CaptureDayState
 	if err := json.Unmarshal(payload, &day); err != nil || day.SchemaVersion != 2 || day.LogicalDate == "" || len(day.Expected) != len(day.Accounts) {
+		return fmt.Errorf("capture_day_invalid")
+	}
+	if err := RewriteCaptureDayStateForGeneration(s, &day, refs); err != nil {
+		return err
+	}
+	return writeCaptureAtomic(filepath.Join(s.dayRoot(), day.LogicalDate+".json"), day)
+}
+
+// RewriteCaptureDayStateForGeneration maps capture-day refs through the
+// rotation mapping, reads the candidate intent generation for completed
+// accounts, and restores the paired (Expected, Accounts) ordering.
+func RewriteCaptureDayStateForGeneration(s *Store, day *CaptureDayState, refs map[string]string) error {
+	if s == nil || day == nil || len(day.Expected) != len(day.Accounts) {
 		return fmt.Errorf("capture_day_invalid")
 	}
 	for i := range day.Expected {
@@ -391,12 +407,7 @@ func (s *Store) ApplyCaptureDayMutation(payload json.RawMessage, refs map[string
 			day.Accounts[i].InputGeneration = intent.InputGeneration
 		}
 	}
-	_, generation, err := bindRegistration(nil, day.Expected)
-	if err != nil {
-		return err
-	}
-	day.ConfigurationGeneration = generation
-	return writeCaptureAtomic(filepath.Join(s.dayRoot(), day.LogicalDate+".json"), day)
+	return sortCaptureDayRegistrations(day)
 }
 
 // VerifyDay is read-only. A completion marker alone is not proof that the three

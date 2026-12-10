@@ -159,6 +159,24 @@ func loadCredentialFiles(cfg *Config, root string, required []string) error {
 	return nil
 }
 
+// LoadCredentialDirOnly loads only the allowlisted owner secret files under root
+// into a fresh Config. It deliberately never calls loadDotEnv or reads
+// os.Environ for secrets, so the offline key-rotation CLI cannot mix ambient
+// credentials into account identity collection.
+func LoadCredentialDirOnly(root string) (*Config, error) {
+	cfg := &Config{MyProd: "01", KiwoomProductCode: "01"}
+	if err := loadCredentialFiles(cfg, root, nil); err != nil {
+		return nil, err
+	}
+	if value := strings.TrimSpace(os.Getenv("KIS_PRODUCT_CODE")); value != "" {
+		cfg.MyProd = value
+	}
+	if value := strings.TrimSpace(os.Getenv("KIWOOM_PRODUCT_CODE")); value != "" {
+		cfg.KiwoomProductCode = value
+	}
+	return cfg, nil
+}
+
 // ReadDeferredCredential reads an allowlisted optional owner secret without
 // copying it into Config or os.Environ. Only dedicated collectors may use this
 // boundary; startup intentionally validates the directory name but not the
