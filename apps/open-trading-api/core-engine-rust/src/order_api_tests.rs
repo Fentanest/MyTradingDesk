@@ -405,3 +405,123 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
     std::fs::remove_dir(originals).unwrap();
     std::fs::remove_dir(root).unwrap();
 }
+
+// B4/D2: preview resolution must consume the wts calendar, not an empty holiday
+// set plus static clock. These fixtures stay inside the test temp directory.
+fn hotfix_b_request(venue: Option<&str>) -> UiOrderRequest {
+    let mut value = serde_json::json!({
+        "mode": "prod",
+        "access_token": "fixture",
+        "code": "005930",
+        "side": "buy",
+        "qty": 1,
+        "price": 70000,
+        "order_type": "limit"
+    });
+    if let Some(venue) = venue {
+        value["venue"] = venue.into();
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn order_resolution_blocks_kr_weekday_holiday_from_parity_fixture() {
+    let temp = crate::test_temp::TestTempDir::new("hotfix-b-holiday");
+    let root = temp.path().to_path_buf();
+    std::fs::create_dir_all(root.join("shared")).unwrap();
+    std::fs::write(
+        root.join("shared/wts-calendar.json"),
+        include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+    )
+    .unwrap();
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-09T10:00:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(body) = order_resolution_with_clock(root.to_str().unwrap(), &hotfix_b_request(None), at);
+    assert_eq!(body["blocked"], true, "{body}");
+    assert_eq!(body["block_reason"], "calendar_unverified", "{body}");
+}
+
+#[test]
+fn order_resolution_blocks_when_calendar_file_is_absent() {
+    let temp = crate::test_temp::TestTempDir::new("hotfix-b-absent");
+    let root = temp.path().to_path_buf();
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-19T15:50:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(body) = order_resolution_with_clock(root.to_str().unwrap(), &hotfix_b_request(Some("KRX")), at);
+    assert_eq!(body["blocked"], true, "{body}");
+    assert_eq!(body["block_reason"], "calendar_unverified", "{body}");
+}
+
+#[test]
+fn order_resolution_uses_suneung_boundary_windows() {
+    use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow, Contract};
+    let temp = crate::test_temp::TestTempDir::new("hotfix-b-suneung");
+    let root = temp.path().to_path_buf();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+    let mut entry =
+        crate::candle_expectations::tests::entry("kr", "krx", day, CalendarState::ConfirmedOpen);
+    let mut boundaries = BoundaryOverrides {
+        suppressed_windows: vec![],
+        timezone: "Asia/Seoul".into(),
+        windows: vec![BoundaryWindow {
+            window_code: "regular".into(),
+            start: "10:00:00".into(),
+            end: "16:30:00".into(),
+        }],
+        candle_slot_contract_sha256: Contract::load().unwrap().sha256,
+        boundary_proof_id: String::new(),
+    };
+    let sources = entry
+        .proof
+        .source_refs
+        .iter()
+        .cloned()
+        .zip(entry.proof.source_row_hashes.iter().cloned())
+        .collect::<Vec<_>>();
+    boundaries.boundary_proof_id = boundary_proof_id("kr", "krx", &entry.date, &boundaries, &sources);
+    entry.boundary_overrides = Some(boundaries);
+    crate::wts_calendar::write_fixture(&root, vec![entry]);
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-19T15:50:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(body) =
+        order_resolution_with_clock(root.to_str().unwrap(), &hotfix_b_request(Some("KRX")), at);
+    assert_eq!(body["blocked"], false, "{body}");
+    assert_eq!(body["resolved_venue"], "KRX", "{body}");
+    assert_eq!(body["resolved_order_type_code"], "00", "{body}");
+    assert!(
+        body["resolved_order_type_label"]
+            .as_str()
+            .is_some_and(|label| label.contains("본장")),
+        "{body}"
+    );
+    assert_eq!(body["normalized_price"], 70000, "{body}");
+}
+
+#[test]
+fn suppressed_boundary_window_does_not_open_live_order_session() {
+    use crate::calendar_contract::{BoundaryOverrides, BoundaryWindow};
+    use crate::session::{MarketSession, NxtPhase};
+    let boundaries = BoundaryOverrides {
+        suppressed_windows: vec!["after_execution".into()],
+        timezone: "Asia/Seoul".into(),
+        windows: vec![BoundaryWindow {
+            window_code: "after_execution".into(),
+            start: "15:40:00".into(),
+            end: "20:00:00".into(),
+        }],
+        candle_slot_contract_sha256: String::new(),
+        boundary_proof_id: String::new(),
+    };
+    let mut session = MarketSession::from_seconds_on(17 * 3600, true, "20261207");
+    session.nxt = NxtPhase::Closed;
+    apply_boundary_windows(&mut session, "nxt", &boundaries, 17 * 3600).unwrap();
+    assert_eq!(session.nxt, NxtPhase::Closed, "suppressed window opened NXT");
+    let mut unsuppressed = boundaries.clone();
+    unsuppressed.suppressed_windows.clear();
+    session.nxt = NxtPhase::Closed;
+    apply_boundary_windows(&mut session, "nxt", &unsuppressed, 17 * 3600).unwrap();
+    assert_eq!(session.nxt, NxtPhase::After, "control window must open NXT");
+}
