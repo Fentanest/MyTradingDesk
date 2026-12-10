@@ -3,6 +3,20 @@ use super::*;
 use chrono::{Datelike, NaiveDate};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+// history_tests.rs is compiled only as the test module declared by history.rs,
+// so this shared fixture helper needs no extra cfg attribute on the function.
+async fn seed_fixture_workspace(
+    manager: &WatchBotManager,
+    mut workspace: WatchBotWorkspaceFile,
+    job: WatchBotPersistedJob,
+) {
+    upsert_workspace_job(&mut workspace, job);
+    manager.inner.lock().await.workspaces.insert(
+        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        workspace,
+    );
+}
+
 #[tokio::test]
 async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
@@ -1026,12 +1040,12 @@ async fn split_p3b_f4_b2_budget_rotation() {
         "stocks":[{"code":"000660"},{"code":"005930"},{"code":"035420"}]
     }))
     .unwrap();
-    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
-    upsert_workspace_job(&mut workspace, job);
-    manager.inner.lock().await.workspaces.insert(
-        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
-        workspace,
-    );
+    seed_fixture_workspace(
+        &manager,
+        empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        job,
+    )
+    .await;
     let mut advanced_requests = 0;
     tokio::time::pause();
     for c in 0..3 {
@@ -1673,12 +1687,12 @@ async fn l2_72_correlation_cycle(
     if plant_held_cache {
         state.candles.put(&held_key, planted.clone()).unwrap();
     }
-    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
-    upsert_workspace_job(&mut workspace, job);
-    manager.inner.lock().await.workspaces.insert(
-        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
-        workspace,
-    );
+    seed_fixture_workspace(
+        &manager,
+        empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        job,
+    )
+    .await;
     TEST_CANDLE_NOW
         .scope(
             now,
