@@ -41,10 +41,11 @@ export function DeskMobileShell({
   const symbolScreen = useSheetHistory("desk-symbol");
   const [activeTab, setActiveTab] = useState<DeskMobileTabId>("orderbook");
   useEffect(() => {
+    const idleTab = controller.readOnlyProduct ? "info" : "chart";
     controller.setEntryVisible(symbolScreen.open);
-    controller.setTab(symbolScreen.open && (activeTab === "flow" || activeTab === "intraday" || activeTab === "info") ? activeTab : "chart");
-    return () => { controller.setEntryVisible(false); controller.setTab("chart"); };
-  }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible]);
+    controller.setTab(symbolScreen.open && (activeTab === "flow" || activeTab === "intraday" || activeTab === "info") ? activeTab : idleTab);
+    return () => { controller.setEntryVisible(false); controller.setTab(idleTab); };
+  }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible, controller.readOnlyProduct]);
 
   const openSymbol = (code: string, exchange?: string, productType?: DeskProductType) => {
     controller.setSelected(code, exchange, productType);

@@ -256,15 +256,15 @@ function DeskWatchlistSidebarImpl({
   const setProductFilter = (value: DeskSearchProductFilter) => setProductFilterState({ market, value });
   const productFilters = market === "kr" ? KR_PRODUCT_FILTERS : US_PRODUCT_FILTERS;
   // 관심 종목 밖 검색도 같은 결과·취소·선택 경로를 쓴다.
-  const [outside, setOutside] = useState<{ market: typeof market; keyword: string; result: DeskSymbolSearch } | null>(null);
-  const outsideResult = outside?.market === market && outside.keyword === keyword ? outside.result : null;
+  const [outside, setOutside] = useState<{ market: typeof market; keyword: string; productFilter: DeskSearchProductFilter; result: DeskSymbolSearch } | null>(null);
+  const outsideResult = outside?.market === market && outside.keyword === keyword && outside.productFilter === productFilter ? outside.result : null;
   useEffect(() => {
     setOutside(null);
     if (!keyword) return;
     let live = true;
     const timer = window.setTimeout(() => {
       void searchDeskSymbols(market, keyword, 8, {
-        onResult: result => { if (live) setOutside({ market, keyword, result }); },
+        onResult: result => { if (live) setOutside({ market, keyword, productFilter, result }); },
         isCancelled: () => !live,
       }, productFilter).catch(() => { if (live) setOutside(null); });
     }, 250);
@@ -382,7 +382,7 @@ function DeskWatchlistSidebarImpl({
           className={`ds-nav-row ${o.code === selected ? "ds-nav-row--active" : ""}`}>
           <span className="ds-data-md" style={{ fontWeight: 600 }}>
             {o.name}
-            {o.productLabel ? <span className="ds-badge ds-badge--muted ml-1" data-desk-product-badge={o.productType ?? o.productLabel}>{o.productLabel}</span> : null}
+            {o.productLabel && o.productType !== "stock" ? <span className="ds-badge ds-badge--muted ml-1" data-desk-product-badge={o.productType ?? o.productLabel}>{o.productLabel}</span> : null}
           </span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.code}</span>
         </button>
