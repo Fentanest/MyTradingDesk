@@ -79,6 +79,12 @@ export interface WatchBotAnalyticsReport {
       totalTaxEstimate: number;
       /** 체결은 있는데 수수료·매도 세금을 확인하지 못한 건수(합계에서 빠져 있음). */
       costUnconfirmedFills: number;
+      /** WTS #33: 증권사 정산으로 확인된 체결 건수(settled | settled_with_estimate). */
+      settledFills: number;
+      /** WTS #33: 체결일 요율 추정치로 표시 중인 체결 건수. */
+      estimatedFills: number;
+      /** WTS #33: 정산됐지만 ETF 세금만 아직 추정/미확인인 건수(위 costUnconfirmedFills에 포함). */
+      partialUnconfirmedFills: number;
       /** 그 미확인 비용의 보수적 상한 합(코어 장부 strategy_cost_reserve). */
       costUnconfirmedReserve: number;
       totalSlippage: number;
@@ -86,6 +92,42 @@ export interface WatchBotAnalyticsReport {
       drawdownRecoveryPoints: number | null;
     };
   };
+}
+
+/**
+ * WTS #33: one line of the cost table header naming how many fills are settled,
+ * estimated, partially/fully unknown, and the account-wide unknown-cost
+ * reserve. The reserve is separate: a compacted past fill can leave it while
+ * the shown fill count has no unknown rows.
+ */
+export function watchBotCostStatusSummary(
+  other: {
+    settledFills: number;
+    estimatedFills: number;
+    costUnconfirmedFills: number;
+    partialUnconfirmedFills: number;
+    costUnconfirmedReserve: number;
+  },
+  formatReserve: (value: number) => string,
+): string {
+  // costUnconfirmedFills includes the partially unconfirmed (settled ETF with an
+  // unknown fund tax); subtract it so neither state is counted twice.
+  const pureUnconfirmed = Math.max(
+    0,
+    other.costUnconfirmedFills - other.partialUnconfirmedFills,
+  );
+  const parts = [
+    other.settledFills > 0 ? `실제 ${other.settledFills}건` : "",
+    other.estimatedFills > 0 ? `추정 ${other.estimatedFills}건` : "",
+    other.partialUnconfirmedFills > 0
+      ? `일부 미확인 ${other.partialUnconfirmedFills}건(세금 합계 제외)`
+      : "",
+    pureUnconfirmed > 0 ? `미확인 ${pureUnconfirmed}건(합계 제외)` : "",
+  ].filter(Boolean);
+  if (other.costUnconfirmedReserve > 0) {
+    parts.push(`누적 미확인 상한 최대 ${formatReserve(other.costUnconfirmedReserve)}`);
+  }
+  return parts.join(" · ");
 }
 
 export const WATCH_BOT_ANALYTICS_COLORS = {
@@ -97,6 +139,72 @@ export const WATCH_BOT_ANALYTICS_COLORS = {
 
 function safeNumber(value: unknown): number | null {
   return typeof value === "number" && !Number.isNaN(value) ? value : null;
+}
+
+/** WTS #33: how a fill's cost is known — broker settlement, estimate, or unknown. */
+export type WatchBotFillCostStatusKind =
+  | "settled"
+  | "settled_with_estimate"
+  | "partial_unconfirmed"
+  | "estimated"
+  | "unconfirmed"
+  | "none";
+
+export interface WatchBotFillCostStatus {
+  status: WatchBotFillCostStatusKind;
+  /** Short Korean status for the fill row. */
+  label: string;
+  /** actual settled total - trade-date estimate total; null unless both exist. */
+  settlementDiff: number | null;
+}
+
+/**
+ * WTS #33: one shared cost state for the analytics and stock fill tables.
+ * A broker settlement is "실제 정산", but a KR ETF sell whose fund tax is only
+ * estimated (or still unknown) says so. Without a settlement the amounts are
+ * a trade-date estimate ("추정") or not resolved at all ("비용 미확인").
+ */
+export function watchBotFillCostStatus(fill: WatchBotFill): WatchBotFillCostStatus {
+  const isSell = fill.side.toUpperCase() === "SELL";
+  const quantity = fill.quantity || 0;
+  const fundTax = fill.fund_tax ?? null;
+  const fundTaxEstimate = isSell ? fundTax?.estimate ?? null : null;
+  const fundTaxUnconfirmed = isSell && fundTax != null && fundTax.estimate == null;
+  const feeKnown = fill.fee_amount != null;
+  const taxKnown = !isSell || fill.tax_amount != null;
+  const settled = fill.cost_settled === true && feeKnown && taxKnown;
+  const estimatedFee = fill.estimated_fee_amount ?? null;
+  // A buy has no sell tax; its fee estimate alone is enough to compare.
+  const estimatedTax = fill.estimated_tax_amount ?? (isSell ? null : 0);
+  const settledTotal =
+    settled && fill.fee_amount != null
+      ? fill.fee_amount + (fill.tax_amount ?? 0)
+      : null;
+  const estimatedTotal =
+    estimatedFee != null && estimatedTax != null
+      ? estimatedFee + estimatedTax
+      : null;
+  const settlementDiff =
+    settledTotal != null && estimatedTotal != null
+      ? settledTotal - estimatedTotal
+      : null;
+  if (quantity === 0) {
+    // No quantity was filled (cancelled/unfilled): no cost state to claim.
+    return { status: "none", label: "—", settlementDiff: null };
+  }
+  if (settled) {
+    if (fundTaxUnconfirmed) {
+      return { status: "partial_unconfirmed", label: "실제 정산 · 일부 미확인", settlementDiff };
+    }
+    if (fundTaxEstimate != null) {
+      return { status: "settled_with_estimate", label: "실제 정산 · 세금 예상", settlementDiff };
+    }
+    return { status: "settled", label: "실제 정산", settlementDiff };
+  }
+  if (feeKnown && taxKnown && !fundTaxUnconfirmed) {
+    return { status: "estimated", label: "추정", settlementDiff };
+  }
+  return { status: "unconfirmed", label: "비용 미확인", settlementDiff };
 }
 
 function parseTime(value: string): number | null {
@@ -469,6 +577,19 @@ export function buildWatchBotAnalyticsReport(
     (sum, fill) => sum + (fill.slippage_amount || 0),
     0,
   );
+  // WTS #33: fill count per cost state. A settled fill whose ETF fund tax is
+  // only estimated is still settled; one whose fund tax is unknown is counted
+  // separately so the summary never names it both settled and unknown.
+  const costStatuses = job.fills.map((fill) => watchBotFillCostStatus(fill).status);
+  const settledFills = costStatuses.filter(
+    (status) => status === "settled" || status === "settled_with_estimate",
+  ).length;
+  const estimatedFills = costStatuses.filter(
+    (status) => status === "estimated",
+  ).length;
+  const partialUnconfirmedFills = costStatuses.filter(
+    (status) => status === "partial_unconfirmed",
+  ).length;
   const averageEquity = mean(orderedCurve.map((point) => point.equity));
   const grossTurnover = job.fills.reduce(
     (sum, fill) => sum + (fill.gross_amount || fill.amount || 0),
@@ -565,6 +686,9 @@ export function buildWatchBotAnalyticsReport(
         totalTaxes,
         totalTaxEstimate,
         costUnconfirmedFills,
+        settledFills,
+        estimatedFills,
+        partialUnconfirmedFills,
         costUnconfirmedReserve: (job.stocks || []).reduce((sum, stock) => sum + (stock.strategy_cost_reserve || 0), 0),
         totalSlippage,
         portfolioTurnoverPct:

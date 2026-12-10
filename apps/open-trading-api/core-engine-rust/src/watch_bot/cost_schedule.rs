@@ -100,6 +100,9 @@ struct ScheduleItem {
     instrument_type: String,
     #[serde(default)]
     schedule: Option<OrderSchedule>,
+    /// WTS #33: per-trade-date schedules (fill date rates for late reconciliation).
+    #[serde(default)]
+    schedules_by_date: HashMap<String, OrderSchedule>,
     /// AU-W-COST-F4: KR ETF tax facts (handlers/etf_tax_source.go).
     #[serde(default)]
     fund_tax: Option<FundTaxFacts>,
@@ -361,6 +364,50 @@ pub(super) fn fund_tax_basis_dates(fills: &[super::WatchBotFill]) -> Vec<String>
     dates
 }
 
+/// WTS #33: civil trade date (YYYYMMDD) of an RFC3339 timestamp in the market's
+/// own zone — KST for KR, America/New_York (ET) for US.
+pub(super) fn market_date_key_for_timestamp(timestamp: &str, us: bool) -> Option<String> {
+    if !us {
+        return kst_date_key(timestamp);
+    }
+    let parsed = chrono::DateTime::parse_from_rfc3339(timestamp.trim()).ok()?;
+    Some(crate::us_session::at(parsed.timestamp()).et_date.replace('-', ""))
+}
+
+/// WTS #33: trade dates whose rate schedule a late reconciliation may need —
+/// today plus the (up to 30) latest dates of fills whose costs are not settled.
+/// Wired by the evaluation/gateway schedule request once the L7 overlap clears.
+#[allow(dead_code)]
+pub(super) fn fill_trade_dates(fills: &[super::WatchBotFill], us: bool) -> Vec<String> {
+    let now = chrono::Utc::now().timestamp();
+    let today = if us {
+        crate::us_session::at(now).et_date.replace('-', "")
+    } else {
+        chrono::DateTime::<chrono::Utc>::from_timestamp(now, 0)
+            .map(|value| {
+                value
+                    .with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).expect("KST offset"))
+                    .format("%Y%m%d")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    let mut dates = fills
+        .iter()
+        .filter(|fill| !fill.cost_settled)
+        .filter_map(|fill| market_date_key_for_timestamp(&fill.timestamp, us))
+        .filter(|date| *date != today)
+        .collect::<Vec<_>>();
+    // The gateway takes at most 31 dates: today and the 30 latest fill dates.
+    dates.sort_unstable_by(|left, right| right.cmp(left));
+    dates.dedup();
+    dates.truncate(30);
+    if !today.is_empty() {
+        dates.push(today);
+    }
+    dates
+}
+
 /// 과표기준가 x quantity in 1/100 KRW (floor).
 pub(super) fn tax_basis_centi(basis_price: &str, quantity: u64) -> Option<u64> {
     let amount = Q::parse(basis_price)?.mul(Q::new(i128::from(quantity) * 100, 1));
@@ -500,16 +547,39 @@ impl JobCostPolicy {
         self
     }
 
+    /// Test fixture: a schedule-backed policy for the given market/session.
+    #[cfg(test)]
+    pub(super) fn scheduled_for_test(us: Option<bool>, session: Option<&str>, response: OrderScheduleResponse) -> Self {
+        Self {
+            us,
+            session: session.map(str::to_string),
+            ..Self::default()
+        }
+        .with_schedule(response)
+    }
+
     /// Charges for one order of `code`. `venue` is the routed KRX/NXT venue when
     /// known; otherwise the job's session decides (UN = the higher known
     /// commission of KRX/NXT, the gateway's conservative maximum).
     pub(super) fn for_stock(&self, code: &str, venue: Option<&str>) -> JobExecutionCostSettings {
+        self.for_stock_on_date(code, venue, None)
+    }
+
+    /// WTS #33: like `for_stock`, but when `trade_date` (YYYYMMDD) names a
+    /// gateway per-date schedule, that trade date's rates apply. A date without
+    /// its own schedule falls back to the current `schedule`.
+    pub(super) fn for_stock_on_date(&self, code: &str, venue: Option<&str>, trade_date: Option<&str>) -> JobExecutionCostSettings {
         let us = self.us.unwrap_or(false);
-        let item = self
+        let entry = self
             .schedule
             .as_ref()
-            .and_then(|items| items.get(&code.trim().to_ascii_uppercase()))
-            .and_then(|item| item.schedule.as_ref().map(|schedule| (item, schedule)));
+            .and_then(|items| items.get(&code.trim().to_ascii_uppercase()));
+        let dated = trade_date.and_then(|date| {
+            entry.and_then(|item| item.schedules_by_date.get(date).map(|schedule| (item, schedule)))
+        });
+        let item = dated.or_else(|| {
+            entry.and_then(|item| item.schedule.as_ref().map(|schedule| (item, schedule)))
+        });
         let commission = match self.commission_override {
             Some(pct) if self.us.is_some() => Some(vec![user_pct_charge(pct, us, false)]),
             Some(_) => None,
@@ -641,6 +711,52 @@ mod tests {
             assert!(!costs.buy_allowed());
         }
         assert_eq!(kr_policy().for_stock("005930", None).slippage_rate_pct, 0.0);
+    }
+
+    // WTS #33: a per-date gateway schedule selects the fill-date rate, falling
+    // back to the current schedule for dates the gateway did not answer.
+    #[test]
+    fn wts33_trade_date_schedule_selects_the_fill_date_rate() {
+        let response: OrderScheduleResponse = serde_json::from_value(serde_json::json!({"data":{"items":[
+            {"symbol":"005930","status":"classified","instrument_type":"stock",
+             "schedule":{"commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0.0005","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},"sell_status":"available","sell_charges":[]},
+             "schedules_by_date":{"20261015":{"commission":{"KRX":{"status":"resolved","charge":{"notional_rate":"0.0003","rounding_mode":"down","rounding_increment":"1","calculation_order":["rate","round"]}}},"sell_status":"available","sell_charges":[]}}}
+        ]}})).unwrap();
+        let policy = JobCostPolicy {
+            broker: "kiwoom".into(),
+            us: Some(false),
+            session: Some("KRX".into()),
+            ..JobCostPolicy::default()
+        }
+        .with_schedule(response);
+        assert_eq!(policy.for_stock("005930", None).fee_amount(1_000_000, 1), Some(500));
+        assert_eq!(
+            policy.for_stock_on_date("005930", None, Some("20261015")).fee_amount(1_000_000, 1),
+            Some(300)
+        );
+        assert_eq!(
+            policy.for_stock_on_date("005930", None, Some("20261115")).fee_amount(1_000_000, 1),
+            Some(500)
+        );
+        // KR uses KST, US its own market date (ET).
+        assert_eq!(market_date_key_for_timestamp("2026-10-15T02:00:00Z", false).as_deref(), Some("20261015"));
+        assert_eq!(market_date_key_for_timestamp("2026-10-15T02:00:00Z", true).as_deref(), Some("20261014"));
+        assert_eq!(market_date_key_for_timestamp("not-a-time", false), None);
+        // An unsettled fill's trade date is requested; a settled one is not.
+        let fills = vec![
+            super::super::WatchBotFill {
+                timestamp: "2026-10-15T09:00:00+09:00".into(),
+                ..Default::default()
+            },
+            super::super::WatchBotFill {
+                timestamp: "2026-10-16T09:00:00+09:00".into(),
+                cost_settled: true,
+                ..Default::default()
+            },
+        ];
+        let dates = fill_trade_dates(&fills, false);
+        assert!(dates.contains(&"20261015".to_string()), "{dates:?}");
+        assert!(!dates.contains(&"20261016".to_string()), "{dates:?}");
     }
 
     // Decision 12: US ETN SEC billing unconfirmed -> estimated at the published

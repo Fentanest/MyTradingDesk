@@ -329,6 +329,10 @@ export interface WatchBotFill {
   gross_amount?: number | null;
   fee_amount?: number | null;
   tax_amount?: number | null;
+  /** WTS #33: 체결일 요율 기준 추정 수수료(정산 전 값 또는 정산 시 비교용). */
+  estimated_fee_amount?: number | null;
+  /** WTS #33: 체결일 요율 기준 추정 매도 세금(정산 시 비교용). */
+  estimated_tax_amount?: number | null;
   slippage_amount?: number | null;
   dry_run: boolean;
   provider?: string;

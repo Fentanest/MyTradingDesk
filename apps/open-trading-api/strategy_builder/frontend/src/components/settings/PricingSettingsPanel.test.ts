@@ -36,8 +36,8 @@ function deferred<T>(): Deferred<T> {
 }
 const settingsFor = (account: string) => ({ selected_account_ref: account || undefined, accounts: [{ broker: "kis", broker_label: "한국투자증권", account_ref: "acct_A" }, { broker: "kiwoom", broker_label: "키움증권", account_ref: "acct_B" }], rows: [{ row_id: `row-${account}` }] });
 
-function panel(selectedAccount = "") {
-  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: null as unknown, notice: null as null | { account: string; text: string }, unconfirmed: {} as Record<string, unknown> };
+function panel(selectedAccount = "", overrides: { issueOperatorChallenge?: () => Promise<{ challenge_id: string }> } = {}) {
+  const state = { settings: null as null | { selected_account_ref?: string }, selectedAccount, loading: false, busy: false, loadError: "", error: null as unknown, notice: null as null | { account: string; text: string }, unconfirmed: {} as Record<string, unknown>, writeUnconfirmed: {} as Record<string, unknown> };
   const requests: Array<{ account: string; reply: Deferred<unknown> }> = [];
   const patches: Array<{ account: string; patch?: Record<string, string>; reply: Deferred<unknown> }> = [];
   const deps = {
@@ -45,6 +45,7 @@ function panel(selectedAccount = "") {
     selectedRef: { current: selectedAccount }, loadSeq: { current: 0 }, clock: { current: 0 }, savedAt: { current: {} },
     labelsRef: { current: stableAccountLabels(settingsFor("").accounts) }, stableAccountLabels,
     setUnconfirmed: (value: unknown) => { state.unconfirmed = typeof value === "function" ? value(state.unconfirmed) : value; },
+    setWriteUnconfirmed: (value: unknown) => { state.writeUnconfirmed = typeof value === "function" ? value(state.writeUnconfirmed) : value; },
     getPricingSettings: (account: string) => { const reply = deferred<unknown>(); requests.push({ account, reply }); return reply.promise; },
     setSettings: (value: typeof state.settings) => { state.settings = value; },
     setSelectedAccount: (value: string) => { state.selectedAccount = value; },
@@ -55,7 +56,7 @@ function panel(selectedAccount = "") {
     setError: (value: unknown) => { state.error = value; },
     setNotice: (value: typeof state.notice) => { state.notice = value; },
     crypto: { randomUUID: () => "uuid" }, webSessionGeneration: () => 0, assertWebSessionGeneration: () => undefined,
-    issueOperatorChallenge: async () => ({ challenge_id: "challenge" }),
+    issueOperatorChallenge: overrides.issueOperatorChallenge ?? (async () => ({ challenge_id: "challenge" })),
     patchPricingRow: (account: string, _row: string, patch: Record<string, string>) => { const reply = deferred<unknown>(); patches.push({ account, patch, reply }); return reply.promise; },
     percentToRatio,
     publishPricingRevision: () => undefined,
@@ -400,6 +401,62 @@ test("SW-INT2: a lost save response stays unconfirmed while a conflict is a reje
     assert.equal(requests.length, 0);
     assert.equal(state.busy, false);
   }
+});
+
+test("WTS-33 a lost save response marks the row write_unconfirmed and survives a load started before the write", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  void api.load("acct_A"); // started before the write
+  const saving = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[0].reply.reject(new TypeError("network response lost"));
+  await saving;
+  assert.deepEqual(state.writeUnconfirmed, { acct_A: ["row-acct_A"] });
+  assert.equal(state.loadError, "");
+  requests[0].reply.resolve(settingsFor("acct_A")); // pre-write load answer
+  await tick();
+  assert.deepEqual(state.writeUnconfirmed, { acct_A: ["row-acct_A"] }); // not cleared by an older query
+  void api.load("acct_A"); // 다시 조회 started after the write
+  requests[1].reply.resolve(settingsFor("acct_A"));
+  await tick();
+  assert.deepEqual(state.writeUnconfirmed, {}); // the newer query confirms the account
+  assert.match(source.getFullText(), /저장 결과 미확인 · 다시 조회해 주세요/);
+  // Both texts stay distinct: a failed reload is not the same as a lost save.
+  assert.match(source.getFullText(), /저장 후 조회 실패 · 다시 조회해 주세요/);
+});
+
+test("WTS-33 control: a 409/403 rejection and a pre-send challenge failure leave no write_unconfirmed", async () => {
+  for (const status of [409, 403]) {
+    const { state, patches, api } = panel("acct_A");
+    const saving = api.saveRow({ row_id: "row-acct_A" });
+    await tick();
+    patches[0].reply.reject(new ApiError(status, "rejected"));
+    await saving;
+    assert.deepEqual(state.writeUnconfirmed, {}, `status ${status}`);
+  }
+  const { state, patches, api } = panel("acct_A", { issueOperatorChallenge: async () => { throw new ApiError(503, "challenge unavailable"); } });
+  await api.saveRow({ row_id: "row-acct_A" });
+  assert.equal(patches.length, 0); // never sent
+  assert.deepEqual(state.writeUnconfirmed, {});
+});
+
+test("WTS-33 a later successful save clears the lost-response marker even when its reload fails", async () => {
+  const { state, requests, patches, api } = panel("acct_A");
+  const first = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[0].reply.reject(new TypeError("network response lost"));
+  await first;
+  assert.deepEqual(state.writeUnconfirmed, { acct_A: ["row-acct_A"] });
+  const second = api.saveRow({ row_id: "row-acct_A" });
+  await tick();
+  patches[1].reply.resolve({ pricing_revision: "r2" });
+  await tick(); // the save is confirmed and its reload starts
+  requests[0].reply.reject(new ApiError(503, "unavailable"));
+  await second;
+  // The confirmed write is no longer "저장 결과 미확인"; only the failed reload remains.
+  assert.deepEqual(state.writeUnconfirmed, {});
+  assert.deepEqual(state.unconfirmed, { acct_A: ["row-acct_A"] });
+  assert.equal(state.loadError, "비용 설정 조회 실패");
+  assert.equal(state.error, null);
 });
 
 test("SW-INT2 원장 115: a KIS row for the other account type says it is not applied", async () => {

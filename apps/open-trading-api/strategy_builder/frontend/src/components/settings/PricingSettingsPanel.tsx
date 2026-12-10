@@ -167,6 +167,9 @@ export function PricingSettingsPanel() {
   // Per account: rows saved since its last successful load ("all" for account-wide writes).
   // The shown values may predate those saves until that account loads again.
   const [unconfirmed, setUnconfirmed] = useState<Record<string, string[] | "all">>({});
+  // Per account: writes whose response was lost after the request left the client.
+  // Kept apart from reload_failed: the server may have applied these writes.
+  const [writeUnconfirmed, setWriteUnconfirmed] = useState<Record<string, string[] | "all">>({});
   // The user's current pick and the newest load. A response is applied only
   // while it is the newest load, so a late answer for an earlier account (or
   // the initial discovery) never moves the selection or replaces the rows.
@@ -195,7 +198,12 @@ export function PricingSettingsPanel() {
       setSettings(next);
       setDrafts({});
       const loaded = next.selected_account_ref ?? "";
-      if (startedAt > (savedAt.current[loaded] ?? 0)) setUnconfirmed((current) => { const rest = { ...current }; delete rest[loaded]; return rest; });
+      // A load started after the account's last write confirms it; an older
+      // answer cannot clear a write whose outcome is still unknown.
+      if (startedAt > (savedAt.current[loaded] ?? 0)) {
+        setUnconfirmed((current) => { const rest = { ...current }; delete rest[loaded]; return rest; });
+        setWriteUnconfirmed((current) => { const rest = { ...current }; delete rest[loaded]; return rest; });
+      }
       return "ok";
     } catch (cause) {
       if (seq !== loadSeq.current || signal?.aborted) return "stale";
@@ -251,15 +259,32 @@ export function PricingSettingsPanel() {
     const account = selectedAccount;
     if (!account) { setError({ account, text: "계좌를 선택하세요." }); return; }
     setBusy(true); setError(null); setNotice(null);
+    // Distinguishes a write that never left the client (challenge/session
+    // failure) from one whose response was lost after sending.
+    let sent = false;
     try {
       const generation = webSessionGeneration();
       const auth = await challengeFor(account, target);
       // 챌린지를 받는 동안 세션이 바뀌었으면 실행 단계를 보내지 않는다.
       assertWebSessionGeneration(generation);
+      sent = true;
       const result = await send(account, auth);
       publishPricingRevision(result.pricing_revision);
       savedAt.current[account] = ++clock.current;
       setNotice({ account, text: done });
+      // A confirmed write supersedes an earlier lost-response marker: this row
+      // (or the whole account) is no longer unknown. A failed reload below is
+      // reported separately as reload_failed, not as write_unconfirmed.
+      setWriteUnconfirmed((current) => {
+        const previous = current[account];
+        if (previous === undefined) return current;
+        if (rowID == null) { const rest = { ...current }; delete rest[account]; return rest; }
+        // A single row's success proves nothing about the other account-wide writes.
+        if (previous === "all") return current;
+        const rest = previous.filter((id) => id !== rowID);
+        if (rest.length) return { ...current, [account]: rest };
+        const next = { ...current }; delete next[account]; return next;
+      });
       setUnconfirmed((current) => {
         const previous = current[account] ?? [];
         return { ...current, [account]: rowID == null || previous === "all" ? "all" : [...previous.filter((id) => id !== rowID), rowID] };
@@ -267,6 +292,16 @@ export function PricingSettingsPanel() {
       if (selectedRef.current === account) await load(account);
     } catch (cause) {
       setError({ account, text: writeFailureText(cause) });
+      // A lost response (network or 5xx) leaves the write's outcome unknown.
+      // Move the account's save clock so a query already in flight before this
+      // write cannot clear the marker, and record the rows as write_unconfirmed.
+      if (sent && (!(cause instanceof ApiError) || cause.statusCode >= 500)) {
+        savedAt.current[account] = ++clock.current;
+        setWriteUnconfirmed((current) => {
+          const previous = current[account] ?? [];
+          return { ...current, [account]: rowID == null || previous === "all" ? "all" : [...previous.filter((id) => id !== rowID), rowID] };
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -300,7 +335,9 @@ export function PricingSettingsPanel() {
     const path = editablePath(row);
     const sourceURL = row.default.source_url;
     const pending = unconfirmed[selectedAccount];
-    const rowUnconfirmed = pending === "all" || !!pending?.includes(row.row_id);
+    const reloadFailed = pending === "all" || !!pending?.includes(row.row_id);
+    const writing = writeUnconfirmed[selectedAccount];
+    const writeUnknown = writing === "all" || !!writing?.includes(row.row_id);
     const isRate = !!path?.endsWith("notional_rate");
     const defaultInput = path ? editableDefaultValue(row, path) : "";
     const defaultShown = isRate ? (defaultInput ? pricingRate(defaultInput) : "공시 요율 없음") : defaultInput ? `${defaultInput} ${row.default.currency}` : "공시 금액 없음";
@@ -310,7 +347,7 @@ export function PricingSettingsPanel() {
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "—"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{rowUnconfirmed ? <div className="ds-muted">저장 후 조회 실패 · 다시 조회해 주세요</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "—"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{writeUnknown ? <div className="ds-muted">저장 결과 미확인 · 다시 조회해 주세요</div> : reloadFailed ? <div className="ds-muted">저장 후 조회 실패 · 다시 조회해 주세요</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : <span className="ds-muted">—</span>,
       calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{accountConfirmed && pricingInputNeededNote(row) ? <div className="ds-muted">{pricingInputNeededNote(row)}</div> : null}</>,

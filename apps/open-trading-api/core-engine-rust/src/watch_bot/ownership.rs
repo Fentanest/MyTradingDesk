@@ -475,6 +475,62 @@ fn recompute_base_performance(job: &mut WatchBotPersistedJob) {
     performance.updated_at = Some(now_rfc3339());
 }
 
+/// WTS #33: the conservative cost reserve a fill currently needs, derived from
+/// the fill's own facts (settled fees/taxes and a resolved fund-tax estimate
+/// need none). Mirrors `apply_reconciled_fill_to_row`'s bound for a terminal
+/// fill that closes the quantity it sells.
+fn recomputed_cost_reserve(fill: &WatchBotFill, money: WatchBotMoney) -> u64 {
+    let is_sell = fill.side.eq_ignore_ascii_case("SELL");
+    let gross = fill
+        .gross_amount
+        .unwrap_or_else(|| fill.price.saturating_mul(fill.quantity));
+    let gain = fill.realized_pnl.unwrap_or_default();
+    let fund_tax_unknown =
+        is_sell && fill.fund_tax.as_ref().is_some_and(|record| record.estimate.is_none());
+    super::cost_schedule::unconfirmed_cost_bound(
+        money.is_us(),
+        money.scale,
+        gross,
+        gain,
+        fill.fee_amount.is_none(),
+        is_sell && fill.tax_amount.is_none(),
+        fund_tax_unknown,
+    )
+}
+
+/// WTS #33: when a late settlement or fund-tax basis lowers a folded fill's
+/// needed reserve, release only the difference from the position's reserve.
+/// Quantity and realized PnL stay untouched (they were folded once).
+fn release_resolved_fill_reserves(
+    job: &mut WatchBotPersistedJob,
+    folded: &BTreeSet<String>,
+    money: WatchBotMoney,
+) {
+    for fill in job.fills.iter_mut() {
+        if fill.dry_run || !folded.contains(&fill_key(fill)) {
+            continue;
+        }
+        let Some(reserved) = fill.folded_cost_reserve else {
+            continue;
+        };
+        let recomputed = recomputed_cost_reserve(fill, money);
+        if recomputed >= reserved {
+            continue;
+        }
+        let reduction = reserved - recomputed;
+        let code = normalized_code(&fill.stock_code);
+        if let Some(position) = job.ownership.positions.get_mut(&code) {
+            let current = position.accounting.strategy_cost_reserve.unwrap_or_default();
+            let next = current.saturating_sub(reduction);
+            position.accounting.strategy_cost_reserve = (next > 0).then_some(next);
+            // No new fill re-projects the runtime row this cycle, so keep its
+            // reserve in step with the authoritative accounting value.
+            position.runtime.strategy_cost_reserve = position.accounting.strategy_cost_reserve;
+        }
+        fill.folded_cost_reserve = Some(recomputed);
+    }
+}
+
 fn fold_terminal_fills(job: &mut WatchBotPersistedJob, money: WatchBotMoney) {
     if job.ownership.status != OWNERSHIP_READY {
         return;
@@ -485,6 +541,9 @@ fn fold_terminal_fills(job: &mut WatchBotPersistedJob, money: WatchBotMoney) {
         .iter()
         .cloned()
         .collect::<BTreeSet<_>>();
+    // WTS #33: a late settlement may resolve costs an already folded fill
+    // reserved. Release that difference before adding new folds.
+    release_resolved_fill_reserves(job, &folded, money);
     let mut candidates = job
         .fills
         .iter()
@@ -533,7 +592,12 @@ fn fold_terminal_fills(job: &mut WatchBotPersistedJob, money: WatchBotMoney) {
         // graph state changes made between fills and the fill's own state update.
         let mut next = position.runtime.clone();
         overwrite_accounting_fields(&mut next, &position.accounting);
+        let reserve_before = next.strategy_cost_reserve.unwrap_or_default();
         let cash_delta = apply_reconciled_fill_to_row(&mut next, &mut fill, money);
+        let reserve_added = next
+            .strategy_cost_reserve
+            .unwrap_or_default()
+            .saturating_sub(reserve_before);
         position.accounting = next.clone();
         position.runtime = next;
         update_position_provenance(position, &fill);
@@ -547,6 +611,9 @@ fn fold_terminal_fills(job: &mut WatchBotPersistedJob, money: WatchBotMoney) {
         job.fills[fill_index].realized_pnl = fill.realized_pnl;
         job.fills[fill_index].fund_tax = fill.fund_tax.clone();
         job.fills[fill_index].note = fill.note.clone();
+        // WTS #33: the exact reserve this fill added, so a later settlement can
+        // release only this fill's part of the account-wide reserve.
+        job.fills[fill_index].folded_cost_reserve = (reserve_added > 0).then_some(reserve_added);
         job.ownership.performance.cash_balance =
             apply_cash_delta(job.ownership.performance.cash_balance, cash_delta);
         job.ownership.compacted_fill_ids.push(key);
@@ -2198,6 +2265,42 @@ mod tests {
                 .graph_state
                 .get("episode"),
             Some(&serde_json::Value::String("closed".to_string()))
+        );
+    }
+
+    #[test]
+    fn wts33_late_settlement_releases_only_the_folded_reserve() {
+        let mut job = live_job();
+        let mut buy = terminal_fill("buy", "BUY", 3);
+        buy.timestamp = "2026-08-29T00:00:00+00:00".to_string();
+        job.fills.push(buy);
+        ensure_job_ownership(&mut job, "/missing", WatchBotMoney::KRW);
+        fold_terminal_fills(&mut job, WatchBotMoney::KRW);
+        // 0.5% conservative bound of 30,000 gross.
+        assert_eq!(job.fills[0].folded_cost_reserve, Some(150));
+        assert_eq!(
+            job.ownership.positions["005930"].accounting.strategy_cost_reserve,
+            Some(150)
+        );
+        // A late broker settlement resolves the commission: release the bound.
+        job.fills[0].fee_amount = Some(150);
+        job.fills[0].tax_amount = Some(0);
+        job.fills[0].cost_settled = true;
+        fold_terminal_fills(&mut job, WatchBotMoney::KRW);
+        assert_eq!(job.fills[0].folded_cost_reserve, Some(0));
+        assert_eq!(
+            job.ownership.positions["005930"].accounting.strategy_cost_reserve,
+            None
+        );
+        assert_eq!(
+            job.ownership.positions["005930"].runtime.strategy_cost_reserve,
+            None
+        );
+        // Re-folding is idempotent (no negative reserve / double release).
+        fold_terminal_fills(&mut job, WatchBotMoney::KRW);
+        assert_eq!(
+            job.ownership.positions["005930"].accounting.strategy_cost_reserve,
+            None
         );
     }
 

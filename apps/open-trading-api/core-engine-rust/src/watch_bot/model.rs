@@ -1142,6 +1142,18 @@ pub struct WatchBotFill {
     /// them. The fund tax stays separate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cost_settled: bool,
+    /// WTS #33: trade-date-rate estimate of the commission, kept when a later
+    /// broker settlement replaces `fee_amount`, so the two can be compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_fee_amount: Option<u64>,
+    /// WTS #33: trade-date-rate estimate of the sell tax, kept for comparison
+    /// with a later broker settlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_tax_amount: Option<u64>,
+    /// WTS #33: the exact reserve this fill added to `strategy_cost_reserve`
+    /// when it was folded, so a late settlement can release only that part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folded_cost_reserve: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
