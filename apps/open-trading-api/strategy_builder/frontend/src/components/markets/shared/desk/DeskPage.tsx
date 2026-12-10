@@ -592,7 +592,9 @@ export default function DeskPage({
               빼서 사다리(10호가)가 세로로 더 길게 보이게 한다. 좁은 화면에서는
               spacer 가 0 으로 줄며 스트립이 다음 줄로 wrap 된다. */}
           <span style={{ flex: 1 }} />
-          <DeskOrderbookMetaStrip presentation={P} meta={orderbookMeta} quote={live.selected} auction={auctionMeta} status={slot("orderbook")} />
+          {!readOnlyProduct ? (
+            <DeskOrderbookMetaStrip presentation={P} meta={orderbookMeta} quote={live.selected} auction={auctionMeta} status={slot("orderbook")} />
+          ) : null}
         </div>
       }
       chart={
@@ -707,28 +709,31 @@ export default function DeskPage({
               />
             </DeskPanelBoundary>
           </div>
-          {/* 레일 박스도 전부 세로 조절 가능하다 — 호가를 길게 보고 싶은
-              사람과 체결을 길게 보고 싶은 사람이 다르다. */}
-          <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={askLevels?.length ? 360 : 120} min={120} contentMinimum>
-            <DeskPanelBoundary label="호가" resetKey={`${selected}|${session}`}>
-              <DeskOrderBook
-                presentation={P}
-                asks={askLevels}
-                bids={bidLevels}
-                lastPrice={livePrice}
-                meta={orderbookMeta}
-                auction={auctionMeta}
-                retainedBookAfterFailure={retainedBookAfterFailure}
-                status={slot("orderbook")}
-                onSelectPrice={requestPrefill}
-              />
-            </DeskPanelBoundary>
-          </DeskResizable>
-          <DeskResizable storageKey="rail-tape" storagePrefix={storagePrefix} initial={300} min={120}>
-            <DeskPanelBoundary label="체결" resetKey={`${selected}|${session}`}>
-              <DeskTape presentation={P} trades={tape} status={slot("tape")} note={tapeNote} />
-            </DeskPanelBoundary>
-          </DeskResizable>
+          {/* 조회 전용 상품은 주식 호가·체결 스켈레톤을 숨기고 잠금 카드·계좌 미체결만 유지한다. */}
+          {!readOnlyProduct ? (
+            <>
+              <DeskResizable storageKey="rail-orderbook" storagePrefix={storagePrefix} initial={askLevels?.length ? 360 : 120} min={120} contentMinimum>
+                <DeskPanelBoundary label="호가" resetKey={`${selected}|${session}`}>
+                  <DeskOrderBook
+                    presentation={P}
+                    asks={askLevels}
+                    bids={bidLevels}
+                    lastPrice={livePrice}
+                    meta={orderbookMeta}
+                    auction={auctionMeta}
+                    retainedBookAfterFailure={retainedBookAfterFailure}
+                    status={slot("orderbook")}
+                    onSelectPrice={requestPrefill}
+                  />
+                </DeskPanelBoundary>
+              </DeskResizable>
+              <DeskResizable storageKey="rail-tape" storagePrefix={storagePrefix} initial={300} min={120}>
+                <DeskPanelBoundary label="체결" resetKey={`${selected}|${session}`}>
+                  <DeskTape presentation={P} trades={tape} status={slot("tape")} note={tapeNote} />
+                </DeskPanelBoundary>
+              </DeskResizable>
+            </>
+          ) : null}
           <DeskResizable storageKey="rail-orders" storagePrefix={storagePrefix} initial={420} min={160}>
             <DeskOrderActivityPanel
               presentation={P}

@@ -259,15 +259,17 @@ export function DeskMobileSymbol({
         </div>
         {aftermarketNote ? <div className="ds-ob-note" data-testid="aftermarket-support-note">{aftermarketNote}</div> : null}
 
-        <div className={`ds-desk-mobile-chart ${fullscreen.open ? "is-fullscreen" : ""}`}>
-          <button type="button" className="ds-mobile-chart-expand ds-btn ds-btn--secondary" onClick={fullscreen.open ? fullscreen.closeSheet : fullscreen.openSheet}>
-            {fullscreen.open ? <Minimize2 className="ds-icon ds-icon--sm" /> : <Expand className="ds-icon ds-icon--sm" />}{fullscreen.open ? "축소" : "확대"}
-          </button>
-          <DeskPanelBoundary label="차트" resetKey={`${controller.selected}|${controller.timeframe}|${controller.session}`}>
-            <DeskChartPanel selectedSession={controller.session} presentation={P} instrument={{ code: controller.selected, name: active?.name ?? controller.selected, exchange: active?.exchange }} theme={theme} candles={controller.candles} officialCandles={controller.officialCandles} indicators={controller.indicators} rsSeries={controller.rsSeries} rsNote={controller.overlay.rsNote} livePrice={controller.displayEventPrice} liveTs={controller.quoteStreamFresh ? controller.live.selected?.ts ?? null : null} ticks={controller.feedEnabled ? controller.live.ticks : undefined} candleAxis={controller.feedEnabled ? controller.overlay.candleAxis : undefined} candleAuthority={controller.feedEnabled ? controller.overlay.candleAuthority : undefined} persistenceCoverage={controller.feedEnabled ? controller.overlay.persistenceCoverage : undefined} deskChart={controller.feedEnabled ? controller.overlay.deskChart : undefined} sessionFormingBar={controller.feedEnabled ? controller.overlay.sessionFormingBar : undefined} liveBarPolicy={controller.feedEnabled ? controller.overlay.liveBarPolicy : undefined} liveAxis={controller.feedEnabled && controller.quoteStreamFresh ? controller.live.selected?.axis ?? null : null} onRetry={controller.retryCandles} status={controller.slot("candles")} timeframe={controller.timeframe} onTimeframeChange={controller.setTimeframe} />
+        {!controller.readOnlyProduct ? (
+          <div className={`ds-desk-mobile-chart ${fullscreen.open ? "is-fullscreen" : ""}`}>
+            <button type="button" className="ds-mobile-chart-expand ds-btn ds-btn--secondary" onClick={fullscreen.open ? fullscreen.closeSheet : fullscreen.openSheet}>
+              {fullscreen.open ? <Minimize2 className="ds-icon ds-icon--sm" /> : <Expand className="ds-icon ds-icon--sm" />}{fullscreen.open ? "축소" : "확대"}
+            </button>
+            <DeskPanelBoundary label="차트" resetKey={`${controller.selected}|${controller.timeframe}|${controller.session}`}>
+              <DeskChartPanel selectedSession={controller.session} presentation={P} instrument={{ code: controller.selected, name: active?.name ?? controller.selected, exchange: active?.exchange }} theme={theme} candles={controller.candles} officialCandles={controller.officialCandles} indicators={controller.indicators} rsSeries={controller.rsSeries} rsNote={controller.overlay.rsNote} livePrice={controller.displayEventPrice} liveTs={controller.quoteStreamFresh ? controller.live.selected?.ts ?? null : null} ticks={controller.feedEnabled ? controller.live.ticks : undefined} candleAxis={controller.feedEnabled ? controller.overlay.candleAxis : undefined} candleAuthority={controller.feedEnabled ? controller.overlay.candleAuthority : undefined} persistenceCoverage={controller.feedEnabled ? controller.overlay.persistenceCoverage : undefined} deskChart={controller.feedEnabled ? controller.overlay.deskChart : undefined} sessionFormingBar={controller.feedEnabled ? controller.overlay.sessionFormingBar : undefined} liveBarPolicy={controller.feedEnabled ? controller.overlay.liveBarPolicy : undefined} liveAxis={controller.feedEnabled && controller.quoteStreamFresh ? controller.live.selected?.axis ?? null : null} onRetry={controller.retryCandles} status={controller.slot("candles")} timeframe={controller.timeframe} onTimeframeChange={controller.setTimeframe} />
 
-          </DeskPanelBoundary>
-        </div>
+            </DeskPanelBoundary>
+          </div>
+        ) : null}
 
         <DeskMobileTabs tabs={tabs} active={activeTab} onSelect={onSelectTab} moreOpen={more.open} onOpenMore={more.openSheet} onCloseMore={more.closeSheet} />
         <div className="ds-desk-mobile-tab-content" data-mobile-desk-tab={activeTab}>
@@ -276,9 +278,17 @@ export function DeskMobileSymbol({
       </section>
 
       <div className="ds-desk-mobile-cta ds-m-cta" data-testid="desk-mobile-cta">
-        <span className="ds-mobile-position-chip">{positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
-        <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported} onClick={() => openTicket("SELL")}>매도</button>
-        <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported} onClick={() => openTicket("BUY")}>매수</button>
+        {controller.orderController.orderUnsupported ? (
+          <p className="ds-ob-note" role="status" data-testid="order-ticket-unsupported" style={{ margin: 0, gridColumn: "1 / -1", textAlign: "center" }}>
+            이 상품군은 데스크 주문을 지원하지 않습니다
+          </p>
+        ) : (
+          <>
+            <span className="ds-mobile-position-chip">{positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
+            <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("SELL")}>매도</button>
+            <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("BUY")}>매수</button>
+          </>
+        )}
       </div>
 
       <DeskMobileTicketSheet controller={controller} open={ticket.open} onClose={ticket.closeSheet} />

@@ -2393,6 +2393,13 @@ export function useDeskLiveData({
     if (!readOnlyProduct) return base;
     return {
       ...base,
+      hero: { origin: "sample", empty: true },
+      candles: { origin: "sample", empty: true },
+      orderbook: { origin: "sample", empty: true },
+      tape: { origin: "sample", empty: true },
+      intraday: { origin: "sample", empty: true },
+      technical: { origin: "sample", empty: true },
+      community: { origin: "sample", empty: true },
       news: { origin: "sample", empty: true },
       agents: { origin: "sample", empty: true },
       financials: { origin: "sample", empty: true },
