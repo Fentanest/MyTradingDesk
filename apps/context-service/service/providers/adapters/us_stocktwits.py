@@ -1,12 +1,7 @@
 """StockTwits symbol-stream fetcher.
 
-Mirror of ``apps/tradingagents/tradingagents/dataflows/stocktwits.py``; the two
-services run in separate containers and share no package, so keep behaviour in
-sync when either side changes. The curl_cffi first stage, ``StocktwitsHTTPError``
-and ``_format_stocktwits_fetch_error`` are local to this service: the public
-symbol stream on ``api.stocktwits.com`` can be challenged by Cloudflare
-depending on the network path, so we impersonate a real Chrome client first and
-only fall back to the standard library fetcher.
+The context service keeps dated observations locally for bundle analysis.
+The public stream transport remains compatible with undated adapter callers.
 """
 
 from __future__ import annotations
@@ -14,10 +9,12 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+from datetime import UTC, date, timedelta
 from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from . import _clock, us_social_store
 from .us_symbols import crypto_base
 
 logger = logging.getLogger(__name__)
@@ -75,25 +72,89 @@ def fetch_stocktwits_payload(ticker: str, timeout: float = 10.0) -> dict[str, An
     raise RuntimeError("unknown StockTwits fetch failure")
 
 
-def fetch_stocktwits_messages(ticker: str, limit: int = 30, timeout: float = 10.0) -> str:
-    try:
-        data = fetch_stocktwits_payload(ticker, timeout=timeout)
-    except Exception as exc:
-        return _format_stocktwits_fetch_error(exc)
+def fetch_stocktwits_messages(
+    ticker: str,
+    limit: int = 30,
+    timeout: float = 10.0,
+    *,
+    analysis_date: str | date | None = None,
+    look_back_days: int | None = None,
+) -> str:
+    symbol = _stocktwits_symbol(ticker)
+    day = date.fromisoformat(analysis_date) if isinstance(analysis_date, str) else analysis_date
+    today = _clock.et_now().date()
+    messages: list[dict] = []
+    live_error = None
+    stream_is_empty = False
+    observed_day = None
+    if day is None or day >= today - timedelta(days=us_social_store.DEFAULT_SOCIAL_LOOKBACK_DAYS):
+        try:
+            payload = fetch_stocktwits_payload(ticker, timeout=timeout)
+            raw_messages = payload.get("messages", [] if day is None else None)
+            if not isinstance(raw_messages, list):
+                raise ValueError("unexpected StockTwits stream payload")
+            stream_is_empty = not raw_messages
+            messages = [_message_record(message) for message in raw_messages if isinstance(message, dict)]
+        except Exception as exc:
+            live_error = _format_stocktwits_fetch_error(exc)
+        else:
+            observed_day = _clock.et_now().astimezone(UTC).date()
+            us_social_store.append_records("stocktwits", symbol, messages)
 
-    messages = data.get("messages", []) if isinstance(data, dict) else []
-    if not messages:
-        return f"<no StockTwits messages found for ${ticker.upper()}>"
+    if day is None:
+        if live_error:
+            return live_error
+        if not messages:
+            return f"<no StockTwits messages found for ${ticker.upper()}>"
+        return _render_messages(messages[:limit])
 
+    start, lower, upper = us_social_store.publication_window("stocktwits", day, look_back_days)
+    window = f"{start} through {day} UTC"
+    stored = us_social_store.read_window("stocktwits", symbol, lower, upper)
+    if not stored:
+        if observed_day is not None and today <= day <= observed_day and (
+            stream_is_empty or any(
+                (created := message["created_utc"]) is not None and created <= lower
+                for message in messages
+            )
+        ):
+            return f"<no StockTwits messages found for ${symbol} in {window}>"
+        return live_error or f"<StockTwits unavailable for ${symbol}: no observations stored for {window}>"
+
+    header = f"StockTwits publication window: {window}"
+    if live_error and day >= today:
+        reason = live_error.removeprefix("<stocktwits unavailable: ").removesuffix(">")
+        header = f"StockTwits live collection failed ({reason}). Showing locally stored messages for {window}."
+    return header + "\n\n" + _render_messages(stored[:limit], timed=True)
+
+
+def _message_record(message: dict) -> dict:
+    created = message.get("created_at", "")
+    user = message.get("user")
+    username = user.get("username") if isinstance(user, dict) else None
+    entities = message.get("entities")
+    sentiment_obj = entities.get("sentiment") if isinstance(entities, dict) else None
+    sentiment = sentiment_obj.get("basic") if isinstance(sentiment_obj, dict) else None
+    body = message.get("body")
+    message_id = message.get("id")
+    return {
+        "record_id": message_id if type(message_id) in (int, str) else "",
+        "created_utc": us_social_store.parse_published_timestamp(created),
+        "created_at": created if isinstance(created, str) else "",
+        "user": username if isinstance(username, str) else "?",
+        "sentiment": sentiment if isinstance(sentiment, str) else None,
+        "body": body if isinstance(body, str) else "",
+    }
+
+
+def _render_messages(messages: list[dict], *, timed: bool = False) -> str:
     lines: list[str] = []
     bullish = bearish = unlabeled = 0
-    for message in messages[:limit]:
-        created = message.get("created_at", "")
-        user = (message.get("user") or {}).get("username", "?")
-        entities = message.get("entities") or {}
-        sentiment_obj = entities.get("sentiment") or {}
-        sentiment = sentiment_obj.get("basic") if isinstance(sentiment_obj, dict) else None
-        body = (message.get("body") or "").replace("\n", " ").strip()
+    for message in messages:
+        created = message["published_at"] if timed else message["created_at"]
+        user = message.get("user", "?")
+        sentiment = message.get("sentiment")
+        body = message["body"].replace("\n", " ").strip()
         if len(body) > 280:
             body = body[:280] + "…"
 

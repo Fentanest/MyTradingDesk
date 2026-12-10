@@ -51,16 +51,16 @@ def test_reddit_429_is_one_combined_request_and_short_cached(monkeypatch):
         calls.append(request.full_url)
         raise HTTPError(request.full_url, 429, 'limited', {}, None)
     monkeypatch.setattr(us_reddit, 'urlopen', fail)
-    out = us_reddit.fetch_reddit_posts('AAPL')
+    out = us_reddit.fetch_reddit_posts('AAPL', access_mode='rss')
     assert len(calls) == 1
     assert 'unavailable' in out.lower()
-    us_reddit.fetch_reddit_posts('AAPL')
+    us_reddit.fetch_reddit_posts('AAPL', access_mode='rss')
     assert len(calls) == 1
     now[0] += us_reddit._EMPTY_CACHE_TTL_SECONDS + 1
     def recovered(request, **kwargs):
         calls.append(request.full_url)
         return bytes_response(b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><category term="stocks"/><title>Recovered discussion</title></entry></feed>')
     monkeypatch.setattr(us_reddit, 'urlopen', recovered)
-    assert 'Recovered discussion' in us_reddit.fetch_reddit_posts('AAPL')
+    assert 'Recovered discussion' in us_reddit.fetch_reddit_posts('AAPL', access_mode='rss')
     assert len(calls) == 2
     us_reddit._combined_cache.clear()

@@ -50,7 +50,7 @@ class _Response:
     def __init__(self, read_fn):
         self._read_fn = read_fn
 
-    def __enter__(self) -> "_Response":
+    def __enter__(self) -> _Response:
         return self
 
     def __exit__(self, *args) -> bool:
@@ -147,7 +147,8 @@ def json_post(**overrides) -> dict:
 
 def render_posts(monkeypatch, posts: list[dict], ticker: str = "NVDA") -> str:
     """Run the formatter over ``posts`` without any fetching."""
-    monkeypatch.setattr(us_reddit, "_fetch_combined_rss", lambda *args, **kwargs: {"stocks": posts})
+    page = us_reddit._SearchPage({"stocks": posts}, True, us_reddit._clock.et_now())
+    monkeypatch.setattr(us_reddit, "_fetch_combined_rss", lambda *args, **kwargs: page)
     return us_reddit.fetch_reddit_posts(
-        ticker, subreddits=("stocks",), inter_request_delay=0
+        ticker, subreddits=("stocks",), inter_request_delay=0, access_mode="rss"
     )

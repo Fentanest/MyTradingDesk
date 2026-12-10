@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from .common import TaskReturn
-
 
 US_GROUP_TASKS: dict[str, set[str]] = {
     "overview": {"company_overview"},
@@ -65,12 +65,16 @@ def build_us_named_tasks(
                 ticker,
                 limit=profile.stocktwits_limit,
                 timeout=profile.stocktwits_timeout_seconds,
+                analysis_date=analysis_date,
+                look_back_days=profile.stocktwits_look_back_days,
             ),
             "reddit": lambda: fetch_reddit_posts_fn(
                 ticker,
                 limit_per_sub=profile.reddit_limit_per_sub,
                 timeout=profile.reddit_timeout_seconds,
                 inter_request_delay=profile.reddit_inter_request_delay,
+                analysis_date=analysis_date,
+                look_back_days=profile.reddit_look_back_days,
             ),
             "financial_statements": lambda: get_us_financial_statements_block_fn(
                 ticker,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 KR_SCOPE_PROFILE_PRESETS = {
     "bundle": {
         "domestic_news_limit": 5,
@@ -102,8 +101,10 @@ US_SCOPE_PROFILE_PRESETS = {
         "company_news_limit": 8,
         "global_news_limit": 6,
         "global_news_look_back_days": 5,
+        "stocktwits_look_back_days": 7,
         "stocktwits_limit": 12,
         "stocktwits_timeout_seconds": 6.0,
+        "reddit_look_back_days": 7,
         "reddit_limit_per_sub": 3,
         "reddit_timeout_seconds": 6.0,
         # RSS is now the only Reddit path and it actually returns data, so
@@ -122,8 +123,10 @@ US_SCOPE_PROFILE_PRESETS = {
         "company_news_limit": 20,
         "global_news_limit": 12,
         "global_news_look_back_days": 7,
+        "stocktwits_look_back_days": 7,
         "stocktwits_limit": 30,
         "stocktwits_timeout_seconds": 10.0,
+        "reddit_look_back_days": 7,
         "reddit_limit_per_sub": 5,
         "reddit_timeout_seconds": 10.0,
         "reddit_inter_request_delay": 1.0,
