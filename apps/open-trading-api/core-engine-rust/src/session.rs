@@ -260,6 +260,7 @@ impl MarketSession {
     }
 
     /// 현재 KST 시각(unix seconds)으로 세션 판정. 주말은 비거래일, 공휴일 집합은 선택.
+    #[cfg(test)]
     pub fn from_unix(ts: i64, holidays: &std::collections::HashSet<String>) -> Self {
         let kst = ts + 9 * 3600;
         let secs_of_day = kst.rem_euclid(86_400);
@@ -274,6 +275,7 @@ impl MarketSession {
 }
 
 /// unix-day(1970 기준) → "YYYY-MM-DD"(KST 달력일). Howard Hinnant 알고리즘.
+#[cfg(test)]
 fn civil_from_days(z: i64) -> String {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -459,6 +461,7 @@ pub fn resolve_kis_order_from_axes(
 /// 세션 + 주문의도(시장가 여부) + (선택)요청 거래소 → KIS 주문 계획.
 ///
 /// 공용 계약 `order-session-routing-contract.json` (`D515`~`D518`, `N2`/`N3`/`N6`)에 위임한다.
+#[cfg(test)]
 pub fn resolve_kis_order(
     session: MarketSession,
     seconds: i32,
@@ -473,6 +476,7 @@ pub fn resolve_kis_order(
     )
 }
 
+#[cfg(test)]
 pub fn resolve_kis_order_intent(
     session: MarketSession,
     seconds: i32,

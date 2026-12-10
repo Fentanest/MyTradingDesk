@@ -389,8 +389,7 @@ fn project_domestic_calendar_axes(root: &str, now: i64) -> Result<DomesticCalend
     Ok(axes)
 }
 
-/// Calendar-backed domestic routing helper ready for watch-bot / live order callers.
-#[allow(dead_code)]
+/// Calendar-backed domestic routing helper for watch-bot / live order callers.
 pub(crate) fn resolve_domestic_live_routing(
     root: &str,
     broker: &str,
@@ -412,6 +411,60 @@ pub(crate) fn resolve_domestic_live_routing(
     Ok(crate::order_routing_contract::evaluate_domestic_routing(
         &input,
     ))
+}
+
+/// Calendar-backed orderbook axis selector for watch-bot live BUY pre-checks (M3/D2).
+pub(crate) fn resolve_domestic_orderbook_axis(
+    root: &str,
+    broker: &str,
+    now: i64,
+) -> Result<(&'static str, &'static str), String> {
+    let axes = project_domestic_calendar_axes(root, now)?;
+    let input = crate::order_routing_contract::DomesticRoutingInput {
+        broker: broker.to_string(),
+        krx_state: axes.krx_state.clone(),
+        krx_phase: axes.krx_phase.clone(),
+        nxt_state: axes.nxt_state.clone(),
+        nxt_phase: axes.nxt_phase.clone(),
+        krx_pre_offhours_active: axes.krx_pre_offhours_active,
+        requested_venue: String::new(),
+        intent: "limit".to_string(),
+    };
+    let out = crate::order_routing_contract::evaluate_domestic_routing(&input);
+    if !out.allowed {
+        let reason = if out.block_reason_code == "calendar_unverified" {
+            axes.errors
+                .get("krx")
+                .or_else(|| axes.errors.get("nxt"))
+                .cloned()
+                .unwrap_or(out.block_reason_code)
+        } else {
+            out.block_reason_code
+        };
+        return Err(reason);
+    }
+    match out.resolved_venue.as_str() {
+        "KRX" => Ok(("J", "krx")),
+        "NXT" => Ok(("NX", "nxt")),
+        "SOR" => Ok(("UN", "unified")),
+        _ if out.decision == "account_level" => {
+            if axes.krx_state == "KnownOpen"
+                && matches!(
+                    axes.krx_phase.as_str(),
+                    "opening_auction" | "regular" | "closing_auction"
+                )
+            {
+                Ok(("J", "krx"))
+            } else if axes.nxt_state == "KnownOpen"
+                && matches!(axes.nxt_phase.as_str(), "pre" | "main" | "after")
+            {
+                Ok(("NX", "nxt"))
+            } else {
+                Err("session_closed".to_string())
+            }
+        }
+        _ => Err("session_closed".to_string()),
+    }
 }
 
 fn live_order_plan(

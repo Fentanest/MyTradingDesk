@@ -3217,7 +3217,36 @@ impl WatchBotManager {
                                 ("J", "krx")
                             }
                         } else {
-                            watch_bot_orderbook_axis_at(now_ts)
+                            match watch_bot_orderbook_axis_at(
+                                &state.data_root,
+                                &execution_provider,
+                                now_ts,
+                            ) {
+                                Ok(axis) => axis,
+                                Err(reason) => {
+                                    record_blocked_attempt(
+                                        row,
+                                        candidate.signal_label,
+                                        "orderbook_session_blocked",
+                                        &reason,
+                                    );
+                                    push_event(
+                                        &mut updated.events,
+                                        new_event(
+                                            "risk",
+                                            "warning",
+                                            Some(&row.code),
+                                            Some(&row.name),
+                                            reason,
+                                            false,
+                                            None,
+                                        ),
+                                    );
+                                    remaining_buy_candidates =
+                                        remaining_buy_candidates.saturating_sub(1);
+                                    continue;
+                                }
+                            }
                         };
                         let orderbook = fetch_gateway_orderbook(
                             &state.http,
@@ -3446,17 +3475,12 @@ impl WatchBotManager {
                 };
                 let kis_domestic_route = if !money.is_us() && execution_provider == "kis" {
                     let now_ts = Utc::now().timestamp();
-                    let session = crate::session::MarketSession::from_unix(
-                        now_ts,
-                        &std::collections::HashSet::new(),
-                    );
-                    let session_seconds = ((now_ts + 9 * 3600).rem_euclid(86_400)) as i32;
                     let explicit_venue = explicit_domestic_venue
                         .as_ref()
                         .map(|choice| choice.0.as_str());
-                    match resolve_kis_domestic_route(
-                        session,
-                        session_seconds,
+                    match resolve_kis_domestic_route_live(
+                        &state.data_root,
+                        now_ts,
                         order_is_limit,
                         explicit_venue,
                     ) {
@@ -4414,33 +4438,32 @@ fn live_risk_holdings(holdings: &HashMap<String, GatewayHolding>) -> Option<Vec<
         .collect()
 }
 
-// M1: 명시 거래소가 선택된 경우 그 거래소를 resolve_kis_order 에 직접 전달하고,
-// 계산된 EXCG_ID_DVSN_CD 가 요청과 다르면 사후 덮어쓰기 대신 fail-closed 한다.
-fn resolve_kis_domestic_route(
-    session: crate::session::MarketSession,
-    session_seconds: i32,
+// M1/D2: 공식 달력(wts-calendar.json) + 공용 계약(D515~D518)으로 KIS 국내 주문 라우팅을
+// 산출한다. 명시 거래소가 선택된 경우 직접 전달하고, 계산 결과와 다르면 사후 덮어쓰기 대신
+// fail-closed 한다.
+fn resolve_kis_domestic_route_live(
+    data_root: &str,
+    now_ts: i64,
     order_is_limit: bool,
     explicit_venue: Option<&str>,
 ) -> Result<(String, bool, String), String> {
-    let requested = explicit_venue.and_then(crate::session::Venue::parse);
-    let plan = crate::session::resolve_kis_order(
-        session,
-        session_seconds,
-        !order_is_limit,
-        requested,
-    );
-    if let Some(reason) = plan.blocked {
-        return Err(reason);
+    let intent = if order_is_limit { "limit" } else { "market" };
+    let requested = explicit_venue.unwrap_or("");
+    let out = crate::order_api::resolve_domestic_live_routing(
+        data_root, "kis", now_ts, intent, requested,
+    )?;
+    if !out.allowed {
+        return Err(out.block_reason_code);
     }
     if let Some(explicit) = explicit_venue {
-        if plan.excg_id != explicit {
+        if out.resolved_venue != explicit {
             return Err(format!(
                 "요청 거래소 {explicit} 와 계산 거래소 {} 가 다릅니다",
-                plan.excg_id
+                out.resolved_venue
             ));
         }
     }
-    Ok((plan.ord_dvsn, plan.zero_price, plan.excg_id.to_string()))
+    Ok((out.order_type_code, out.zero_price, out.resolved_venue))
 }
 
 #[cfg(test)]
@@ -4448,43 +4471,111 @@ mod tests {
     use super::*;
     use crate::graph_runtime::interpreter::GraphOrderSize;
 
-    /// M1: 명시 거래소가 resolve 결과와 다르면 사후 덮어쓰지 않고 fail-closed.
+    /// M1/D2/D515~D517: 달력 기반 공용 계약으로 명시·미지정 거래소·휴장·수능일 경계를 검증한다.
     #[test]
     fn kis_domestic_route_honors_explicit_venue() {
-        use crate::session::MarketSession;
-        let at = |h: i32, m: i32, s: i32| h * 3600 + m * 60 + s;
-        let session = |secs: i32| MarketSession::from_seconds_on(secs, true, "2026-09-14");
-        let route = super::resolve_kis_domestic_route(
-            session(at(16, 30, 0)),
-            at(16, 30, 0),
-            true,
-            Some("NXT"),
-        )
-        .expect("16:30 NXT is a valid NXT after-market limit");
-        assert_eq!(route, ("00".to_string(), false, "NXT".to_string()));
-        assert!(super::resolve_kis_domestic_route(
-            session(at(15, 45, 0)),
-            at(15, 45, 0),
-            true,
+        use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow, Contract};
+        use crate::wts_calendar::types::CalendarState;
+        let ts = |rfc3339: &str| {
+            chrono::DateTime::parse_from_rfc3339(rfc3339)
+                .expect("valid RFC3339")
+                .timestamp()
+        };
+        let temp = crate::test_temp::TestTempDir::new("cm02-eval-kis-route");
+        let root = temp.path().to_path_buf();
+        let d_open = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let d_holiday = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
+        let d_suneung = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+
+        let mut suneung_krx =
+            crate::candle_expectations::tests::entry("kr", "krx", d_suneung, CalendarState::ConfirmedOpen);
+        let mut suneung_bounds = BoundaryOverrides {
+            suppressed_windows: vec![],
+            timezone: "Asia/Seoul".into(),
+            windows: vec![BoundaryWindow {
+                window_code: "regular".into(),
+                start: "10:00:00".into(),
+                end: "16:30:00".into(),
+            }],
+            candle_slot_contract_sha256: Contract::load().unwrap().sha256,
+            boundary_proof_id: String::new(),
+        };
+        let sources = suneung_krx
+            .proof
+            .source_refs
+            .iter()
+            .cloned()
+            .zip(suneung_krx.proof.source_row_hashes.iter().cloned())
+            .collect::<Vec<_>>();
+        suneung_bounds.boundary_proof_id =
+            boundary_proof_id("kr", "krx", &suneung_krx.date, &suneung_bounds, &sources);
+        suneung_krx.boundary_overrides = Some(suneung_bounds);
+
+        let entries = vec![
+            crate::candle_expectations::tests::entry("kr", "krx", d_open, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_open, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "krx", d_holiday, CalendarState::ConfirmedClosed),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_holiday, CalendarState::ConfirmedClosed),
+            suneung_krx,
+        ];
+        crate::wts_calendar::write_fixture(&root, entries);
+        let root_str = root.to_str().unwrap();
+
+        // D516: 16:30 Some("NXT") limit -> ("00", false, "NXT"); None -> ("41", false, "KRX").
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T16:30:00+09:00"), true, Some("NXT")),
+            Ok(("00".to_string(), false, "NXT".to_string()))
+        );
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T16:30:00+09:00"), true, None),
+            Ok(("41".to_string(), false, "KRX".to_string()))
+        );
+        // D517 P3-PostClose-A: 15:45 Some("KRX") limit -> ("06", true, "KRX"), market -> Err.
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T15:45:00+09:00"), true, Some("KRX")),
+            Ok(("06".to_string(), true, "KRX".to_string()))
+        );
+        assert!(super::resolve_kis_domestic_route_live(
+            root_str,
+            ts("2026-10-06T15:45:00+09:00"),
+            false,
             Some("KRX"),
         )
         .is_err());
-        assert!(super::resolve_kis_domestic_route(
-            session(at(9, 0, 15)),
-            at(9, 0, 15),
+        // D517 P3-FailClosed: 09:00:15 Some("NXT") limit -> Err.
+        assert!(super::resolve_kis_domestic_route_live(
+            root_str,
+            ts("2026-10-06T09:00:15+09:00"),
             true,
             Some("NXT"),
         )
         .is_err());
-        // 명시 거래소가 없으면 기존 라우팅 결과를 그대로 쓴다.
-        let route = super::resolve_kis_domestic_route(
-            session(at(16, 30, 0)),
-            at(16, 30, 0),
+        // D515 P1-Auto-KRX + P1-K1: 08:35 None limit -> ("00", false, "KRX").
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T08:35:00+09:00"), true, None),
+            Ok(("00".to_string(), false, "KRX".to_string()))
+        );
+        // D2: holiday (2026-10-09 10:00) and missing calendar -> Err.
+        assert!(super::resolve_kis_domestic_route_live(
+            root_str,
+            ts("2026-10-09T10:00:00+09:00"),
             true,
             None,
         )
-        .expect("unspecified venue still routes");
-        assert_eq!(route.2, "KRX");
+        .is_err());
+        let absent = crate::test_temp::TestTempDir::new("cm02-eval-kis-absent");
+        assert!(super::resolve_kis_domestic_route_live(
+            absent.path().to_str().unwrap(),
+            ts("2026-10-06T10:00:00+09:00"),
+            true,
+            None,
+        )
+        .is_err());
+        // D2: Suneung boundary_overrides (regular 10:00~16:30) at 15:50 None limit -> ("00", false, "KRX").
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-11-19T15:50:00+09:00"), true, None),
+            Ok(("00".to_string(), false, "KRX".to_string()))
+        );
     }
 
     #[test]

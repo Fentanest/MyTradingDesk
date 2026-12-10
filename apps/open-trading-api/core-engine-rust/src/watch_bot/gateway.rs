@@ -1089,18 +1089,14 @@ fn overseas_submission_payload(
 
 /// The live order router defaults to KRX while KRX continuous/auction trading is
 /// available and to NXT when only its pre/after session is open. Use the same
-/// session decision for the orderbook safety snapshot instead of mixing a UN
-/// book with a J/NX order.
-pub(super) fn watch_bot_orderbook_axis_at(now_ts: i64) -> (&'static str, &'static str) {
-    let session =
-        crate::session::MarketSession::from_unix(now_ts, &std::collections::HashSet::new());
-    let seconds = ((now_ts + 9 * 3600).rem_euclid(86_400)) as i32;
-    let plan = crate::session::resolve_kis_order(session, seconds, false, None);
-    match plan.excg_id {
-        "NXT" => ("NX", "nxt"),
-        "SOR" => ("UN", "unified"),
-        _ => ("J", "krx"),
-    }
+/// calendar-backed shared routing contract for the orderbook safety snapshot
+/// instead of silently falling back on closed/unverified sessions (M3/D2).
+pub(super) fn watch_bot_orderbook_axis_at(
+    data_root: &str,
+    execution_provider: &str,
+    now_ts: i64,
+) -> Result<(&'static str, &'static str), String> {
+    crate::order_api::resolve_domestic_orderbook_axis(data_root, execution_provider, now_ts)
 }
 
 /// Fetch one fresh LS orderbook axis immediately before a live BUY. The gateway
@@ -1667,8 +1663,8 @@ mod tests {
     use super::watch_bot_orderbook_axis_at;
     use chrono::NaiveDate;
 
-    fn kst_ts(hour: u32, minute: u32) -> i64 {
-        let wall = NaiveDate::from_ymd_opt(2026, 8, 24)
+    fn kst_ts_on(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+        let wall = NaiveDate::from_ymd_opt(year, month, day)
             .and_then(|date| date.and_hms_opt(hour, minute, 0))
             .expect("valid KST wall clock");
         crate::candle_time::kst_naive_to_epoch(wall)
@@ -1676,8 +1672,45 @@ mod tests {
 
     #[test]
     fn orderbook_axis_follows_the_live_order_router() {
-        assert_eq!(watch_bot_orderbook_axis_at(kst_ts(10, 0)), ("J", "krx"));
-        assert_eq!(watch_bot_orderbook_axis_at(kst_ts(17, 0)), ("NX", "nxt"));
+        use crate::wts_calendar::types::CalendarState;
+        let temp = crate::test_temp::TestTempDir::new("cm02-orderbook-axis");
+        let root = temp.path().to_path_buf();
+        let d_open = NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let d_legacy = NaiveDate::from_ymd_opt(2026, 8, 24).unwrap();
+        let d_holiday = NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
+        let entries = vec![
+            crate::candle_expectations::tests::entry("kr", "krx", d_open, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_open, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "krx", d_legacy, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_legacy, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "krx", d_holiday, CalendarState::ConfirmedClosed),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_holiday, CalendarState::ConfirmedClosed),
+        ];
+        crate::wts_calendar::write_fixture(&root, entries);
+        let root_str = root.to_str().unwrap();
+
+        // Ordinary post-cutover trading day (2026-10-06):
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 6, 10, 0)), Ok(("J", "krx")));
+        // D515: 08:35 unspecified routes to KRX across brokers.
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 6, 8, 35)), Ok(("J", "krx")));
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kiwoom", kst_ts_on(2026, 10, 6, 8, 35)), Ok(("J", "krx")));
+        // NXT-only pre (08:10) and after order entry (15:35).
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 6, 8, 10)), Ok(("NX", "nxt")));
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 6, 15, 35)), Ok(("NX", "nxt")));
+        // D516: 17:00 aftermarket — KIS=KRX, Kiwoom/LS unspecified=Err, Toss=NXT.
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 6, 17, 0)), Ok(("J", "krx")));
+        assert!(watch_bot_orderbook_axis_at(root_str, "kiwoom", kst_ts_on(2026, 10, 6, 17, 0)).is_err());
+        assert!(watch_bot_orderbook_axis_at(root_str, "ls", kst_ts_on(2026, 10, 6, 17, 0)).is_err());
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "toss", kst_ts_on(2026, 10, 6, 17, 0)), Ok(("NX", "nxt")));
+
+        // Pre-cutover (2026-08-24) 17:00 routes to NXT.
+        assert_eq!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 8, 24, 17, 0)), Ok(("NX", "nxt")));
+
+        // Fail-closed counterexamples: holiday (2026-10-09 10:00), closed (23:00), absent calendar.
+        assert!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 9, 10, 0)).is_err());
+        assert!(watch_bot_orderbook_axis_at(root_str, "kis", kst_ts_on(2026, 10, 6, 23, 0)).is_err());
+        let absent = crate::test_temp::TestTempDir::new("cm02-orderbook-axis-absent");
+        assert!(watch_bot_orderbook_axis_at(absent.path().to_str().unwrap(), "kis", kst_ts_on(2026, 10, 6, 10, 0)).is_err());
     }
 
     /// WTS #33: `fetch_gateway_order_schedule` forwards `trade_dates` when
