@@ -864,8 +864,19 @@ fn cndt_is_market(req: &UiOrderRequest) -> bool {
 }
 
 fn order_price_intent(req: &UiOrderRequest) -> Result<&str, &'static str> {
+    if let Some(raw_type) = req.order_type.as_deref() {
+        let normalized = raw_type.trim();
+        if !normalized.eq_ignore_ascii_case("limit") && !normalized.eq_ignore_ascii_case("market") {
+            return Err("invalid_order_type");
+        }
+    }
     let explicit = req.intent.as_deref().unwrap_or_default().trim();
-    if matches!(
+    let is_market_order = req
+        .order_type
+        .as_deref()
+        .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("market"))
+        || req.ord_dvsn.trim() == "01";
+    let is_limit_only_price_intent = matches!(
         explicit,
         "limit"
             | "pre_offhours_close"
@@ -878,15 +889,12 @@ fn order_price_intent(req: &UiOrderRequest) -> Result<&str, &'static str> {
             | "limit_gtp"
             | "best_limit_gtp"
             | "priority_limit_gtp"
-    ) || explicit.ends_with("_gtp")
-    {
-        return Ok(explicit);
-    }
-    if let Some(raw_type) = req.order_type.as_deref() {
-        let normalized = raw_type.trim();
-        if !normalized.eq_ignore_ascii_case("limit") && !normalized.eq_ignore_ascii_case("market") {
-            return Err("invalid_order_type");
+    ) || explicit.ends_with("_gtp");
+    if is_limit_only_price_intent {
+        if is_market_order {
+            return Err("invalid_order_intent");
         }
+        return Ok(explicit);
     }
     if cndt_is_market(req) {
         Ok("market")

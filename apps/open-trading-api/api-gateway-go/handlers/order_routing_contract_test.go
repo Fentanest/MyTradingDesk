@@ -369,3 +369,120 @@ func TestOrderRoutingContractResolveD515ToD518N2N3N6(t *testing.T) {
 		}
 	})
 }
+
+func TestOrderRoutingContractTossPreviewNxtMembershipPreGate(t *testing.T) {
+	setupTossApp := func(t *testing.T, instant string) *fiber.App {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339, instant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dateStr := at.In(kstZone).Format("20060102")
+		authority := &OrderAuthority{
+			Calendar: n6Calendar{},
+			Now:      func() time.Time { return at },
+			Membership: &NxtOrderMembership{snapshot: NxtMembershipSnapshot{
+				MembershipAsOfTradingDate: dateStr,
+				KSPComplete:               true,
+				KSDComplete:               true,
+				SnapshotRevision:          "toss-nxt-membership-test",
+				Codes:                     map[string]bool{"005930": true, "123456": false},
+			}},
+		}
+		d := &Deps{DataRoot: t.TempDir(), OrderAuthority: authority}
+		app := fiber.New()
+		RegisterOrderAuthority(app.Group("/order"), d)
+		return app
+	}
+
+	// 15:45 KST (krx=post_offhours_close, nxt=after):
+	// NXT non-listed symbol must be blocked, while NXT listed symbol must pass.
+	app1545 := setupTossApp(t, "2026-10-06T15:45:00+09:00")
+	nonListedReq := OrderResolutionRequest{
+		Operation: "new", Market: "kr", StockCode: "123456", Action: "BUY",
+		Quantity: 1, Price: 70000, OrderType: "limit",
+	}
+	if status, body := n6Request(t, app1545, "/order/preview", "toss", nonListedReq); status != 400 {
+		t.Fatalf("15:45 toss preview for non-NXT symbol must block: HTTP=%d body=%s", status, body)
+	}
+	listedReq := nonListedReq
+	listedReq.StockCode = "005930"
+	if status, body := n6Request(t, app1545, "/order/preview", "toss", listedReq); status != 200 {
+		t.Fatalf("15:45 toss preview for NXT-listed symbol must pass: HTTP=%d body=%s", status, body)
+	}
+
+	// 10:00 KST (krx=regular): non-NXT symbol must still pass via KRX axis.
+	app1000 := setupTossApp(t, "2026-10-06T10:00:00+09:00")
+	if status, body := n6Request(t, app1000, "/order/preview", "toss", nonListedReq); status != 200 {
+		t.Fatalf("10:00 toss preview for non-NXT symbol must pass: HTTP=%d body=%s", status, body)
+	}
+}
+
+func TestOrderRoutingContractMarketWithLimitPriceIntentBlocked(t *testing.T) {
+	setupApp := func(t *testing.T, instant string) (*OrderAuthority, *fiber.App) {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339, instant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dateStr := at.In(kstZone).Format("20060102")
+		authority := &OrderAuthority{
+			Calendar: n6Calendar{},
+			Now:      func() time.Time { return at },
+			Membership: &NxtOrderMembership{snapshot: NxtMembershipSnapshot{
+				MembershipAsOfTradingDate: dateStr,
+				KSPComplete:               true,
+				KSDComplete:               true,
+				SnapshotRevision:          "market-intent-test",
+				Codes:                     map[string]bool{"005930": true},
+			}},
+		}
+		d := &Deps{DataRoot: t.TempDir(), OrderAuthority: authority}
+		app := fiber.New()
+		RegisterOrderAuthority(app.Group("/order"), d)
+		return authority, app
+	}
+
+	// 08:35 KST: market + pre_offhours_close must be blocked across KIS/Kiwoom/LS,
+	// and LS Capability VenueOrderTypes["KRX"] for pre_offhours_close must not include "market".
+	auth0835, app0835 := setupApp(t, "2026-10-06T08:35:00+09:00")
+	preCloseMarket := OrderResolutionRequest{
+		Operation: "new", Market: "kr", StockCode: "005930", Action: "BUY",
+		Quantity: 1, Price: 0, OrderType: "market", Intent: "pre_offhours_close", RequestedVenue: "KRX",
+	}
+	for _, provider := range []string{"kis", "kiwoom", "ls"} {
+		status, body := n6Request(t, app0835, "/order/preview", provider, preCloseMarket)
+		if status != 400 || !strings.Contains(string(body), "invalid_order_intent") {
+			t.Fatalf("%s 08:35 market+pre_offhours_close must fail with invalid_order_intent: HTTP=%d body=%s", provider, status, body)
+		}
+	}
+	lsCap := auth0835.Capability("ls", "prod", "kr", "005930", "BUY", "pre_offhours_close")
+	if containsVenue(lsCap.VenueOrderTypes["KRX"], "market") || !containsVenue(lsCap.VenueOrderTypes["KRX"], "limit") {
+		t.Fatalf("08:35 LS Capability VenueOrderTypes[KRX]=%v; want [limit] without market", lsCap.VenueOrderTypes["KRX"])
+	}
+
+	// 08:10 KST: market + limit_gtp must be blocked for KIS/Kiwoom.
+	_, app0810 := setupApp(t, "2026-10-06T08:10:00+09:00")
+	gtpMarket := OrderResolutionRequest{
+		Operation: "new", Market: "kr", StockCode: "005930", Action: "BUY",
+		Quantity: 1, Price: 0, OrderType: "market", Intent: "limit_gtp", RequestedVenue: "NXT",
+	}
+	for _, provider := range []string{"kis", "kiwoom"} {
+		status, body := n6Request(t, app0810, "/order/preview", provider, gtpMarket)
+		if status != 400 || !strings.Contains(string(body), "invalid_order_intent") {
+			t.Fatalf("%s 08:10 market+limit_gtp must fail with invalid_order_intent: HTTP=%d body=%s", provider, status, body)
+		}
+	}
+
+	// 10:00 KST: position intents (non-price-condition) must still permit market orders.
+	_, app1000 := setupApp(t, "2026-10-06T10:00:00+09:00")
+	for _, posIntent := range []string{"", "scale-out", "take-profit", "stop-loss", "forced-exit", "risk-management"} {
+		req := OrderResolutionRequest{
+			Operation: "new", Market: "kr", StockCode: "005930", Action: "SELL",
+			Quantity: 1, Price: 0, OrderType: "market", Intent: posIntent, RequestedVenue: "KRX",
+		}
+		if status, body := n6Request(t, app1000, "/order/preview", "kis", req); status != 200 {
+			t.Fatalf("kis 10:00 market+%q must pass: HTTP=%d body=%s", posIntent, status, body)
+		}
+	}
+}

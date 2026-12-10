@@ -736,3 +736,69 @@ fn live_order_plan_and_resolution_enforce_d515_to_d518_n2_n6() {
     assert_eq!(n6_nxt["blocked"], false, "{n6_nxt}");
     assert_eq!(n6_nxt["resolved_venue"], "NXT", "{n6_nxt}");
 }
+
+#[test]
+fn market_order_with_limit_only_price_intent_is_blocked() {
+    let temp = crate::test_temp::TestTempDir::new("cm02-market-price-intent-conflict");
+    let root = temp.path().to_path_buf();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+    let entries = vec![
+        crate::candle_expectations::tests::entry("kr", "krx", day, CalendarState::RuleProjectedOpen),
+        crate::candle_expectations::tests::entry("kr", "nxt", day, CalendarState::RuleProjectedOpen),
+    ];
+    crate::wts_calendar::write_fixture(&root, entries);
+    let root_str = root.to_str().unwrap();
+
+    // 08:35 KST: market order_type or ord_dvsn="01" + pre_offhours_close must fail closed.
+    let at_0835 = chrono::DateTime::parse_from_rfc3339("2026-10-06T08:35:00+09:00")
+        .unwrap()
+        .timestamp();
+    for payload in [
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "order_type": "market", "intent": "pre_offhours_close", "venue": "KRX"
+        }),
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "ord_dvsn": "01", "intent": "pre_offhours_close", "venue": "KRX"
+        }),
+    ] {
+        let req: UiOrderRequest = serde_json::from_value(payload).unwrap();
+        let Json(body) = order_resolution_with_clock(root_str, &req, at_0835);
+        assert_eq!(body["blocked"], true, "{body}");
+        assert_eq!(body["block_reason"], "invalid_order_intent", "{body}");
+    }
+
+    // 08:10 KST: market order_type or ord_dvsn="01" + limit_gtp must fail closed.
+    let at_0810 = chrono::DateTime::parse_from_rfc3339("2026-10-06T08:10:00+09:00")
+        .unwrap()
+        .timestamp();
+    for payload in [
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "order_type": "market", "intent": "limit_gtp", "venue": "NXT"
+        }),
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "ord_dvsn": "01", "intent": "limit_gtp", "venue": "NXT"
+        }),
+    ] {
+        let req: UiOrderRequest = serde_json::from_value(payload).unwrap();
+        let Json(body) = order_resolution_with_clock(root_str, &req, at_0810);
+        assert_eq!(body["blocked"], true, "{body}");
+        assert_eq!(body["block_reason"], "invalid_order_intent", "{body}");
+    }
+
+    // 10:00 KST: position intents (e.g. scale-out) with market order remain allowed.
+    let at_1000 = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00+09:00")
+        .unwrap()
+        .timestamp();
+    let pos_market_req: UiOrderRequest = serde_json::from_value(serde_json::json!({
+        "mode": "prod", "code": "005930", "side": "sell", "qty": 1, "price": 0,
+        "order_type": "market", "intent": "scale-out", "venue": "KRX"
+    }))
+    .unwrap();
+    let Json(pos_market) = order_resolution_with_clock(root_str, &pos_market_req, at_1000);
+    assert_eq!(pos_market["blocked"], false, "{pos_market}");
+    assert_eq!(pos_market["resolved_order_type_code"], "01", "{pos_market}");
+}

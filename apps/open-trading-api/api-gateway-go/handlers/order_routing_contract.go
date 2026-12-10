@@ -328,13 +328,17 @@ func evaluateDomesticRouting(in DomesticRoutingInput) DomesticRoutingOutput {
 
 func domesticPriceIntent(orderType, intent string) string {
 	rawIntent := strings.ToLower(strings.TrimSpace(intent))
+	isExplicitPriceIntent := strings.HasSuffix(rawIntent, "_gtp")
 	switch rawIntent {
 	case "pre_offhours_close",
 		"limit_ioc", "limit_fok", "best_limit", "best_limit_ioc", "best_limit_fok", "priority_limit",
 		"limit_gtp", "best_limit_gtp", "priority_limit_gtp":
-		return rawIntent
+		isExplicitPriceIntent = true
 	}
-	if strings.HasSuffix(rawIntent, "_gtp") {
+	if isExplicitPriceIntent {
+		if strings.EqualFold(strings.TrimSpace(orderType), "market") {
+			return "invalid_market_price_intent"
+		}
 		return rawIntent
 	}
 	return strings.ToLower(strings.TrimSpace(orderType))

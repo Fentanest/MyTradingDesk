@@ -334,6 +334,10 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 		}
 		if req.Operation == "new" {
 			in := domesticRoutingInputFromProjection("toss", r.Capability.OrderSessionProjection, req.OrderType, req.Intent, req.RequestedVenue)
+			if !containsVenue(r.Capability.AllowedVenues, "NXT") {
+				in.NxtState = "KnownClosed"
+				in.NxtPhase = "closed"
+			}
 			out := evaluateDomesticRouting(in)
 			if !out.Allowed {
 				return r, fiber.NewError(400, domesticRoutingBlockMessage("toss", out.BlockReasonCode, in))
