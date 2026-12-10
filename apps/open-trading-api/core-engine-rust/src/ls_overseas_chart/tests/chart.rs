@@ -2765,31 +2765,39 @@ async fn padded_desk_view_takes_the_desk_path() {
     );
 }
 
-/// Keep a burst away from a wall-clock minute edge: start just after :00 when
-/// the current minute is nearly over, so warmup and burst share one boundary.
-async fn wait_past_minute_end() {
-    let second = chrono::Utc::now().timestamp().rem_euclid(60);
-    if second >= 55 {
-        tokio::time::sleep(std::time::Duration::from_secs((60 - second + 1) as u64)).await;
-    }
+/// 지금 시각이 속한 분의 시작(epoch 초). 시험은 이 분 안에 시계를 고정해 워밍과
+/// 버스트가 같은 분을 공유하게 한다 — 세션·날짜 판정은 실제 시각 그대로 둔다.
+fn current_minute_start() -> i64 {
+    chrono::Utc::now().timestamp().div_euclid(60) * 60
 }
 
 /// K2-4 B1: requests queued behind a tail join its result. One provider tail
 /// for the whole burst, and a new-minute request still rechecks below.
+///
+/// 시계를 고정한다 — 벽시계로 분·초 경계를 피하던 종전 방식은 부하(TZ 포함)에서
+/// 네 요청이 서로 다른 분에 들어가 두 번째 tail 을 만들었다(`got 3`).
 #[tokio::test]
 async fn concurrent_legacy_minute_reads_share_one_tail() {
     use axum::{routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _serial = lock_chart_cache();
     reset_cache_for_test();
-    wait_past_minute_end().await;
+    let minute = current_minute_start();
+    let mut clock = crate::test_chart_clock::Enabled::freeze(minute + 10, "CONC");
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
+    // 버스트의 tail 을 붙잡아 두는 문. 네 요청이 슬롯에 몰린 것을 확인한 뒤 연다.
+    let tail_gate = Arc::new(tokio::sync::Notify::new());
+    let gate = tail_gate.clone();
     let app = Router::new().route("/v2/execute", post(move || {
         let seen = seen.clone();
+        let gate = gate.clone();
         async move {
-            seen.fetch_add(1, Ordering::SeqCst);
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            // 워밍(0번째)은 즉시 답하고, 버스트가 만든 tail(1번째)만 붙잡는다.
+            let call = seen.fetch_add(1, Ordering::SeqCst);
+            if call == 1 {
+                gate.notified().await;
+            }
             let date = k2_last_regular_date();
             let rows = (0..4)
                 .map(|i| {
@@ -2818,9 +2826,10 @@ async fn concurrent_legacy_minute_reads_share_one_tail() {
     let warm = ls_overseas_candles(State(state.clone()), Path("CONC".into()), Query(query())).await;
     assert!(warm.is_ok(), "{warm:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "warmup fetches once");
-    // Cross the second so the burst cannot Reuse on as_of equality alone; the
-    // first request tails and the rest must join that tail.
-    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    clock.next_capture().await;
+    // 같은 분·다음 초로 전진한다 — `as_of` 가 달라 동일 재사용은 불가하지만 한 번의
+    // tail 로 접힌다. 분 자체는 고정이라 네 요청이 같은 tail 을 공유한다.
+    clock.set(minute + 11);
     let mut tasks = Vec::new();
     for _ in 0..4 {
         let state = state.clone();
@@ -2831,6 +2840,11 @@ async fn concurrent_legacy_minute_reads_share_one_tail() {
                 .is_ok()
         }));
     }
+    // 네 요청 모두 슬롯 대기 전에 시계를 잡았다. 그 뒤 tail 을 풀어 준다.
+    for _ in 0..4 {
+        clock.next_capture().await;
+    }
+    tail_gate.notify_one();
     for task in tasks {
         assert!(task.await.unwrap(), "every concurrent response succeeds");
     }
@@ -2910,13 +2924,20 @@ async fn new_minute_as_of_rechecks_instead_of_reusing() {
 /// K2-4 B1-r4: the request clock is captured before the slot wait. A request
 /// queued on the slots reuses a snapshot that completed while it waited; the
 /// same request with a slot-time `Utc::now()` would refetch instead.
+///
+/// 시계를 고정한다 — 종전에는 `sleep(200ms/1300ms)` 로 "슬롯 대기 전 캡처 → 그 뒤
+/// seed 완료" 순서를 흉내 냈지만 부하에서 그 순서가 뒤집혀 흔들렸다. 진입 시각을
+/// `:58` 에 두어 다음 초(`:59`)는 같은 분, 슬롯 해제 시각(`+3`초)은 다음 분이 되게
+/// 한다. 슬롯 시각으로 잡는 변이는 반드시 다른 분을 보므로 `calls == 2` 로 깨진다.
 #[tokio::test]
 async fn queued_slot_request_keeps_its_entry_clock() {
     use axum::{routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _serial = lock_chart_cache();
     reset_cache_for_test();
-    wait_past_minute_end().await;
+    let minute = current_minute_start();
+    let entry = minute + 58;
+    let mut clock = crate::test_chart_clock::Enabled::freeze(entry, "SLOTQ");
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let app = Router::new().route("/v2/execute", post(move || {
@@ -2959,11 +2980,14 @@ async fn queued_slot_request_keeps_its_entry_clock() {
             .await
             .is_ok()
     });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // 슬롯 대기 전 `request_now = entry` 캡처를 확정한다.
+    clock.next_capture().await;
 
     // Seed the same coordinate while the route request waits on the slot. Its
-    // completion is after the route entry clock but well before the slot handoff.
-    let plan = minute_range_plan(&date, 1, true, chrono::Utc::now().timestamp()).unwrap();
+    // completion is after the route entry clock but still inside that minute.
+    let seed_as_of = entry + 1;
+    clock.set(seed_as_of);
+    let plan = minute_range_plan(&date, 1, true, seed_as_of).unwrap();
     let seed = crate::history_cache::Request {
         key: crate::history_cache::Key {
             market: "us".into(),
@@ -2975,14 +2999,14 @@ async fn queued_slot_request_keeps_its_entry_clock() {
         },
         from: plan.from,
         to: plan.to,
-        as_of: chrono::Utc::now(),
+        as_of: chrono::DateTime::from_timestamp(seed_as_of, 0).unwrap(),
         min_bars: 1,
     };
     crate::history_cache::fetch(&state, &seed).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1, "seed fetch uses the provider");
-    // Hand the slot over more than a second later. A slot-time clock would now
-    // be later than the seed completion and force another provider call.
-    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+    // Hand the slot over after the minute turned. A slot-time clock would now
+    // be later than the seed minute and force another provider call.
+    clock.set(entry + 3);
     drop(p1);
     drop(p2);
     assert!(queued.await.unwrap(), "queued route response succeeds");

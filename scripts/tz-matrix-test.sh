@@ -228,6 +228,14 @@ print_failure_excerpt() {
 	echo "$1" | grep -E "_test\.go:[0-9]+:" | head -20 | sed 's/^/        /'
 }
 
+# 벽시계 지연 상한 초과는 **비차단 기록**이다(2026-11-04 사용자 결정 — BT #47 S1/S4).
+# 통과한 존에서도 남겨 "왜 느렸는지" 가 출력·증거 로그에서 사라지지 않게 한다.
+# grep 미매치의 exit 1 은 정상이다 — `set -e` 가 없어도 rc 가 깨지지 않게 항상 0 을 돌려준다.
+print_latency_budget() {
+	grep -F 'LATENCY-BUDGET-EXCEEDED' <<<"$1" | sed 's/^/        /'
+	return 0
+}
+
 # 한 번 실행한 결과를 `skip` / `zero` / `<exit>:<서명>` 하나로 요약한다.
 classify_run() {
 	local out="$1" rc="$2"
@@ -382,6 +390,8 @@ for suite in "${SUITES[@]}"; do
 			print_timeout_tests "$out"
 			;;
 		esac
+		# 통과·실패와 무관하게 벽시계 상한 초과 기록을 남긴다.
+		print_latency_budget "$out"
 	done
 	# **대조군: 첫 존을 한 번 더 돌린다.**
 	#
@@ -418,6 +428,10 @@ for suite in "${SUITES[@]}"; do
 		printf "   대조군 TZ=%s 🔄 첫 존과 결과가 다름\n" "$control_tz"
 		print_failure_excerpt "$control_out"
 		print_timeout_tests "$control_out"
+	fi
+	# 대조군도 통과·실패와 무관하게 벽시계 상한 초과 기록을 남긴다.
+	if [ $no_redis -eq 0 ]; then
+		print_latency_budget "$control_out"
 	fi
 
 	# 실제로 돈 존끼리만 비교한다(미실행·0건은 비교 대상이 아니라 별도 미확인).

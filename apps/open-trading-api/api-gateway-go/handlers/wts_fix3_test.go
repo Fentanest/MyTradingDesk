@@ -70,7 +70,10 @@ func TestWTSFix3ImportedIndexCalendarAndSpecialClose(t *testing.T) {
 }
 
 func TestWTSFix3MemberSnapshotUsesTodayInsteadOfHistoryCutoff(t *testing.T) {
-	today := time.Now().In(kstZone).Format("20060102")
+	// 00:00:00 KST 를 고정한다 — 조회일자·basis_date 가 같은 시계에서 나오는지
+	// 자정 경계와 무관하게 결정적으로 검증한다.
+	now := time.Date(2026, 11, 4, 0, 0, 0, 0, kstZone)
+	today := now.In(kstZone).Format("20060102")
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("from") != today || r.URL.Query().Get("to") != today {
 			t.Errorf("historical member fanout: %s", r.URL)
@@ -80,7 +83,10 @@ func TestWTSFix3MemberSnapshotUsesTodayInsteadOfHistoryCutoff(t *testing.T) {
 	defer core.Close()
 	app := fiber.New()
 	app.Get("/snapshot", func(c *fiber.Ctx) error {
-		p, err := fetchMemberSnapshotViewLS(&Deps{RustEngine: core.URL}, c, "000660", "UN")
+		p, err := fetchMemberSnapshotViewLS(&Deps{
+			RustEngine:     core.URL,
+			OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }},
+		}, c, "000660", "UN")
 		if err != nil {
 			return err
 		}
