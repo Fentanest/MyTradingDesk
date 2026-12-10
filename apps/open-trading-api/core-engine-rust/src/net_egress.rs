@@ -90,13 +90,6 @@ pub fn ipv4_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().dns_resolver(Arc::new(Ipv4Resolver))
 }
 
-/// reqwest client with the IPv4-only resolver and default settings.
-pub fn ipv4_client() -> reqwest::Client {
-    ipv4_client_builder()
-        .build()
-        .expect("IPv4-only HTTP client")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,7 +128,9 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let body = ipv4_client()
+        let body = ipv4_client_builder()
+            .build()
+            .expect("ipv4 reqwest client")
             .get(format!("{base}/"))
             .send()
             .await
