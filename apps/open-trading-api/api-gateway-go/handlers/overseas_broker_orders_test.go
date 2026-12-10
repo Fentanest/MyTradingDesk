@@ -745,20 +745,21 @@ func TestOverseasOrdersKISWildcardNormalization(t *testing.T) {
 	app := fiber.New()
 	RegisterOverseasStockAccountGenerated(app.Group("/api/overseas-stock/account"), deps)
 
-	// 1. KIS inquire-nccs: "" / "%" / "ALL" -> "NASD"; explicit exchange preserved.
+	// 1. KIS inquire-nccs (TTTS3018R, inquire_nccs.py:49): NASD queries all US markets
+	// (NASDAQ/NYSE/AMEX) and blank breaks pagination; "" / "%" / "ALL" -> "NASD", explicit exchange preserved.
 	for _, tc := range []struct {
 		name     string
 		query    string
 		wantExcg string
 	}{
-		{"percent", "OVRS_EXCG_CD=%25&SORT_SQN=DS", "NASD"},
-		{"all", "OVRS_EXCG_CD=ALL&SORT_SQN=DS", "NASD"},
-		{"lower-all", "ovrs_excg_cd=%20all%20&SORT_SQN=DS", "NASD"},
-		{"blank", "OVRS_EXCG_CD=&SORT_SQN=DS", "NASD"},
-		{"explicit-nyse", "OVRS_EXCG_CD=NYSE&SORT_SQN=DS", "NYSE"},
-		{"explicit-sehk", "OVRS_EXCG_CD=SEHK&SORT_SQN=DS", "SEHK"},
+		{"percent-to-NASD-all-US", "OVRS_EXCG_CD=%25&SORT_SQN=DS", "NASD"},
+		{"all-to-NASD-all-US", "OVRS_EXCG_CD=ALL&SORT_SQN=DS", "NASD"},
+		{"lower-all-to-NASD-all-US", "ovrs_excg_cd=%20all%20&SORT_SQN=DS", "NASD"},
+		{"blank-to-NASD-all-US", "OVRS_EXCG_CD=&SORT_SQN=DS", "NASD"},
+		{"explicit-nyse-preserved", "OVRS_EXCG_CD=NYSE&SORT_SQN=DS", "NYSE"},
+		{"explicit-sehk-preserved", "OVRS_EXCG_CD=SEHK&SORT_SQN=DS", "SEHK"},
 	} {
-		t.Run("nccs/"+tc.name, func(t *testing.T) {
+		t.Run("inquire-nccs_TTTS3018R_NASD_all_US/"+tc.name, func(t *testing.T) {
 			seenPath, seenTRID, seenExcg, seenPDNO = "", "", "", ""
 			req := httptest.NewRequest(http.MethodGet, "/api/overseas-stock/account/inquire-nccs?"+tc.query, nil)
 			req.Header.Set("X-Execution-Broker", "kis")

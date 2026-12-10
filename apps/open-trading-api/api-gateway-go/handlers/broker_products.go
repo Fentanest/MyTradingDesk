@@ -72,7 +72,8 @@ func normalizeKISOverseasAccountQuery(c *fiber.Ctx, d *Deps, operation string) {
 	args := c.Request().URI().QueryArgs()
 	switch operation {
 	case "inquire-nccs":
-		// KIS TTTS3018R/VTTS3018R: NASD queries all US markets; blank/wildcard cannot be sent.
+		// KIS TTTS3018R/VTTS3018R (apps/open-trading-api/examples_llm/overseas_stock/inquire_nccs/inquire_nccs.py:49):
+		// NASD 인 경우만 미국 전체(나스닥·뉴욕·아멕스) 조회되며 공백 입력 시 연속조회 불가하므로 와일드카드를 NASD로 정규화한다.
 		if val, _ := firstQueryValue(c, "OVRS_EXCG_CD", "ovrs_excg_cd"); isOverseasAllWildcard(val) {
 			args.Set("OVRS_EXCG_CD", "NASD")
 			args.Del("ovrs_excg_cd")
