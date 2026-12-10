@@ -724,6 +724,7 @@ export default function DeskPage({
           <DeskResizable storageKey="rail-orders" storagePrefix={storagePrefix} initial={420} min={160}>
             <DeskOrderActivityPanel
               presentation={P}
+              selectedCode={selected}
               orders={merged.orders}
               meta={merged.orderMeta}
               status={slot("orders")}
