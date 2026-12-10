@@ -475,7 +475,7 @@ services:
       LS_PROD_URL: ""
       # 비비밀 운영 설정은 명시한다(env_file 제거 뒤에도 운영값 유지).
       FILL_NOTICE_SOURCE: ${FILL_NOTICE_SOURCE:-socket}
-      KIWOOM_PROD_URL: ${KIWOOM_PROD_URL:-https://api.kiwoom.com}
+      KIWOOM_PROD_URL: ${KIWOOM_PROD_URL:-}
       KIWOOM_PROD_WS_URL: ${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}
       LS_PROD_WS_URL: ${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}
       LS_COORDINATOR_URL: http://ls-coordinator:2996

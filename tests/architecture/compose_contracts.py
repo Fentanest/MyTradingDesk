@@ -265,7 +265,7 @@ def test_core_engine_has_no_env_file_and_only_owner_file_credentials():
     assert not any(key.endswith("_API_KEY") for key in env)
     assert env["CORE_ENGINE_CREDENTIALS_DIR"] == "/run/secrets/core-engine"
     assert env["FILL_NOTICE_SOURCE"] == "${FILL_NOTICE_SOURCE:-socket}"
-    assert env["KIWOOM_PROD_URL"] == "${KIWOOM_PROD_URL:-https://api.kiwoom.com}"
+    assert env["KIWOOM_PROD_URL"] == "${KIWOOM_PROD_URL:-}"
     assert env["KIWOOM_PROD_WS_URL"] == "${KIWOOM_PROD_WS_URL:-wss://api.kiwoom.com:10000}"
     assert env["LS_PROD_WS_URL"] == "${LS_PROD_WS_URL:-wss://openapi.ls-sec.co.kr:9443/websocket}"
     # LS REST stays on the central coordinator-only egress boundary.
