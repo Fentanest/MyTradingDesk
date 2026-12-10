@@ -116,8 +116,16 @@ impl NativeFillKind {
                     NativeFillKind::Kiwoom {
                         rest_url: env_or_default("KIWOOM_PROD_URL", "https://api.kiwoom.com"),
                         ws_url: env_or_default("KIWOOM_PROD_WS_URL", "wss://api.kiwoom.com:10000"),
-                        app_key: required_env("KIWOOM_PROD_APP_KEY")?,
-                        secret_key: required_env("KIWOOM_PROD_SECRET_KEY")?,
+                        app_key: owner_first_required_credential(
+                            owner_credential("kiwoom-prod-app-key"),
+                            env_credential("KIWOOM_PROD_APP_KEY"),
+                            "kiwoom-prod-app-key",
+                        )?,
+                        secret_key: owner_first_required_credential(
+                            owner_credential("kiwoom-prod-secret-key"),
+                            env_credential("KIWOOM_PROD_SECRET_KEY"),
+                            "kiwoom-prod-secret-key",
+                        )?,
                     }
                 }
                 other => {
@@ -357,23 +365,74 @@ pub(super) fn live_execution_account_scope(state: &EngineState, provider: &str) 
             .as_ref()
             .map(|auth| auth.config().account_for(Mode::Prod).0)
             .unwrap_or_default(),
-        "ls" => std::env::var("LS_PROD_ACCOUNT").unwrap_or_default(),
-        "kiwoom" => std::env::var("KIWOOM_PROD_ACCOUNT").unwrap_or_default(),
+        "ls" => owner_first_account_scope(
+            owner_credential("ls-prod-account"),
+            env_credential("LS_PROD_ACCOUNT"),
+            "ls",
+        ),
+        "kiwoom" => owner_first_account_scope(
+            owner_credential("kiwoom-prod-account"),
+            env_credential("KIWOOM_PROD_ACCOUNT"),
+            "kiwoom",
+        ),
         // Toss has no public account selector; profile/token is the scope.
         "toss" => String::new(),
         _ => String::new(),
     }
 }
 
-fn required_env(name: &str) -> Result<String, String> {
+/// Reads one owner credential file, turning the failure into the string error
+/// type these resolvers use. A missing directory/file is `Ok(None)`.
+fn owner_credential(filename: &str) -> Result<Option<String>, String> {
+    crate::kis_config::read_core_owner_credential(filename).map_err(|error| error.to_string())
+}
+
+/// Trimmed non-empty env value; unset or blank reads as absent.
+fn env_credential(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            tracing::warn!(name, "native fill credential missing");
+}
+
+/// Owner file wins; env is the fallback only when the file is absent. A file
+/// error (symlink, wrong mode, empty) fails closed to an empty scope after a
+/// warning, so the existing ownership check blocks the job instead of silently
+/// using a stale env value.
+fn owner_first_account_scope(
+    owner: Result<Option<String>, String>,
+    env_value: Option<String>,
+    provider: &str,
+) -> String {
+    match owner {
+        Ok(Some(value)) => value,
+        Ok(None) => env_value.unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(provider, %error, "owner account credential unavailable");
+            String::new()
+        }
+    }
+}
+
+/// Owner file wins; env is the fallback only when the file is absent. A file
+/// error or a value missing from both sources fails closed with the operator
+/// text, never with a broker call.
+fn owner_first_required_credential(
+    owner: Result<Option<String>, String>,
+    env_value: Option<String>,
+    filename: &str,
+) -> Result<String, String> {
+    match owner {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => env_value.ok_or_else(|| {
+            tracing::warn!(credential = filename, "native fill credential missing");
             "키움증권 인증 정보 미설정 · 체결 알림 불가".to_string()
-        })
+        }),
+        Err(error) => {
+            tracing::warn!(credential = filename, %error, "owner credential unavailable");
+            Err("키움증권 인증 정보 미설정 · 체결 알림 불가".to_string())
+        }
+    }
 }
 
 fn env_or_default(name: &str, default: &str) -> String {
@@ -3296,5 +3355,183 @@ mod tests {
             drop(gateway);
             drop(feed);
         }
+    }
+
+    // CREDENTIAL-OWNER: owner files are the primary source; env is only the
+    // fallback when the file is absent. A file error fails closed without ever
+    // reaching a broker.
+    #[test]
+    fn owner_credential_resolution_prefers_files_and_fails_closed() {
+        assert_eq!(
+            owner_first_account_scope(
+                Ok(Some("file-account".into())),
+                Some("env-account".into()),
+                "ls"
+            ),
+            "file-account"
+        );
+        assert_eq!(
+            owner_first_account_scope(Ok(None), Some("env-account".into()), "ls"),
+            "env-account"
+        );
+        assert_eq!(owner_first_account_scope(Ok(None), None, "ls"), "");
+        assert_eq!(
+            owner_first_account_scope(
+                Err("synthetic-violation".into()),
+                Some("env-account".into()),
+                "ls"
+            ),
+            ""
+        );
+        assert_eq!(
+            owner_first_required_credential(
+                Ok(Some("file-key".into())),
+                Some("env-key".into()),
+                "f"
+            )
+            .unwrap(),
+            "file-key"
+        );
+        assert_eq!(
+            owner_first_required_credential(Ok(None), Some("env-key".into()), "f").unwrap(),
+            "env-key"
+        );
+        assert!(owner_first_required_credential(Ok(None), None, "f").is_err());
+        assert!(owner_first_required_credential(
+            Err("synthetic-violation".into()),
+            Some("env-key".into()),
+            "f"
+        )
+        .is_err());
+    }
+
+    fn credential_test_state(data_root: &std::path::Path) -> EngineState {
+        EngineState {
+            candles: crate::candle::CandleStore::new(),
+            fundamentals: crate::fundamentals::FundamentalsStore::new(),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            auth: None,
+            ls_auth: None,
+            data_root: data_root.to_str().unwrap().to_string(),
+            gateway_internal_url: "http://127.0.0.1:1".to_string(),
+            context_service_url: "http://127.0.0.1:1".to_string(),
+            realtime_hub: crate::ws::RealtimeHub::new(),
+            watch_bot: WatchBotManager::default(),
+        }
+    }
+
+    struct RestoreVar(&'static str, Option<std::ffi::OsString>);
+
+    impl RestoreVar {
+        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(name);
+            std::env::set_var(name, value);
+            Self(name, previous)
+        }
+        fn unset(name: &'static str) -> Self {
+            let previous = std::env::var_os(name);
+            std::env::remove_var(name);
+            Self(name, previous)
+        }
+    }
+
+    impl Drop for RestoreVar {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(value) => std::env::set_var(self.0, value),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+
+    #[test]
+    fn owner_files_scope_ls_and_kiwoom_without_broker_env() {
+        // Serialize with the other live-order fixtures that mutate process env.
+        let _fixture = crate::history_cache::lock_owner_tests();
+        let test_temp = crate::test_temp::TestTempDir::new("fill-owner-files");
+        let dir = test_temp.path();
+        let write = |name: &str, value: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, value).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write("ls-prod-account", "file-ls-account\n");
+        write("kiwoom-prod-account", "file-kiwoom-account\n");
+        write("kiwoom-prod-app-key", "file-kiwoom-app\n");
+        write("kiwoom-prod-secret-key", "file-kiwoom-secret\n");
+        let _dir = RestoreVar::set("CORE_ENGINE_CREDENTIALS_DIR", dir);
+        let _ls_env = RestoreVar::unset("LS_PROD_ACCOUNT");
+        let _kiwoom_account_env = RestoreVar::unset("KIWOOM_PROD_ACCOUNT");
+        let _kiwoom_app_env = RestoreVar::unset("KIWOOM_PROD_APP_KEY");
+        let _kiwoom_secret_env = RestoreVar::unset("KIWOOM_PROD_SECRET_KEY");
+
+        let state = credential_test_state(dir);
+        assert_eq!(
+            live_execution_account_scope(&state, "ls"),
+            "file-ls-account"
+        );
+        assert_eq!(
+            live_execution_account_scope(&state, "kiwoom"),
+            "file-kiwoom-account"
+        );
+        let native = NativeFillKind::for_provider(
+            &state,
+            "kiwoom",
+            "file-kiwoom-account",
+            FillDeliveryKind::Native,
+        )
+        .expect("owner files must satisfy kiwoom without env");
+        match native {
+            NativeFillKind::Kiwoom {
+                app_key,
+                secret_key,
+                ..
+            } => {
+                assert_eq!(app_key, "file-kiwoom-app");
+                assert_eq!(secret_key, "file-kiwoom-secret");
+            }
+            other => panic!(
+                "unexpected native kind fingerprint {}",
+                native_fingerprint(&other)
+            ),
+        }
+    }
+
+    #[test]
+    fn bad_owner_file_mode_fails_closed_for_scope_and_kiwoom() {
+        let _fixture = crate::history_cache::lock_owner_tests();
+        let test_temp = crate::test_temp::TestTempDir::new("fill-owner-files-bad");
+        let dir = test_temp.path();
+        use std::os::unix::fs::PermissionsExt;
+        let write = |name: &str, value: &str, mode: u32| {
+            let path = dir.join(name);
+            std::fs::write(&path, value).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write("ls-prod-account", "file-ls-account", 0o644);
+        write("kiwoom-prod-account", "file-kiwoom-account", 0o600);
+        write("kiwoom-prod-app-key", "file-kiwoom-app", 0o644);
+        write("kiwoom-prod-secret-key", "file-kiwoom-secret", 0o600);
+        let _dir = RestoreVar::set("CORE_ENGINE_CREDENTIALS_DIR", dir);
+        let _ls_env = RestoreVar::unset("LS_PROD_ACCOUNT");
+        let _kiwoom_app_env = RestoreVar::unset("KIWOOM_PROD_APP_KEY");
+
+        let state = credential_test_state(dir);
+        assert_eq!(
+            live_execution_account_scope(&state, "ls"),
+            "",
+            "a world-readable owner file must fail closed, not fall back to env"
+        );
+        assert!(
+            NativeFillKind::for_provider(
+                &state,
+                "kiwoom",
+                "file-kiwoom-account",
+                FillDeliveryKind::Native
+            )
+            .is_err(),
+            "a world-readable kiwoom app key must fail closed"
+        );
     }
 }
