@@ -29,7 +29,7 @@ pub(super) fn coordinator() -> Option<Client> {
 // Same single-send boundary as the existing KIS page reader; a redirect or
 // transparent protocol retry must not escape the recorded physical-call cap.
 pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    crate::net_egress::ipv4_client_builder()
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(0)

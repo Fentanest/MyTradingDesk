@@ -242,7 +242,7 @@ impl Client {
         if secret.len() < 32 {
             return None;
         }
-        let http = reqwest::Client::builder()
+        let http = crate::net_egress::ipv4_client_builder()
             .timeout(std::time::Duration::from_secs(300))
             .build()
             .expect("LS coordinator HTTP client");
