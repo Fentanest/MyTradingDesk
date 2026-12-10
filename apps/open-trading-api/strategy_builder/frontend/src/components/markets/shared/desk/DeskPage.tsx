@@ -88,6 +88,7 @@ import { DeskResizable } from "./DeskResizable";
 import { DeskSettingsModal } from "./DeskSettingsModal";
 import { DeskTradePanel, DeskOrderConfirmation } from "./DeskTradePanel";
 import type { DeskMobileTab, DeskTabId, MarketId } from "./types";
+import type { DeskProductType } from "@/lib/api/product-info";
 import { US_SESSION_WINDOW_NOTICE } from "@/components/markets/shared/us-session";
 import {
   useActiveVIs,
@@ -144,10 +145,12 @@ export default function DeskPage({
   market,
   otherMarketHref,
   initialCode = "",
+  initialProductType,
 }: {
   market: MarketId;
   otherMarketHref: string;
   initialCode?: string;
+  initialProductType?: DeskProductType;
 }) {
   const [theme, toggleTheme] = useDsTheme();
   const [heroCollapsed, setHeroCollapsed] = useState(false);
@@ -157,11 +160,13 @@ export default function DeskPage({
     keyboardShortcuts: viewportMode === "desktop",
     viewportMode,
     initialCode,
+    initialProductType,
   });
   const {
     presentation: P,
     selected,
     setSelected,
+    readOnlyProduct,
     tab,
     setTab,
     timeframe,
@@ -325,6 +330,9 @@ export default function DeskPage({
         <>
           {/* 종목명은 구독 목록에서 온다 — 도착 전에는 코드만 정직하게 남긴다. */}
           <span className="ds-topbar-title ds-desk-symbol-title">{active?.name ?? "―"}</span>
+          {readOnlyProduct ? (
+            <span className="ds-badge ds-badge--muted" data-testid="desk-readonly-badge" style={{ flex: "none", whiteSpace: "nowrap" }}>조회 전용</span>
+          ) : null}
           {/* 선택 종목 VI 발동 배지 — 활성 VI 가 없으면 자기침묵(null)이라 항상
               놓아 둔다. 미장은 폴이 꺼져 있어 Map 이 항상 비므로 저절로 침묵.
               표시 전용 — 주문 차단 같은 동작은 없다(전송은 계속 disabled). */}
@@ -666,7 +674,7 @@ export default function DeskPage({
               agentsStatus={slot("agents")}
               onRetryInfo={controller.retryStockInfo}
             />
-            {!isNonStockProductInfo(merged.stockInfo?.productInfo) && (
+            {!(isNonStockProductInfo(merged.stockInfo?.productInfo) || readOnlyProduct) && (
               merged.financials
                 ? <DeskFinancialsPanel data={merged.financials} theme={theme} storagePrefix={storagePrefix} />
                 : <DeskEmptyCard title="재무제표" subject="재무제표" status={slot("financials")} rows={6} />

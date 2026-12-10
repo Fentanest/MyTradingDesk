@@ -1,6 +1,7 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ContextPanelResponse } from "@/lib/api/context";
@@ -236,4 +237,9 @@ test("조회 시각은 시장별 명시 시간대로 고정된다", () => {
   assert.equal(formatFetchedAt(FETCHED_AT, "kr"), "12:04:05");
   assert.equal(formatFetchedAt(FETCHED_AT, "us"), "22:04:05");
   assert.equal(formatFetchedAt("", "kr"), "");
+});
+
+test("수동 새로고침은 현재 상품군을 명시해 재조회한다", () => {
+  const source = readFileSync("src/components/markets/shared/desk/DeskProductInfoSection.tsx", "utf8");
+  assert.match(source, /getDeskProductInfo\(current\.market, current\.symbol, \{ productType: current\.productType, refresh: true, signal \}\)/);
 });

@@ -62,6 +62,10 @@ export type DeskProductInfo = {
   facts: DeskProductFact[];
   components: DeskProductComponents;
   unsupportedFields: DeskProductUnsupportedField[];
+  /** 데스크 신규 주문 지원 여부(결정 3의 서버 단일 진실 원천). */
+  orderSupported?: boolean;
+  /** URL 직접 진입 시 헤더 종목명 폴백. */
+  name?: string;
   notice?: string;
 };
 
@@ -94,6 +98,8 @@ type RawDeskProductInfo = {
     note?: string;
   };
   unsupported_fields?: Array<{ key: string; label: string; reason: string }>;
+  order_supported?: boolean;
+  name?: string;
   notice?: string;
 };
 
@@ -127,6 +133,8 @@ export function toDeskProductInfo(raw: RawDeskProductInfo): DeskProductInfo {
       ...(raw.components?.note ? { note: raw.components.note } : {}),
     },
     unsupportedFields: raw.unsupported_fields ?? [],
+    ...(raw.order_supported != null ? { orderSupported: raw.order_supported } : {}),
+    ...(raw.name ? { name: raw.name } : {}),
     ...(raw.notice ? { notice: raw.notice } : {}),
   };
 }

@@ -24,7 +24,7 @@ import type { TapeNote } from "./live/recent-trades";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
-import { searchDeskSymbols, type DeskSymbolSearch } from "@/lib/api/desk-symbols";
+import { searchDeskSymbols, type DeskSearchProductFilter, type DeskSymbolSearch } from "@/lib/api/desk-symbols";
 import { searchResultNotice } from "@/lib/api/search-results";
 import { outsideNames } from "./outside-names";
 import { usExchangeLabel } from "./presentation";
@@ -42,6 +42,7 @@ import type {
   DeskPeerRow,
   DeskTile,
   DeskTrade,
+  MarketId,
   MarketPresentation,
 } from "./types";
 import {
@@ -187,6 +188,19 @@ function RealtimeStateBadges({ state }: { state?: DeskRealtimeState }) {
   </span>;
 }
 
+const KR_PRODUCT_FILTERS: ReadonlyArray<{ id: DeskSearchProductFilter; label: string }> = [
+  { id: "all", label: "전체" },
+  { id: "stock", label: "주식" },
+  { id: "etf_etn", label: "ETF·ETN" },
+  { id: "domestic_bond", label: "채권" },
+  { id: "domestic_fo", label: "선옵" },
+];
+const US_PRODUCT_FILTERS: ReadonlyArray<{ id: DeskSearchProductFilter; label: string }> = [
+  { id: "all", label: "전체" },
+  { id: "stock", label: "주식" },
+  { id: "etf_etn", label: "ETF·ETN" },
+];
+
 function DeskWatchlistSidebarImpl({
   presentation, items, selected, selectedExchange, onSelect, icon,
   filterVisible = false, filter = "", onFilterChange,
@@ -197,7 +211,7 @@ function DeskWatchlistSidebarImpl({
   items?: DeskWatchlistInstrument[];
   selected: string;
   selectedExchange?: string | null;
-  onSelect: (code: string, exchange?: string) => void;
+  onSelect: (code: string, exchange?: string, productType?: DeskSymbolSearch["items"][number]["productType"]) => void;
   icon?: React.ReactNode;
   /** 상단바 Search 토글과 연동되는 종목 필터 입력 표시 여부. */
   filterVisible?: boolean;
@@ -236,6 +250,11 @@ function DeskWatchlistSidebarImpl({
 
   const keyword = filter.trim().toLowerCase();
   const market = presentation.id;
+  // 통합 검색 상품군 필터 — 시장이 바뀌면 그 시장의 기본값(전체)으로 되돌린다.
+  const [productFilterState, setProductFilterState] = useState<{ market: MarketId; value: DeskSearchProductFilter }>({ market, value: "all" });
+  const productFilter: DeskSearchProductFilter = productFilterState.market === market ? productFilterState.value : "all";
+  const setProductFilter = (value: DeskSearchProductFilter) => setProductFilterState({ market, value });
+  const productFilters = market === "kr" ? KR_PRODUCT_FILTERS : US_PRODUCT_FILTERS;
   // 관심 종목 밖 검색도 같은 결과·취소·선택 경로를 쓴다.
   const [outside, setOutside] = useState<{ market: typeof market; keyword: string; result: DeskSymbolSearch } | null>(null);
   const outsideResult = outside?.market === market && outside.keyword === keyword ? outside.result : null;
@@ -247,10 +266,10 @@ function DeskWatchlistSidebarImpl({
       void searchDeskSymbols(market, keyword, 8, {
         onResult: result => { if (live) setOutside({ market, keyword, result }); },
         isCancelled: () => !live,
-      }).catch(() => { if (live) setOutside(null); });
+      }, productFilter).catch(() => { if (live) setOutside(null); });
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [keyword, market]);
+  }, [keyword, market, productFilter]);
   const outsideItems = outsideResult?.items.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange))) ?? [];
   const searchNotice = searchResultNotice(outsideResult);
   const searchPartial = outsideResult?.partial || Boolean(outsideResult?.warning);
@@ -314,6 +333,21 @@ function DeskWatchlistSidebarImpl({
             ref={(el) => { if (el && filterVisible) el.focus(); }}
             onChange={(e) => onFilterChange?.(e.target.value)}
           />
+          <div className="ds-row" style={{ flexWrap: "wrap", gap: 4, marginTop: 4 }} role="group" aria-label="상품군 필터">
+            {productFilters.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={productFilter === option.id}
+                data-desk-product-filter={option.id}
+                className={`ds-btn ds-btn--sm ${productFilter === option.id ? "ds-btn--primary" : "ds-btn--utility"}`}
+                style={{ padding: "0 8px", height: 24 }}
+                onClick={() => setProductFilter(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
       </div>
       {/* 목록이 아직 없다 — 행 스켈레톤(대기) 또는 사유(실패/미제공).
           목업 종목을 대신 세우면 없는 구독 목록을 지어내는 것이 된다. */}
@@ -344,9 +378,12 @@ function DeskWatchlistSidebarImpl({
         <div className="ds-caption" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", color: "var(--ds-ink-muted)" }}>관심 종목 밖 검색 결과</div>
       )}
       {outsideItems.map((o) => (
-        <button key={`out-${o.exchange}-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code, o.exchange ?? undefined); }}
+        <button key={`out-${o.exchange}-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code, o.exchange ?? undefined, o.productType); }}
           className={`ds-nav-row ${o.code === selected ? "ds-nav-row--active" : ""}`}>
-          <span className="ds-data-md" style={{ fontWeight: 600 }}>{o.name}</span>
+          <span className="ds-data-md" style={{ fontWeight: 600 }}>
+            {o.name}
+            {o.productLabel ? <span className="ds-badge ds-badge--muted ml-1" data-desk-product-badge={o.productType ?? o.productLabel}>{o.productLabel}</span> : null}
+          </span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.code}</span>
         </button>
       ))}

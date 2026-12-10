@@ -57,6 +57,8 @@ import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
 import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
+import { inferDomesticDeskProductType, isReadOnlyDeskProduct } from "@/lib/desk-product";
+import type { DeskProductType } from "@/lib/api/product-info";
 
 export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now, authority]: Parameters<typeof chooseDisplayedQuote>) {
   if (!axis || market === "us") return chooseDisplayedQuote(live, item, market, axis, pollMs, chart, now, authority);
@@ -130,13 +132,24 @@ export function useDeskController(
     keyboardShortcuts = true,
     viewportMode = "desktop",
     initialCode = "",
-  }: { keyboardShortcuts?: boolean; viewportMode?: ViewportMode; initialCode?: string } = {},
+    initialProductType,
+  }: {
+    keyboardShortcuts?: boolean;
+    viewportMode?: ViewportMode;
+    initialCode?: string;
+    /** URL 직접 진입 시 첫 프레임부터 확정된 상품군(깜빡임 0). */
+    initialProductType?: DeskProductType;
+  } = {},
 ) {
   const presentation = presentationForMarket(market);
   const adapter = deskLiveAdapterFor(presentation.id);
   const rules = adapter.rules;
+  const initialReadOnly = isReadOnlyDeskProduct(initialProductType ?? inferDomesticDeskProductType(initialCode));
   const minuteIntent = useRef(0);
   const [selected, setSelectedState] = useState(initialCode);
+  const [selectedProductType, setSelectedProductType] = useState<DeskProductType | undefined>(
+    () => initialProductType ?? inferDomesticDeskProductType(initialCode),
+  );
   const setSelected = useCallback((value:string)=>{minuteIntent.current=performance.now();setSelectedState(value);},[]);
   const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
   useEffect(() => {
@@ -144,8 +157,9 @@ export function useDeskController(
       setSelected(initialCode);
       setSelectedExchange(null);
     }
-  }, [initialCode]);
-  const [tab, setTab] = useState<DeskTabId>("chart");
+    setSelectedProductType(initialProductType ?? inferDomesticDeskProductType(initialCode));
+  }, [initialCode, initialProductType]);
+  const [tab, setTab] = useState<DeskTabId>(() => initialReadOnly ? "info" : "chart");
   const [entryVisible, setEntryVisible] = useState(viewportMode !== "mobile");
   useEffect(() => { setEntryVisible(viewportMode !== "mobile"); }, [viewportMode]);
   const [timeframe, setTimeframeState] = useState("D");
@@ -312,6 +326,14 @@ export function useDeskController(
     setPrefill({ key: prefillKey, request: { price } });
   }, [prefillKey]);
 
+  // 상품군은 명시 선택값이 있으면 그것을, 없으면 종목코드 패턴으로 보수 추론한다.
+  // 조회 전용이면 첫 프레임부터 탭을 `info` 로 두어 주문 폼·주식 탭 깜빡임을 막는다.
+  const inferredProductType = selectedProductType ?? inferDomesticDeskProductType(selected);
+  const readOnlyProduct = isReadOnlyDeskProduct(inferredProductType);
+  useEffect(() => {
+    if (readOnlyProduct) setTab("info");
+  }, [readOnlyProduct, selected]);
+
   const {
     overlay,
     status,
@@ -333,6 +355,8 @@ export function useDeskController(
     entryVisible,
     minuteIntentAt: minuteIntent.current,
     usAuthority: authority,
+    readOnlyProduct,
+    productType: inferredProductType,
   });
 
   const slot = useCallback(
@@ -432,9 +456,10 @@ export function useDeskController(
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
   }
 
-  const selectCode = useCallback((code: string, selectedVenue?: string) => {
+  const selectCode = useCallback((code: string, selectedVenue?: string, productType?: DeskProductType) => {
     if (watchlist?.some(item => item.code === code && item.symbolUnconfirmed)) return;
     setSelected(code);
+    setSelectedProductType(inferDomesticDeskProductType(code, productType));
     const exchange = selectedVenue ?? watchlist?.find((item) => item.code === code)?.exchange;
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
   }, [watchlist]);
@@ -498,7 +523,7 @@ export function useDeskController(
   const polledMatched = polledWatchlist?.find((item) => item.code === selected && (!selectedExchange || item.exchange === selectedExchange));
   const [selectionMeta, setSelectionMeta] = useState<typeof matched>(undefined);
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
-  const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
+  const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? overlay.stockInfo?.productInfo?.name ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
   const selectedQuote = live.selected;
   const livePrice = closePending ? null : displayedSelected?.price ?? matched?.price ?? null;
   const liveRate = closePending ? null : displayedSelected
@@ -551,6 +576,7 @@ export function useDeskController(
     position: merged.myPosition,
     enabled: feedEnabled,
     keyboardShortcuts,
+    orderUnsupported: readOnlyProduct,
     onRefresh: handleBrokerChange,
     onCheckOrders: checkOrders,
   });
@@ -644,6 +670,8 @@ export function useDeskController(
     selected,
     setSelected: selectCode,
     selectedExchange,
+    selectedProductType: inferredProductType,
+    readOnlyProduct,
     tab,
     setTab,
     timeframe,

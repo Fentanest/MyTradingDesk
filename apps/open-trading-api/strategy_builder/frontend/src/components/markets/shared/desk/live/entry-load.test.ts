@@ -33,14 +33,14 @@ for (const market of ['kr', 'us']) test(`${market} entry waits for same-generati
   const next = newDeskEntry('kr:000660:NX:3m', 2, '000660', 'NX', '3m');
   assert.equal(deskEntryReady(next), false);
   assert.equal(deskEntryReady(settleDeskEntry(settleDeskEntry(next, 'candles', { overlay: { candles: [] } }), 'quote')), true);
-  assert.match(source, /if \(!ready\) return;\s*return runDomain\("candles", adapter.fetchCandles\)/);
+  assert.match(source, /if \(!equityReady\) return;\s*return runDomain\("candles", adapter.fetchCandles\)/);
   assert.match(source, /if \(!intradayReady\) return;\s*return runDomain\("intraday", adapter.fetchIntraday\)/);
   // Execute the actual prerequisite timer: an unadopted success cannot wait forever.
   const timerStart = source.indexOf('  useEffect(() => {', source.indexOf('// Bound the initial prerequisites'));
   const timerEnd = source.indexOf('  // 계좌·주문은', timerStart);
   const timerJs = ts.transpile(source.slice(timerStart, timerEnd), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   let state = next; let expire!: () => void; let errorState: unknown;
-  const timer = new Function('useEffect', 'market', 'ready', 'entryVisible', 'entry', 'entryRef', 'deskEntryReady', 'window', 'setEntry', 'setStatus', 'DESK_HTTP_TIMEOUT_MS', timerJs);
+  const timer = new Function('useEffect', 'market', 'equityReady', 'entryVisible', 'entry', 'entryRef', 'deskEntryReady', 'window', 'setEntry', 'setStatus', 'DESK_HTTP_TIMEOUT_MS', timerJs);
   timer((fn: () => void) => fn(), market, true, true, state, { get current() { return state; } }, deskEntryReady,
     { setTimeout: (fn: () => void, ms: number) => { assert.equal(ms, 20000); expire = fn; return 1; }, clearTimeout: () => {} },
     (fn: (prev: typeof state) => typeof state) => { state = fn(state); }, (fn: (prev: object) => object) => { errorState = fn({}); }, 20000);
@@ -67,7 +67,7 @@ test('actual flow runner aborts and fences stale REST/SSE after closing or chang
   scope = { ...scope, flowActive: true }; const cleanup2 = runner('flow', () => new Promise(r => { resolve = r; })); t.after(cleanup2);
   scope = { ...scope, identity: '000660', session: 'NX' }; resolve({ overlay: {} }); await flush(); assert.equal(applied, 0); cleanup2();
   const flowStart = source.lastIndexOf('  useEffect(() => {', source.indexOf('    if (!flowReady) return;'));
-  const flowEnd = source.indexOf('\n  useEffect(() => {\n    if (!ready) return;\n    return runDomain("news"', flowStart);
+  const flowEnd = source.indexOf('\n  useEffect(() => {\n    if (!equityReady) return;\n    return runDomain("news"', flowStart);
   const flowJs = ts.transpile(source.slice(flowStart, flowEnd), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   const effects = new Function('useEffect', 'flowReady', 'market', 'setStatus', 'runDomain', 'adapter', 'streamReady', 'session', 'makeCtx', 'requestScope', 'setOverlay', flowJs);
   let starts = 0; let streams = 0; let late!: (patch: unknown, at: string) => void; const closes: (() => void)[] = [];

@@ -140,7 +140,7 @@ function DeskMobileTabContent({
     return (
       <div className="ds-stack ds-desk-mobile-info">
         <DeskStockInfoPanel data={controller.merged.stockInfo} financials={controller.merged.financials5y} news={controller.merged.news} agentReports={controller.merged.agentReports} theme={theme} infoStatus={controller.slot("stockInfo")} financialsStatus={controller.slot("financials")} newsStatus={controller.slot("news")} agentsStatus={controller.slot("agents")} onRetryInfo={controller.retryStockInfo} />
-        {!isNonStockProductInfo(controller.merged.stockInfo?.productInfo) && (
+        {!(isNonStockProductInfo(controller.merged.stockInfo?.productInfo) || controller.readOnlyProduct) && (
           controller.merged.financials
             ? <DeskFinancialsPanel data={controller.merged.financials} theme={theme} storagePrefix={storagePrefix} resizable={false} />
             : <DeskEmptyCard title="재무제표" subject="재무제표" status={controller.slot("financials")} rows={6} />
@@ -205,12 +205,12 @@ export function DeskMobileSymbol({
   }, [fullscreen.open]);
 
   const openTicket = (side: "BUY" | "SELL") => {
-    if (controller.orderController.symbolUnconfirmed) return;
+    if (controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported) return;
     controller.orderController.setSide(side);
     ticket.openSheet();
   };
   const openTicketAtPrice = (price: number) => {
-    if (controller.orderController.symbolUnconfirmed) return;
+    if (controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported) return;
     controller.requestPrefill(price);
     ticket.openSheet();
   };
@@ -223,6 +223,7 @@ export function DeskMobileSymbol({
             <button type="button" className="ds-icon-btn" onClick={onBack} aria-label="관심 종목으로 돌아가기"><ArrowLeft className="ds-icon ds-icon--md" /></button>
             <div className="ds-stack ds-desk-mobile-symbol-copy">
               <strong className="ds-prose-title">{active?.name ?? controller.selected ?? "종목 선택"}</strong>
+              {controller.readOnlyProduct ? <span className="ds-badge ds-badge--muted" data-testid="desk-readonly-badge">조회 전용</span> : null}
               <span className="ds-data-sm" data-desk-selected-code={controller.selected} data-desk-selected-session={controller.session}>{controller.selected || "―"} · {P.id === "us" ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${controller.activeSession ? ` · ${controller.activeSession.label}` : ""}` : controller.activeSession?.axisLabel ?? P.exchange}</span>
             </div>
             <div className="ds-topbar-spacer" />
@@ -276,8 +277,8 @@ export function DeskMobileSymbol({
 
       <div className="ds-desk-mobile-cta ds-m-cta" data-testid="desk-mobile-cta">
         <span className="ds-mobile-position-chip">{positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
-        <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("SELL")}>매도</button>
-        <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("BUY")}>매수</button>
+        <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported} onClick={() => openTicket("SELL")}>매도</button>
+        <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported} onClick={() => openTicket("BUY")}>매수</button>
       </div>
 
       <DeskMobileTicketSheet controller={controller} open={ticket.open} onClose={ticket.closeSheet} />
