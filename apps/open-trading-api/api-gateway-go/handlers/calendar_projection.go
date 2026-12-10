@@ -223,9 +223,20 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 				}
 			} else {
 				regularEnded := false
+				boundaryInvalid := false
 				for _, window := range e.BoundaryOverrides.Windows {
-					start, _ := boundaryClock(window.Start)
-					end, _ := boundaryClock(window.End)
+					// Suppression is keyed by the declared window code. Compare it
+					// before the after_execution/daytime rename below, otherwise a
+					// suppressed window re-appears under its renamed phase.
+					if containsVenue(e.BoundaryOverrides.SuppressedWindows, window.WindowCode) {
+						continue
+					}
+					start, err1 := boundaryClock(window.Start)
+					end, err2 := boundaryClock(window.End)
+					if err1 != nil || err2 != nil {
+						boundaryInvalid = true
+						break
+					}
 					regularEnded = regularEnded || (window.WindowCode == "regular" && seconds >= end)
 					if axis == "nxt" && window.WindowCode == "pre" || market == "us" && window.WindowCode == "premarket" {
 						boundary = start
@@ -240,6 +251,14 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 							v.Phase = "daytime"
 						}
 					}
+				}
+				if boundaryInvalid {
+					// A corrupt clock string cannot prove any phase. Fail closed on
+					// this axis rather than treating it as midnight (start of day).
+					v.State, v.Basis, v.Phase, v.Reason = "Unknown", "unverified", "unknown", "boundary_history_unverified"
+					allClosed = false
+					p.Venues[axis] = v
+					continue
 				}
 				if market == "us" && (e.Source == "wts:official-calendar" || mcalAdmitted(e)) && v.Phase == "closed" {
 					code := string(ussession.At(now).Code)

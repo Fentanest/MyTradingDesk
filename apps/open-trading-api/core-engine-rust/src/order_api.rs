@@ -56,7 +56,10 @@ fn default_dvsn() -> String {
 
 // N6 preview shares the existing KIS resolver without obtaining credentials or
 // constructing a broker client. Routing policy itself remains unchanged.
-pub(crate) async fn order_resolution(Json(req): Json<UiOrderRequest>) -> Json<Value> {
+pub(crate) async fn order_resolution(
+    State(state): State<Arc<EngineState>>,
+    Json(req): Json<UiOrderRequest>,
+) -> Json<Value> {
     if let Err(e) = n18::check(Operation::New) {
         return Json(n18::error_json(&e));
     }
@@ -67,16 +70,19 @@ pub(crate) async fn order_resolution(Json(req): Json<UiOrderRequest>) -> Json<Va
         }));
     }
     let now = chrono::Utc::now().timestamp();
-    let session = crate::session::MarketSession::from_unix(now, &std::collections::HashSet::new());
-    let seconds = ((now + 9 * 3600).rem_euclid(86_400)) as i32;
-    let plan = crate::session::resolve_kis_order_intent(
-        session,
-        seconds,
-        order_price_intent(&req),
-        req.venue.as_deref().and_then(crate::session::Venue::parse),
-    );
+    order_resolution_with_clock(&state.data_root, &req, now)
+}
+
+// Preview must consume the same calendar/session plan as execution. Missing or
+// unverified calendar evidence blocks instead of falling back to an empty
+// holiday set and a static clock schedule.
+fn order_resolution_with_clock(root: &str, req: &UiOrderRequest, now: i64) -> Json<Value> {
+    let plan = match live_order_plan(root, req, now) {
+        Ok(plan) => plan,
+        Err(reason) => return Json(json!({"blocked": true, "block_reason": reason})),
+    };
     Json(
-        json!({"resolved_venue":plan.excg_id,"resolved_order_type_code":plan.ord_dvsn,"resolved_order_type_label":format!("{} · {}",plan.session_label,if cndt_is_market(&req) {"시장가"} else {"지정가"}),"normalized_price":if plan.zero_price || plan.ord_dvsn=="01" {0} else {req.price},"blocked":plan.blocked.is_some(),"block_reason":plan.blocked}),
+        json!({"resolved_venue":plan.excg_id,"resolved_order_type_code":plan.ord_dvsn,"resolved_order_type_label":format!("{} · {}",plan.session_label,if cndt_is_market(req) {"시장가"} else {"지정가"}),"normalized_price":if plan.zero_price || plan.ord_dvsn=="01" {0} else {req.price},"blocked":plan.blocked.is_some(),"block_reason":plan.blocked}),
     )
 }
 
@@ -233,12 +239,51 @@ where
 }
 
 // Existing immutable order-calendar snapshot, independent of candle admission.
+fn apply_boundary_windows(
+    session: &mut crate::session::MarketSession,
+    axis: &str,
+    boundaries: &crate::calendar_contract::BoundaryOverrides,
+    seconds: i64,
+) -> Result<(), String> {
+    use crate::session::{KrxPhase, NxtPhase};
+    for w in &boundaries.windows {
+        // Suppression is keyed by the declared window code. Skip before the
+        // after_execution rename below so a suppressed window cannot open.
+        if boundaries.suppressed_windows.contains(&w.window_code) {
+            continue;
+        }
+        let start = crate::calendar_contract::clock_seconds(&w.start).map_err(|e| e.to_string())?;
+        let end = crate::calendar_contract::clock_seconds(&w.end).map_err(|e| e.to_string())?;
+        if start <= seconds && seconds < end {
+            if axis == "krx" {
+                session.krx = match w.window_code.as_str() {
+                    "opening_auction" => KrxPhase::OpeningAuction,
+                    "regular" => KrxPhase::Regular,
+                    "closing_auction" => KrxPhase::ClosingAuction,
+                    "post_offhours_close" => KrxPhase::PostOffhoursClose,
+                    "post_offhours_single" => KrxPhase::PostOffhoursSingle,
+                    "krx_aftermarket" => KrxPhase::Aftermarket,
+                    _ => KrxPhase::Closed,
+                };
+            } else {
+                session.nxt = match w.window_code.as_str() {
+                    "pre" => NxtPhase::Pre,
+                    "main" => NxtPhase::Main,
+                    "after_execution" => NxtPhase::After,
+                    _ => NxtPhase::Closed,
+                };
+            }
+        }
+    }
+    Ok(())
+}
+
 fn live_order_plan(
     root: &str,
     req: &UiOrderRequest,
     now: i64,
 ) -> Result<crate::session::KisOrderPlan, String> {
-    use crate::session::{KrxPhase, MarketSession, NxtPhase, Venue};
+    use crate::session::{MarketSession, Venue};
     let snapshot =
         crate::wts_calendar::load(root).map_err(|_| "calendar_unverified".to_string())?;
     let local = chrono::DateTime::from_timestamp(now, 0)
@@ -278,32 +323,7 @@ fn live_order_plan(
         }
         session.is_trading_day = true;
         if let Some(boundaries) = entry.boundary_overrides {
-            for w in boundaries.windows {
-                let start =
-                    crate::calendar_contract::clock_seconds(&w.start).map_err(|e| e.to_string())?;
-                let end =
-                    crate::calendar_contract::clock_seconds(&w.end).map_err(|e| e.to_string())?;
-                if start <= seconds as i64 && (seconds as i64) < end {
-                    if axis == "krx" {
-                        session.krx = match w.window_code.as_str() {
-                            "opening_auction" => KrxPhase::OpeningAuction,
-                            "regular" => KrxPhase::Regular,
-                            "closing_auction" => KrxPhase::ClosingAuction,
-                            "post_offhours_close" => KrxPhase::PostOffhoursClose,
-                            "post_offhours_single" => KrxPhase::PostOffhoursSingle,
-                            "krx_aftermarket" => KrxPhase::Aftermarket,
-                            _ => KrxPhase::Closed,
-                        };
-                    } else {
-                        session.nxt = match w.window_code.as_str() {
-                            "pre" => NxtPhase::Pre,
-                            "main" => NxtPhase::Main,
-                            "after_execution" => NxtPhase::After,
-                            _ => NxtPhase::Closed,
-                        };
-                    }
-                }
-            }
+            apply_boundary_windows(&mut session, axis, &boundaries, seconds as i64)?;
         } else if axis == "krx" {
             session.krx = ordinary.krx;
         } else {

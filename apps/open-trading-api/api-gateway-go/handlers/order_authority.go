@@ -118,8 +118,13 @@ func (a *OrderAuthority) Capability(provider, profile, market, code, action, int
 	}
 	r.SupportedOrderTypes = []string{"limit", "market"}
 	if market == "us" {
-		r.SupportedOrderTypes = []string{"limit"}
-		if p.Venues["regular"].State == "KnownOpen" {
+		regular := p.Venues["regular"]
+		// A closed/unknown clock window (holiday, early-close tail, undecided
+		// boundary) cannot authorize any overseas order type.
+		if regular.State != "KnownOpen" || regular.Phase == "closed" || regular.Phase == "unknown" {
+			r.SupportedOrderTypes = []string{}
+			r.BlockReason = "session_unavailable"
+		} else {
 			r.SupportedOrderTypes = overseasOrderTypes(provider, r.SessionPhase, action)
 			// 시장 세션은 열렸지만 브로커 주문창이 닫힌 구간(키움 ET 20:00~20:30
 			// 정산 공백 등)은 화면·서버가 같은 사유로 막는다.
@@ -287,6 +292,30 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 	if req.Market == "kr" {
 		if err := rejectDomesticAftermarketETP(r.Capability, d.DataRoot, req.StockCode); err != nil {
 			return r, err
+		}
+	}
+	// Preview is an authority boundary, not a provider-specific convenience.
+	// Overseas limit previews must not pass on a holiday, early-close tail, or
+	// broker window gap just because the order type is not market.
+	if req.Market == "us" {
+		regular := r.Capability.Venues["regular"]
+		if r.Capability.CalendarState != "KnownOpen" || regular.State != "KnownOpen" || regular.Phase == "closed" || regular.Phase == "unknown" {
+			return r, fiber.NewError(400, "session_unavailable")
+		}
+		if r.Capability.BlockReason != "" {
+			return r, fiber.NewError(400, r.Capability.BlockReason)
+		}
+	}
+	if req.Market == "kr" && provider == "toss" {
+		if r.Capability.CalendarState != "KnownOpen" || len(r.Capability.AllowedVenues) == 0 {
+			return r, fiber.NewError(400, "venue_unavailable_for_symbol")
+		}
+	}
+	// Non-LS domestic revisions bypassed every session/calendar check while
+	// LS revisions were resolved through the originating order.
+	if req.Market == "kr" && req.Operation == "modify" && provider != "ls" {
+		if r.Capability.CalendarState != "KnownOpen" || len(r.Capability.AllowedVenues) == 0 {
+			return r, fiber.NewError(400, "venue_unavailable_for_symbol")
 		}
 	}
 	if provider == "ls" && req.Market == "kr" {
