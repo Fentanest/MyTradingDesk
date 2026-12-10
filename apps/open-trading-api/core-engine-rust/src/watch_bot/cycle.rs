@@ -1675,6 +1675,190 @@ mod tests {
         publication_race_case("corrupt").await;
     }
 
+    // WTS #70: a multi-delta chain must stay byte-identical through a failed
+    // publication, reject a concurrent next save while replaying, and accept the
+    // next save only after the durable head has replaced the stale memory copy.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn publication_race_multi_delta_recovery_fences_next_save_and_keeps_chain() {
+        use super::super::persistence;
+
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-w-r04-multi-delta");
+        let root = test_temp.path().to_path_buf();
+        let root_text = root.to_str().unwrap().to_string();
+        let user = "multi-delta-user";
+        let mode = "prod";
+        let kind = WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
+        let job_id = "multi-delta-job";
+        let key = workspace_key(user, mode, kind);
+        let identity = empty_workspace(user, mode, kind);
+
+        let mut workspace = identity.clone();
+        let mut job = minimal_job(job_id);
+        job.config.dry_run = true;
+        job.config.enabled = true;
+        workspace.jobs.push(job);
+        save_workspace_file(&root_text, &workspace).unwrap();
+
+        // Five real durable delta appends, each changing the logical workspace
+        // and advancing the byte chain through the ordinary commit path.
+        let mut durable = workspace.clone();
+        for revision in 1..=5u64 {
+            let mut next = durable.clone();
+            next.job_revision_clock = revision;
+            next.updated_at = format!("accumulated-{revision}");
+            next.jobs[0].runtime.total_cycles = revision;
+            persistence::save_workspace_file_or_restore(&root_text, &mut next, durable.clone())
+                .unwrap();
+            durable = next;
+        }
+        let durable_chain =
+            persistence::replay_workspace_after_publication_failure(&root_text, &identity).unwrap();
+        let head = durable_chain.persistence_head.as_ref().unwrap();
+        assert_eq!(head.delta_records, 5);
+        assert_eq!(durable_chain.jobs[0].runtime.total_cycles, 5);
+        assert_eq!(
+            serde_json::to_value(&durable_chain).unwrap(),
+            serde_json::to_value(&durable).unwrap()
+        );
+
+        let manager = WatchBotManager::default();
+        manager
+            .inner
+            .lock()
+            .await
+            .workspaces
+            .insert(key.clone(), durable_chain);
+        let hook = RuntimeEventPublishTestHook {
+            saved: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+            completed: Arc::new(tokio::sync::Notify::new()),
+        };
+        *manager.runtime_event_publish_test_hook.lock().unwrap() = Some(hook.clone());
+        let event = WatchBotRuntimeEventEnvelope {
+            kind: "quote_tick".to_string(),
+            provider: "ls".to_string(),
+            market: "kr".to_string(),
+            session: Some("J".to_string()),
+            symbol: "005930".to_string(),
+            event_at: "2026-09-21T00:00:00Z".to_string(),
+            received_at: "2026-09-21T00:00:00.001Z".to_string(),
+            source: "multi-delta-fixture".to_string(),
+            ..WatchBotRuntimeEventEnvelope::default()
+        };
+        let task_manager = manager.clone();
+        let task_root = root_text.clone();
+        let task = tokio::spawn(async move {
+            task_manager
+                .accept_job_runtime_event(&task_root, user, mode, kind, job_id, event)
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), hook.saved.notified())
+            .await
+            .unwrap();
+        // A different writer advanced memory after the durable save; publishing
+        // this candidate must fail and reconcile the durable head instead.
+        manager
+            .inner
+            .lock()
+            .await
+            .workspaces
+            .get_mut(&key)
+            .unwrap()
+            .updated_at = "uncommitted-change".into();
+
+        struct ReplayGate(Arc<persistence::WorkspaceFsyncTestControl>);
+        impl Drop for ReplayGate {
+            fn drop(&mut self) {
+                self.0.release();
+                *persistence::workspace_replay_test_hook()
+                    .lock()
+                    .unwrap() = None;
+            }
+        }
+        let control = Arc::new(persistence::WorkspaceFsyncTestControl::default());
+        let path = persistence::workspace_file_path(&root_text, user, mode, kind);
+        *persistence::workspace_replay_test_hook()
+            .lock()
+            .unwrap() = Some((path, control.clone()));
+        let gate = ReplayGate(control);
+        *manager.runtime_event_publish_test_hook.lock().unwrap() = None;
+        hook.release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), gate.0.entered.notified())
+            .await
+            .unwrap();
+        let stuck = manager.inner.lock().await.workspaces[&key].clone();
+        assert_eq!(stuck.updated_at, "uncommitted-change");
+        let error = manager
+            .set_next_run_at(&root_text, user, mode, kind, job_id, "2026-09-21T00:01:00Z")
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("다른 저장이 진행 중"),
+            "save must be fenced during replay: {error}"
+        );
+        let guard = manager.inner.lock().await;
+        assert!(!guard.unavailable_workspaces.contains_key(&key));
+        assert_eq!(
+            serde_json::to_value(&guard.workspaces[&key]).unwrap(),
+            serde_json::to_value(&stuck).unwrap()
+        );
+        drop(guard);
+        drop(gate);
+        tokio::time::timeout(std::time::Duration::from_secs(5), hook.completed.notified())
+            .await
+            .unwrap();
+        assert!(task
+            .await
+            .unwrap()
+            .unwrap_err()
+            .contains("저장된 상태로 되돌렸습니다"));
+
+        let memory = manager.inner.lock().await.workspaces[&key].clone();
+        let disk =
+            persistence::replay_workspace_after_publication_failure(&root_text, &identity).unwrap();
+        assert_eq!(
+            serde_json::to_value(&memory).unwrap(),
+            serde_json::to_value(&disk).unwrap()
+        );
+        let disk_head = disk.persistence_head.as_ref().unwrap();
+        let memory_head = memory.persistence_head.as_ref().unwrap();
+        assert_eq!(disk_head.chain_sha256, memory_head.chain_sha256);
+        assert_eq!(disk_head.raw_sha256, memory_head.raw_sha256);
+        assert_eq!(disk_head.delta_records, 6);
+        assert!(disk_head.delta_records >= 5);
+        assert_eq!(disk.jobs[0].runtime.total_cycles, 5);
+        assert_eq!(disk.jobs[0].runtime_events.len(), 1);
+
+        manager
+            .set_next_run_at(&root_text, user, mode, kind, job_id, "2026-09-21T00:02:00Z")
+            .await
+            .unwrap();
+        let saved_memory = manager.inner.lock().await.workspaces[&key].clone();
+        let saved_disk =
+            persistence::replay_workspace_after_publication_failure(&root_text, &identity).unwrap();
+        assert_eq!(
+            serde_json::to_value(&saved_memory).unwrap(),
+            serde_json::to_value(&saved_disk).unwrap()
+        );
+        assert_eq!(
+            saved_disk.persistence_head.as_ref().unwrap().chain_sha256,
+            saved_memory.persistence_head.as_ref().unwrap().chain_sha256
+        );
+        assert_eq!(saved_disk.persistence_head.as_ref().unwrap().delta_records, 7);
+        assert_eq!(saved_disk.jobs[0].runtime.total_cycles, 5);
+        assert_eq!(saved_disk.jobs[0].runtime_events.len(), 1);
+        assert_eq!(
+            saved_disk.jobs[0].runtime.next_run_at.as_deref(),
+            Some("2026-09-21T00:02:00Z")
+        );
+        assert!(!manager
+            .inner
+            .lock()
+            .await
+            .unavailable_workspaces
+            .contains_key(&key));
+    }
+
     #[tokio::test]
     async fn c1_actual_manager_anchor_commit_is_durable_and_stale_safe() {
         let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-c1-manager");
