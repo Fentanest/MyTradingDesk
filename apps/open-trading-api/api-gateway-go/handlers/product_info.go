@@ -1467,7 +1467,7 @@ func fillKISELWProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoRe
 		info.SupportStatus = "partial"
 		info.Notice = "일부 항목을 조회하지 못했습니다: " + strings.Join(failed, ", ")
 	}
-	info.Name = firstNonEmptyString(snapshotName(s), master.Name, info.Name)
+	info.Name = firstNonEmptyString(snapshotName(s), master.Name, instrumentName(detail), info.Name)
 
 	if hasMaster {
 		addDeskFact(info, "right_type", "권리유형", elwRightTypeLabel(master.RightType), "")

@@ -1004,6 +1004,20 @@ func TestDeskProductInfoELWWithoutMasterUsesInstrumentDetailFallback(t *testing.
 	if !found {
 		t.Fatalf("right_type must be listed unsupported without master: %#v", info.UnsupportedFields)
 	}
+
+	// When FHKEW15010000 omits hts_kor_isnm and master is uncollected, Name falls back to CTPF1002R prdt_name.
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	blankSnap := deskELWTestAdapter(t)
+	snapEnv := blankSnap.envelopes["elw|snapshot"]
+	snapCopy := *snapEnv.Payload.Snapshot
+	snapCopy.Name = ""
+	snapEnv.Payload.Snapshot = &snapCopy
+	blankSnap.envelopes["elw|snapshot"] = snapEnv
+	blankDeps := deskProductTestDeps(t, "kr", blankSnap, false)
+	fallbackInfo := getDeskProductInfo(t, blankDeps, "market=kr&symbol=57JBHH&product_type=elw")
+	if fallbackInfo.Name != "마스터 미수집 종목" {
+		t.Fatalf("fallback Name=%q want CTPF1002R prdt_name", fallbackInfo.Name)
+	}
 }
 
 func TestDeskProductInfoELWInvalidSymbolAndUSMarketNeverCallAdapter(t *testing.T) {
