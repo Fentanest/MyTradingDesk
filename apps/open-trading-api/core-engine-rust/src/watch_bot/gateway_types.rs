@@ -148,6 +148,9 @@ pub(super) struct GatewayPendingOrder {
     /// P2-F2: original response venue, empty when the broker did not provide it.
     #[serde(default)]
     pub(super) venue: String,
+    /// 원주문 주문구분 원문(`ord_dvsn_cd`). 구 응답에는 없을 수 있다.
+    #[serde(default)]
+    pub(super) ord_dvsn_cd: String,
 
     #[serde(default)]
     pub(super) stock_code: String,

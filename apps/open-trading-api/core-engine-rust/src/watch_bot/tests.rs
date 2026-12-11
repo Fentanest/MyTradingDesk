@@ -789,6 +789,7 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
         root_client_intent_id: Some("intent-live".to_string()),
         order_type: Some("limit".to_string()),
         venue: Some("KRX".to_string()),
+        broker_ord_dvsn: None,
         broker_org_no: Some("org-live".to_string()),
         cancel_replace_count: 0,
         submitted_quantity: Some(10),

@@ -107,7 +107,7 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
                         state,
                         req,
                         || fixed,
-                        move |_, _, order| {
+                        move |_, _, order, _| {
                             sends.fetch_add(1, Ordering::SeqCst);
                             assert_eq!(order.code, "0005D0");
                             assert_eq!(order.excg_id, venue);
@@ -524,4 +524,50 @@ fn suppressed_boundary_window_does_not_open_live_order_session() {
     session.nxt = NxtPhase::Closed;
     apply_boundary_windows(&mut session, "nxt", &unsuppressed, 17 * 3600).unwrap();
     assert_eq!(session.nxt, NxtPhase::After, "control window must open NXT");
+}
+
+fn cancel_for(venue: &str, ord_dvsn: &str) -> kis_rest::CancelRequest {
+    kis_rest::CancelRequest {
+        _mode: "prod".into(),
+        account: "12345678".into(),
+        product_code: "01".into(),
+        krx_fwdg_ord_orgno: "00950".into(),
+        orgn_odno: "0000000017".into(),
+        excg_id: venue.into(),
+        ord_dvsn: ord_dvsn.into(),
+        rvse_cncl_dvsn_cd: "02".into(),
+        qty_all_ord_yn: "Y".into(),
+        qty: 0,
+        price: 0,
+    }
+}
+
+/// P0: 지정가 시간 초과 취소는 원주문의 거래소·주문구분을 그대로 보낸다.
+#[test]
+fn timeout_cancel_sends_original_venue_and_division_never_stop_defaults() {
+    for venue in ["NXT", "KRX"] {
+        // 워치봇 자동 취소는 ord_dvsn 을 빈 값으로 보내고 원주문 확인값(00)을 쓴다.
+        let dvsn = resolve_cancel_ord_dvsn(Some(""), Some("00".into())).unwrap();
+        let body = kis_rest::cancel_body(&cancel_for(venue, &dvsn)).unwrap();
+        assert_eq!(body["EXCG_ID_DVSN_CD"], venue);
+        assert_eq!(body["ORD_DVSN"], "00");
+    }
+}
+
+#[test]
+fn timeout_cancel_fails_closed_when_original_division_unknown_or_conflicting() {
+    assert_eq!(
+        resolve_cancel_ord_dvsn(Some(""), None).unwrap_err(),
+        "원주문 주문구분 확인 실패"
+    );
+    assert_eq!(
+        resolve_cancel_ord_dvsn(Some("22"), Some("00".into())).unwrap_err(),
+        "원주문 주문구분 불일치"
+    );
+    // 수동 UI 하위 호환: 명시값 + 구 pending(구분 없음), 생략 + 구분 없음.
+    assert_eq!(resolve_cancel_ord_dvsn(Some("00"), None).unwrap(), "00");
+    assert_eq!(resolve_cancel_ord_dvsn(None, None).unwrap(), "00");
+    assert_eq!(resolve_cancel_ord_dvsn(None, Some("05".into())).unwrap(), "05");
+    // 거래소 미확인이면 취소 본문 자체가 만들어지지 않는다.
+    assert!(kis_rest::cancel_body(&cancel_for("", "00")).is_err());
 }
