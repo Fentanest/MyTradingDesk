@@ -37,13 +37,18 @@ func (b *brokerReconcileSource) Fetch(ctx context.Context, provider, profile, ac
 	if err != nil {
 		return ReconcileFetchResult{ErrorLabel: "대사 계약 확인 실패"}, err
 	}
-	account := ""
+	account, product := "", ""
 	if provider == "kis" {
-		account, _ = acctNumbers(b.d.Auth.Config(), "prod")
+		account, product = acctNumbers(b.d.Auth.Config(), "prod")
 	} else {
-		account = b.d.Auth.Config().KiwoomProdAccount
+		account, product = b.d.Auth.Config().KiwoomProdAccount, b.d.Auth.Config().KiwoomProductCode
+		if product == "" {
+			product = "01"
+		}
 	}
-	if account == "" || orderguard.AccountRef(provider, profile, account) != accountRef && b.d.reconcileAccountRef(provider, profile) != accountRef {
+	if account == "" || (accountRef != orderguard.AccountRef(provider, profile, account+"|"+product) &&
+		accountRef != orderguard.AccountRef(provider, profile, account) &&
+		accountRef != b.d.reconcileAccountRef(provider, profile)) {
 		return ReconcileFetchResult{ErrorLabel: "계좌 확인 실패"}, errors.New("reconcile account mismatch")
 	}
 	type target struct{ symbol, date string }

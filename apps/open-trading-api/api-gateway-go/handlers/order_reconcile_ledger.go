@@ -402,7 +402,7 @@ func (s *OrderReconcileService) Register(in ReconcileRegisterInput) (*ReconcileO
 		if old := s.ops[in.OperationID]; old != nil {
 			return nil
 		}
-		if h := s.halts[in.Provider+"|"+in.Profile]; h != nil && h.Halted {
+		if h := s.halts[in.Provider+"|"+in.Profile]; h != nil && h.Halted && !independentCancel(in.Operation) {
 			return &ReconcileBlocked{Code: reconcileCodeConnectionHalt, Message: "증권사 연결이 대사 확인 전까지 정지되어 있습니다"}
 		}
 		scope := in.Provider + "|" + in.Profile + "|" + in.AccountRef + "|" + in.Market + "|" + strings.ToUpper(in.Symbol)

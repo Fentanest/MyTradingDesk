@@ -8,6 +8,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -266,8 +267,8 @@ func (d *Deps) preRegisterProxyOrder(c *fiber.Ctx, apiURL, trID string, payload 
 		strings.ToUpper(str("PDNO")), side, str("ORD_QTY", "FT_ORD_QTY"), str("ORD_UNPR", "OVRS_ORD_UNPR", "FT_ORD_UNPR3"),
 		str("ORGN_ODNO"), traceID, false)
 	if err != nil {
-		var blocked *ReconcileBlocked
-		if operation == reconcileOperationCancel && !errors.As(err, &blocked) {
+		if independentCancel(operation) {
+			log.Printf("reconcile pre-register failed for independent cancel (sent anyway): trace=%s provider=kis err=%v", traceID, err)
 			return "", nil
 		}
 		return "", err

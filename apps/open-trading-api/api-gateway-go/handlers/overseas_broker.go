@@ -236,13 +236,13 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 			mapString(raw, "ORD_QTY", "FT_ORD_QTY", "quantity"), mapString(raw, "OVRS_ORD_UNPR", "FT_ORD_UNPR3", "price"),
 			mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no"), traceID, false)
 		if regErr != nil {
-			var blocked *ReconcileBlocked
-			// Independent cancel is not stopped by a failed preparation; it
-			// goes through the existing egress boundary and is recovered later.
-			if reconcileOp != reconcileOperationCancel || errors.As(regErr, &blocked) {
+			// Independent cancel is always sent; record the failed preparation
+			// and go through the existing egress boundary (recovered later).
+			if reconcileOp != reconcileOperationCancel {
 				recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusServiceUnavailable, Message: regErr.Error(), Request: requestSnapshot})
 				return reconcileBlockedResponse(c, regErr)
 			}
+			recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: "reconcile-preregister", UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusOK, Message: "provider=" + broker.Name() + " err=" + regErr.Error()})
 			opID = ""
 		}
 		c.Locals(reconcileOpKey{}, opID)

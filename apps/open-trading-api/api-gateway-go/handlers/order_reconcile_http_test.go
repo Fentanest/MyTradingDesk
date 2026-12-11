@@ -9,11 +9,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
 
 func reconcileHTTPFixture(t *testing.T) (*fiber.App, *Deps, []byte) {
@@ -477,4 +484,167 @@ func TestNormalizeReconcileStateDoesNotTreatCodeAsReplacement(t *testing.T) {
 // evidenceSupportsForTest exposes the evidence check without a service lock.
 func (s *OrderReconcileService) evidenceSupportsForTest(raw []byte, assertion, orderNo, quantity, filled string) (bool, string) {
 	return evidenceSupports(raw, assertion, orderNo, quantity, filled)
+}
+
+// reconcileSendFixture wires the real domestic and overseas HTTP handlers to a
+// Toss mock upstream. sends counts every mutating (non-auth, non-account) call.
+func reconcileSendFixture(t *testing.T, at time.Time, state map[string]string) (*fiber.App, *Deps, *atomic.Int64) {
+	t.Helper()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
+	sends := &atomic.Int64{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			w.Write([]byte(`{"access_token":"fixture","expires_in":3600}`))
+		case "/api/v1/accounts":
+			w.Write([]byte(`{"result":[{"accountNo":"fixture","accountSeq":1,"accountType":"BROKERAGE"}]}`))
+		default:
+			sends.Add(1)
+			w.Write([]byte(`{"result":{"orderId":"mock"}}`))
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	now := at
+	d := &Deps{DataRoot: t.TempDir(), Auth: auth.NewManager(&config.Config{}),
+		Toss: toss.NewClient(&config.Config{TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: upstream.URL}),
+		OrderAuthority: &OrderAuthority{Calendar: n6Calendar{state: state}, Now: func() time.Time { return now },
+			Membership: &NxtOrderMembership{snapshot: NxtMembershipSnapshot{MembershipAsOfTradingDate: "20260914", KSPComplete: true, KSDComplete: true, SnapshotRevision: "fixture", Codes: map[string]bool{"005930": true}}}}}
+	d.Toss.OrderGuard.Clock = n18OrderTestClock{now: now}
+	catalog := filepath.Join(d.DataRoot, "shared/catalog/kr/symbols.json")
+	if err := os.MkdirAll(filepath.Dir(catalog), 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal([]Symbol{{Code: "005930", Market: "KOSPI", ETFGubun: "0", SecurityGroup: "01"}})
+	if err := os.WriteFile(catalog, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	session, _ := json.Marshal(map[string]any{"krx_phase": "closed", "nxt_phase": "after", "is_trading_day": true, "tradeable": true})
+	d.MarketData = f2Bus(t, map[string][]string{"md:session": {string(session)}})
+	d.OrderReconcile = NewOrderReconcileService(d.DataRoot)
+	app := fiber.New()
+	attachTrustedInputFixture(app, d)
+	RegisterOrders(app.Group("/kr"), d)
+	RegisterOverseasStockOrderGenerated(app.Group("/us"), d)
+	return app, d, sends
+}
+
+func haltReconcileConnection(svc *OrderReconcileService, provider, profile string) {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	key := provider + "|" + profile
+	svc.halts[key] = &ReconcileConnectionHalt{ConnectionKey: key, Provider: provider, Profile: profile, Generation: 1, Halted: true, Reason: "test"}
+}
+
+func reconcileOpsByKind(svc *OrderReconcileService, kind string) int {
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	n := 0
+	for _, op := range svc.ops {
+		if op.Operation == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func TestConnectionHaltStillSendsIndependentCancelKRandUS(t *testing.T) {
+	krNow := time.Date(2026, 9, 14, 17, 0, 0, 0, kstZone)
+	usNow := time.Date(2026, 9, 14, 14, 0, 0, 0, time.UTC)
+	krState := map[string]string{"krx": "KnownClosed", "nxt": "KnownOpen"}
+	usState := map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen", "regular": "KnownOpen"}
+	krNew := map[string]any{"stock_code": "005930", "action": "BUY", "order_type": "market", "quantity": 1, "price": 70000, "venue": "NXT"}
+	krModify := map[string]any{"order_no": "17", "stock_code": "005930", "qty": 1, "price": 70000, "action": "BUY", "order_type": "limit", "rvse_cncl_dvsn_cd": "01"}
+	krCancel := map[string]any{"order_no": "17", "stock_code": "005930", "qty": 1, "rvse_cncl_dvsn_cd": "02"}
+	usBase := func(code string) map[string]any {
+		return map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "1", "OVRS_ORD_UNPR": "100", "ORGN_ODNO": "17", "RVSE_CNCL_DVSN_CD": code}
+	}
+	usNew := map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "1", "OVRS_ORD_UNPR": "100", "ord_dv": "buy", "session": "regular"}
+
+	for _, mode := range []string{"halt", "ledger_unwritable"} {
+		t.Run(mode, func(t *testing.T) {
+			breakLedger := func(d *Deps) {
+				if mode == "halt" {
+					haltReconcileConnection(d.OrderReconcile, "toss", "prod")
+				} else {
+					d.OrderReconcile.writable = false
+				}
+			}
+			// KR
+			app, d, sends := reconcileSendFixture(t, krNow, krState)
+			breakLedger(d)
+			for name, tc := range map[string]map[string]any{"new": krNew, "modify": krModify} {
+				path := "/kr/execute-prepared"
+				if name == "modify" {
+					path = "/kr/cancel"
+				}
+				status, body := n6Request(t, app, path, "toss", tc)
+				if status != 409 && !(mode == "ledger_unwritable" && status == 503) || sends.Load() != 0 {
+					t.Fatalf("kr %s %s: status=%d sends=%d body=%s", mode, name, status, sends.Load(), body)
+				}
+			}
+			status, body := n6Request(t, app, "/kr/cancel", "toss", krCancel)
+			if status != 200 || sends.Load() != 1 {
+				t.Fatalf("kr independent cancel %s: status=%d sends=%d body=%s", mode, status, sends.Load(), body)
+			}
+			if mode == "halt" && reconcileOpsByKind(d.OrderReconcile, reconcileOperationCancel) != 1 {
+				t.Fatalf("kr cancel must be recorded in the ledger")
+			}
+			// US
+			app, d, sends = reconcileSendFixture(t, usNow, usState)
+			breakLedger(d)
+			for name, tc := range map[string]struct {
+				path string
+				body map[string]any
+			}{"new": {"/us/order", usNew}, "modify": {"/us/order-rvsecncl", usBase("01")}} {
+				status, body := n6Request(t, app, tc.path, "toss", tc.body)
+				if status != 409 && !(mode == "ledger_unwritable" && status == 503) || sends.Load() != 0 {
+					t.Fatalf("us %s %s: status=%d sends=%d body=%s", mode, name, status, sends.Load(), body)
+				}
+			}
+			status, body = n6Request(t, app, "/us/order-rvsecncl", "toss", usBase("02"))
+			if status != 200 || sends.Load() != 1 {
+				t.Fatalf("us independent cancel %s: status=%d sends=%d body=%s", mode, status, sends.Load(), body)
+			}
+			if mode == "halt" && reconcileOpsByKind(d.OrderReconcile, reconcileOperationCancel) != 1 {
+				t.Fatalf("us cancel must be recorded in the ledger")
+			}
+		})
+	}
+}
+
+func TestOrderAccountRefIsolatesAccountsWithinSameProviderProfile(t *testing.T) {
+	root := t.TempDir()
+	svc := NewOrderReconcileService(root)
+	depsFor := func(account string) *Deps {
+		d := &Deps{DataRoot: root, Auth: auth.NewManager(&config.Config{MyAcctStock: account, MyProd: "01"}), OrderReconcile: svc}
+		d.OrderAccountRef = DefaultOrderAccountRef(d)
+		return d
+	}
+	a, b := depsFor("11112222"), depsFor("99998888")
+	refA, refB := a.reconcileAccountRef("kis", "prod"), b.reconcileAccountRef("kis", "prod")
+	hex16 := regexp.MustCompile(`^[0-9a-f]{16}$`)
+	if refA == refB || !hex16.MatchString(refA) || !hex16.MatchString(refB) {
+		t.Fatalf("account refs must be distinct 16-hex hashes: %q %q", refA, refB)
+	}
+	for _, ref := range []string{refA, refB} {
+		if strings.Contains(ref, "11112222") || strings.Contains(ref, "99998888") {
+			t.Fatal("raw account number leaked into account_ref")
+		}
+	}
+	reg := func(d *Deps, id string) error {
+		_, err := svc.Register(ReconcileRegisterInput{OperationID: id, RootID: id, Operation: reconcileOperationNew, Provider: "kis", Profile: "prod",
+			AccountRef: d.reconcileAccountRef("kis", "prod"), Market: "kr", Symbol: "005930", Side: "BUY", Quantity: "1", Price: "70000"})
+		return err
+	}
+	if err := reg(a, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	a.recordReconcileTransportFailure("a1")
+	var blocked *ReconcileBlocked
+	if err := reg(a, "a2"); !errors.As(err, &blocked) || blocked.Code != reconcileCodeSymbolLocked {
+		t.Fatalf("account A same symbol must be locked: %v", err)
+	}
+	if err := reg(b, "b1"); err != nil {
+		t.Fatalf("account B same symbol must stay open: %v", err)
+	}
 }

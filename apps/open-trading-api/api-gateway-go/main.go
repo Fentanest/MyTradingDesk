@@ -111,6 +111,7 @@ func main() {
 	wtsCalendar.Start(deps)
 	deps.OrderAuthority = &handlers.OrderAuthority{Calendar: wtsCalendar, Membership: &handlers.NxtOrderMembership{}}
 	deps.OrderAuthority.Membership.Start(deps)
+	deps.OrderAccountRef = handlers.DefaultOrderAccountRef(deps)
 	deps.OrderReconcile = handlers.NewOrderReconcileService(deps.DataRoot)
 	deps.OrderReconcile.SetPageSource(handlers.NewBrokerReconcileSource(deps, deps.OrderReconcile))
 

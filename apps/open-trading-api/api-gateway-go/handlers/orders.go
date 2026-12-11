@@ -288,12 +288,12 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 			var regErr error
 			opID, regErr = d.preRegisterReconcile(cancelOperation, provider, profile, "kr", cancelReq.StockCode, asString(rawRequest["action"]), cancelReq.Qty, cancelReq.Price, req.OrderNo, traceID, false)
 			if regErr != nil {
-				var blocked *ReconcileBlocked
-				if cancelReq.IsModify || (errors.As(regErr, &blocked)) {
+				if cancelReq.IsModify {
 					return reconcileBlockedResponse(c, regErr)
 				}
-				// Independent cancel: preparation failure must not block the
-				// existing egress boundary.
+				// Independent cancel is always sent: record the failed
+				// pre-registration and go on through the egress boundary.
+				recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "order-cancel", Operation: "reconcile-preregister", UserID: user(c), Mode: requestMode, Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusOK, Message: "provider=" + provider + " symbol=" + cancelReq.StockCode + " err=" + regErr.Error()})
 				opID = ""
 			}
 		}

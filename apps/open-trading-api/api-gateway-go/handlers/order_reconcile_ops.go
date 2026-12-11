@@ -13,6 +13,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 )
 
 func reconcileErrorResponse(c *fiber.Ctx, err error) error {
@@ -257,4 +258,47 @@ func (d *Deps) reconcileAccountRef(provider, profile string) string {
 		}
 	}
 	return orderguard.AccountRef(provider, profile, "")
+}
+
+// DefaultOrderAccountRef derives the non-secret account scope (16-hex hash)
+// from the configured broker account. Raw account numbers are never stored or
+// returned; "" lets reconcileAccountRef fall back.
+func DefaultOrderAccountRef(d *Deps) func(provider, profile string) string {
+	return func(provider, profile string) string {
+		if d == nil {
+			return ""
+		}
+		var cfg *config.Config
+		if d.Auth != nil {
+			cfg = d.Auth.Config()
+		}
+		switch provider {
+		case "kis":
+			if cfg == nil {
+				return ""
+			}
+			if acct, prod := acctNumbers(cfg, profile); acct != "" {
+				return orderguard.AccountRef("kis", profile, acct+"|"+prod)
+			}
+		case "kiwoom":
+			if cfg == nil {
+				return ""
+			}
+			if acct, prod, err := cfg.KiwoomAccountFor(profile); err == nil && acct != "" {
+				return orderguard.AccountRef("kiwoom", profile, acct+"|"+prod)
+			}
+		case "ls":
+			if cfg == nil {
+				return ""
+			}
+			if acct, _, err := cfg.LSAccountFor(profile); err == nil && acct != "" {
+				return orderguard.AccountRef("ls", profile, acct)
+			}
+		case "toss":
+			if d.Toss != nil {
+				return d.Toss.CachedAccountRef(profile)
+			}
+		}
+		return ""
+	}
 }
