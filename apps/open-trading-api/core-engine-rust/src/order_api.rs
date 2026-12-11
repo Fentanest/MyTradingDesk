@@ -290,12 +290,12 @@ where
     }
 }
 
-struct DomesticCalendarAxes {
-    krx_state: String,
-    krx_phase: String,
-    nxt_state: String,
-    nxt_phase: String,
-    krx_pre_offhours_active: bool,
+pub(crate) struct DomesticCalendarAxes {
+    pub(crate) krx_state: String,
+    pub(crate) krx_phase: String,
+    pub(crate) nxt_state: String,
+    pub(crate) nxt_phase: String,
+    pub(crate) krx_pre_offhours_active: bool,
     errors: std::collections::HashMap<&'static str, String>,
 }
 
@@ -352,7 +352,7 @@ fn apply_boundary_windows(
     Ok(())
 }
 
-fn project_domestic_calendar_axes(root: &str, now: i64) -> Result<DomesticCalendarAxes, String> {
+pub(crate) fn project_domestic_calendar_axes(root: &str, now: i64) -> Result<DomesticCalendarAxes, String> {
     use crate::session::{krx_phase_code, nxt_phase_code, MarketSession};
     use chrono::Timelike;
     let snapshot =
