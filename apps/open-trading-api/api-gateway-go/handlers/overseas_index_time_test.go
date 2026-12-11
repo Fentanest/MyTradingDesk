@@ -259,7 +259,16 @@ func TestIndexBoardNoDataIs200FailureIs503(t *testing.T) {
 		wantSeries string
 	}{
 		{"healthy-empty", 0, func(req map[string]any) map[string]any { return boardBody(req, nil, "healthy", false) }, 200, "no_data"},
-		{"gap-empty", 0, func(req map[string]any) map[string]any { return boardBody(req, nil, "gap", false) }, 200, "no_data"},
+		{"gap-empty", 0, func(req map[string]any) map[string]any {
+			out := boardBody(req, nil, "gap", false)
+			out["reason"] = "insufficient_closed_history"
+			return out
+		}, 200, "no_data"},
+		{"provider_response_invalid", 0, func(req map[string]any) map[string]any {
+			out := boardBody(req, nil, "unverified", false)
+			out["reason"] = "provider_response_invalid"
+			return out
+		}, 503, "query_failed"},
 		{"query_failed", 0, func(req map[string]any) map[string]any { return boardBody(req, nil, "query_failed", false) }, 503, "query_failed"},
 		{"http500", 500, func(req map[string]any) map[string]any { return map[string]any{"error": "x"} }, 503, "query_failed"},
 	} {
