@@ -90,6 +90,7 @@ export {
   type CancelOrderRequest,
   type CancelOrderResponse,
   type ModifyOrderRequest,
+  getOrderBuyable,
 } from "./orders";
 
 // Market
