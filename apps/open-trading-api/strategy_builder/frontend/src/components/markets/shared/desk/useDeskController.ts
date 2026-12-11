@@ -320,6 +320,7 @@ export function useDeskController(
     entry,
     reportEntryDisplay,
     checkOrders,
+    reconcile,
     retryStockInfo,
     retryCandles,
   } = useDeskLiveData({
@@ -553,6 +554,7 @@ export function useDeskController(
     keyboardShortcuts,
     onRefresh: handleBrokerChange,
     onCheckOrders: checkOrders,
+    reconcile,
   });
 
   const quoteSlot = useMemo(() => {
