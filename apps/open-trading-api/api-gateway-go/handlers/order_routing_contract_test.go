@@ -50,6 +50,25 @@ func TestOrderRoutingContractParityCases(t *testing.T) {
 	}
 }
 
+func TestOrderRoutingContractExecutionWindowParityCases(t *testing.T) {
+	contract, err := loadOrderSessionRoutingContract()
+	if err != nil {
+		t.Fatalf("load contract: %v", err)
+	}
+	if len(contract.ExecutionWindowParityCases) == 0 {
+		t.Fatalf("execution_window_parity_cases must not be empty")
+	}
+	for _, tc := range contract.ExecutionWindowParityCases {
+		t.Run(tc.ID, func(t *testing.T) {
+			in := tc.Input
+			got := executionWindowPhaseAllowedByContract(in.Broker, in.Market, in.Axis, in.Venue, in.CodeOrSession, in.WindowCode)
+			if got != tc.Expected {
+				t.Fatalf("window parity mismatch for %s: input=%+v got=%v want=%v", tc.ID, in, got, tc.Expected)
+			}
+		})
+	}
+}
+
 func TestOrderRoutingContractD3CalendarProjection(t *testing.T) {
 	// pre_offhours_close + opening_auction overlap (both orders) must preserve
 	// primary opening_auction AND set KrxPreOffhoursActive=true.
