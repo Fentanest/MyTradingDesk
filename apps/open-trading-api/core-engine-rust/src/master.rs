@@ -843,8 +843,8 @@ async fn refresh_kis_domestic_fo_at(
     let mut seen = BTreeSet::new();
     for row in idx_rows
         .into_iter()
-        .chain(stk_rows.into_iter())
-        .chain(com_rows.into_iter())
+        .chain(stk_rows)
+        .chain(com_rows)
     {
         if seen.insert(row.code.clone()) {
             combined.push(row);
@@ -1384,34 +1384,17 @@ mod stage2_master_tests {
         bytes
     }
 
-    fn bond_line(
-        bond_type: &str,
-        cls: &str,
-        code: &str,
-        name: &str,
-        int_cls: &str,
-        listed: &str,
-        issue: &str,
-        maturity: &str,
-    ) -> Vec<u8> {
+    fn bond_line(cols: [&str; 8]) -> Vec<u8> {
+        let [bond_type, cls, code, name, int_cls, listed, issue, maturity] = cols;
         let text = format!(
             "{bond_type:2}{cls:2}{code:12}{name}  {int_cls:2}{listed:8}{issue:8}{maturity:8}\n"
         );
         encode_cp949(&text)
     }
 
-    fn commodity_line(
-        com_type: &str,
-        info_type: &str,
-        shrn_iscd: &str,
-        stnd_iscd: &str,
-        kor_name: &str,
-        atm_cls: &str,
-        acpr: &str,
-        mmsc_cls: &str,
-        prod_no: &str,
-        prod_name: &str,
-    ) -> Vec<u8> {
+    fn commodity_line(cols: [&str; 10]) -> Vec<u8> {
+        let [com_type, info_type, shrn_iscd, stnd_iscd, kor_name, atm_cls, acpr, mmsc_cls, prod_no, prod_name] =
+            cols;
         let mut row = Vec::with_capacity(117);
         row.extend_from_slice(&pad_cp949(com_type, 1));
         row.extend_from_slice(&pad_cp949(info_type, 1));
@@ -1431,7 +1414,7 @@ mod stage2_master_tests {
     #[test]
     fn parses_kis_bond_master_deduplicates_and_rejects_short_rows() {
         let bytes = [
-            bond_line(
+            bond_line([
                 "C0",
                 "GA",
                 "kr2033022d33",
@@ -1440,8 +1423,8 @@ mod stage2_master_tests {
                 "20190910",
                 "20190910",
                 "20390910",
-            ),
-            bond_line(
+            ]),
+            bond_line([
                 "A0",
                 "GA",
                 "KR2033022D33",
@@ -1450,8 +1433,8 @@ mod stage2_master_tests {
                 "20190910",
                 "20190910",
                 "20390910",
-            ),
-            bond_line(
+            ]),
+            bond_line([
                 "A0",
                 "CA",
                 "KR6005931D31",
@@ -1460,7 +1443,7 @@ mod stage2_master_tests {
                 "20230315",
                 "20230315",
                 "20280315",
-            ),
+            ]),
         ]
         .concat();
 
@@ -1576,7 +1559,7 @@ mod stage2_master_tests {
         assert!(long_korean_name.chars().count() >= 10);
 
         let bytes = [
-            commodity_line(
+            commodity_line([
                 "2",
                 "1",
                 "175W09",
@@ -1587,8 +1570,8 @@ mod stage2_master_tests {
                 "1",
                 "USD",
                 "미국달러",
-            ),
-            commodity_line(
+            ]),
+            commodity_line([
                 "1",
                 "2",
                 "465W09W12",
@@ -1599,8 +1582,8 @@ mod stage2_master_tests {
                 "1",
                 "B03",
                 "3년국채",
-            ),
-            commodity_line(
+            ]),
+            commodity_line([
                 "2",
                 "5",
                 "275W09135",
@@ -1611,7 +1594,7 @@ mod stage2_master_tests {
                 "2",
                 "USD",
                 "미국달러",
-            ),
+            ]),
         ]
         .concat();
 
@@ -1694,7 +1677,7 @@ mod stage2_master_tests {
 
         let bond_zip = tests::stored_zip(
             "bond_code.mst",
-            &bond_line(
+            &bond_line([
                 "C0",
                 "GA",
                 "KR2033022D33",
@@ -1703,7 +1686,7 @@ mod stage2_master_tests {
                 "20190910",
                 "20190910",
                 "20390910",
-            ),
+            ]),
             0,
         );
         let idx_zip = tests::stored_zip(
@@ -1720,7 +1703,7 @@ mod stage2_master_tests {
         );
         let com_zip = tests::stored_zip(
             "fo_com_code.mst",
-            &commodity_line(
+            &commodity_line([
                 "2",
                 "1",
                 "175W09",
@@ -1731,7 +1714,7 @@ mod stage2_master_tests {
                 "1",
                 "USD",
                 "미국달러",
-            ),
+            ]),
             0,
         );
 
