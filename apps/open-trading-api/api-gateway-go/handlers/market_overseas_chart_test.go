@@ -417,8 +417,9 @@ func TestOverseasChartEngineURLOmitsUnspecifiedDays(t *testing.T) {
 	}
 }
 
-// 요청 파라미터가 코어엔진까지 그대로 간다. 세션·거래소가 도중에 바뀌면 다른 세션
-// 봉이 화면에 섞인다(CLAUDE.md 12).
+// 요청 파라미터가 코어엔진까지 그대로 간다. 거래소·주기가 도중에 바뀌면 다른
+// 봉이 화면에 섞인다(CLAUDE.md 12). 분봉의 폐지된 단일 세션 토큰(premarket 등)은
+// K2-5 시간순 `all` 로 접혀 코어엔진이 이미 쓰는 축과 같은 문자열이 된다.
 func TestOverseasChartForwardsNormalizedParamsToTheEngine(t *testing.T) {
 	server, seen := engineStub(t, http.StatusOK, overseasChartOKBody)
 	callOverseasChart(t, &Deps{RustEngine: server.URL},
@@ -429,7 +430,7 @@ func TestOverseasChartForwardsNormalizedParamsToTheEngine(t *testing.T) {
 		"/api/ls/overseas/candles/AAPL",
 		"exchange=81",
 		"period=15m",
-		"session=premarket",
+		"session=all",
 		"days=5", // 상한으로 접힌다
 		"limit=50",
 		"to=20260807",
@@ -705,8 +706,11 @@ func TestOverseasChartCachesRepeatedQueries(t *testing.T) {
 	// 공급 재개 직전에는 캐시 기한이 즉시 만료되므로 공급 중으로 고정한다.
 	pinOverseasChartClock(t, etTime(t, "2026-08-07", 9, 35))
 	var hits int32
+	var lastURI atomic.Value
+	lastURI.Store("")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
+		lastURI.Store(r.URL.RequestURI())
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(overseasChartOKBody))
 	}))
@@ -714,17 +718,38 @@ func TestOverseasChartCachesRepeatedQueries(t *testing.T) {
 
 	deps := &Deps{RustEngine: server.URL}
 	// limit 을 이 테스트 전용 값으로 둬서 다른 테스트의 캐시 엔트리와 겹치지 않게 한다.
-	target := "/api/markets/overseas/candles/AAPL?period=1m&days=1&limit=4242"
-	callOverseasChart(t, deps, target)
-	callOverseasChart(t, deps, target)
+	const base = "/api/markets/overseas/candles/AAPL?period=1m&days=1&limit=4242&session="
+	callOverseasChart(t, deps, base+"all")
+	callOverseasChart(t, deps, base+"all")
 	if got := atomic.LoadInt32(&hits); got != 1 {
 		t.Fatalf("코어엔진 호출 %d회 — 캐시가 안 먹었다", got)
 	}
-	// 세션만 바꾸면 캐시 키가 갈라져 다시 조회한다(세션별 결과가 다르므로 정상).
-	// 그래도 LS 콜은 코어엔진 캐시가 흡수한다.
-	callOverseasChart(t, deps, target+"&session=regular")
+	// K2-5: 분봉의 폐지된 단일 세션 토큰(regular)은 `all` 과 같은 시간순 응답이라
+	// 같은 캐시 키를 써야 한다 — 토큰만 바꾼 재조회가 코어엔진을 다시 때리면 안 된다.
+	callOverseasChart(t, deps, base+"regular")
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("regular 세션 재조회 후 호출 %d회 — all 과 키가 갈라졌다", got)
+	}
+	if uri := lastURI.Load().(string); !strings.Contains(uri, "session=all") {
+		t.Fatalf("regular 요청이 all 축으로 정규화되지 않았다: %s", uri)
+	}
+	// 주간거래는 별도 필터·창이라 캐시 키가 갈린다(정상).
+	callOverseasChart(t, deps, base+"daytime")
 	if got := atomic.LoadInt32(&hits); got != 2 {
-		t.Fatalf("세션 전환 후 호출 %d회, want 2", got)
+		t.Fatalf("daytime 전환 후 호출 %d회, want 2", got)
+	}
+	if uri := lastURI.Load().(string); !strings.Contains(uri, "session=daytime") {
+		t.Fatalf("daytime 이 자기 축으로 가지 않았다: %s", uri)
+	}
+	// 일봉 계열은 K2-5 정규화 대상이 아니다 — 세션 토큰 바이트를 그대로 전달하고
+	// 분봉 캐시와 분리된 키를 쓴다.
+	daily := "/api/markets/overseas/candles/AAPL?period=D&days=1&limit=4243&session=regular"
+	callOverseasChart(t, deps, daily)
+	if got := atomic.LoadInt32(&hits); got != 3 {
+		t.Fatalf("일봉 D 전환 후 호출 %d회, want 3", got)
+	}
+	if uri := lastURI.Load().(string); !strings.Contains(uri, "period=D") || !strings.Contains(uri, "session=regular") {
+		t.Fatalf("일봉 D 세션 토큰이 바뀌었다: %s", uri)
 	}
 }
 
