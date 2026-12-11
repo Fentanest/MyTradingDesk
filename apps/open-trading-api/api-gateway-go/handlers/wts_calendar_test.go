@@ -75,10 +75,17 @@ func TestP2BArtifactAndLegacyDecisionParity(t *testing.T) {
 				t.Fatalf("unexpected axis %+v", axis)
 			}
 			if v.market == "kr" {
-				route := func(p MarketSessionProjection) []any {
-					krx, nxt := p.Venues["krx"], p.Venues["nxt"]
-					isDay := krx.State == "KnownOpen" || nxt.State == "KnownOpen"
-					return []any{kiwoomRoutingFor(krx.Phase, nxt.Phase, "fixture", isDay, true, false), kiwoomRoutingFor(krx.Phase, nxt.Phase, "fixture", isDay, true, true), lsRoutingFor(krx.Phase, nxt.Phase, "fixture", isDay)}
+				route := func(p MarketSessionProjection) []DomesticRoutingOutput {
+					var out []DomesticRoutingOutput
+					for _, broker := range []string{"kis", "kiwoom", "ls"} {
+						for _, venue := range []string{"", "KRX", "NXT"} {
+							for _, kind := range []string{"limit", "market"} {
+								in := domesticRoutingInputFromProjection(broker, p, kind, "", venue)
+								out = append(out, evaluateDomesticRouting(in))
+							}
+						}
+					}
+					return out
 				}
 				if !reflect.DeepEqual(route(before), route(after)) {
 					t.Fatal("exchange/order type changed")

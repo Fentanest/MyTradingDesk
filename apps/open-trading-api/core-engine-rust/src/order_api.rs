@@ -290,17 +290,26 @@ where
     }
 }
 
+struct DomesticCalendarAxes {
+    krx_state: String,
+    krx_phase: String,
+    nxt_state: String,
+    nxt_phase: String,
+    krx_pre_offhours_active: bool,
+    errors: std::collections::HashMap<&'static str, String>,
+}
+
 // Existing immutable order-calendar snapshot, independent of candle admission.
 fn apply_boundary_windows(
-    session: &mut crate::session::MarketSession,
+    axis_phase: &mut String,
+    krx_pre_offhours_active: &mut bool,
     axis: &str,
     boundaries: &crate::calendar_contract::BoundaryOverrides,
     seconds: i64,
 ) -> Result<(), String> {
-    use crate::session::{KrxPhase, NxtPhase};
     for w in &boundaries.windows {
         // Suppression is keyed by the declared window code. Skip before the
-        // after_execution rename below so a suppressed window cannot open.
+        // after_execution/after_order_entry rename below so a suppressed window cannot open.
         if boundaries.suppressed_windows.contains(&w.window_code) {
             continue;
         }
@@ -308,45 +317,66 @@ fn apply_boundary_windows(
         let end = crate::calendar_contract::clock_seconds(&w.end).map_err(|e| e.to_string())?;
         if start <= seconds && seconds < end {
             if axis == "krx" {
-                session.krx = match w.window_code.as_str() {
-                    "opening_auction" => KrxPhase::OpeningAuction,
-                    "regular" => KrxPhase::Regular,
-                    "closing_auction" => KrxPhase::ClosingAuction,
-                    "post_offhours_close" => KrxPhase::PostOffhoursClose,
-                    "post_offhours_single" => KrxPhase::PostOffhoursSingle,
-                    "krx_aftermarket" => KrxPhase::Aftermarket,
-                    _ => KrxPhase::Closed,
-                };
+                if w.window_code == "pre_offhours_close" {
+                    *krx_pre_offhours_active = true;
+                    // Never overwrite a primary auction/regular phase with pre_offhours_close.
+                    if axis_phase == "closed" {
+                        *axis_phase = "pre_offhours_close".to_string();
+                    }
+                } else if matches!(
+                    w.window_code.as_str(),
+                    "opening_auction"
+                        | "regular"
+                        | "closing_auction"
+                        | "post_offhours_close"
+                        | "post_offhours_single"
+                        | "krx_aftermarket"
+                ) {
+                    *axis_phase = w.window_code.clone();
+                }
             } else {
-                session.nxt = match w.window_code.as_str() {
-                    "pre" => NxtPhase::Pre,
-                    "main" => NxtPhase::Main,
-                    "after_execution" => NxtPhase::After,
-                    _ => NxtPhase::Closed,
-                };
+                match w.window_code.as_str() {
+                    "pre" => *axis_phase = "pre".to_string(),
+                    "main" => *axis_phase = "main".to_string(),
+                    "after_order_entry" | "after_execution" => *axis_phase = "after".to_string(),
+                    "restricted_order_entry" if axis_phase != "after" => {
+                        *axis_phase = "restricted_order_entry".to_string();
+                    }
+                    // closing_price must never overwrite an already-open NXT after phase.
+                    "closing_price" => {}
+                    _ => {}
+                }
             }
         }
     }
     Ok(())
 }
 
-fn live_order_plan(
-    root: &str,
-    req: &UiOrderRequest,
-    now: i64,
-) -> Result<crate::session::KisOrderPlan, String> {
-    use crate::session::{MarketSession, Venue};
+fn project_domestic_calendar_axes(root: &str, now: i64) -> Result<DomesticCalendarAxes, String> {
+    use crate::session::{krx_phase_code, nxt_phase_code, MarketSession};
+    use chrono::Timelike;
     let snapshot =
         crate::wts_calendar::load(root).map_err(|_| "calendar_unverified".to_string())?;
+    if !snapshot.is_current().unwrap_or(false) {
+        return Err("calendar_unverified".to_string());
+    }
     let local = chrono::DateTime::from_timestamp(now, 0)
         .ok_or("calendar_unverified")?
         .with_timezone(&chrono_tz::Asia::Seoul);
     let date = local.format("%Y%m%d").to_string();
-    let seconds = ((now + 9 * 3600).rem_euclid(86400)) as i32;
-    let ordinary =
-        MarketSession::from_seconds_on(seconds, true, &local.format("%Y-%m-%d").to_string());
-    let mut session = MarketSession::from_seconds_on(seconds, false, &date);
-    let mut errors = std::collections::HashMap::new();
+    let iso_date = local.format("%Y-%m-%d").to_string();
+    let seconds = local.num_seconds_from_midnight() as i32;
+    let ordinary = MarketSession::from_seconds_on(seconds, true, &iso_date);
+
+    let mut axes = DomesticCalendarAxes {
+        krx_state: "Unknown".to_string(),
+        krx_phase: "unknown".to_string(),
+        nxt_state: "Unknown".to_string(),
+        nxt_phase: "unknown".to_string(),
+        krx_pre_offhours_active: false,
+        errors: std::collections::HashMap::new(),
+    };
+
     for axis in ["krx", "nxt"] {
         let entry = snapshot.entry("kr", axis, &date).and_then(|entry| {
             crate::wts_calendar::validate_live_entry(&snapshot.contract, &entry)?;
@@ -366,48 +396,162 @@ fn live_order_plan(
         let entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                errors.insert(axis, e.to_string());
+                axes.errors.insert(axis, e.to_string());
                 continue;
             }
         };
         if !entry.state.is_open() {
+            if axis == "krx" {
+                axes.krx_state = "KnownClosed".to_string();
+                axes.krx_phase = "closed".to_string();
+            } else {
+                axes.nxt_state = "KnownClosed".to_string();
+                axes.nxt_phase = "closed".to_string();
+            }
             continue;
         }
-        session.is_trading_day = true;
         if let Some(boundaries) = entry.boundary_overrides {
-            apply_boundary_windows(&mut session, axis, &boundaries, seconds as i64)?;
+            let mut phase = "closed".to_string();
+            let mut pre_active = false;
+            if apply_boundary_windows(&mut phase, &mut pre_active, axis, &boundaries, seconds as i64)
+                .is_err()
+            {
+                axes.errors
+                    .insert(axis, "boundary_history_unverified".to_string());
+                continue;
+            }
+            if axis == "krx" {
+                axes.krx_state = "KnownOpen".to_string();
+                axes.krx_phase = phase;
+                axes.krx_pre_offhours_active = pre_active;
+            } else {
+                axes.nxt_state = "KnownOpen".to_string();
+                axes.nxt_phase = phase;
+            }
         } else if axis == "krx" {
-            session.krx = ordinary.krx;
+            axes.krx_state = "KnownOpen".to_string();
+            axes.krx_phase = krx_phase_code(ordinary.krx).to_string();
+            axes.krx_pre_offhours_active =
+                crate::order_routing_contract::krx_pre_offhours_active_for_ordinary(seconds);
         } else {
-            session.nxt = ordinary.nxt;
+            axes.nxt_state = "KnownOpen".to_string();
+            axes.nxt_phase = nxt_phase_code(ordinary.nxt).to_string();
         }
     }
-    let requested = req.venue.as_deref().and_then(Venue::parse);
-    let plan = crate::session::resolve_kis_order_intent(
-        session,
-        seconds,
-        order_price_intent(req),
-        requested,
-    );
-    let needed: &[&str] = match requested {
-        Some(Venue::Krx) => &["krx"],
-        Some(Venue::Nxt) => &["nxt"],
-        Some(Venue::Sor) => &["krx", "nxt"],
-        None => {
-            if plan.excg_id == "NXT" {
-                &["nxt"]
+    Ok(axes)
+}
+
+/// Calendar-backed domestic routing helper for watch-bot / live order callers.
+pub(crate) fn resolve_domestic_live_routing(
+    root: &str,
+    broker: &str,
+    now: i64,
+    intent: &str,
+    requested_venue: &str,
+) -> Result<crate::order_routing_contract::DomesticRoutingOutput, String> {
+    let axes = project_domestic_calendar_axes(root, now)?;
+    let input = crate::order_routing_contract::DomesticRoutingInput {
+        broker: broker.to_string(),
+        krx_state: axes.krx_state,
+        krx_phase: axes.krx_phase,
+        nxt_state: axes.nxt_state,
+        nxt_phase: axes.nxt_phase,
+        krx_pre_offhours_active: axes.krx_pre_offhours_active,
+        requested_venue: requested_venue.to_string(),
+        intent: intent.to_string(),
+    };
+    Ok(crate::order_routing_contract::evaluate_domestic_routing(
+        &input,
+    ))
+}
+
+/// Calendar-backed orderbook axis selector for watch-bot live BUY pre-checks (M3/D2).
+pub(crate) fn resolve_domestic_orderbook_axis(
+    root: &str,
+    broker: &str,
+    now: i64,
+) -> Result<(&'static str, &'static str), String> {
+    let axes = project_domestic_calendar_axes(root, now)?;
+    let input = crate::order_routing_contract::DomesticRoutingInput {
+        broker: broker.to_string(),
+        krx_state: axes.krx_state.clone(),
+        krx_phase: axes.krx_phase.clone(),
+        nxt_state: axes.nxt_state.clone(),
+        nxt_phase: axes.nxt_phase.clone(),
+        krx_pre_offhours_active: axes.krx_pre_offhours_active,
+        requested_venue: String::new(),
+        intent: "limit".to_string(),
+    };
+    let out = crate::order_routing_contract::evaluate_domestic_routing(&input);
+    if !out.allowed {
+        let reason = if out.block_reason_code == "calendar_unverified" {
+            axes.errors
+                .get("krx")
+                .or_else(|| axes.errors.get("nxt"))
+                .cloned()
+                .unwrap_or(out.block_reason_code)
+        } else {
+            out.block_reason_code
+        };
+        return Err(reason);
+    }
+    match out.resolved_venue.as_str() {
+        "KRX" => Ok(("J", "krx")),
+        "NXT" => Ok(("NX", "nxt")),
+        "SOR" => Ok(("UN", "unified")),
+        _ if out.decision == "account_level" => {
+            if axes.krx_state == "KnownOpen"
+                && matches!(
+                    axes.krx_phase.as_str(),
+                    "opening_auction" | "regular" | "closing_auction"
+                )
+            {
+                Ok(("J", "krx"))
+            } else if axes.nxt_state == "KnownOpen"
+                && matches!(axes.nxt_phase.as_str(), "pre" | "main" | "after")
+            {
+                Ok(("NX", "nxt"))
             } else {
-                &["krx"]
+                Err("session_closed".to_string())
             }
         }
-    };
-    for axis in needed {
-        if let Some(reason) = errors.get(axis) {
-            return Err(reason.clone());
-        }
+        _ => Err("session_closed".to_string()),
     }
-    if !snapshot.is_current().unwrap_or(false) {
-        return Err("calendar_unverified".into());
+}
+
+fn live_order_plan(
+    root: &str,
+    req: &UiOrderRequest,
+    now: i64,
+) -> Result<crate::session::KisOrderPlan, String> {
+    use crate::session::Venue;
+    let intent = order_price_intent(req).map_err(|e| e.to_string())?;
+    let requested_owned = match req.venue.as_deref().map(str::trim) {
+        None | Some("") => String::new(),
+        Some(raw) => match Venue::parse(raw) {
+            Some(v) => v.kis_excg_id().to_string(),
+            None => raw.to_string(),
+        },
+    };
+    let axes = project_domestic_calendar_axes(root, now)?;
+    let plan = crate::session::resolve_kis_order_from_axes(
+        &axes.krx_state,
+        &axes.krx_phase,
+        &axes.nxt_state,
+        &axes.nxt_phase,
+        axes.krx_pre_offhours_active,
+        intent,
+        &requested_owned,
+    );
+    if plan.blocked.as_deref() == Some("calendar_unverified") {
+        let reason = match requested_owned.as_str() {
+            "KRX" => axes.errors.get("krx"),
+            "NXT" => axes.errors.get("nxt"),
+            _ => axes.errors.get("krx").or_else(|| axes.errors.get("nxt")),
+        }
+        .cloned()
+        .unwrap_or_else(|| "calendar_unverified".to_string());
+        return Err(reason);
     }
     Ok(plan)
 }
@@ -953,7 +1097,14 @@ fn normalize_ord_dvsn(req: &UiOrderRequest) -> String {
     if req.ord_dvsn != default_dvsn() {
         return req.ord_dvsn.clone();
     }
-    match req.order_type.as_deref().unwrap_or_default() {
+    match req
+        .order_type
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "market" => "01".to_string(),
         "limit" => "00".to_string(),
         _ => req.ord_dvsn.clone(),
@@ -961,17 +1112,27 @@ fn normalize_ord_dvsn(req: &UiOrderRequest) -> String {
 }
 
 /// 요청이 시장가 의도인지(세션 라우터 입력). 스톱은 항상 지정가 성격이라 false.
-/// 공휴일 집합은 추후 ls-market-feed와 동일 소스로 주입(현재 주말+시간창으로 충분히
-/// 안전 — 휴일 주문은 브로커가 거부하므로 무해).
 fn cndt_is_market(req: &UiOrderRequest) -> bool {
     req.stop_price == 0 && normalize_ord_dvsn(req) == "01"
 }
 
-fn order_price_intent(req: &UiOrderRequest) -> &str {
-    let explicit = req.intent.as_deref().unwrap_or_default();
-    if matches!(
+fn order_price_intent(req: &UiOrderRequest) -> Result<&str, &'static str> {
+    if let Some(raw_type) = req.order_type.as_deref() {
+        let normalized = raw_type.trim();
+        if !normalized.eq_ignore_ascii_case("limit") && !normalized.eq_ignore_ascii_case("market") {
+            return Err("invalid_order_type");
+        }
+    }
+    let explicit = req.intent.as_deref().unwrap_or_default().trim();
+    let is_market_order = req
+        .order_type
+        .as_deref()
+        .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("market"))
+        || req.ord_dvsn.trim() == "01";
+    let is_limit_only_price_intent = matches!(
         explicit,
         "limit"
+            | "pre_offhours_close"
             | "limit_ioc"
             | "limit_fok"
             | "best_limit"
@@ -981,12 +1142,17 @@ fn order_price_intent(req: &UiOrderRequest) -> &str {
             | "limit_gtp"
             | "best_limit_gtp"
             | "priority_limit_gtp"
-    ) {
-        explicit
-    } else if cndt_is_market(req) {
-        "market"
+    ) || explicit.ends_with("_gtp");
+    if is_limit_only_price_intent {
+        if is_market_order {
+            return Err("invalid_order_intent");
+        }
+        return Ok(explicit);
+    }
+    if cndt_is_market(req) {
+        Ok("market")
     } else {
-        "limit"
+        Ok("limit")
     }
 }
 
@@ -994,7 +1160,8 @@ fn stop_conflicts_with_price_intent(stop_price: u64, intent: Option<&str>) -> bo
     stop_price > 0
         && matches!(
             intent.unwrap_or_default(),
-            "limit_ioc"
+            "pre_offhours_close"
+                | "limit_ioc"
                 | "limit_fok"
                 | "best_limit"
                 | "best_limit_ioc"

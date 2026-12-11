@@ -1328,6 +1328,7 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 		var window *orderguard.ExecutionWindow
 		if d.OrderAuthority != nil {
 			venue, kind := request.Venue, ""
+			blocked := false
 			if scope.Provider == "kis" {
 				switch {
 				case request.TriggerPrice > 0:
@@ -1347,23 +1348,32 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 					}
 				}
 			} else {
-				kind = "3"
-				if request.TriggerPrice > 0 {
-					kind = brokerStopSpecFor(scope.Provider, "kr").OrderTypeCode
-				} else if request.OrderType == "limit" {
-					kind = "0"
-				}
-				if venue == "" {
-					route := resolveKiwoomRouting(c, d, request.OrderType == "market")
-					if !route.Block {
+				projection := d.OrderAuthority.Session("kr", now)
+				if request.TriggerPrice == 0 {
+					// M4/D1: TriggerPrice==0 always resolves venue and trde_tp via calendar + shared
+					// routing contract even when request.Venue is explicitly specified (e.g. 15:45 KRX -> 81).
+					route := resolveKiwoomRoutingFromProjection(projection, request.OrderType, "", request.Venue)
+					if route.Block {
+						blocked = true
+					} else {
 						venue = route.DmstStex
-						if request.TriggerPrice == 0 {
-							kind = route.TrdeTp
+						kind = route.TrdeTp
+					}
+				} else {
+					kind = brokerStopSpecFor(scope.Provider, "kr").OrderTypeCode
+					if venue == "" {
+						route := resolveKiwoomRoutingFromProjection(projection, request.OrderType, "", "")
+						if route.Block {
+							blocked = true
+						} else {
+							venue = route.DmstStex
 						}
 					}
 				}
 			}
-			window, err = d.OrderAuthority.executionWindow(scope.Provider, "kr", venue, kind, orderguard.New, now)
+			if !blocked {
+				window, err = d.OrderAuthority.executionWindow(scope.Provider, "kr", venue, kind, orderguard.New, now)
+			}
 		}
 		if window == nil || err != nil {
 			denial := fiber.Map{"status": "error", "sent": false, "blocked": true, "phase": "admission_rejected",

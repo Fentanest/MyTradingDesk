@@ -120,13 +120,13 @@ func TestOrderSafetyHotfixARejectsUnknownOrderTypes(t *testing.T) {
 }
 
 // A1 정규화: 앞뒤 공백이 있는 알려진 유형(" MARKET ")은 거부하지 않는다.
-// (키움은 MarketData가 없어 라우팅에서 막히지만 invalid_order_type은 아니다.)
+// (키움은 달력이 없어 라우팅에서 막히지만 invalid_order_type은 아니다.)
 func TestOrderSafetyHotfixANormalizesKnownOrderType(t *testing.T) {
 	at := hotfixAAt(t, "2026-09-14T10:00:00+09:00")
 	server, orders := hotfixAOrderServer(t, `{"return_code":0,"ord_no":"1"}`)
 	d := &Deps{
 		Kiwoom:         kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL}),
-		OrderAuthority: &OrderAuthority{Calendar: n6Calendar{}, Now: func() time.Time { return at }},
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return at }},
 	}
 	app := fiber.New()
 	app.Post("/", func(c *fiber.Ctx) error {

@@ -481,6 +481,10 @@ func kisAftermarketOrderDivision(intent string) (string, bool) {
 
 func applyKisOfficialPriceIntent(payload map[string]any, intent string) {
 	normalized := strings.ToLower(strings.TrimSpace(intent))
+	if normalized == "pre_offhours_close" {
+		payload["intent"] = normalized
+		return
+	}
 	if _, ok := kisAftermarketOrderDivision(normalized); ok {
 		payload["intent"] = normalized
 		return
