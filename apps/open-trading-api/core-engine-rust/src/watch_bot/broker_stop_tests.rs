@@ -1382,7 +1382,7 @@ async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange()
 
     let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), &base);
     let manager = WatchBotManager::default();
-    let costs = cost_schedule::OrderCostContext::default();
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
     let cycle = Cycle {
         gateway: StopGateway {
             state: &engine, user_id: "u", mode: "prod", provider: "kiwoom",
