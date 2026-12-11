@@ -389,6 +389,22 @@ pub(crate) struct UiCancelRequest {
     account: Option<String>,
     #[serde(default)]
     product_code: Option<String>,
+    // Hint only: picks one leg of a KIS SOR split order; never evidence by itself.
+    #[serde(default)]
+    venue: String,
+    #[serde(default)]
+    qty_all_ord_yn: String,
+}
+
+/// Resolve QTY_ALL_ORD_YN: empty keeps the legacy rule (qty 0 = all), explicit
+/// "Y"/"N" is honoured, "N" without a quantity and unknown values fail closed.
+fn resolve_qty_all_ord_yn(raw: &str, qty: u64) -> Result<String, &'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "" => Ok(if qty == 0 { "Y" } else { "N" }.to_string()),
+        "Y" => Ok("Y".to_string()),
+        "N" if qty > 0 => Ok("N".to_string()),
+        _ => Err("전량 취소·정정 구분 값이 올바르지 않습니다"),
+    }
 }
 
 fn default_rvse() -> String {
@@ -459,6 +475,10 @@ pub(crate) async fn order_cancel(
     } else {
         return Json(json!({"status":"error", "sent":false, "message":"원주문 종목코드 확인 실패"}));
     };
+    let qty_all_ord_yn = match resolve_qty_all_ord_yn(&req.qty_all_ord_yn, req.qty) {
+        Ok(v) => v,
+        Err(message) => return Json(json!({"status":"error", "sent": false, "message":message})),
+    };
     let excg_id = match state
         .watch_bot
         .kis_cancel_venue(
@@ -468,6 +488,7 @@ pub(crate) async fn order_cancel(
             order_no,
             org_no,
             &stock_code,
+            &req.venue,
         )
         .await
     {
@@ -495,11 +516,7 @@ pub(crate) async fn order_cancel(
         },
         ord_dvsn: req.ord_dvsn,
         rvse_cncl_dvsn_cd: req.rvse_cncl_dvsn_cd,
-        qty_all_ord_yn: if req.qty == 0 {
-            "Y".to_string()
-        } else {
-            "N".to_string()
-        },
+        qty_all_ord_yn,
         qty: req.qty,
         price: req.price,
     };
@@ -816,6 +833,21 @@ mod n18_order_intent_tests {
         assert!(stop_conflicts_with_price_intent(10_000, Some("limit_gtp")));
         assert!(!stop_conflicts_with_price_intent(10_000, Some("limit")));
         assert!(!stop_conflicts_with_price_intent(0, Some("limit_gtp")));
+    }
+}
+
+#[cfg(test)]
+mod qty_all_ord_yn_tests {
+    use super::resolve_qty_all_ord_yn;
+
+    #[test]
+    fn explicit_flag_is_honoured_and_invalid_combinations_fail_closed() {
+        assert_eq!(resolve_qty_all_ord_yn("", 0).unwrap(), "Y");
+        assert_eq!(resolve_qty_all_ord_yn("", 3).unwrap(), "N");
+        assert_eq!(resolve_qty_all_ord_yn(" y ", 3).unwrap(), "Y");
+        assert_eq!(resolve_qty_all_ord_yn("n", 3).unwrap(), "N");
+        assert!(resolve_qty_all_ord_yn("N", 0).is_err());
+        assert!(resolve_qty_all_ord_yn("X", 3).is_err());
     }
 }
 
