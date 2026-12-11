@@ -87,6 +87,9 @@ func (a *OrderAuthority) capabilityAt(now time.Time, provider, profile, market, 
 	p := a.Session(market, now)
 	r := OrderCapability{BrokerCapabilities: brokerFor(provider).Capabilities(), Broker: provider, Profile: profile, StockCode: code, Action: action, Intent: intent,
 		RoutingMode: brokerFor(provider).Capabilities().RoutingMode, AllowedVenues: []string{}, NxtMembership: "Unknown", OrderSessionProjection: p}
+	// Broker-resident stop support is strictly per (provider, market) from
+	// contracts/broker-stop-contract.json (e.g. kis/kr=true, kis/us=false).
+	r.BrokerCapabilities.BrokerResidentStop = brokerStopSpecFor(provider, market).Supported
 	if market == "kr" {
 		r.AftermarketSupport = domesticAftermarketSupport(
 			p.MarketTradingDate,

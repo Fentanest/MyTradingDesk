@@ -21,13 +21,34 @@ func TestBrokerRegistry(t *testing.T) {
 	}
 }
 
-// Capabilities must reflect the B2 broker-resident-stop support matrix:
-// KIS·키움 = supported, LS·토스 = not.
+// Capabilities must reflect the broker-resident-stop support matrix per
+// (provider, market) from contracts/broker-stop-contract.json:
+// KR: KIS·키움·토스 = supported, LS = not.
+// US: 키움·토스 = supported, KIS·LS = not.
 func TestBrokerCapabilitiesStopMatrix(t *testing.T) {
-	want := map[string]bool{"kis": true, "kiwoom": true, "ls": false, "toss": false}
-	for provider, supported := range want {
+	wantKR := map[string]bool{"kis": true, "kiwoom": true, "ls": false, "toss": true}
+	for provider, supported := range wantKR {
 		if got := brokerFor(provider).Capabilities().BrokerResidentStop; got != supported {
-			t.Errorf("%s BrokerResidentStop = %v, want %v", provider, got, supported)
+			t.Errorf("%s KR BrokerResidentStop = %v, want %v", provider, got, supported)
+		}
+	}
+	authority := &OrderAuthority{}
+	for _, tc := range []struct {
+		provider, market, symbol string
+		want                     bool
+	}{
+		{"kis", "kr", "005930", true},
+		{"kiwoom", "kr", "005930", true},
+		{"ls", "kr", "005930", false},
+		{"toss", "kr", "005930", true},
+		{"kis", "us", "AAPL", false},
+		{"kiwoom", "us", "AAPL", true},
+		{"ls", "us", "AAPL", false},
+		{"toss", "us", "AAPL", true},
+	} {
+		got := authority.Capability(tc.provider, "prod", tc.market, tc.symbol, "SELL", "").BrokerCapabilities.BrokerResidentStop
+		if got != tc.want {
+			t.Errorf("OrderAuthority.Capability(%s/%s).BrokerResidentStop = %v, want %v", tc.provider, tc.market, got, tc.want)
 		}
 	}
 }
@@ -55,9 +76,9 @@ func TestBrokerCapabilitiesOverseasReservationMatrix(t *testing.T) {
 	}
 }
 
-// LS and 토스 must reject a broker-resident-stop order with a clear error rather
-// than silently degrading to a normal order. The early return touches neither the
-// fiber ctx nor Deps, so nil args are safe here.
+// LS must reject every broker-resident-stop order with a clear unsupported
+// error rather than silently degrading to a normal order. Toss supports SELL
+// stops only, so a BUY stop must also be rejected cleanly without panicking.
 func TestLSTossRejectBrokerStop(t *testing.T) {
 	stopReq := brokerOrderExecuteRequest{
 		StockCode:    "005930",
@@ -66,12 +87,15 @@ func TestLSTossRejectBrokerStop(t *testing.T) {
 		StopPrice:    70000,
 		IsBrokerStop: true,
 	}
-	for _, b := range []AccountBroker{lsBroker{}, tossBroker{}} {
-		if _, err := b.PlaceOrder(nil, nil, "", stopReq); err == nil {
-			t.Errorf("%s.PlaceOrder with broker stop: expected error, got nil", b.Name())
-		} else if err.Error() != executionProviderDisplay(b.Name())+" 스톱 주문 미지원" {
-			t.Errorf("%s.PlaceOrder error = %q, want broker-stop-unsupported message", b.Name(), err.Error())
-		}
+	if _, err := (lsBroker{}).PlaceOrder(nil, nil, "", stopReq); err == nil {
+		t.Errorf("ls.PlaceOrder with broker stop: expected error, got nil")
+	} else if err.Error() != executionProviderDisplay("ls")+" 스톱 주문 미지원" {
+		t.Errorf("ls.PlaceOrder error = %q, want broker-stop-unsupported message", err.Error())
+	}
+	if _, err := (tossBroker{}).PlaceOrder(nil, nil, "", stopReq); err == nil {
+		t.Errorf("toss.PlaceOrder with BUY broker stop: expected error, got nil")
+	} else if err.Error() != tossStopRegularOnly {
+		t.Errorf("toss.PlaceOrder BUY stop error = %q, want %q", err.Error(), tossStopRegularOnly)
 	}
 }
 

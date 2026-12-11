@@ -735,7 +735,11 @@ mod tests {
         );
         assert_eq!(
             wire("toss", reg, nxt_main, false, "limit", "", "", true),
-            err("broker_stop_unsupported")
+            ok("KRX", "STOP")
+        );
+        assert_eq!(
+            wire("toss", reg, nxt_main, false, "limit", "", "NXT", true),
+            err("venue_not_supported")
         );
         // D517: Kiwoom post-close limit -> 81, market rejected, no KIS "06" approximation.
         let post = ("KnownOpen", "post_offhours_close");

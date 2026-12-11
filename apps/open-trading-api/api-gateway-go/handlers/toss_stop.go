@@ -96,9 +96,11 @@ func placeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, exp
 		return nil, errBrokerStopUnsupported("toss")
 	}
 	denied := func() error {
-		if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" {
-			d.recordReconcileNoSend(opID, "stop_admission_rejected")
-			c.Locals(reconcileRecordedKey{}, true)
+		if c != nil && d != nil {
+			if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" {
+				d.recordReconcileNoSend(opID, "stop_admission_rejected")
+				c.Locals(reconcileRecordedKey{}, true)
+			}
 		}
 		return fiber.NewError(fiber.StatusBadRequest, tossStopRegularOnly)
 	}
