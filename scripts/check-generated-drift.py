@@ -796,6 +796,31 @@ def validate_contracts() -> None:
                 wcode in valid_us_windows,
                 f"routing.execution_window_allowlist.us.session_windows.{skey}: 없는 US 창 코드 {wcode!r}",
             )
+    if "broker_special_codes" in us_allowlist:
+        us_special = require_object(
+            us_allowlist.get("broker_special_codes"),
+            "routing.execution_window_allowlist.us.broker_special_codes",
+        )
+        valid_brokers = set(domestic_routing["brokers"])
+        for bname, bcodes in us_special.items():
+            require(
+                bname in valid_brokers,
+                f"routing.execution_window_allowlist.us.broker_special_codes: 알 수 없는 브로커 {bname!r}",
+            )
+            bcodes_obj = require_object(
+                bcodes, f"routing.execution_window_allowlist.us.broker_special_codes.{bname}"
+            )
+            for scode, swindows in bcodes_obj.items():
+                require_string(
+                    scode, f"routing.execution_window_allowlist.us.broker_special_codes.{bname}.key"
+                )
+                swhere = f"routing.execution_window_allowlist.us.broker_special_codes.{bname}.{scode}"
+                for idx, wcode in enumerate(require_list(swindows, swhere)):
+                    require_string(wcode, f"{swhere}[{idx}]")
+                    require(
+                        wcode in valid_us_windows,
+                        f"{swhere}: 없는 US 창 코드 {wcode!r}",
+                    )
 
     parity_cases = require_list(routing.get("parity_cases"), "routing.parity_cases")
     seen_parity_ids: set[str] = set()
