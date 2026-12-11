@@ -57,7 +57,11 @@ type overseasPreparedCall struct {
 	Session   string               `json:"-"`
 	// BrokerStop marks a kiwoom/us ust20001 trde_tp "34" STOP LIMIT order. Its
 	// execution window kind is the stop code, which only the regular session opens.
-	BrokerStop bool           `json:"-"`
+	BrokerStop bool `json:"-"`
+	// TossStop marks a toss/us conditional-order stop (POST
+	// /api/v1/conditional-orders). Its window kind is "STOP", which opens every
+	// calendar-open US session; the wire body is rebuilt by placeTossConditionalStop.
+	TossStop   *tossStopOrder `json:"-"`
 	Selector   string         `json:"selector,omitempty"`
 	HTTPMethod string         `json:"http_method,omitempty"`
 	Body       map[string]any `json:"body,omitempty"`
@@ -165,9 +169,12 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 	if err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	if prepared.TossStop != nil {
+		prepared.Body["expireDate"] = tossUSExpireDate(d)
+	}
 	// A3: 정규화한 세션이 실행 창 종류를 결정한다. daytime 계열만 전용 창을
 	// 쓰고, 나머지(프리·정규·애프터)는 비-주간 창으로 검증한다.
-	if prepared.BrokerStop {
+	if prepared.BrokerStop || prepared.TossStop != nil {
 		// Keep the stop window kind chosen by prepareOverseasCall.
 	} else if session == "daytime" {
 		prepared.Session = "daytime"
@@ -397,9 +404,41 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 		}}
 		return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/overseas-stock/order", Selector: selector, HTTPMethod: http.MethodPost, Body: body}, nil
 	case "toss":
+		if stopRequested {
+			// Broker-resident conditional order (toss_openapi.json POST
+			// /api/v1/conditional-orders: SINGLE/LIMIT SELL; overseas orders fire in
+			// every tradable session). Only a new confirmed-exchange sell with
+			// positive trigger/limit prices and a whole share count is allowed.
+			venue, venueErr := kiwoomOverseasExchange(exchange)
+			venue = map[string]string{"ND": "NAS", "NY": "NYS", "NA": "AMS"}[venue]
+			if operation != "order" || isModify || isCancel || !isSell || venueErr != nil || venue == "" {
+				return overseasPreparedCall{}, errors.New(tossStopRegularOnly)
+			}
+			stop, stopOK := parseScaledUSD4(mapString(raw, "stop_price"))
+			limit, limitOK := parseScaledUSD4(price)
+			shares, sharesOK := parseScaledUSD4(qty)
+			if !stopOK || !limitOK || !sharesOK || stop == 0 || limit == 0 || shares == 0 || shares%usStopPriceScale != 0 ||
+				shares/usStopPriceScale > math.MaxInt32 {
+				return overseasPreparedCall{}, fmt.Errorf("증권사 손절에는 양의 손절가·지정가와 정수 수량이 필요합니다")
+			}
+			order := &tossStopOrder{Action: "SELL", StockCode: symbol, Venue: venue, Quantity: int(shares / usStopPriceScale),
+				Trigger: formatScaledUSD4(stop), Limit: formatScaledUSD4(limit), Positive: true}
+			body := tossConditionalStopBody(tossClientOrderID(c), tossStopSymbol("us", symbol), order.Quantity, order.Trigger, order.Limit, "")
+			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/conditional-orders",
+				HTTPMethod: http.MethodPost, Body: body, TossStop: order, Session: brokerStopSpecFor("toss", "us").OrderTypeCode}, nil
+		}
 		if isCancel {
 			if original == "" {
 				return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+			}
+			if c != nil {
+				if _, registered := c.Locals(stopEvidenceKey{}).(stopEgress); registered {
+					// A registered stop is a conditional order, not an ordinary order.
+					if !realStopOrderFor("toss", original) {
+						return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+					}
+					return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/conditional-orders/" + url.PathEscape(original), HTTPMethod: http.MethodDelete}, nil
+				}
 			}
 			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/cancel", HTTPMethod: http.MethodPost, Body: map[string]any{}}, nil
 		}
@@ -437,7 +476,7 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 	ctx, windowErr := orderWindowContext(c, d, call.Provider, "us", "", call.Session, op)
 	if windowErr != nil {
 		var denial *orderguard.Denial
-		if call.BrokerStop && errors.As(windowErr, &denial) {
+		if (call.BrokerStop || call.TossStop != nil) && errors.As(windowErr, &denial) {
 			// Keep the machine-readable code; tell the operator why.
 			return nil, &orderguard.Denial{Code: denial.Code, Message: kiwoomUSStopRegularOnly, PolicyRevision: denial.PolicyRevision}
 		}
@@ -448,6 +487,14 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 		if err := verifyKiwoomUSStopEgress(stopEgressEvidence, call); err != nil {
 			return nil, err
 		}
+	}
+	if call.TossStop != nil {
+		// The shared Toss conditional-order adapter owns the ledger check, window
+		// admission and wire send for both markets.
+		return placeTossStopOverseas(c, d, profile, call)
+	}
+	if call.Provider == "toss" && registeredStop && call.Mutation == orderguard.Cancel {
+		return cancelTossStopOverseas(c, d, profile, stopEgressEvidence, call)
 	}
 	var responseRaw []byte
 	var raw map[string]any
@@ -1306,4 +1353,31 @@ func verifyKiwoomUSStopEgress(stop stopEgress, call overseasPreparedCall) error 
 		}
 	}
 	return nil
+}
+
+// tossUSExpireDate is the US trading day (YYYY-MM-DD) of the current session; a
+// daytime order after 20:00 ET belongs to the next trading day.
+func tossUSExpireDate(d *Deps) string {
+	return ussession.At(n18Now(d)).TradingDate
+}
+
+func placeTossStopOverseas(c *fiber.Ctx, d *Deps, profile string, call overseasPreparedCall) (fiber.Map, error) {
+	response, err := placeTossConditionalStop(c, d, profile, "us", call.TossStop.Venue, tossUSExpireDate(d), *call.TossStop)
+	if err != nil {
+		return nil, err
+	}
+	return fiber.Map{"status": "success", "message": response["message"], "data": response["data"], "toss": response["toss"]}, nil
+}
+
+func cancelTossStopOverseas(c *fiber.Ctx, d *Deps, profile string, stop stopEgress, call overseasPreparedCall) (fiber.Map, error) {
+	id := strings.TrimPrefix(call.Resource, "/api/v1/conditional-orders/")
+	if unescaped, err := url.PathUnescape(id); err == nil {
+		id = unescaped
+	}
+	response, err := cancelTossConditionalStop(c, d, profile, "us", stop, brokerOrderCancelRequest{OrderNo: id})
+	if err != nil {
+		return nil, err
+	}
+	return fiber.Map{"status": "success", "message": response["message"],
+		"data": fiber.Map{"order_id": id, "status": "cancelled"}, "toss": response["toss"]}, nil
 }

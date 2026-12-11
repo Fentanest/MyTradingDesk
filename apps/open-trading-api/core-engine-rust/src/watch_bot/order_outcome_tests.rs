@@ -204,6 +204,18 @@ fn accepted_id_keeps_alphanumeric_toss_identifier() {
     let padded = toss(r#"{"result":{"orderId":" abc "}}"#);
     assert!(accepted_order_id(&padded).is_none());
 }
+/// toss/us 조건주문 생성(POST /api/v1/conditional-orders) 응답도 병합된
+/// order-response-contract 로 분류되어 conditionalOrderId 가 접수 번호로 추출된다.
+#[test]
+fn toss_conditional_order_create_is_accepted_with_its_id() {
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let raw = json!({"result":{"conditionalOrderId":id}}).to_string();
+    let d = order_response::classify("toss", "/api/v1/conditional-orders", "", 200, raw.as_bytes(), true);
+    let payload = json!({"toss":{"_order_response":d}});
+    assert_eq!(accepted_order_id(&payload).as_deref(), Some(id));
+    let bad = order_response::classify("toss", "/api/v1/conditional-orders", "", 200, br#"{"result":{}}"#, true);
+    assert!(accepted_order_id(&json!({"toss":{"_order_response":bad}})).is_none());
+}
 #[test]
 fn rt_cd_text_cannot_release_a_buy_slot() {
     assert_unknown_preserves_reservation("RPC read failed (rt_cd=1)");

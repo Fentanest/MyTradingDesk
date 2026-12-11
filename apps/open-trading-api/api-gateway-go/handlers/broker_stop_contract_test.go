@@ -21,7 +21,6 @@ func TestBrokerStopContract(t *testing.T) {
 		{"kis", "us", "", "", "unsupported", false},
 		{"ls", "kr", "", "", "unsupported", false},
 		{"ls", "us", "", "", "unsupported", false},
-		{"toss", "us", "", "", "deferred", false},
 	} {
 		spec := brokerStopSpecFor(tc.provider, tc.market)
 		if spec.Supported != (tc.kind != "") || spec.Status != tc.status || spec.OrderTypeCode != tc.kind {
@@ -34,15 +33,20 @@ func TestBrokerStopContract(t *testing.T) {
 		}
 	}
 	// toss/kr is activated (WTS #13-2): conditional-orders SINGLE/LIMIT, KRX regular
-	// session only; toss/us stays deferred until its own slice (#13-3).
+	// session only. toss/us (WTS #13-3) is below.
 	tk := brokerStopSpecFor("toss", "kr")
 	if !tk.Supported || tk.OrderTypeCode != "STOP" || tk.InitialDefaultVenue != "KRX" || tk.RequiresOrgNo ||
 		!tk.RequiresTrigger || !tk.RequiresLimit || !tk.allowsVenue("KRX") || tk.allowsVenue("NXT") ||
 		tk.allowsVenue("SOR") || !tk.matchesOpenOrderType("STOP") || tk.matchesOpenOrderType("00") {
 		t.Fatalf("toss/kr stop wire spec drifted: %+v", tk)
 	}
-	if tu := brokerStopSpecFor("toss", "us"); tu.Supported || tu.Status != "deferred" {
-		t.Fatalf("toss/us must stay unsupported: %+v", tu)
+	// toss/us (WTS #13-3): same SINGLE/LIMIT conditional order on NAS/NYS/AMS with
+	// no default exchange (the confirmed listing is mandatory).
+	tu := brokerStopSpecFor("toss", "us")
+	if !tu.Supported || tu.OrderTypeCode != "STOP" || tu.InitialDefaultVenue != "" || tu.RequiresOrgNo ||
+		!tu.RequiresTrigger || !tu.RequiresLimit || !tu.allowsVenue("NAS") || !tu.allowsVenue("NYS") ||
+		!tu.allowsVenue("AMS") || tu.allowsVenue("KRX") || !tu.matchesOpenOrderType("STOP") || tu.matchesOpenOrderType("00") {
+		t.Fatalf("toss/us stop wire spec drifted: %+v", tu)
 	}
 	// kiwoom/us is activated (WTS #13-1): ust20001 trde_tp 34 STOP LIMIT on NAS/NYS/AMS
 	// with no default exchange (the confirmed listing is mandatory).

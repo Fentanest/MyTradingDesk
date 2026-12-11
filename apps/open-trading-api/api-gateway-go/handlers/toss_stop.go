@@ -13,7 +13,9 @@ package handlers
 //	  GET    /api/v1/orders                    the triggered child order (first.triggeredOrderId)
 //
 // Session: domestic conditional orders trigger only in the KRX regular session,
-// so toss/kr is fail-closed to the calendar `regular` window. Cancelling the
+// so toss/kr is fail-closed to the calendar `regular` window. Overseas ones
+// "발동됩니다 장 구분과 상관없이, 거래 가능한 모든 시간대에" so toss/us opens every
+// calendar-open US session (daytime|premarket|regular|after) and nothing else. Cancelling the
 // conditional order never cancels an already triggered child order; the child is
 // reconciled from /api/v1/orders and a missing/unproven child is never "cancelled".
 
@@ -35,6 +37,15 @@ import (
 // tossStopRegularOnly is the operator-facing rejection for a stop request that
 // is outside the verified session.
 const tossStopRegularOnly = "이 증권사·세션에서는 증권사 손절을 걸 수 없습니다"
+
+// tossStopPriceText renders a registered-ledger price exactly as the wire carries
+// it: whole won for kr, USD at 4 decimals (integer fixed point) for us.
+func tossStopPriceText(market string, value uint64) string {
+	if market == "us" {
+		return formatScaledUSD4(value)
+	}
+	return strconv.FormatUint(value, 10)
+}
 
 func tossStopSymbol(market, raw string) string {
 	if market == "us" {
@@ -60,15 +71,32 @@ func tossConditionalStopBody(clientOrderID, symbol string, quantity int, trigger
 	}
 }
 
-// executeTossConditionalStop places a broker-resident stop for market ("kr"|"us").
+// tossStopOrder is the market-neutral conditional-stop intent. Trigger and Limit
+// are the exact wire strings: whole won for kr, USD at 4 decimals for us (never a
+// float). Venue is the caller's confirmed exchange ("" = the contract default).
+type tossStopOrder struct {
+	Action, StockCode, Venue string
+	Quantity                 int
+	Trigger, Limit           string
+	Positive                 bool
+}
+
+// executeTossConditionalStop places a broker-resident KR stop (whole-won prices).
 // expireDate is the market's YYYY-MM-DD supplied by the caller (KST date for kr).
 func executeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, expireDate string, req brokerOrderExecuteRequest) (fiber.Map, error) {
+	return placeTossConditionalStop(c, d, profile, market, venue, expireDate, tossStopOrder{
+		Action: req.Action, StockCode: req.StockCode, Venue: req.Venue, Quantity: req.Quantity,
+		Trigger: strconv.Itoa(req.StopPrice), Limit: strconv.Itoa(req.Price), Positive: req.StopPrice > 0 && req.Price > 0})
+}
+
+// placeTossConditionalStop is the shared kr/us create path.
+func placeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, expireDate string, req tossStopOrder) (fiber.Map, error) {
 	spec := brokerStopSpecFor("toss", market)
 	if !spec.Supported {
 		return nil, errBrokerStopUnsupported("toss")
 	}
 	denied := func() error { return fiber.NewError(fiber.StatusBadRequest, tossStopRegularOnly) }
-	if !strings.EqualFold(req.Action, "SELL") || req.StopPrice <= 0 || req.Price <= 0 || req.Quantity <= 0 {
+	if !strings.EqualFold(req.Action, "SELL") || !req.Positive || req.Quantity <= 0 {
 		return nil, denied()
 	}
 	if venue == "" {
@@ -87,14 +115,14 @@ func executeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, e
 	if d.Toss == nil || !d.Toss.Available(profile) {
 		return nil, fiber.NewError(400, "toss credentials not configured")
 	}
-	body := tossConditionalStopBody(tossClientOrderID(c), symbol, req.Quantity, strconv.Itoa(req.StopPrice), strconv.Itoa(req.Price), expireDate)
+	body := tossConditionalStopBody(tossClientOrderID(c), symbol, req.Quantity, req.Trigger, req.Limit, expireDate)
 	if stop, ok := c.Locals(stopEvidenceKey{}).(stopEgress); ok {
 		if err := stop.Ledger.change(stop.OperationID, func(record *stopRecord) error {
 			cmd := record.Command
 			first, _ := body["first"].(map[string]any)
 			if cmd.Scope != stop.Scope || record.Attempted || cmd.Symbol != symbol || cmd.Quantity != uint64(req.Quantity) ||
-				cmd.TriggerPrice == 0 || first["triggerPrice"] != strconv.FormatUint(cmd.TriggerPrice, 10) ||
-				first["orderPrice"] != strconv.FormatUint(cmd.LimitPrice, 10) || (cmd.Venue != "" && cmd.Venue != venue) ||
+				cmd.TriggerPrice == 0 || first["triggerPrice"] != tossStopPriceText(market, cmd.TriggerPrice) ||
+				first["orderPrice"] != tossStopPriceText(market, cmd.LimitPrice) || (cmd.Venue != "" && cmd.Venue != venue) ||
 				(record.WireVenue != "" && record.WireVenue != venue) {
 				return orderguard.InputUnavailable()
 			}
@@ -104,8 +132,8 @@ func executeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, e
 			return nil, err
 		}
 	}
-	// Outside the verified session nothing is sent: the window layer only opens
-	// the calendar-owned regular session for kind "STOP".
+	// Outside the verified session nothing is sent: the window layer opens the KRX
+	// regular session (kr) or the calendar-open US sessions (us) for kind "STOP".
 	ctx, err := orderWindowContext(c, d, "toss", market, venue, spec.OrderTypeCode, orderguard.New)
 	if err != nil {
 		var denial *orderguard.Denial
@@ -345,17 +373,17 @@ func assembleTossStopObservation(contract reconcile.Contract, scope stopScope, r
 	}
 	result.OriginalOrderNo, result.OrderNo = target, target
 	in.ExpectedOrderNo, in.OrderNo, in.OriginalOrderNo = target, target, target
-	ordered := original.number("ordered_qty")
+	ordered := scope.qty(original, "ordered_qty")
 	in.StopVerified = original.stopType(scope)
 	in.Ordered = stopQuantityString(ordered)
-	// The conditional order must be exactly the single-leg KR stop we registered.
+	// The conditional order must be exactly the single-leg stop of this market we registered.
 	in.Conflicting = !original.seller(scope) || !scope.spec().allowsVenue(evidence.QueryVenue) ||
-		original.text("market") != "KR" || original.text("second_stop_type") != "" ||
+		original.text("market") != strings.ToUpper(scope.Market) || original.text("second_stop_type") != "" ||
 		original.text("second_triggered_order_no") != ""
 	if cmd.Stop == nil {
 		in.Conflicting = in.Conflicting || cmd.Quantity == 0 || in.Ordered != strconv.FormatUint(cmd.Quantity, 10)
 		if in.Operation == "stop_new" {
-			trigger, price := original.number("stop_price"), original.number("limit_price")
+			trigger, price := scope.price(original, "stop_price"), scope.price(original, "limit_price")
 			in.Conflicting = in.Conflicting || trigger == nil || price == nil ||
 				*trigger != cmd.TriggerPrice || *price != cmd.LimitPrice
 		}
@@ -386,7 +414,7 @@ func assembleTossStopObservation(contract reconcile.Contract, scope stopScope, r
 		}
 		childNo := child.text("order_no")
 		result.ChildOrderNo = &childNo
-		childOrdered, childFilled := child.number("ordered_qty"), child.number("filled_qty")
+		childOrdered, childFilled := scope.qty(child, "ordered_qty"), scope.qty(child, "filled_qty")
 		result.ChildrenComplete = evidence.Complete && realStopOrderFor("toss", childNo) && child.seller(scope) &&
 			ordered != nil && childOrdered != nil && childFilled != nil && *childOrdered == *ordered && *childFilled <= *childOrdered
 		if !result.ChildrenComplete {
@@ -395,7 +423,7 @@ func assembleTossStopObservation(contract reconcile.Contract, scope stopScope, r
 		}
 		remaining := *childOrdered - *childFilled
 		result.OrderNo, in.ExpectedOrderNo, in.OrderNo = childNo, childNo, childNo
-		result.FilledQty, result.CumulativeAmount = childFilled, child.number("cumulative_filled_amount")
+		result.FilledQty, result.CumulativeAmount = childFilled, scope.price(child, "cumulative_filled_amount")
 		in.Filled = stopQuantityString(childFilled)
 		switch child.text("state") {
 		case "PENDING", "PENDING_CANCEL", "PENDING_REPLACE", "PARTIAL_FILLED":

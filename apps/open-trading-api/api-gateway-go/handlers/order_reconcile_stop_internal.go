@@ -313,14 +313,16 @@ func proveStopPreflight(scope stopScope, e stopEvidence, orderNo, organization, 
 				}
 				stop.Venue, stop.ExchangeDivision = exchange.ID, exchange.Division
 			} else if scope.Provider == "toss" {
-				// An un-triggered, watching, single-leg KR SELL STOP is the only
-				// preflight-provable shape; a triggered or two-leg row is not ours.
-				if row.text("market") != "KR" || row.text("second_stop_type") != "" || row.text("triggered_order_no") != "" ||
+				// An un-triggered, watching, single-leg SELL STOP of this market is the
+				// only preflight-provable shape; a triggered or two-leg row is not ours.
+				// The venue is the caller's confirmed exchange (NAS/NYS/AMS for us);
+				// a Toss row carries only the market, so the venue is bound, not read.
+				if row.text("market") != strings.ToUpper(scope.Market) || row.text("second_stop_type") != "" || row.text("triggered_order_no") != "" ||
 					row.text("state") != "WATCHING" || row.text("stop_state") != "WATCHING" || !spec.allowsVenue(venue) {
-					return stopPreflight{}, errors.New("Toss stop is not a watching KR single stop")
+					return stopPreflight{}, errors.New("Toss stop is not a watching single stop of this market")
 				}
 				stop.Venue = venue
-				possible = row.number("ordered_qty")
+				possible = scope.qty(row, "ordered_qty")
 			} else if scope.Market == "us" {
 				// ust21050 rows carry only the exchange group name ("미국"), so the
 				// exact exchange is the caller's asserted venue; a row that does
@@ -1357,7 +1359,7 @@ func (cmd stopCommand) orderJSON() (json.RawMessage, error) {
 
 // usOrderJSON is the overseas-order body (prepareOverseasCall input) for a US
 // stop command. Prices are USD fixed point at 10_000 and rendered exactly.
-func (cmd stopCommand) usOrderJSON() (json.RawMessage, error) {
+func (cmd stopCommand) usOrderJSON(provider string) (json.RawMessage, error) {
 	if cmd.Stop != nil {
 		return json.Marshal(map[string]any{"PDNO": cmd.Symbol, "OVRS_EXCG_CD": cmd.Stop.Venue,
 			"RVSE_CNCL_DVSN_CD": "02", "ORGN_ODNO": cmd.Stop.OrderNo})
@@ -1374,7 +1376,11 @@ func (cmd stopCommand) usOrderJSON() (json.RawMessage, error) {
 		}
 		order["stop_price"] = formatScaledUSD4(cmd.TriggerPrice)
 		order["OVRS_ORD_UNPR"] = formatScaledUSD4(cmd.LimitPrice)
-		order["session"] = "regular"
+		if provider != "toss" {
+			// Kiwoom STOP LIMIT is verified only in the regular session. A Toss
+			// conditional order fires in any open session, so it names none.
+			order["session"] = "regular"
+		}
 	case cmd.OrderType == "market":
 		order["ORD_DVSN"], order["OVRS_ORD_UNPR"] = "03", "0"
 	case cmd.OrderType == "limit" && cmd.LimitPrice > 0:
@@ -1387,7 +1393,7 @@ func (cmd stopCommand) usOrderJSON() (json.RawMessage, error) {
 
 func (cmd stopCommand) orderJSONFor(provider, market string) (json.RawMessage, error) {
 	if market == "us" {
-		return cmd.usOrderJSON()
+		return cmd.usOrderJSON(provider)
 	}
 	if cmd.Stop != nil {
 		if provider == "kis" {

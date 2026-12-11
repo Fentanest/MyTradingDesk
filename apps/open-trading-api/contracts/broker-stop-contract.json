@@ -78,7 +78,21 @@
     "requires_org_no": false
   },
   "toss/us": {
-    "supported": false,
-    "status": "deferred"
+    "supported": true,
+    "order_type_code": "STOP",
+    "allowed_venues": [
+      "NAS",
+      "NYS",
+      "AMS"
+    ],
+    "initial_default_venue": "",
+    "open_order_type_labels": [
+      "STOP",
+      "SINGLE",
+      "LIMIT"
+    ],
+    "requires_trigger_price": true,
+    "requires_limit_price": true,
+    "requires_org_no": false
   }
 }

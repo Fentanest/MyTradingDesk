@@ -682,6 +682,43 @@ mod tests {
         assert!(for_gateway(root, "us", "kiwoom", &plain("daytime"), at("2026-10-05T21:00:00-04:00")).is_ok());
     }
 
+    /// 토스 미국 증권사 손절(조건주문)은 미국 달력상 열린 모든 세션에서 열리고
+    /// 휴장·주말·세션 밖은 닫힌다. 키움 미국 손절은 정규장 한정 그대로다.
+    #[test]
+    fn gateway_us_toss_broker_stop_opens_every_trading_session_but_not_closed() {
+        let test_temp = crate::test_temp::TestTempDir::new("wts-us-toss-stop");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let stop = serde_json::json!({"OVRS_EXCG_CD":"NASD","stop_price":"101.5","use_broker_stop":true});
+        for time in [
+            "2026-10-05T21:00:00-04:00", // 주간
+            "2026-10-06T05:00:00-04:00", // 프리
+            "2026-10-06T10:00:00-04:00", // 정규
+            "2026-10-06T17:00:00-04:00", // 애프터
+        ] {
+            assert!(for_gateway(root, "us", "toss", &stop, at(time)).is_ok(), "toss open {time}");
+        }
+        let w = for_gateway(root, "us", "toss", &stop, at("2026-10-06T10:00:00-04:00")).unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T16:00:00-04:00").timestamp());
+        for time in [
+            "2026-10-10T10:00:00-04:00", // 토요일
+            "2026-10-11T12:00:00-04:00", // 일요일 낮
+        ] {
+            assert!(for_gateway(root, "us", "toss", &stop, at(time)).is_err(), "toss closed {time}");
+        }
+        let unknown = serde_json::json!({"OVRS_EXCG_CD":"KRX","stop_price":"101.5"});
+        assert!(for_gateway(root, "us", "toss", &unknown, at("2026-10-06T10:00:00-04:00")).is_err());
+        // kiwoom 은 여전히 정규장 한정이다.
+        assert!(for_gateway(root, "us", "kiwoom", &stop, at("2026-10-06T05:00:00-04:00")).is_err());
+    }
+
     /// 특별일 daytime_previous=[20:00,20:20) 는 키움 클리핑 후 빈 창이다.
     /// 그 후보 때문에 정상 정규장 요청까지 "invalid window" 로 죽으면 안 된다.
     #[test]
@@ -841,11 +878,25 @@ pub(crate) fn for_gateway(
             // 정규장 밖 접수 여부가 없으므로 추측하지 않는다: 미국 달력 regular 창과
             // 키움 브로커 주문창(regular 단계)의 교집합 안에서만 창을 열고,
             // 프리/애프터/주간/휴장/브로커 공백(ET 20:00~20:30)은 모두 Err 다.
-            let daytime = raw["session"] == "daytime";
-            let broker_stop = provider == "kiwoom"
-                && (order["use_broker_stop"].as_bool() == Some(true)
-                    || positive_stop_price(&order["stop_price"])
-                    || positive_stop_price(&raw["stop_price"]));
+            let stop_requested = order["use_broker_stop"].as_bool() == Some(true)
+                || positive_stop_price(&order["stop_price"])
+                || positive_stop_price(&raw["stop_price"]);
+            let broker_stop = provider == "kiwoom" && stop_requested;
+            // 토스 미국 증권사 손절(조건주문 POST /api/v1/conditional-orders)은 공식
+            // 원문(docs/broker-apis/toss_openapi.json, "해외 주식: 장 구분과 상관없이,
+            // 거래 가능한 모든 시간대에 발동")대로 미국 달력상 열려 있는 모든 세션
+            // (주간·프리·정규·애프터)에서 허용한다. 휴장·세션 밖은 브로커 주문창이
+            // 닫혀 Err(fail-closed)다. 지금 활성인 세션이 주간이면 주간 전표 창을 쓴다.
+            let toss_stop = provider == "toss" && stop_requested;
+            let toss_window = crate::us_session::broker_order_window_at(provider, now.timestamp());
+            if toss_stop {
+                anyhow::ensure!(toss_window.open, "toss broker stop requires an open US session");
+            }
+            let daytime = if toss_stop {
+                toss_window.daytime
+            } else {
+                raw["session"] == "daytime"
+            };
             if broker_stop {
                 let broker = crate::us_session::broker_order_window_at(provider, now.timestamp());
                 anyhow::ensure!(
@@ -860,6 +911,20 @@ pub(crate) fn for_gateway(
                     "/uapi/overseas-stock/v1/trading/order",
                     "TTTT1002U",
                     serde_json::json!({"OVRS_EXCG_CD":exchange,"regular_only":true}),
+                )
+            } else if toss_stop {
+                let exchange = match exchange {
+                    "NASD" | "NYSE" | "AMEX" | "NAS" | "NYS" | "AMS" => exchange,
+                    _ => return Err(guard::invalid()),
+                };
+                (
+                    if daytime {
+                        "/uapi/overseas-stock/v1/trading/daytime-order"
+                    } else {
+                        "/uapi/overseas-stock/v1/trading/order"
+                    },
+                    if daytime { "TTTS6036U" } else { "TTTT1002U" },
+                    serde_json::json!({"OVRS_EXCG_CD":exchange}),
                 )
             } else {
             (

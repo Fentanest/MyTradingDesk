@@ -1084,8 +1084,40 @@ fn toss_kr_preflight_keeps_alphanumeric_conditional_order_id() {
     ] {
         assert_eq!(build(venue, label, order_no).proves("scope", &row, "toss", "kr"), expected, "{venue} {label} {order_no}");
     }
-    // toss/us 는 ③-3 조각이라 여전히 미지원.
+    // toss/kr 의 KRX 증명은 미국 계약(NAS/NYS/AMS)과 섞이지 않는다.
     assert!(!build("KRX", "STOP", id).proves("scope", &row, "toss", "us"));
+}
+
+/// toss/us(③-3): 확인 거래소(NAS/NYS/AMS)에 묶인 영숫자 conditionalOrderId 만 증명된다.
+#[test]
+fn toss_us_preflight_binds_confirmed_exchange_and_alphanumeric_id() {
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let mut state = pending();
+    state.stop.organization_no = String::new();
+    let row = WatchBotStockRuntime {
+        code: "AAPL".into(),
+        broker_stop_order_no: Some(id.into()),
+        ..Default::default()
+    };
+    let build = |venue: &str, label: &str, order_no: &str| {
+        let mut stop = state.stop.clone();
+        stop.venue = venue.into();
+        stop.order_no = order_no.into();
+        serde_json::from_value::<Preflight>(json!({"scope":"scope","trading_date":state.trading_date,
+            "symbol":"AAPL","side":"SELL","order_type":label,"stop":stop,"evidence_ref":"fixture:toss-conditional",
+            "possible_qty":10,"complete":true})).unwrap()
+    };
+    for (venue, label, order_no, expected) in [
+        ("NAS", "STOP", id, true),
+        ("NYS", "SINGLE", id, true),
+        ("AMS", "LIMIT", id, true),
+        ("KRX", "STOP", id, false),
+        ("", "STOP", id, false),
+        ("NAS", "OCO", id, false),
+        ("NAS", "STOP", "other-id", false),
+    ] {
+        assert_eq!(build(venue, label, order_no).proves("scope", &row, "toss", "us"), expected, "{venue} {label} {order_no}");
+    }
 }
 
 #[tokio::test]

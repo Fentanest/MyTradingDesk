@@ -384,7 +384,7 @@ impl Cycle<'_> {
         let now = super::super::order_candle_guard::now();
         if self.gateway.market == "us" {
             // Kiwoom US broker business day (ET 20:30 rollover). Unknown → empty (fail-closed).
-            return crate::us_session::broker_order_date_yyyymmdd(self.gateway.provider, now.timestamp())
+            return crate::us_session::stop_trading_date_yyyymmdd(self.gateway.provider, now.timestamp())
                 .unwrap_or_default();
         }
         now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()

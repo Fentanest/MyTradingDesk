@@ -160,8 +160,8 @@ func TestKiwoomUSStopPrepareBuildsUst20001AndRejectsEverythingElse(t *testing.T)
 	if _, err := prepareOverseasCall(nil, "kiwoom", "revise-cancel", revise); err == nil {
 		t.Fatal("stop modification accepted")
 	}
-	// Other US providers keep rejecting broker stops.
-	for _, provider := range []string{"kis", "ls", "toss"} {
+	// Other US providers keep rejecting broker stops (toss/us is active since #13-3).
+	for _, provider := range []string{"kis", "ls"} {
 		if _, err := prepareOverseasCall(nil, provider, "order", usStopRaw(nil)); err == nil || !strings.Contains(err.Error(), "스톱") {
 			t.Fatalf("%s/us stop not rejected: %v", provider, err)
 		}

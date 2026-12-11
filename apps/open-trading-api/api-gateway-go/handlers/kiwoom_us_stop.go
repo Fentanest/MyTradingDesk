@@ -108,6 +108,12 @@ func normalizeUSStopSymbol(raw string) string {
 // existing ussession broker window contract.
 func stopTradingDate(scope stopScope, now time.Time) string {
 	if scope.Market == "us" {
+		if scope.Provider == "toss" {
+			// Conditional orders fire in every open US session, so the stop belongs
+			// to the US trading day of the session (daytime from 20:00 ET is the
+			// next day), the same day expireDate carries.
+			return strings.ReplaceAll(ussession.At(now).TradingDate, "-", "")
+		}
 		return strings.ReplaceAll(ussession.BrokerOrderDateAt(scope.Provider, now), "-", "")
 	}
 	return now.In(kstZone).Format("20060102")

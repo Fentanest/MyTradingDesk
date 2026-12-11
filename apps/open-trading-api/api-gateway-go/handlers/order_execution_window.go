@@ -284,6 +284,14 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 			if provider != "kiwoom" || phase != "regular" {
 				return false
 			}
+		case "STOP":
+			// toss_openapi.json POST /api/v1/conditional-orders: "해외 주식: 장 구분과
+			// 상관없이, 거래 가능한 모든 시간대에 발동됩니다." Every calendar-open US
+			// session opens (the broker policy below still gates each one); a closed
+			// or unknown calendar never reaches here (fail-closed in executionWindow).
+			if provider != "toss" || (phase != "daytime" && phase != "premarket" && phase != "regular" && phase != "after") {
+				return false
+			}
 		case "daytime":
 			if phase != "daytime" {
 				return false

@@ -740,6 +740,16 @@ pub fn broker_order_date_yyyymmdd(provider: &str, utc_ts: i64) -> Option<String>
     broker_order_date(provider, utc_ts).map(|date| date.replace('-', ""))
 }
 
+/// 증권사 손절 범위의 미국 거래일(`YYYYMMDD`). 토스 조건주문은 거래 가능한 모든
+/// 세션에서 발동하므로 세션이 속한 미국 거래일(주간 20:00~ 은 다음 거래일)이고,
+/// 그 밖의 브로커는 원장 주문일자다. Go `stopTradingDate` 와 같은 규칙이다.
+pub fn stop_trading_date_yyyymmdd(provider: &str, utc_ts: i64) -> Option<String> {
+    if provider == "toss" {
+        return Some(trading_date_yyyymmdd(utc_ts));
+    }
+    broker_order_date_yyyymmdd(provider, utc_ts)
+}
+
 /// `(provider, 현재 순간)` 의 브로커 주문창 판정. 시장 세션이 닫혔거나 브로커가
 /// 그 세션 주문을 받지 않으면 `open=false` 다.
 pub fn broker_order_window_at(provider: &str, utc_ts: i64) -> BrokerOrderWindow {

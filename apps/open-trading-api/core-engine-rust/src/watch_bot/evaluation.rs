@@ -3745,7 +3745,7 @@ impl WatchBotManager {
                                         let at = super::order_candle_guard::now();
                                         super::gateway::check_input_until(input_until)?;
                                         let date = if money.is_us() {
-                                            crate::us_session::broker_order_date_yyyymmdd(&execution_provider, at.timestamp())
+                                            crate::us_session::stop_trading_date_yyyymmdd(&execution_provider, at.timestamp())
                                                 .ok_or_else(|| "미국 브로커 영업일 미확인".to_string())?
                                         } else {
                                             at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()

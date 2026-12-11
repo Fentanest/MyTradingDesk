@@ -1527,7 +1527,7 @@ mod b4_tests {
             ("AAPL", "NAS", "regular", "kiwoom", true),
             ("AAPL", "NAS", "regular", "kis", false),
             ("AAPL", "NAS", "regular", "ls", false),
-            ("AAPL", "NAS", "regular", "toss", false),
+            ("AAPL", "NAS", "regular", "toss", true),
             ("005930", "kospi", "J", "kis", true),
         ] {
             let mut request: UpsertWatchBotJobRequest = serde_json::from_value(serde_json::json!({

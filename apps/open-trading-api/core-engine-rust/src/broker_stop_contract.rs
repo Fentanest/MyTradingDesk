@@ -83,7 +83,17 @@ mod tests {
         assert!(matches_open_order_type("toss", "kr", "STOP"));
         assert!(venue_allowed("toss", "kr", "KRX"));
         assert!(!venue_allowed("toss", "kr", "NXT"));
-        for (provider, market) in [("kis", "us"), ("ls", "kr"), ("ls", "us"), ("toss", "us")] {
+        let toss_us = spec("toss", "us").unwrap();
+        assert!(toss_us.supported);
+        assert_eq!(order_type_code("toss", "us"), Some("STOP"));
+        assert_eq!(toss_us.allowed_venues, ["NAS", "NYS", "AMS"]);
+        assert!(toss_us.initial_default_venue.is_empty());
+        assert!(toss_us.requires_trigger_price && toss_us.requires_limit_price);
+        assert!(!toss_us.requires_org_no);
+        assert!(matches_open_order_type("toss", "us", "STOP"));
+        assert!(venue_allowed("toss", "us", "NAS"));
+        assert!(!venue_allowed("toss", "us", "KRX"));
+        for (provider, market) in [("kis", "us"), ("ls", "kr"), ("ls", "us")] {
             assert!(!is_supported(provider, market), "{provider}/{market}");
         }
     }
