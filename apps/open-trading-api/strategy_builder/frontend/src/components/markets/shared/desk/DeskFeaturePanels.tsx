@@ -48,6 +48,9 @@ import {
   type DeskSlotStatus,
 } from "./DeskEmptyState";
 import { normalizeDomesticOrderCode } from "@/lib/domestic-stock-code";
+import type { ReconcileOperationDTO } from "@/lib/api/order-reconcile";
+import { deskReconcileRows } from "./order-reconcile-view";
+import { DeskReconcileOperations } from "./order-reconcile-ui";
 import { todayPlot } from "./live/today-intraday";
 import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
 import { emptySeriesNote, emptyTodaySeriesNote } from "./live/series-empty";
@@ -470,6 +473,7 @@ function DeskOrderActivityPanelImpl({
   mutationBusy,
   mutationDisabledReason,
   requestConfirmation,
+  reconcileOperations,
 }: {
   presentation: MarketPresentation;
   /** 현재 선택된 종목 코드. '이 종목만' 공용 필터(D519)에 사용한다. */
@@ -492,6 +496,8 @@ function DeskOrderActivityPanelImpl({
   mutationDisabledReason?: string | null;
   /** 모바일 확인 시트 어댑터. 미지정(데스크톱)이면 기존 window.confirm을 유지한다. */
   requestConfirmation?: (request: DeskOrderMutationConfirmation) => Promise<boolean>;
+  /** D1·D3 영속 대사 동작 — 서버 DTO 표시 전용(수량 합계 미포함). */
+  reconcileOperations?: ReconcileOperationDTO[];
 }) {
   const [scope, setScope] = useState<"all" | "symbol">("all");
   const [editingOrderNo, setEditingOrderNo] = useState<string | null>(null);
@@ -514,6 +520,7 @@ function DeskOrderActivityPanelImpl({
           {status.phase === "pending" && <DeskSkeletonRows rows={4} height={14} />}
           {orderReadUnsupported(status.reason) ? <div className="ds-ob-note">모의 계좌 미지원</div> : <DeskEmptyNote subject="주문 내역" status={status} />}
         </div>
+        <DeskReconcileOperations rows={deskReconcileRows(reconcileOperations, undefined)} presentation={presentation} />
       </div>
     );
   }
@@ -523,6 +530,11 @@ function DeskOrderActivityPanelImpl({
   const scopedOrders = effectiveScope === "symbol"
     ? orders.filter((o) => normalizeOrderScopeCode(o.code, presentation.id) === normalizedSelected)
     : orders;
+  const reconcileRows = deskReconcileRows(
+    reconcileOperations,
+    scopedOrders,
+    effectiveScope === "symbol" ? { symbol: normalizedSelected } : {},
+  );
 
   // 미체결 수량 미확인(null) 행은 미체결 조회가 확인한 접수·부분체결 행만 미체결로 둔다(취소 가능).
   // 이력에만 있는 미확인 행은 체결됐을 수도 있으므로 미체결 표에 올리지 않는다.
@@ -790,6 +802,9 @@ function DeskOrderActivityPanelImpl({
         </div>
         )}
       </div>
+
+      {/* D1·D3 — 영속 대사 동작. 실제 주문 행과 같은 order_no 는 위에서 병합돼 중복 표시하지 않는다. */}
+      <DeskReconcileOperations rows={reconcileRows} presentation={presentation} />
     </div>
   );
 }

@@ -77,6 +77,14 @@ import { DsConfirmSheet } from "@/components/ui/DsConfirmSheet";
 import { DeskOrderNumberInput, normalizeOrderInput, parseOrderPrice } from "./DeskOrderNumberInput";
 
 import { ORDER_RESULT_LOCK_MESSAGE, orderResultLockKey, readOrderResultLock, subscribeOrderResultLock, lockOrderResult, clearOrderResultLock } from "./order-result-lock";
+import {
+  reconcileHalt,
+  reconcileNotices,
+  reconcileQueryNote,
+  reconcileSymbolLock,
+  type DeskReconcileView,
+} from "./order-reconcile-view";
+import { DeskReconcileNotices } from "./order-reconcile-ui";
 
 type Side = "BUY" | "SELL";
 type PriceType = "limit" | "market";
@@ -378,6 +386,8 @@ export type DeskOrderController = {
   resultLocked: boolean;
   checkingOrders: boolean;
   checkOrders: () => Promise<void>;
+  /** D1·D2 서버 대사 상태 — 잠금 배너·주문 차단의 표시 원천. */
+  reconcile?: DeskReconcileView;
   resultUnlockPending: boolean;
   confirmResultUnlock: (accepted: boolean) => void;
   submit: () => Promise<void>;
@@ -402,6 +412,7 @@ export function useDeskOrderController({
   keyboardShortcuts = true,
   onRefresh,
   onCheckOrders,
+  reconcile,
 }: {
   market: MarketId;
   code: string;
@@ -418,6 +429,7 @@ export function useDeskOrderController({
   keyboardShortcuts?: boolean;
   onRefresh: () => void;
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
+  reconcile?: DeskReconcileView;
 }): DeskOrderController {
   const code = market === "kr" ? normalizeDomesticStockCode(selectedCode) : selectedCode;
   const instrumentKey = orderInstrumentKey(market, code, exchange, session);
@@ -861,6 +873,9 @@ export function useDeskOrderController({
       if (currentLockKey.current !== lockKey) return;
       if (success === "history_unsupported") {
         if (readOrderResultLock(lockKey) === checkedVersion) setUnlockCheck({ key: lockKey, version: checkedVersion });
+      } else if (success === "server_locked") {
+        // D1 — 서버 대사/잠금이 남아 있으면 주문 GET 성공만으로 해제하지 않는다.
+        dispatch({ type: "patch", patch: { error: null, message: "증권사 잠금이 남아 있습니다 · 관리자 확인이 필요합니다" } });
       } else if (success === true) {
         clearOrderResultLock(lockKey, checkedVersion);
         dispatch({ type: "patch", patch: { error: null, message: "주문 내역을 확인했습니다" } });
@@ -886,6 +901,9 @@ export function useDeskOrderController({
     if (market === "kr" && !code) return "종목코드를 확인해 주세요";
     if (!state.dryRun && !liveOrders.enabled) return liveOrders.message;
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
+    if (reconcileHalt(reconcile?.status) || reconcileSymbolLock(reconcile?.status, code)) {
+      return "대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 주문할 수 없습니다";
+    }
     if (!hydrated) return "실행 계좌 설정 복원 중";
     if (orderTypeInvalid) return "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요";
     if (venueTypeInvalid) return "선택 거래소에서 현재 주문유형을 사용할 수 없습니다";
@@ -910,7 +928,7 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, reconcile, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -1158,6 +1176,10 @@ export function useDeskOrderController({
     const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
     if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
     if (readOrderResultLock(orderResultLockKey(provider, profile, market, orderCode))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
+    if (reconcileHalt(reconcile?.status) || reconcileSymbolLock(reconcile?.status, orderCode)) {
+      setError("대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 정정할 수 없습니다");
+      return;
+    }
     if (!order.orderNo || !requireMutationSafety("정정")) return;
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
@@ -1216,7 +1238,7 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
+  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route, reconcile]);
 
   return {
     state: { ...state, buyable: currentBuyable, buyableLoading,
@@ -1250,6 +1272,7 @@ export function useDeskOrderController({
     estimatedAmount: effectivePrice > 0 && quantity > 0 ? effectivePrice * quantity : 0,
     resultLocked: !!lockVersion,
     checkingOrders,
+    reconcile,
     resultUnlockPending: unlockCheck?.key === lockKey && unlockCheck.version === lockVersion,
     confirmResultUnlock,
     checkOrders,
@@ -1331,6 +1354,10 @@ export function DeskTradePanel({
         </span>
       </div>
       <div className="ds-stack" style={{ padding: "6px var(--ds-space-md)", gap: 6, minHeight: 0, overflow: "auto" }}>
+        <DeskReconcileNotices
+          notices={reconcileNotices(controller.reconcile?.status, controller.code)}
+          queryNote={reconcileQueryNote(controller.reconcile?.status)}
+        />
         {controller.transmissionVenue ? <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{({ NAS: "나스닥", NASD: "나스닥", NYS: "뉴욕증권거래소", NYSE: "뉴욕증권거래소", AMS: "아멕스", AMEX: "아멕스" } as Record<string, string>)[controller.transmissionVenue] ?? controller.transmissionVenue}</strong></div> : <div className="ds-row" data-testid="order-exchange-unresolved">거래소 확인 필요</div>}
         {controller.transmissionVenue === "거래소 확인 실패" ? <p className="ds-hint" style={{ margin: 0 }}>주문 시 다시 확인합니다.</p> : null}
         {state.orderCapability?.basis === "rule_projected" ? <small data-testid="order-calendar-basis">거래일·세션: 규정 기준</small> : null}
