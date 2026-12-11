@@ -69,7 +69,7 @@ GROUPS = {
         "api-gateway-go/kiwoom/n18_supervised_test.go", "api-gateway-go/kis/client_test.go",
         "api-gateway-go/kis/halt_status_test.go", "api-gateway-go/kis/history_cache_test.go",
         "api-gateway-go/kis/restore_r57_w1_test.go",
-        "api-gateway-go/handlers/order_trid_test.go", "api-gateway-go/handlers/toss_domestic_test.go",
+        "api-gateway-go/handlers/order_trid_test.go", "api-gateway-go/handlers/unified_orders_test.go", "api-gateway-go/handlers/toss_domestic_test.go",
         "api-gateway-go/handlers/n18_orders_test.go", "api-gateway-go/handlers/n18_supervised_test.go",
         "api-gateway-go/handlers/overseas_broker_test.go", "api-gateway-go/handlers/broker_products_test.go",
         "api-gateway-go/toss/n18_test.go",
