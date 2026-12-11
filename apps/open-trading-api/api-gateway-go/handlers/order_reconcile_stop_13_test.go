@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http/httptest"
@@ -137,7 +138,7 @@ func TestTossKRStopRespectsReconcilePreRegistrationHMACAndHaltCancel(t *testing.
 			h.d.OrderReconcile = NewOrderReconcileService(h.d.DataRoot)
 			// Prime the Toss cached account so reconcileAccountRef resolves the real
 			// non-secret account hash before locks are seeded.
-			if _, err := h.d.Toss.Account(t.Context(), "prod"); err != nil {
+			if _, err := h.d.Toss.Account(context.Background(), "prod"); err != nil {
 				t.Fatal(err)
 			}
 			ref := h.d.reconcileAccountRef("toss", "prod")
