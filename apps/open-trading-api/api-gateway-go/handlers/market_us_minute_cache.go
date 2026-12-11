@@ -93,7 +93,7 @@ func usMinuteCacheWindow(selected, from, to, daysRaw string, now time.Time) (tim
 // days=1 요청이 금요일 봉을 잃던 실측(P3K2 회귀). 주말을 건너뛰고 거래일만 센다.
 // 휴장일은 달력이 없어 알 수 없지만 하루 손실은 상한(2048봉) 안이다.
 func usMinuteLookbackStart(anchor time.Time, lookback int) time.Time {
-	if lookback <= 1 {
+	if lookback < 1 {
 		return anchor
 	}
 	start := anchor

@@ -408,7 +408,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		kept, dropped := filterFeedBarsBySession(bars[symbol], session)
 		unlabeled = dropped
 		feedBars = aggregateFeedBars(kept, periodMin)
-		if session == "" {
+		if session == "" || session == "all" {
 			feedBars = slices.DeleteFunc(feedBars, func(bar minuteOutCandle) bool {
 				at := time.Unix(bar.Ts, 0)
 				return isUSDaytimeMinute(at) || isUSDaytimeMinute(at.Add(time.Duration(periodMin)*time.Minute-time.Second))
@@ -419,7 +419,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 			switch {
 			case unlabeled > 0:
 				feedNote = "세션 미확인 봉 " + strconv.Itoa(unlabeled) + "개 제외"
-			case session != "":
+			case session != "" && session != "all":
 				feedNote = "이 세션 체결 없음"
 			default:
 				feedNote = "실시간 봉 없음"

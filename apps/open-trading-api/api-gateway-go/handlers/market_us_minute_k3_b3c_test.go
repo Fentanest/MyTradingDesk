@@ -363,3 +363,47 @@ func TestProjectMinuteSeriesFinalAuthorityProtectsFinalStoreRowsOnly(t *testing.
 		t.Fatalf("legacy 1m feed overlay changed: %+v", legacy[finalTs])
 	}
 }
+
+// 정규화된 `all` 도 빈 세션과 같이 집계 뒤 주간거래 경계 버킷을 제외해야 한다.
+func TestUSMinuteCandlesAllSessionDropsDaytimeStraddlingBucket(t *testing.T) {
+	deps, _ := k3USMinuteDeps(t, func(chartCacheKey) []chartCacheBar { return nil })
+	wire, err := json.Marshal(marketdata.MinuteBar{
+		Ts: atET(2026, 12, 2, 19, 50).Unix(), Open: 200, High: 201, Low: 199, Cls: 200, Vol: 1,
+		Session: "after", CaptureCoverage: "complete", Finality: "final", Source: "ls_realtime_capture",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.MarketData = f2Bus(t, map[string][]string{"md:candle:K3B3CD:1m": {string(wire)}})
+	for _, session := range []string{"", "regular", "premarket", "after"} {
+		query := "market=us&exchange=NAS&period=360m&from=20261202&to=20261202"
+		if session != "" {
+			query += "&session=" + session
+		}
+		status, body := k3USMinuteGet(t, deps, "K3B3CD", query)
+		if status != http.StatusOK {
+			t.Fatalf("session=%q status=%d body=%s", session, status, body)
+		}
+		var got struct {
+			Candles []minuteOutCandle `json:"candles"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Candles) != 0 {
+			t.Fatalf("session=%q daytime-straddling bucket kept: %s", session, body)
+		}
+	}
+}
+
+func TestUSMinuteLookbackStartSkipsWeekendForSingleDay(t *testing.T) {
+	sunday := time.Date(2026, 8, 9, 0, 0, 0, 0, time.UTC)
+	friday := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
+	wednesday := time.Date(2026, 8, 5, 0, 0, 0, 0, time.UTC)
+	if got := usMinuteLookbackStart(sunday, 1); !got.Equal(friday) {
+		t.Fatalf("sunday lookback=1 got %s want %s", got, friday)
+	}
+	if got := usMinuteLookbackStart(wednesday, 1); !got.Equal(wednesday) {
+		t.Fatalf("weekday lookback=1 got %s", got)
+	}
+}
