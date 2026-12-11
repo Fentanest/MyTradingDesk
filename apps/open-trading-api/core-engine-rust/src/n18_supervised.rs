@@ -159,6 +159,11 @@ struct Observed {
     response_sha256: String,
     sent_at: String,
     completed_at: String,
+    /// D2: true only after the response bytes, result.json and (for an unknown
+    /// outcome) the symbol lock are all durably written. Never stored in
+    /// result.json itself; the gateway reads it from the returned result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    evidence_persisted: bool,
 }
 
 #[derive(Deserialize)]
@@ -719,6 +724,7 @@ impl Supervisor {
             response_sha256: digest(&[]),
             sent_at: String::new(),
             completed_at: now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            evidence_persisted: false,
         };
         if let Err(e) = exclusive(&dir.join("response.private.bin"), &[])
             .and_then(|_| exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?))
@@ -834,6 +840,7 @@ impl Supervisor {
             response_sha256: digest(&raw),
             sent_at,
             completed_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            evidence_persisted: false,
         };
         if exclusive(&dir.join("response.private.bin"), &raw).is_err() {
             self.halt();
@@ -860,6 +867,7 @@ impl Supervisor {
                 .expect("lock mutex")
                 .insert(scope);
         };
+        result.evidence_persisted = true;
         Ok(result)
     }
 }

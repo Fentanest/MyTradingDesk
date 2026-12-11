@@ -112,10 +112,19 @@ pub(super) fn apply_gateway_reconcile_decision(
     if !wants_fill && !matches!(effect, "bind_only_keep_reservation") {
         return Err(format!("알 수 없는 대사 효과 · {effect}"));
     }
-    let filled = if let Some(r) = resolution.filter(|r| !r.filled.is_empty()) {
-        whole(&r.filled).ok_or("관리자 체결 수량 형식 오류")?
-    } else {
-        op.filled_qty.unwrap_or(0)
+    // Contract: filled_qty_confirmed carries the cumulative filled quantity in
+    // `quantity` (`filled` stays empty); cancel_confirmed carries it in `filled`
+    // (zero explicit). Other operator assertions apply no fill.
+    let filled = match resolution {
+        Some(r) if r.assertion == "filled_qty_confirmed" => {
+            if !r.filled.is_empty() {
+                return Err("관리자 체결 수량 필드 불일치".into());
+            }
+            whole(&r.quantity).filter(|quantity| *quantity > 0).ok_or("관리자 체결 수량 형식 오류")?
+        }
+        Some(r) if r.assertion == "cancel_confirmed" => whole(&r.filled).ok_or("관리자 체결 수량 형식 오류")?,
+        Some(_) => 0,
+        None => op.filled_qty.unwrap_or(0),
     };
     if wants_fill && filled > 0 {
         let amount = op
@@ -237,7 +246,7 @@ impl ReconcileClient<'_> {
         Ok(response.json::<Body>().await.map_err(|error| error.to_string())?.operations)
     }
 
-    pub(super) async fn ack(&self, op: &PendingOperation, applied: &Applied) -> Result<(), String> {
+    pub(super) async fn ack(&self, op: &PendingOperation, applied: &Applied, owner_revision: u64) -> Result<(), String> {
         let Applied::Acked { order_no, cursor, amount, .. } = applied else {
             return Ok(());
         };
@@ -247,7 +256,7 @@ impl ReconcileClient<'_> {
                 &json!({
                     "operation_id": op.operation_id,
                     "decision_revision": op.decision_revision,
-                    "owner_accounting_revision": op.owner_accounting_revision,
+                    "owner_accounting_revision": owner_revision,
                     "order_no": order_no,
                     "cumulative_cursor": cursor.to_string(),
                     "cumulative_amount": amount.to_string(),
@@ -261,30 +270,42 @@ impl ReconcileClient<'_> {
         Ok(())
     }
 
-    /// Pull → verify (Rust `decide`) → apply → ACK. A rejected or failing
-    /// operation is reported and stays unresolved; the others continue.
-    pub(super) async fn pull_and_apply(
+    /// Pull → verify (Rust `decide`) → apply → **durable save** → ACK.
+    /// `persist` writes the job atomically and returns the new revision; no ACK
+    /// is sent unless it succeeded. A rejected operation stays unresolved and
+    /// is reported; the others continue.
+    pub(super) async fn pull_persist_ack<F, Fut>(
         &self,
-        job_id: &str,
         market: &str,
-        fills: &mut [WatchBotFill],
-        approvals: &mut [WatchBotApprovalCandidate],
+        job: &mut super::WatchBotPersistedJob,
         contract: &Contract,
         costs: &super::cost_schedule::JobCostPolicy,
         money: WatchBotMoney,
-    ) -> Result<Vec<String>, String> {
+        persist: F,
+    ) -> Result<(Vec<String>, Option<u64>), String>
+    where
+        F: FnOnce(super::WatchBotPersistedJob) -> Fut,
+        Fut: std::future::Future<Output = Result<u64, String>>,
+    {
+        let job_id = job.config.id.clone();
         let mut errors = Vec::new();
-        for op in self.pending(job_id, market).await? {
-            match apply_gateway_reconcile_decision(fills, approvals, contract, &op, costs, money) {
-                Ok(applied) => {
-                    if let Err(error) = self.ack(&op, &applied).await {
-                        errors.push(format!("{}: {error}", op.operation_id));
-                    }
-                }
+        let mut applied_ops = Vec::new();
+        for op in self.pending(&job_id, market).await? {
+            match apply_gateway_reconcile_decision(
+                &mut job.fills, &mut job.approval_candidates, contract, &op, costs, money,
+            ) {
+                Ok(applied) => applied_ops.push((op, applied)),
                 Err(error) => errors.push(format!("{}: {error}", op.operation_id)),
             }
         }
-        Ok(errors)
+        let changed = applied_ops.iter().any(|(_, applied)| matches!(applied, Applied::Acked { changed: true, .. }));
+        let revision = if changed { Some(persist(job.clone()).await?) } else { None };
+        for (op, applied) in &applied_ops {
+            if let Err(error) = self.ack(op, applied, revision.unwrap_or(op.owner_accounting_revision)).await {
+                errors.push(format!("{}: {error}", op.operation_id));
+            }
+        }
+        Ok((errors, revision))
     }
 }
 
@@ -404,7 +425,8 @@ mod tests {
 
         // filled_qty_confirmed: cumulative N applied once, never added twice.
         let mut fills = vec![owned_fill()];
-        let op = operation(closed("filled_qty_confirmed", "9001", "10", "5"), Some(350_000));
+        let mut op = operation(closed("filled_qty_confirmed", "9001", "5", ""), Some(350_000));
+        op.filled_qty = None;
         let first = apply_gateway_reconcile_decision(&mut fills, &mut approvals, &contract(), &op, &costs(), WatchBotMoney::KRW).unwrap();
         assert!(matches!(first, Applied::Acked { changed: true, cursor: 5, .. }));
         let second = apply_gateway_reconcile_decision(&mut fills, &mut approvals, &contract(), &op, &costs(), WatchBotMoney::KRW).unwrap();
@@ -462,14 +484,34 @@ mod tests {
         client.unregistered_cancel(&json!({"operation_id":"c"})).await.unwrap();
         assert_eq!(cancels.load(Ordering::SeqCst), 1);
 
-        let mut fills = vec![owned_fill()];
-        let errors = client.pull_and_apply("job", "kr", &mut fills, &mut [], &contract(), &costs(), WatchBotMoney::KRW).await.unwrap();
+        let job = || {
+            let mut job: super::super::WatchBotPersistedJob = serde_json::from_value(json!({"config":{
+                "id":"job","name":"job","strategy_name":"f","strategy_kind":"graph","enabled":true,"dry_run":false,
+                "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J",
+                "signal_timeframe":"1d","stocks":[{"code":"005930"}]}})).unwrap();
+            job.fills.push(owned_fill());
+            job
+        };
+        // Persist failure: no ACK is ever sent.
+        let mut failing = job();
+        let result = client.pull_persist_ack("kr", &mut failing, &contract(), &costs(), WatchBotMoney::KRW,
+            |_| async { Err::<u64, String>("저장 실패".into()) }).await;
+        assert!(result.is_err());
+        assert_eq!(acks.load(Ordering::SeqCst), 0);
+
+        // Persist success: ACK carries the persisted revision, once per pull.
+        let mut first = job();
+        let (errors, revision) = client.pull_persist_ack("kr", &mut first, &contract(), &costs(), WatchBotMoney::KRW,
+            |_| async { Ok(7u64) }).await.unwrap();
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(fills[0].quantity, 5);
+        assert_eq!(revision, Some(7));
+        assert_eq!(first.fills[0].quantity, 5);
         assert_eq!(acks.load(Ordering::SeqCst), 1);
-        // Redelivery: ACK again, but the ledger does not move.
-        client.pull_and_apply("job", "kr", &mut fills, &mut [], &contract(), &costs(), WatchBotMoney::KRW).await.unwrap();
-        assert_eq!(fills[0].quantity, 5);
+        // Redelivery: nothing changes, so nothing is saved, but the ACK repeats.
+        let (_, revision) = client.pull_persist_ack("kr", &mut first, &contract(), &costs(), WatchBotMoney::KRW,
+            |_| async { panic!("no save expected") }).await.unwrap();
+        assert_eq!(revision, None);
+        assert_eq!(first.fills[0].quantity, 5);
         assert_eq!(acks.load(Ordering::SeqCst), 2);
         server.abort();
         let _ = std::fs::remove_dir_all(&root);

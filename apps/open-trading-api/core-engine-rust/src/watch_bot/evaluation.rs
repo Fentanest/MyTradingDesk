@@ -858,15 +858,23 @@ impl WatchBotManager {
                 .and_then(|raw| serde_json::from_slice::<core_engine_rust::order_reconcile::Contract>(&raw)
                     .map_err(|_| "주문 대사 계약 형식 오류".to_string()))
             {
-                Ok(contract) => match client.pull_and_apply(
-                    job_id, if money.is_us() { "us" } else { "kr" }, &mut updated.fills,
-                    &mut updated.approval_candidates, &contract, &execution_settings.costs, money,
-                ).await {
-                    Ok(errors) if errors.is_empty() => {}
-                    Ok(errors) => set_runtime_checkpoint(
-                        &mut updated.runtime, "order_reconcile_rejected",
-                        &format!("주문 대사 결과 적용 거부 · {}", errors.join(" / ")),
+                Ok(contract) => match client.pull_persist_ack(
+                    if money.is_us() { "us" } else { "kr" }, &mut updated, &contract,
+                    &execution_settings.costs, money,
+                    |snapshot| self.persist_job_update(
+                        &state.data_root, user_id, mode, workspace_kind, expected_revision,
+                        &execution_account, snapshot,
                     ),
+                ).await {
+                    Ok((errors, revision)) => {
+                        if let Some(revision) = revision { expected_revision = revision; }
+                        if !errors.is_empty() {
+                            set_runtime_checkpoint(
+                                &mut updated.runtime, "order_reconcile_rejected",
+                                &format!("주문 대사 결과 적용 거부 · {}", errors.join(" / ")),
+                            );
+                        }
+                    }
                     Err(reason) => tracing::warn!(job = %job_id, %reason, "gateway order reconcile unavailable"),
                 },
                 Err(reason) => tracing::warn!(job = %job_id, %reason, "order reconcile contract unavailable"),

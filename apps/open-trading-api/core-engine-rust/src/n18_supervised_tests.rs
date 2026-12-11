@@ -205,6 +205,8 @@ async fn supervised_case(scenario: &'static str) {
                 continue;
             }
             assert!(result.sent);
+            // D2: the gateway splits symbol lock vs connection HALT on this flag.
+            assert_eq!(result.evidence_persisted, scenario != "response_storage", "{scenario}");
             assert_eq!(
                 result.outcome,
                 if [
