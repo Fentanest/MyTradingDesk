@@ -207,6 +207,20 @@ func TestD1ResumeSystemHaltRequiresIntegrityAndAudits(t *testing.T) {
 	if store2.Available() {
 		t.Fatal("failed resume cleared the halt")
 	}
+
+	// Foreign file or symlink under evidence root also blocks system-halt resume.
+	foreign := filepath.Join(t.TempDir(), "evidence")
+	store3, err := NewEvidenceStore(foreign, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store3.halt()
+	if err := os.WriteFile(filepath.Join(foreign, ".tmp-stray"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store3.ResumeSystemHalt(store3.Status().Generation); err == nil {
+		t.Fatal("resume ignored foreign file under evidence root")
+	}
 }
 
 func firstJSONLine(raw []byte) []byte {

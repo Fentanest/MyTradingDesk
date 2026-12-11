@@ -243,10 +243,32 @@ func (s *EvidenceStore) ResumeSystemHalt(generation int64) error {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == "locks" {
+		name := entry.Name()
+		if name == "HALTED" || name == "locks" {
 			continue
 		}
-		dir := filepath.Join(s.root, entry.Name())
+		full := filepath.Join(s.root, name)
+		if name == "halt.state.json" {
+			raw, err := privateRead(full, MaxCommandBytes)
+			var state struct {
+				Generation int64 `json:"generation"`
+			}
+			if err != nil || StrictDecode(raw, &state) != nil || state.Generation <= 0 {
+				return errors.New("n18_evidence_integrity_failed")
+			}
+			continue
+		}
+		if name == "recovery.log.jsonl" {
+			if _, err := privateRead(full, MaxResponseBytes); err != nil {
+				return errors.New("n18_evidence_integrity_failed")
+			}
+			continue
+		}
+		info, err := os.Lstat(full)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("n18_evidence_integrity_failed")
+		}
+		dir := full
 		hasArtifact := false
 		for _, name := range []string{"attempt.json", "result.json", "response.private.bin"} {
 			if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {

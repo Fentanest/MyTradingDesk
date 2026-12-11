@@ -354,13 +354,114 @@ func TestAdminOperationsDTOContractAndConnectionHaltResumeGuard(t *testing.T) {
 	if len(listed.ConnectionHalts) != 1 || !listed.ConnectionHalts[0].Resumable {
 		t.Fatalf("resolved halt should become resumable: %+v", listed.ConnectionHalts)
 	}
-	if len(listed.Operations) != 1 || !listed.Operations[0].OperatorClosed || len(listed.Operations[0].Closures) != 1 || listed.Operations[0].Closures[0].ClosedAt == "" || listed.Operations[0].V1ReservationRelease == nil || listed.Operations[0].V1ReservationRelease.Released {
-		t.Fatalf("closed admin DTO missing closure/v1 projection: %+v", listed.Operations)
+	if len(listed.Operations) != 1 || !listed.Operations[0].OperatorClosed || listed.Operations[0].ReconcileInput == nil || listed.Operations[0].ReconcileDecision == nil || len(listed.Operations[0].Closures) != 1 || listed.Operations[0].Closures[0].ClosedAt == "" || listed.Operations[0].V1ReservationRelease == nil || listed.Operations[0].V1ReservationRelease.Released {
+		t.Fatalf("closed admin DTO missing closure/decision/v1 projection: %+v", listed.Operations)
 	}
 	if err := d.OrderReconcile.Resume(ReconcileResumeInput{
 		Target: "connection_halt", ConnectionKey: "kis|prod", Generation: listed.ConnectionHalts[0].Generation, Reason: "원인 확인 뒤 재개",
 	}); err != nil {
 		t.Fatalf("explicit resume after evidence closure failed: %v", err)
+	}
+}
+
+func TestConnectionHaltBlocksResumeOnContradictionAndPendingWatchBotAck(t *testing.T) {
+	// Scenario 1: watch_bot damaged-evidence op confirmed with fill effect must
+	// keep connection halt non-resumable until owner ACK arrives.
+	root := t.TempDir()
+	d := &Deps{DataRoot: root}
+	s := NewOrderReconcileService(root)
+	d.OrderReconcile = s
+	if _, err := s.Register(ReconcileRegisterInput{
+		OperationID: "wb-bad", RootID: "wb-bad", Operation: reconcileOperationNew, Actor: "watch_bot",
+		UserID: "u1", JobID: "j1", Provider: "kis", Profile: "prod", AccountRef: "a1b2c3d4e5f60708",
+		Market: "kr", Symbol: "005930", Side: "BUY", Quantity: "10", Price: "70000", TradingDate: "20261211",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordResult(ReconcileResultInput{
+		OperationID: "wb-bad", SendState: "unknown", C1Outcome: "unknown", RawEvidenceError: "evidence_write_failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evDir := filepath.Join(root, "order-reconcile-evidence")
+	_ = os.MkdirAll(evDir, 0700)
+	fillEv := []byte(`{"order_no":"777","ordered_qty":"10","tot_ccld_qty":"5"}`)
+	_ = os.WriteFile(filepath.Join(evDir, "fill.json"), fillEv, 0600)
+	if _, err := s.CloseOperation(d, "wb-bad", ReconcileCloseInput{
+		Assertion: "filled_qty_confirmed", EvidenceRef: "gateway:fill.json", EvidenceSHA256: reconcileDigest(fillEv),
+		Reason: "체결 확인", OrderNo: "777", Quantity: "5",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, halts := s.AdminOperationsDTO("", "", "", "")
+	if len(halts) != 1 || halts[0].Resumable {
+		t.Fatalf("watch_bot pending ACK must keep connection halt non-resumable: %+v", halts)
+	}
+	if err := s.Resume(ReconcileResumeInput{
+		Target: "connection_halt", ConnectionKey: "kis|prod", Generation: halts[0].Generation, Reason: "조기 재개",
+	}); err == nil {
+		t.Fatal("connection halt resumed before watch_bot owner ACK")
+	}
+	op, _ := s.Operation("wb-bad")
+	if err := s.Ack(ReconcileOwnerAck{
+		DecisionRevision: op.DecisionRevision, OwnerAccountingRevision: 1, OrderNo: "777",
+		CumulativeCursor: "5", CumulativeAmount: "350000", AppliedAt: "2026-12-11T00:00:00Z",
+	}, "wb-bad"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, halts = s.AdminOperationsDTO("", "", "", "")
+	if len(halts) != 1 || !halts[0].Resumable {
+		t.Fatalf("connection halt should become resumable after owner ACK: %+v", halts)
+	}
+	if err := s.Resume(ReconcileResumeInput{
+		Target: "connection_halt", ConnectionKey: "kis|prod", Generation: halts[0].Generation, Reason: "ACK 뒤 재개",
+	}); err != nil {
+		t.Fatalf("resume after watch_bot ACK failed: %v", err)
+	}
+
+	// Scenario 2: damaged-evidence op reopened as contradiction must also keep
+	// connection halt non-resumable.
+	root2 := t.TempDir()
+	d2 := &Deps{DataRoot: root2}
+	s2 := NewOrderReconcileService(root2)
+	d2.OrderReconcile = s2
+	if err := reconcileReg(t, s2, "op-contra", reconcileOperationNew, "005930"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.RecordResult(ReconcileResultInput{
+		OperationID: "op-contra", SendState: "unknown", C1Outcome: "unknown", BrokerOrderNo: "100", RawEvidenceError: "evidence_write_failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evDir2 := filepath.Join(root2, "order-reconcile-evidence")
+	_ = os.MkdirAll(evDir2, 0700)
+	none := []byte(`{"complete":true,"candidates":0}`)
+	_ = os.WriteFile(filepath.Join(evDir2, "none.json"), none, 0600)
+	if _, err := s2.CloseOperation(d2, "op-contra", ReconcileCloseInput{
+		Assertion: "no_such_order_confirmed", EvidenceRef: "gateway:none.json", EvidenceSHA256: reconcileDigest(none), Reason: "확인",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Late complete observation contradicts no_such_order_confirmed -> contradiction!
+	fake := &fakeReconcileSource{rows: []map[string]json.RawMessage{
+		rowOf("order_no", "100", "symbol", "005930", "state", "접수", "ordered_qty", "10", "filled_qty", "0", "remaining_qty", "10"),
+	}}
+	s2.SetPageSource(fake)
+	if err := s2.runner.run(context.Background(), "kis", "prod", "a1b2c3d4e5f60708", "kr"); err != nil {
+		t.Fatal(err)
+	}
+	op2, _ := s2.Operation("op-contra")
+	if op2.ReconcileStatus() != reconcileStatusContradiction {
+		t.Fatalf("expected contradiction, got %s", op2.ReconcileStatus())
+	}
+	_, _, halts2 := s2.AdminOperationsDTO("", "", "", "")
+	if len(halts2) != 1 || halts2[0].Resumable {
+		t.Fatalf("contradiction on damaged-evidence op must block connection halt resume: %+v", halts2)
+	}
+	if err := s2.Resume(ReconcileResumeInput{
+		Target: "connection_halt", ConnectionKey: "kis|prod", Generation: halts2[0].Generation, Reason: "모순 중 재개 시도",
+	}); err == nil {
+		t.Fatal("connection halt resumed while damaged-evidence op is in contradiction")
 	}
 }
 

@@ -657,19 +657,23 @@ func (s *OrderReconcileService) Pending(userID, jobID, provider, profile, market
 	return out
 }
 
+func opNeedsOwnerAck(op *ReconcileOperation) bool {
+	if op.Actor != "watch_bot" || op.ReconcileDecision == nil {
+		return false
+	}
+	switch op.ReconcileDecision.LedgerEffect {
+	case "", "none", "reopen", "close_keep_reservation":
+		return false
+	}
+	return ownerAckPending(op)
+}
+
 // pendingOwnerAckInScope counts watch-bot decisions that change the owner
 // ledger and are not yet ACKed. Resume is refused while any exist.
 func (s *OrderReconcileService) pendingOwnerAckInScope(scopeKey string) int {
 	n := 0
 	for _, op := range s.ops {
-		if op.ScopeKey() != scopeKey || op.Actor != "watch_bot" || op.ReconcileDecision == nil {
-			continue
-		}
-		switch op.ReconcileDecision.LedgerEffect {
-		case "none", "reopen", "close_keep_reservation":
-			continue
-		}
-		if ownerAckPending(op) {
+		if op.ScopeKey() == scopeKey && opNeedsOwnerAck(op) {
 			n++
 		}
 	}
@@ -1230,8 +1234,14 @@ func (s *OrderReconcileService) verifyConnectionEvidenceLocked(connectionKey str
 		if op.ConnectionKey() != connectionKey {
 			continue
 		}
-		if op.RawEvidenceError != "" && op.ReconcileStatus() == reconcileStatusUnresolved {
-			return &ReconcileError{Code: "evidence_integrity_failed", Message: "증거 손상 건이 해소되지 않아 재개할 수 없습니다"}
+		if op.RawEvidenceError != "" {
+			st := op.ReconcileStatus()
+			if st != reconcileStatusConfirmed && st != reconcileStatusOperatorClosed {
+				return &ReconcileError{Code: "evidence_integrity_failed", Message: "증거 손상 건이 해소되지 않아 재개할 수 없습니다"}
+			}
+			if opNeedsOwnerAck(op) {
+				return &ReconcileError{Code: "owner_ack_pending", Message: "워치봇 장부 반영 확인이 끝나지 않아 재개할 수 없습니다"}
+			}
 		}
 		if err := s.verifyOperationEvidenceLocked(op); err != nil {
 			return &ReconcileError{Code: "evidence_integrity_failed", Message: "증거 무결성 검사에 실패해 재개할 수 없습니다"}
@@ -1499,6 +1509,8 @@ type AdminReconcileOperationDTO struct {
 	Market               string                               `json:"market"`
 	EvidenceRef          string                               `json:"evidence_ref,omitempty"`
 	EvidenceSHA256       string                               `json:"evidence_sha256,omitempty"`
+	ReconcileInput       *reconcile.Input                     `json:"reconcile_input,omitempty"`
+	ReconcileDecision    *reconcile.Decision                  `json:"reconcile_decision,omitempty"`
 	Closures             []AdminReconcileClosureDTO           `json:"closures"`
 	V1ReservationRelease *AdminReconcileReservationReleaseDTO `json:"v1_reservation_release,omitempty"`
 }
@@ -1548,6 +1560,8 @@ func (s *OrderReconcileService) AdminOperationsDTO(filterProvider, filterProfile
 			Market:                op.Market,
 			EvidenceRef:           op.EvidenceRef,
 			EvidenceSHA256:        op.EvidenceSHA256,
+			ReconcileInput:        op.ReconcileInput,
+			ReconcileDecision:     op.ReconcileDecision,
 			Closures:              closures,
 			V1ReservationRelease:  v1,
 		})
