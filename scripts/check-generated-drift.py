@@ -615,12 +615,17 @@ def validate_contracts() -> None:
     require(
         observer["trade_tr"] == "GSC", "market.nasdaq_observer.trade_tr: GSC여야 합니다"
     )
-    expected = require_list(
-        observer.get("expected_symbols"), "market.nasdaq_observer.expected_symbols"
+    require(
+        "expected_symbols" not in observer,
+        "market.nasdaq_observer.expected_symbols: 하드코딩 티커는 제거되어야 합니다",
+    )
+    required_exchanges = require_list(
+        observer.get("required_listing_exchanges"),
+        "market.nasdaq_observer.required_listing_exchanges",
     )
     require(
-        expected == ["AAPL", "IBM", "NVDA", "SPY", "VOO"],
-        "market.nasdaq_observer.expected_symbols: manifest 교집합 5종이어야 합니다",
+        required_exchanges == ["NASDAQ", "NYSE", "NYSE_ARCA"],
+        "market.nasdaq_observer.required_listing_exchanges: 공식 상장소 3종이어야 합니다",
     )
     terminal = require_list(
         observer.get("terminal_states"), "market.nasdaq_observer.terminal_states"

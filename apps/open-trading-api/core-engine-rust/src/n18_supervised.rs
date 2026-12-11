@@ -503,7 +503,7 @@ impl Supervisor {
             key,
             boot: random_id()?,
             root,
-            client: reqwest::Client::builder()
+            client: crate::net_egress::ipv4_client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(25))
                 .build()?,

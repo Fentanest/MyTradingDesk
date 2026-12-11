@@ -171,7 +171,9 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 func filterFeedBarsBySession(bars []marketdata.MinuteBar, session string) (kept []marketdata.MinuteBar, unlabeled int) {
 	kept = make([]marketdata.MinuteBar, 0, len(bars))
 	for _, b := range bars {
-		if session == "" {
+		// `all`(K2-5 시간순)은 세션 미지정과 같은 규칙이다 — 라벨 없는 봉을
+		// 버리지 않고 주간거래 라벨·ET 주간거래 창만 제외한다.
+		if session == "" || session == "all" {
 			if b.Session != string(ussession.Daytime) && !isUSDaytimeMinute(time.Unix(b.Ts, 0)) {
 				kept = append(kept, b)
 			}
@@ -378,10 +380,12 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		return errJSON(c, fiber.StatusBadRequest, "미국 주식 분봉 조회 날짜를 확인해 주세요. 예: 2026-10-25")
 	}
 
-	// 세션 미지정과 all은 주간거래를 제외한 시간순 요청이다.
+	// 세션 미지정과 all은 주간거래를 제외한 시간순 요청이다. 폐지된 단일 세션
+	// 토큰(pre/regular/after)도 같은 시간순 한 줄로 정규화한다(K2-5). 빈 요청은
+	// 응답 `session: ""` 바이트 호환(N-f)을 위해 그대로 둔다.
 	session := ""
-	if code, ok := ussession.Parse(c.Query("session", "")); ok && code != ussession.Closed {
-		session = string(code)
+	if token, ok := normalizeUSMinuteSessionToken(c.Query("session", "")); ok {
+		session = token
 	}
 
 	storeBars, storeNote, storeAvailable := readUSCacheMinuteCandlesContext(
@@ -404,7 +408,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		kept, dropped := filterFeedBarsBySession(bars[symbol], session)
 		unlabeled = dropped
 		feedBars = aggregateFeedBars(kept, periodMin)
-		if session == "" {
+		if session == "" || session == "all" {
 			feedBars = slices.DeleteFunc(feedBars, func(bar minuteOutCandle) bool {
 				at := time.Unix(bar.Ts, 0)
 				return isUSDaytimeMinute(at) || isUSDaytimeMinute(at.Add(time.Duration(periodMin)*time.Minute-time.Second))
@@ -415,7 +419,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 			switch {
 			case unlabeled > 0:
 				feedNote = "세션 미확인 봉 " + strconv.Itoa(unlabeled) + "개 제외"
-			case session != "":
+			case session != "" && session != "all":
 				feedNote = "이 세션 체결 없음"
 			default:
 				feedNote = "실시간 봉 없음"
@@ -431,8 +435,11 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		)
 	}
 
+	// periodMin==1 은 기존 1분 병합 계약을 그대로 둔다. N분봉에서는 직접 조회한
+	// 확정 봉이 피드 집계·보정 봉에 덮이지 않게 그 확정 봉에 권위를 준다.
 	view := projectMinuteSeries([]minuteSeriesLeg{
-		{Rows: storeBars, Available: storeAvailable, Required: true, Source: "history-cache:LS"},
+		{Rows: storeBars, Available: storeAvailable, Required: true, Source: "history-cache:LS",
+			FinalAuthority: periodMin > 1},
 		{Rows: providerCorrection, Available: correctionError == "", Failure: correctionError},
 		{Rows: feedBars, Available: feedServed, Required: true, Source: "feed", RepairPartial: true},
 	}, minuteSeriesWindow{Limit: limit, From: from, To: to, Days: c.Query("days"),

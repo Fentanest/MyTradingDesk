@@ -906,7 +906,7 @@ async fn collect_and_promote_at(data_root: &str, force: bool, base: &str) -> Res
             .clone()
     };
 
-    let client = reqwest::Client::builder()
+    let client = crate::net_egress::ipv4_client_builder()
         .timeout(HTTP_TIMEOUT)
         .build()
         .context("build http client")?;

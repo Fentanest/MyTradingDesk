@@ -37,7 +37,7 @@ func TestMinuteCancelledLeaseWaitHasZeroPhysicalSendsAndReleasesOwner(t *testing
 	owner := auth.NewManagerWithTokenCache(&config.Config{MyApp: "minute-fixture", MySec: "fixture", ProdUrl: server.URL}, t.TempDir())
 	client := NewClient(owner)
 	client.historyOnce.Do(func() { client.historyBudget = newHistoryBudget(owner) })
-	client.historyBudget.lease <- struct{}{}
+	client.historyBudget.holdForTest()
 	parent, cancel := context.WithCancel(context.Background())
 	probe := &minuteWaitContext{Context: parent, waiting: make(chan struct{})}
 	done := make(chan error, 1)
@@ -48,10 +48,10 @@ func TestMinuteCancelledLeaseWaitHasZeroPhysicalSendsAndReleasesOwner(t *testing
 	go func() { done <- call(probe) }()
 	<-probe.waiting
 	cancel()
-	<-client.historyBudget.lease
 	if err := <-done; err == nil {
 		t.Fatal("cancelled wait succeeded")
 	}
+	client.historyBudget.releaseForTest()
 	if sends.Load() != 0 {
 		t.Fatalf("physical sends=%d", sends.Load())
 	}

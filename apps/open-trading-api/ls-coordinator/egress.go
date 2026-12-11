@@ -237,7 +237,7 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 		coordinator: coordinator,
 		baseURL:     strings.TrimRight(envDefault("LS_PROD_URL", "https://openapi.ls-sec.co.kr:8080"), "/"),
 		appKey:      appKey, appSecret: appSecret,
-		http: &http.Client{Timeout: brokerHTTPTimeout}, contracts: officialTRContracts(),
+		http: &http.Client{Timeout: brokerHTTPTimeout, Transport: ipv4Transport()}, contracts: officialTRContracts(),
 		authSecrets: secrets, authRequired: authRequired, tokens: map[string]tokenEntry{}, tokenPending: map[string]chan struct{}{},
 		completed: map[string]dedupeEntry{}, inflight: map[string]chan struct{}{},
 		orderJournal: newOrderJournal(dataRoot),

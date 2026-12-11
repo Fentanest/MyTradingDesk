@@ -74,7 +74,8 @@ func TestUSMinuteCacheKeepsSessionAndAbsoluteTimeWithoutStore(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if input.Key != (chartCacheKey{"us", "AMS", "AAPL", "3m", false, "regular"}) {
+		// K2-5: 분봉의 단일 세션 토큰(regular)은 시간순 all 축으로 정규화된다.
+		if input.Key != (chartCacheKey{"us", "AMS", "AAPL", "3m", false, "all"}) {
 			t.Errorf("key=%+v", input.Key)
 		}
 		bars := []any{map[string]any{
