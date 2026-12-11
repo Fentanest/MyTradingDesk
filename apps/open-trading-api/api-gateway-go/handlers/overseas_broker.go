@@ -50,17 +50,17 @@ type overseasSessionPolicy struct {
 }
 
 type overseasPreparedCall struct {
-	Mutation   orderguard.Operation `json:"-"`
-	Provider   string               `json:"provider"`
-	Operation  string               `json:"operation"`
-	Resource   string               `json:"resource"`
-	Session    string               `json:"-"`
+	Mutation  orderguard.Operation `json:"-"`
+	Provider  string               `json:"provider"`
+	Operation string               `json:"operation"`
+	Resource  string               `json:"resource"`
+	Session   string               `json:"-"`
 	// BrokerStop marks a kiwoom/us ust20001 trde_tp "34" STOP LIMIT order. Its
 	// execution window kind is the stop code, which only the regular session opens.
-	BrokerStop bool   `json:"-"`
-	Selector   string               `json:"selector,omitempty"`
-	HTTPMethod string               `json:"http_method,omitempty"`
-	Body       map[string]any       `json:"body,omitempty"`
+	BrokerStop bool           `json:"-"`
+	Selector   string         `json:"selector,omitempty"`
+	HTTPMethod string         `json:"http_method,omitempty"`
+	Body       map[string]any `json:"body,omitempty"`
 }
 
 func normalizeOverseasSession(value string) string {

@@ -68,8 +68,8 @@ func TestKiwoomUSStopScopeKeepsSevenElementKRAndAddsUS(t *testing.T) {
 		t.Fatalf("eight-element US scope: %+v %v", us, err)
 	}
 	for _, bad := range []string{
-		`["fixture","job","kis","prod","9876543210","AAPL","20261210","us"]`,     // kis/us unsupported
-		`["fixture","job","ls","prod","9876543210","AAPL","20261210","us"]`,      // ls/us unsupported
+		`["fixture","job","kis","prod","9876543210","AAPL","20261210","us"]`,      // kis/us unsupported
+		`["fixture","job","ls","prod","9876543210","AAPL","20261210","us"]`,       // ls/us unsupported
 		`["fixture","job","kiwoom","prod","9876543210","aapl","20261210","us"]`,   // not canonical
 		`["fixture","job","kiwoom","prod","9876543210","AAPL!","20261210","us"]`,  // bad ticker
 		`["fixture","job","kiwoom","prod","9876543210","005930","20261210","jp"]`, // unknown market
