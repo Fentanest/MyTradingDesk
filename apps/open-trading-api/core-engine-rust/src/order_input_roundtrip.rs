@@ -307,22 +307,30 @@ impl Authenticated {
                 ),
             "not a domestic cancel command"
         );
-        for key in ["order_no", "orgn_odno"] {
-            if let Some(value) = e.order.get(key) {
-                anyhow::ensure!(
-                    value.as_str() == Some(cancel.orgn_odno.as_str()),
-                    "signed order number mismatch"
-                );
+        // Each identity must be present in the signed body and match; a body
+        // that omits it would otherwise bind nothing.
+        let signed_match = |keys: [&str; 2], actual: &str, what: &'static str| -> Result<()> {
+            anyhow::ensure!(!actual.is_empty(), what);
+            let mut found = false;
+            for key in keys {
+                if let Some(value) = e.order.get(key) {
+                    anyhow::ensure!(value.as_str() == Some(actual), what);
+                    found = true;
+                }
             }
-        }
-        for key in ["org_no", "krx_fwdg_ord_orgno"] {
-            if let Some(value) = e.order.get(key) {
-                anyhow::ensure!(
-                    value.as_str() == Some(cancel.krx_fwdg_ord_orgno.as_str()),
-                    "signed organization mismatch"
-                );
-            }
-        }
+            anyhow::ensure!(found, what);
+            Ok(())
+        };
+        signed_match(
+            ["order_no", "orgn_odno"],
+            &cancel.orgn_odno,
+            "signed order number mismatch",
+        )?;
+        signed_match(
+            ["org_no", "krx_fwdg_ord_orgno"],
+            &cancel.krx_fwdg_ord_orgno,
+            "signed organization mismatch",
+        )?;
         anyhow::ensure!(
             e.order["rvse_cncl_dvsn_cd"].as_str() == Some(cancel.rvse_cncl_dvsn_cd.as_str()),
             "signed reverse division mismatch"
@@ -331,16 +339,15 @@ impl Authenticated {
             e.order["ord_dvsn"].as_str() == Some(cancel.ord_dvsn.as_str()),
             "signed order division mismatch"
         );
-        if let Some(venue) = e.order["venue"]
+        let venue = e.order["venue"]
             .as_str()
             .map(str::trim)
             .filter(|venue| !venue.is_empty())
-        {
-            anyhow::ensure!(
-                venue.eq_ignore_ascii_case(cancel.excg_id.trim()),
-                "signed venue mismatch"
-            );
-        }
+            .context("signed cancel venue unavailable")?;
+        anyhow::ensure!(
+            venue.eq_ignore_ascii_case(cancel.excg_id.trim()),
+            "signed venue mismatch"
+        );
         anyhow::ensure!(
             !configured_account.is_empty()
                 && !configured_product.is_empty()
@@ -538,5 +545,20 @@ mod domestic_proof_tests {
         assert!(bounds.check_deadlines(DateTime::from_timestamp(1_500, 0).unwrap()).is_err());
         request.ord_dvsn = "00".into();
         assert!(cancel.bind_domestic_cancel(&request, "12345678", "01").is_err());
+        request.ord_dvsn = "22".into();
+        // Missing signed identity / venue is refused, not silently skipped.
+        let full = json!({"order_no":"0000000017","org_no":"00950","venue":"NXT",
+            "ord_dvsn":"22","rvse_cncl_dvsn_cd":"02"});
+        for missing in ["order_no", "org_no", "venue"] {
+            let mut order = full.clone();
+            order.as_object_mut().unwrap().remove(missing);
+            let auth = authenticate(&proof("orphan_cancel", Some("op"), 0, 0, order), now).unwrap();
+            assert!(
+                auth.bind_domestic_cancel(&request, "12345678", "01").is_err(),
+                "signed body without {missing} was accepted"
+            );
+        }
+        let auth = authenticate(&proof("orphan_cancel", Some("op"), 0, 0, full), now).unwrap();
+        assert!(auth.bind_domestic_cancel(&request, "12345678", "01").is_ok());
     }
 }

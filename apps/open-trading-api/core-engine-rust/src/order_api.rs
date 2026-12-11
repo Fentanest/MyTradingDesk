@@ -101,12 +101,9 @@ pub(crate) async fn order_execute(
             let now = chrono::Utc::now();
             let window =
                 kis_rest::order_execution_window(&window_root, &order, now)?;
+            // Deadlines are judged at the moment of sending, not at admission.
             let window = match bounds {
-                Some((bounds, now_ts)) => {
-                    let now = chrono::DateTime::from_timestamp(now_ts, 0)
-                        .ok_or_else(|| n18::session_denial(false))?;
-                    bounds.apply_execute(Some(window), now)?.unwrap_or(window)
-                }
+                Some(bounds) => bounds.apply_execute(Some(window), now)?.unwrap_or(window),
                 None => window,
             };
             kis_rest::submit_order_in_window(mode, &creds, &order, window).await
@@ -127,7 +124,7 @@ where
         kis_rest::Mode,
         kis_rest::Credentials,
         kis_rest::OrderRequest,
-        Option<(crate::order_execution_window::roundtrip::DomesticBounds, i64)>,
+        Option<crate::order_execution_window::roundtrip::DomesticBounds>,
     ) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Value>>,
 {
@@ -248,7 +245,7 @@ where
             if let Err(e) = bounds.check_deadlines(now_at) {
                 return Json(n18::error_json(&e));
             }
-            Some((bounds, now_ts))
+            Some(bounds)
         }
         None => None,
     };
@@ -480,6 +477,38 @@ pub(crate) async fn order_cancel(
     headers: axum::http::HeaderMap,
     raw: axum::body::Bytes,
 ) -> Json<Value> {
+    order_cancel_with(
+        state,
+        headers,
+        raw,
+        chrono::Utc::now,
+        move |mode, creds, body, window| async move {
+            kis_rest::submit_raw_post_in_window(
+                &creds,
+                kis_rest::cancel_path(),
+                kis_rest::cancel_tr_id(mode),
+                &body,
+                window,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+// Same injection pattern as execute_with: the sender and clock are explicit so
+// boundary tests exercise the real parsing, original lookup and window checks.
+async fn order_cancel_with<F, Fut>(
+    state: Arc<EngineState>,
+    headers: axum::http::HeaderMap,
+    raw: axum::body::Bytes,
+    clock: impl Fn() -> chrono::DateTime<chrono::Utc>,
+    submit: F,
+) -> Json<Value>
+where
+    F: FnOnce(kis_rest::Mode, kis_rest::Credentials, Value, Option<n18::ExecutionWindow>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
     if !crate::live_orders::enabled() {
         return Json(crate::live_orders::error_json());
     }
@@ -546,7 +575,7 @@ pub(crate) async fn order_cancel(
     } else {
         return Json(json!({"status":"error", "sent":false, "message":"원주문 종목코드 확인 실패"}));
     };
-    let now = chrono::Utc::now();
+    let now = clock();
     let authenticated_input = match req
         .order_input
         .as_ref()
@@ -622,6 +651,8 @@ pub(crate) async fn order_cancel(
         Ok(c) => c,
         Err(e) => return Json(json!({"status": "error", "sent": false, "message": e.to_string()})),
     };
+    // OAuth and gateway lookups above can take time: judge deadlines now.
+    let submit_now = clock();
     let cancel = kis_rest::CancelRequest {
         excg_id,
         _mode: req.mode.clone(),
@@ -657,7 +688,7 @@ pub(crate) async fn order_cancel(
             }
         };
         if bounds.reason() == "dependent_stop_cancel" {
-            if let Err(e) = bounds.check_deadlines(now) {
+            if let Err(e) = bounds.check_deadlines(submit_now) {
                 return Json(n18::error_json(&e));
             }
         }
@@ -671,20 +702,12 @@ pub(crate) async fn order_cancel(
         kis_rest::cancel_path(),
         kis_rest::cancel_tr_id(mode),
         &body,
-        chrono::Utc::now(),
+        submit_now,
     ) {
         Ok(w) => w,
         Err(e) => return Json(n18::error_json(&e)),
     };
-    match kis_rest::submit_raw_post_in_window(
-        &creds,
-        kis_rest::cancel_path(),
-        kis_rest::cancel_tr_id(mode),
-        &body,
-        window,
-    )
-    .await
-    {
+    match submit(mode, creds, body, window).await {
         Ok(v) => Json(json!({
             "status": "success",
             "success": true,
@@ -698,6 +721,9 @@ pub(crate) async fn order_cancel(
                 .json_with_evidence(std::path::Path::new(&state.data_root)),
         ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
+        Err(_) if authenticated_input.is_some() => Json(
+            json!({"status":"error","sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate","message":"주문 취소 전송 결과를 확인할 수 없습니다. 주문 내역을 확인해 주세요."}),
+        ),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
 }
