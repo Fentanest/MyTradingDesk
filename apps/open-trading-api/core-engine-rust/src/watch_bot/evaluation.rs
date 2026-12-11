@@ -3729,8 +3729,13 @@ impl WatchBotManager {
                                 }
                                 let stop_venue = if money.is_us() {
                                     us_venue.unwrap_or("")
-                                } else if execution_provider == "kis" {
-                                    broker_stop_spec.map_or("", |spec| spec.initial_default_venue.as_str())
+                                } else if let Some(venue) = broker_stop_spec
+                                    .map(|spec| spec.initial_default_venue.as_str())
+                                    .filter(|venue| !venue.is_empty() && execution_provider != "kiwoom")
+                                {
+                                    // kis/kr·toss/kr: 계약의 초기 기본 거래소(KRX). kiwoom/kr 은
+                                    // 명시 거래소 우선(빈 값 허용) 규칙을 아래에서 유지한다.
+                                    venue
                                 } else {
                                     explicit_domestic_venue.as_ref().map_or("", |choice| choice.0.as_str())
                                 };
