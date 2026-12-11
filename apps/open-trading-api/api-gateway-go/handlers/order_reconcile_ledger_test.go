@@ -123,13 +123,13 @@ func TestCloseRejectsHashMismatchAndConflictingOrderNo(t *testing.T) {
 
 func TestH3RegistrationFailureBlocksNewButNotIndependentCancel(t *testing.T) {
 	d := &Deps{OrderReconcile: NewOrderReconcileService("")}
-	if _, err := d.preRegisterReconcile(reconcileOperationNew, "kis", "prod", "kr", "005930", "BUY", 1, 1, "", "t1", false); err == nil {
+	if _, err := d.preRegisterReconcile(nil, reconcileOperationNew, "kis", "prod", "kr", "005930", "BUY", 1, 1, "", "t1", false); err == nil {
 		t.Fatal("new order must not be sent when registration is impossible")
 	}
-	if _, err := d.preRegisterReconcile(reconcileOperationReplace, "kis", "prod", "kr", "005930", "BUY", 1, 1, "9", "t2", false); err == nil {
+	if _, err := d.preRegisterReconcile(nil, reconcileOperationReplace, "kis", "prod", "kr", "005930", "BUY", 1, 1, "9", "t2", false); err == nil {
 		t.Fatal("replace must not be sent when registration is impossible")
 	}
-	if id, err := d.preRegisterReconcile(reconcileOperationCancel, "kis", "prod", "kr", "005930", "BUY", 1, 1, "9", "t3", false); err != nil || id != "" {
+	if id, err := d.preRegisterReconcile(nil, reconcileOperationCancel, "kis", "prod", "kr", "005930", "BUY", 1, 1, "9", "t3", false); err != nil || id != "" {
 		t.Fatalf("independent cancel must proceed: %q %v", id, err)
 	}
 }

@@ -56,9 +56,14 @@ func reconcileJSONNumber(v int64) string {
 	return string(raw)
 }
 
+// watchBotOrder marks requests that entered through /internal/watch-bot/order
+// so the ledger records the watch-bot actor and owner.
+type watchBotOrderKey struct{}
+type watchBotOrder struct{ UserID string }
+
 // preRegisterReconcile returns (operationID, error). A nil service keeps the
 // legacy path. Callers must treat a ReconcileBlocked as sent:false/blocked.
-func (d *Deps) preRegisterReconcile(operation, provider, profile, market, symbol, side string, quantity, price any, originalOrderNo, traceID string, stop bool) (string, error) {
+func (d *Deps) preRegisterReconcile(c *fiber.Ctx, operation, provider, profile, market, symbol, side string, quantity, price any, originalOrderNo, traceID string, stop bool) (string, error) {
 	if d == nil || d.OrderReconcile == nil {
 		return "", nil
 	}
@@ -72,9 +77,15 @@ func (d *Deps) preRegisterReconcile(operation, provider, profile, market, symbol
 	if stop && operation == reconcileOperationNew {
 		operation = reconcileOperationStopNew
 	}
+	actor, userID := "manual", ""
+	if c != nil {
+		if w, ok := c.Locals(watchBotOrderKey{}).(watchBotOrder); ok {
+			actor, userID = "watch_bot", w.UserID
+		}
+	}
 	opID := d.reconcileIntentID(traceID, operation)
 	_, err := d.OrderReconcile.Register(ReconcileRegisterInput{
-		OperationID: opID, RootID: opID, Operation: operation, Actor: "manual", UserID: "", JobID: "",
+		OperationID: opID, RootID: opID, Operation: operation, Actor: actor, UserID: userID, JobID: "",
 		Provider: provider, Profile: profile, AccountRef: d.reconcileAccountRef(provider, profile),
 		Market: market, Symbol: symbol, Side: side,
 		Quantity: reconcileNumberString(quantity), Price: reconcileNumberString(price),
@@ -263,7 +274,7 @@ func (d *Deps) preRegisterProxyOrder(c *fiber.Ctx, apiURL, trID string, payload 
 	if strings.Contains(strings.ToUpper(trID), "T1006U") || strings.Contains(strings.ToUpper(trID), "T1001U") || strings.HasSuffix(strings.ToUpper(trID), "0011U") {
 		side = "SELL"
 	}
-	opID, err := d.preRegisterReconcile(operation, "kis", executionProfile(c, d), market,
+	opID, err := d.preRegisterReconcile(c, operation, "kis", executionProfile(c, d), market,
 		strings.ToUpper(str("PDNO")), side, str("ORD_QTY", "FT_ORD_QTY"), str("ORD_UNPR", "OVRS_ORD_UNPR", "FT_ORD_UNPR3"),
 		str("ORGN_ODNO"), traceID, false)
 	if err != nil {

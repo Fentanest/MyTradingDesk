@@ -231,7 +231,7 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 		if sd := strings.ToLower(mapString(raw, "ord_dv", "order_dv", "side")); sd == "sell" || sd == "ussell" {
 			side = "SELL"
 		}
-		opID, regErr := d.preRegisterReconcile(reconcileOp, broker.Name(), executionProfile(c, d), "us",
+		opID, regErr := d.preRegisterReconcile(c, reconcileOp, broker.Name(), executionProfile(c, d), "us",
 			strings.ToUpper(strings.TrimSpace(mapString(raw, "PDNO", "symbol", "stock_code"))), side,
 			mapString(raw, "ORD_QTY", "FT_ORD_QTY", "quantity"), mapString(raw, "OVRS_ORD_UNPR", "FT_ORD_UNPR3", "price"),
 			mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no"), traceID, false)

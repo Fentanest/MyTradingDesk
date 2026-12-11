@@ -149,7 +149,7 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		// B2: stop_price>0(또는 use_broker_stop)이면 브로커 잔류 스톱으로 발주(KIS CNDT_PRIC /
 		// 키움 trde_tp=28+cond_uv). LS·토스는 미지원이라 해당 어댑터가 명확한 에러 반환.
 
-		opID, regErr := d.preRegisterReconcile(reconcileOperationNew, provider, profile, "kr", req.StockCode, req.Action, req.Quantity, req.Price, "", traceID, req.StopPrice > 0 || req.UseBrokerStop)
+		opID, regErr := d.preRegisterReconcile(c, reconcileOperationNew, provider, profile, "kr", req.StockCode, req.Action, req.Quantity, req.Price, "", traceID, req.StopPrice > 0 || req.UseBrokerStop)
 		if regErr != nil {
 			recordWriteAudit(d, writeAuditEvent{
 				TraceID: traceID, Category: "order", Operation: "execute",
@@ -286,7 +286,7 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		opID := ""
 		if cancelReq.StockCode != "" {
 			var regErr error
-			opID, regErr = d.preRegisterReconcile(cancelOperation, provider, profile, "kr", cancelReq.StockCode, asString(rawRequest["action"]), cancelReq.Qty, cancelReq.Price, req.OrderNo, traceID, false)
+			opID, regErr = d.preRegisterReconcile(c, cancelOperation, provider, profile, "kr", cancelReq.StockCode, asString(rawRequest["action"]), cancelReq.Qty, cancelReq.Price, req.OrderNo, traceID, false)
 			if regErr != nil {
 				if cancelReq.IsModify {
 					return reconcileBlockedResponse(c, regErr)

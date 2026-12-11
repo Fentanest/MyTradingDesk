@@ -401,6 +401,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		ctx = orderguard.WithSubmissionID(ctx, "watchbot-"+orderguard.Digest([]byte(envelope.RequestID)))
 		c.SetUserContext(ctx)
 		c.Locals(orderInputKey{}, bounds)
+		c.Locals(watchBotOrderKey{}, watchBotOrder{UserID: envelope.UserID})
 		if envelope.Provider == "kis" {
 			c.Locals(orderInputRoundtripKey{}, orderInputRoundtrip{base64.StdEncoding.EncodeToString(raw), signature})
 		}
