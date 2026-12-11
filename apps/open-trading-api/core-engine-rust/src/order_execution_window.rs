@@ -99,10 +99,8 @@ fn resolve_us_reservation(body: &Value, now: DateTime<Utc>) -> Result<ExecutionW
             .timestamp())
     };
     let cutoff_min = regular - cutoff;
-    let end = crate::us_session::local_naive_to_epoch(
-        date.and_hms_opt((cutoff_min / 60) as u32, (cutoff_min % 60) as u32, 0)
-            .context("reservation cutoff clock")?,
-    );
+    // ET 벽시계 기준 — DST 전환일에도 chrono-tz 가 UTC 오프셋을 정한다.
+    let end = epoch(chrono_tz::America::New_York, cutoff_min)?;
     let segments = [
         ExecutionWindow::new(
             epoch(chrono_tz::Asia::Seoul, open)?,
@@ -196,6 +194,13 @@ fn resolve_inner(
         );
         let mut add = |code: &str, start: i64, end: i64| -> Result<()> {
             if !allowed(domestic, axis, body, path, code) {
+                return Ok(());
+            }
+            // D517: wire SOR 는 krx regular ∩ nxt main 에서만 허용한다.
+            if domestic
+                && venue == "SOR"
+                && !matches!((*axis, code), ("krx", "regular") | ("nxt", "main"))
+            {
                 return Ok(());
             }
             let start_day = date
@@ -335,6 +340,10 @@ fn resolve_inner(
             .into_iter()
             .filter_map(|merged| merged.into_iter().find(|window| window.check(now).is_ok()))
             .collect();
+        // D517: wire SOR 는 양축이 모두 활성일 때만 허용한다(fail-closed).
+        if venue == "SOR" && active.len() != 2 {
+            anyhow::bail!("no active order window");
+        }
         return match active.len() {
             0 => anyhow::bail!("no active order window"),
             1 => Ok(active.remove(0)),
@@ -459,14 +468,19 @@ mod tests {
         let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
         let path = "/uapi/domestic-stock/v1/trading/order-cash";
         let body = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"SOR"});
-        let window = resolve(root, path, "TTTC0012U", &body, at("2026-09-14T15:29:59+09:00"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            window.end_utc,
-            at("2026-09-14T15:30:00+09:00").timestamp()
-        );
-        assert!(window.check(at("2026-09-14T15:30:01+09:00")).is_err());
+        // D517: wire SOR 는 양축이 모두 활성(krx regular ∩ nxt main)일 때만 허용한다.
+        for blocked in [
+            "2026-09-14T08:35:00+09:00",
+            "2026-09-14T09:00:15+09:00",
+            "2026-09-14T15:25:00+09:00",
+            "2026-09-14T15:29:59+09:00",
+            "2026-09-14T17:00:00+09:00",
+        ] {
+            assert!(
+                resolve(root, path, "TTTC0012U", &body, at(blocked)).is_err(),
+                "SOR must be blocked at {blocked}"
+            );
+        }
         let window = resolve(root, path, "TTTC0012U", &body, at("2026-09-14T10:00:00+09:00"))
             .unwrap()
             .unwrap();
@@ -478,6 +492,63 @@ mod tests {
             window.end_utc,
             at("2026-09-14T15:20:00+09:00").timestamp()
         );
+    }
+
+    /// D517: 한 축이 휴장이면 wire SOR 는 열린 축 하나로 진행하지 않고 차단한다.
+    #[test]
+    fn sor_domestic_blocks_when_one_axis_is_closed() {
+        let test_temp = crate::test_temp::TestTempDir::new("sor-one-axis");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        let raw = std::fs::read(
+            crate::calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let mut doc: Value = serde_json::from_slice(&raw).unwrap();
+        // 20261006 템플릿 날짜만 있는 상태에서 20260914 에는 krx 만 복제 → nxt 항목 없음.
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let mut clone = entries
+            .iter()
+            .find(|row| {
+                row["entry"]["market"] == "kr"
+                    && row["entry"]["venue"] == "krx"
+                    && row["entry"]["date"] == "20261006"
+            })
+            .expect("kr krx template")
+            .clone();
+        clone["entry"]["date"] = serde_json::json!("20260914");
+        entries.push(clone);
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let path = "/uapi/domestic-stock/v1/trading/order-cash";
+        let body = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"SOR"});
+        assert!(resolve(root, path, "TTTC0012U", &body, at("2026-09-14T10:00:00+09:00")).is_err());
+    }
+
+    /// DST 전환일 앞뒤에서 예약 마감(정규장 개장 10분 전, ET)이 chrono-tz 오프셋을 따른다.
+    #[test]
+    fn us_reservation_cutoff_follows_new_york_dst() {
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let body = serde_json::json!({"OVRS_EXCG_CD":"NASD"});
+        // (마감 직전 KST 시각, 기대 마감 UTC)
+        for (before, end_utc) in [
+            ("2027-03-12T23:19:59+09:00", "2027-03-12T14:20:00Z"), // EST
+            ("2027-03-15T22:19:59+09:00", "2027-03-15T13:20:00Z"), // EDT
+            ("2027-11-05T22:19:59+09:00", "2027-11-05T13:20:00Z"), // EDT
+            ("2027-11-08T23:19:59+09:00", "2027-11-08T14:20:00Z"), // EST
+        ] {
+            let now = at(before);
+            let window = resolve_us_reservation(&body, now).unwrap();
+            assert_eq!(window.end_utc, at(end_utc).timestamp(), "{before}");
+            assert!(window.check(now).is_ok(), "{before}");
+            let after = at(end_utc);
+            assert!(window.check(after).is_err(), "{before} at cutoff");
+        }
     }
 
     #[test]

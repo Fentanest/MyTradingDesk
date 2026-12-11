@@ -102,6 +102,9 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 	if err != nil {
 		return nil, orderguard.SessionUnavailable()
 	}
+	// D517: KIS·키움의 wire SOR 는 krx regular ∩ nxt main 에서만, 양축이 모두
+	// 활성일 때만 허용한다. 토스는 wire SOR 가 아니라 축별 독립 병합을 쓴다.
+	wireSOR := venue == "SOR" && provider != "toss"
 	zone, axes := kstZone, []string{strings.ToLower(venue)}
 	if venue == "SOR" {
 		axes = []string{"krx", "nxt"}
@@ -151,6 +154,13 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 				if !start.Before(end) {
 					return
 				}
+			}
+			// D518: LS "82" 시간외 단일가는 시행일 전에만 존재한다(경계 재정의 창 포함).
+			if market != "us" && code == "post_offhours_single" && p.MarketTradingDate >= contract.domesticEffectiveFrom {
+				return
+			}
+			if wireSOR && market != "us" && !(axis == "krx" && code == "regular") && !(axis == "nxt" && code == "main") {
+				return
 			}
 			if orderWindowPhaseAllowed(provider, market, axis, kind, code) {
 				perAxis[axis] = append(perAxis[axis], orderguard.ExecutionWindow{StartUTC: start.Unix(), EndUTC: end.Unix()})
@@ -223,13 +233,13 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 	if len(axes) == 1 {
 		return orderguard.SelectExecutionWindow(now, perAxis[axes[0]])
 	}
-	return combineAxisExecutionWindows(axes, perAxis, now)
+	return combineAxisExecutionWindows(axes, perAxis, now, wireSOR)
 }
 
 // combineAxisExecutionWindows는 서로 다른 거래소 축의 창을 절대 교차 병합하지
 // 않는다. 축별로 독립 창을 고른 뒤 활성 축이 하나면 그 창을, 둘이면 보수적
 // 교집합을 돌려준다. 활성 축이 없거나 교집합이 비면 fail-closed 다.
-func combineAxisExecutionWindows(axes []string, perAxis map[string][]orderguard.ExecutionWindow, now time.Time) (*orderguard.ExecutionWindow, error) {
+func combineAxisExecutionWindows(axes []string, perAxis map[string][]orderguard.ExecutionWindow, now time.Time, requireAll bool) (*orderguard.ExecutionWindow, error) {
 	active := make([]orderguard.ExecutionWindow, 0, len(axes))
 	for _, axis := range axes {
 		for _, w := range perAxis[axis] {
@@ -244,6 +254,9 @@ func combineAxisExecutionWindows(axes []string, perAxis map[string][]orderguard.
 			continue
 		}
 		active = append(active, *w)
+	}
+	if requireAll && len(active) != len(axes) {
+		return nil, orderguard.SessionUnavailable()
 	}
 	switch len(active) {
 	case 0:
@@ -338,6 +351,8 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 			return axis == "krx" && phase == "pre_offhours_close"
 		case "81":
 			return axis == "krx" && phase == "post_offhours_close"
+		case "82":
+			return axis == "krx" && phase == "post_offhours_single"
 		case "00", "03", "05", "06", "07", "12":
 		default:
 			return false
