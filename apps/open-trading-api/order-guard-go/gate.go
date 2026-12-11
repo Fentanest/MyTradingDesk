@@ -2,6 +2,7 @@ package orderguard
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -35,7 +36,10 @@ func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*
 	}
 	if c.Operation == Cancel {
 		if len(windows) == 1 && windows[0] != nil && windows[0].InputValidityReason == DependentStopCancel {
-			if provider != "kiwoom" || path != "/api/dostk/ordr" || tr != "kt10003" || windows[0].InputValidUntilUTC <= 0 {
+			kiwoomKRCancel := path == "/api/dostk/ordr" && tr == "kt10003"
+			kiwoomUSCancel := path == "/api/us/ordr" && tr == "ust20003"
+			tossCancel := provider == "toss" && method == "DELETE" && strings.HasPrefix(path, "/api/v1/conditional-orders/")
+			if !(provider == "kiwoom" && (kiwoomKRCancel || kiwoomUSCancel) || tossCancel) || windows[0].InputValidUntilUTC <= 0 {
 				return InputUnavailable()
 			}
 			return windows[0].CheckInput(g.Now())
@@ -44,10 +48,26 @@ func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*
 	}
 	if len(windows) == 1 && windows[0] != nil && windows[0].InputValidityReason == StopRestore {
 		var stop struct {
-			Kind string `json:"trde_tp"`
+			Kind  string `json:"trde_tp"`
+			Type  string `json:"type"`
+			Order string `json:"orderType"`
+			First struct {
+				Side    string `json:"orderSide"`
+				Trigger string `json:"triggerPrice"`
+				Price   string `json:"orderPrice"`
+			} `json:"first"`
+			Second json.RawMessage `json:"second"`
 		}
-		if provider != "kiwoom" || path != "/api/dostk/ordr" || tr != "kt10001" ||
-			json.Unmarshal(body, &stop) != nil || stop.Kind != "28" {
+		if json.Unmarshal(body, &stop) != nil {
+			return InputUnavailable()
+		}
+		kiwoomStop := provider == "kiwoom" && ((path == "/api/dostk/ordr" && tr == "kt10001" && stop.Kind == "28") ||
+			(path == "/api/us/ordr" && tr == "ust20001" && stop.Kind == "34"))
+		// toss: a restored stop is exactly one SINGLE/LIMIT SELL conditional order.
+		tossStop := provider == "toss" && method == "POST" && path == "/api/v1/conditional-orders" &&
+			stop.Type == "SINGLE" && stop.Order == "LIMIT" && stop.First.Side == "SELL" &&
+			stop.First.Trigger != "" && stop.First.Price != "" && len(stop.Second) == 0
+		if !kiwoomStop && !tossStop {
 			return InputUnavailable()
 		}
 	}

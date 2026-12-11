@@ -648,24 +648,29 @@ func tossClientOrderID(c *fiber.Ctx) string {
 }
 
 // tossBroker implements AccountBroker over the existing Toss adapter funcs.
-// 토스 공식 Open API는 LIMIT/MARKET만 — 브로커 잔류 스톱·세션 라우팅 모두 미지원
-// (세션은 토스 서버가 처리). BrokerResidentStop=false → D2 소프트스톱.
+// 일반 주문은 LIMIT/MARKET만(세션은 토스 서버가 처리). 증권사 손절은 조건주문
+// (POST /api/v1/conditional-orders, 국내는 KRX 정규장 한정)으로 toss_stop.go 가 맡는다.
 type tossBroker struct{}
 
 func (tossBroker) Name() string { return "toss" }
 
 func (tossBroker) Capabilities() BrokerCapabilities {
-	return BrokerCapabilities{Products: productCapabilities(false, true), OverseasSessionField: true, RoutingMode: "account_level", FillKind: "reconciled", Overseas: true}
+	return BrokerCapabilities{Products: productCapabilities(false, true), OverseasSessionField: true, RoutingMode: "account_level", FillKind: "reconciled", Overseas: true, BrokerResidentStop: brokerStopSpecFor("toss", "kr").Supported}
 }
 
 func (tossBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
-	if req.IsBrokerStop && !brokerStopSpecFor("toss", "kr").Supported {
-		return brokerExecResult{}, errBrokerStopUnsupported("toss")
+	if req.IsBrokerStop {
+		// Conditional order (SINGLE/LIMIT SELL), KRX regular session only.
+		return brokerBodyResult(executeTossConditionalStop(c, d, profile, "kr", "", n18Now(d).In(kstZone).Format("2006-01-02"), req))
 	}
 	return brokerBodyResult(executeTossOrder(c, d, profile, req))
 }
 
 func (tossBroker) CancelOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (brokerExecResult, error) {
+	if stop, registered := c.Locals(stopEvidenceKey{}).(stopEgress); registered && !req.IsModify {
+		// A registered stop is a conditional order, not an ordinary order.
+		return brokerBodyResult(cancelTossConditionalStop(c, d, profile, "kr", stop, req))
+	}
 	return brokerBodyResult(cancelTossOrder(c, d, profile, req))
 }
 

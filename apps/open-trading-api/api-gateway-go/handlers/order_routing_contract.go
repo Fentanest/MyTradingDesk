@@ -24,7 +24,8 @@ type orderSessionRoutingContract struct {
 type executionWindowAllowlist struct {
 	KR map[string]executionWindowBrokerSpec `json:"kr"`
 	US struct {
-		SessionWindows map[string][]string `json:"session_windows"`
+		SessionWindows     map[string][]string            `json:"session_windows"`
+		BrokerSpecialCodes map[string]map[string][]string `json:"broker_special_codes"`
 	} `json:"us"`
 }
 
@@ -151,6 +152,11 @@ func executionWindowPhaseAllowedByContract(broker, market, axis, venue, codeOrSe
 		}
 		return false
 	case "us":
+		if byBroker, ok := allow.US.BrokerSpecialCodes[broker]; ok {
+			if wins, ok := byBroker[codeOrSession]; ok {
+				return slices.Contains(wins, windowCode)
+			}
+		}
 		wins, ok := allow.US.SessionWindows[codeOrSession]
 		return ok && slices.Contains(wins, windowCode)
 	default:

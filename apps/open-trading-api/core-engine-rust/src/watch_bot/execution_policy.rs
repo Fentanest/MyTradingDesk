@@ -76,6 +76,10 @@ pub(super) fn execution_capabilities(
                 &[][..],
                 PriceRules::KRW,
             ),
+            // 증권사 손절(broker stop)은 이 제출/취소 표가 아니라 공용 계약
+            // (contracts/broker-stop-contract.json)으로 판정한다: 현재 kiwoom/us
+            // (trde_tp "34", 정규장 한정)·toss/us(조건주문 STOP, 미국 개장 전 세션)
+            // 지원, kis/us·ls/us 미지원.
             (WatchBotMarket::UnitedStates, "kis" | "ls" | "kiwoom" | "toss") => (
                 GatewayOverseas,
                 Unsupported,

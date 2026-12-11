@@ -156,7 +156,7 @@ impl WatchBotManager {
                     provider: parent.provider.clone(),
                     profile: parent.profile.clone(),
                     account: parent.account.clone(),
-                    market: if row.code.len() == 6 { "kr" } else { "us" }.into(),
+                    market: if money.is_us() { "us" } else { "kr" }.into(),
                     symbol: row.code.clone(),
                     order_id: Some(order_no.to_string()),
                     fill_id: Some(format!("reconcile:{order_no}:{filled}")),

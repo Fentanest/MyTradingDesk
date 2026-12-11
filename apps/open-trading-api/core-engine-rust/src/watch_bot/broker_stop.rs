@@ -231,16 +231,16 @@ pub(in crate::watch_bot) struct Preflight {
 }
 
 impl Preflight {
-    pub(in crate::watch_bot) fn proves(&self, scope: &str, row: &WatchBotStockRuntime, provider: &str) -> bool {
+    pub(in crate::watch_bot) fn proves(&self, scope: &str, row: &WatchBotStockRuntime, provider: &str, market: &str) -> bool {
         use core_engine_rust::broker_stop_contract as contract;
-        let Some(spec) = contract::spec(provider, "kr") else { return false };
+        let Some(spec) = contract::spec(provider, market) else { return false };
         self.scope == scope
             && self.symbol == row.code
             && self.complete
             && !self.evidence_ref.is_empty()
             && self.side == "SELL"
-            && contract::matches_open_order_type(provider, "kr", &self.order_type)
-            && contract::venue_allowed(provider, "kr", &self.stop.venue)
+            && contract::matches_open_order_type(provider, market, &self.order_type)
+            && contract::venue_allowed(provider, market, &self.stop.venue)
             && (!spec.requires_org_no || !self.stop.organization_no.is_empty())
             && (provider != "kis" || self.kis_exchange.as_ref().is_some_and(|proof| {
                 venue_proven(&self.stop.venue, proof)
@@ -380,8 +380,18 @@ pub(in crate::watch_bot) fn record_symbol_failure(row: &mut WatchBotStockRuntime
 }
 
 impl Cycle<'_> {
+    fn date_for(&self, at: chrono::DateTime<chrono::Utc>) -> String {
+        if self.gateway.market == "us" {
+            // Broker-stop scope trading date (toss=US trading day, kiwoom=ET 20:30 rollover).
+            // Unknown → empty (fail-closed).
+            return crate::us_session::stop_trading_date_yyyymmdd(self.gateway.provider, at.timestamp())
+                .unwrap_or_default();
+        }
+        at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
+    }
+
     fn date(&self) -> String {
-        super::super::order_candle_guard::now().with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
+        self.date_for(super::super::order_candle_guard::now())
     }
 
     pub(in crate::watch_bot) async fn save(
@@ -424,17 +434,27 @@ impl Cycle<'_> {
         let (signal_key, valid_until) = decision_input;
         let date = self.date();
         let scope = self.gateway.scope(&row.code, &date);
+        let mut preflight_req = serde_json::json!({
+            "scope": scope, "symbol": row.code, "trading_date": date,
+            "order_no": row.broker_stop_order_no, "organization_no": row.broker_stop_org_no,
+        });
+        if self.gateway.market == "us" {
+            // Kiwoom ust21050 only reports the exchange group ("미국"); send the
+            // confirmed listing exchange (NAS/NYS/AMS) so preflight can bind it.
+            let stock = job
+                .config
+                .stocks
+                .iter()
+                .find(|s| s.code.eq_ignore_ascii_case(&row.code))
+                .ok_or_else(|| "보호 주문 종목 거래소 미확인".to_string())?;
+            let venue = super::super::evaluation::us_stop_venue(stock)?;
+            preflight_req["venue"] = serde_json::json!(venue);
+        }
         let pre: Preflight = self
             .gateway
-            .read(
-                "preflight",
-                serde_json::json!({
-                    "scope": scope, "symbol": row.code, "trading_date": date,
-                    "order_no": row.broker_stop_order_no, "organization_no": row.broker_stop_org_no,
-                }),
-            )
+            .read("preflight", preflight_req)
             .await?;
-        if !pre.proves(&scope, row, self.gateway.provider) || pre.trading_date != date {
+        if !pre.proves(&scope, row, self.gateway.provider, self.gateway.market) || pre.trading_date != date {
             return Err("보호 주문의 거래소·유형·귀속 미확인".into());
         }
 
@@ -789,12 +809,11 @@ impl Cycle<'_> {
             return Ok(());
         }
         let date = chrono::DateTime::parse_from_rfc3339(&created)
-            .map(|at| {
-                at.with_timezone(&chrono_tz::Asia::Seoul)
-                    .format("%Y%m%d")
-                    .to_string()
-            })
+            .map(|at| self.date_for(at.with_timezone(&chrono::Utc)))
             .unwrap_or_else(|_| self.date());
+        if date.is_empty() {
+            return Ok(());
+        }
         let scope = self.gateway.scope(&row.code, &date);
         // An unregistered legacy attempt or an unavailable query stays
         // unresolved: no second stop is ever sent.
@@ -1090,7 +1109,12 @@ impl Cycle<'_> {
         };
         let Some(ordered) = fill.submitted_quantity else { return Err("보호 주문 원수량 미확인".into()) };
         let operation = fill.id.clone();
-        let trading_date = super::super::reconcile::fill_order_date(fill);
+        let trading_date = chrono::DateTime::parse_from_rfc3339(&fill.timestamp)
+            .map(|at| self.date_for(at.with_timezone(&chrono::Utc)))
+            .unwrap_or_else(|_| super::super::reconcile::fill_order_date(fill));
+        if trading_date.is_empty() {
+            return Ok(());
+        }
         let scope = self.gateway.scope(&row.code, &trading_date);
         let observation: Observation = self
             .gateway
@@ -1222,7 +1246,16 @@ impl Cycle<'_> {
                 let mut fill = self.ledger(row, &state.stop, &state.cancel_operation_id, state.stop.ordered);
                 let date = chrono::NaiveDate::parse_from_str(&state.trading_date, "%Y%m%d")
                     .map_err(|error| error.to_string())?;
-                fill.timestamp = format!("{}T09:00:00+09:00", date.format("%Y-%m-%d"));
+                fill.timestamp = if self.gateway.market == "us" {
+                    use chrono::TimeZone;
+                    chrono_tz::America::New_York
+                        .from_local_datetime(&date.and_hms_opt(12, 0, 0).ok_or("보호 주문 거래일 오류")?)
+                        .single()
+                        .ok_or("보호 주문 거래일 오류")?
+                        .to_rfc3339()
+                } else {
+                    format!("{}T09:00:00+09:00", date.format("%Y-%m-%d"))
+                };
                 job.fills.insert(0, fill);
                 0
             }
@@ -1255,7 +1288,7 @@ impl Cycle<'_> {
         if delta > 0 {
             let event = WatchBotRuntimeEventEnvelope {
                 kind: "order_fill".into(),
-                market: "kr".into(),
+                market: self.gateway.market.into(),
                 provider: self.gateway.provider.into(),
                 profile: self.gateway.profile.into(),
                 account: self.gateway.account.into(),

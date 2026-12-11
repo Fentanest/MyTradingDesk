@@ -812,11 +812,26 @@ pub(super) fn normalize_upsert_request(
     }
     let money = super::resolve_job_money(&request.stocks)?;
     request.market_session = normalize_market_session(request.market_session.as_deref(), money)?;
-    if money.is_us() && request.use_broker_stop {
-        return Err(
-            "미장 작업은 브로커 잔류 보호스톱을 지원하지 않습니다. 보호 손절가·보호 익절가만 사용해 주세요."
-                .to_string(),
-        );
+    if request.use_broker_stop {
+        let market = if money.is_us() { "us" } else { "kr" };
+        if money.is_us()
+            && !core_engine_rust::broker_stop_contract::is_supported(&normalize_execution_provider(&request.execution_provider), market)
+        {
+            return Err(
+                "이 증권사의 미장 작업은 브로커 잔류 보호스톱을 지원하지 않습니다. 보호 손절가·보호 익절가만 사용해 주세요."
+                    .to_string(),
+            );
+        }
+        if money.is_us() {
+            if let Some(stop_price) = request.protective_stop_price {
+                if super::WatchBotMoney::to_ledger_usd4_exact(stop_price).is_none() {
+                    return Err(
+                        "미장 증권사 손절가는 $0.0001 이상 소수점 4자리 이하의 정확한 값으로 입력해야 합니다."
+                            .to_string(),
+                    );
+                }
+            }
+        }
     }
     request.interval_seconds = request.interval_seconds.max(MIN_INTERVAL_SECONDS);
     request.quantity_per_trade = request.quantity_per_trade.map(|value| value.max(1));
@@ -1513,6 +1528,41 @@ mod b4_tests {
                 assert!(result.is_ok(), "{symbol} {requested:?}: {result:?}");
                 assert_eq!(request.order_price_type.as_deref(), if requested == Some("limit") { Some("limit") } else { None });
             }
+        }
+    }
+
+    #[test]
+    fn broker_stop_admission_follows_the_shared_contract() {
+        for (symbol, exchange, session, provider, allowed) in [
+            ("AAPL", "NAS", "regular", "kiwoom", true),
+            ("AAPL", "NAS", "regular", "kis", false),
+            ("AAPL", "NAS", "regular", "ls", false),
+            ("AAPL", "NAS", "regular", "toss", true),
+            ("005930", "kospi", "J", "kis", true),
+        ] {
+            let mut request: UpsertWatchBotJobRequest = serde_json::from_value(serde_json::json!({
+                "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
+                "stocks":[{"code":symbol,"exchange":exchange}], "market_session":session,
+                "execution_provider":provider, "use_broker_stop":true,
+            })).unwrap();
+            let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            assert_eq!(result.is_ok(), allowed, "{provider}/{symbol}: {result:?}");
+        }
+        // B1: US broker-stop price must be exact to 4 decimal places and >= $0.0001.
+        for (price, allowed) in [
+            (0.0001, true),
+            (100.0001, true),
+            (0.00004, false),
+            (100.00005, false),
+            (128.00005, false),
+        ] {
+            let mut request: UpsertWatchBotJobRequest = serde_json::from_value(serde_json::json!({
+                "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
+                "stocks":[{"code":"AAPL","exchange":"NAS"}], "market_session":"regular",
+                "execution_provider":"toss", "use_broker_stop":true, "protective_stop_price":price,
+            })).unwrap();
+            let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            assert_eq!(result.is_ok(), allowed, "price {price}: {result:?}");
         }
     }
 }

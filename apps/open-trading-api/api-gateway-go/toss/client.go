@@ -426,6 +426,16 @@ func (c *Client) Call(
 			}()
 		}
 		if method != http.MethodGet {
+			// A registered stop operation records its one-shot attempt durably
+			// before the wire is touched; the boundary is then re-read.
+			if persist := orderguard.SubmissionEvidence(ctx); persist != nil {
+				if err := persist(); err != nil {
+					return nil, nil, err
+				}
+				if err := c.n18GateWindow(ctx, profile, method, path, body, accountHeader); err != nil {
+					return nil, nil, err
+				}
+			}
 			orderguard.MarkSubmissionDispatched(ctx)
 		}
 		resp, err := client.Do(req)
@@ -472,8 +482,15 @@ func (c *Client) Call(
 		}
 		if method != http.MethodGet {
 			decision := orderguard.ClassifyOrderResponse("toss", req.URL.Path, "", status, payload, true)
+			if method == http.MethodDelete && strings.HasPrefix(req.URL.Path, "/api/v1/conditional-orders/") {
+				decision = orderguard.ClassifyTossConditionalCancel(req.URL.Path, status, payload, true)
+			}
 			var parsed map[string]any
 			_ = json.Unmarshal(payload, &parsed)
+			if parsed == nil && method == http.MethodDelete {
+				// 204 No Content has no body; keep a carrier for the decision.
+				parsed = map[string]any{}
+			}
 			outcome = decision.Outcome
 			timing := orderguard.ObserveOrderResponse("toss", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
 			recorded = true

@@ -176,7 +176,7 @@ const capabilities = {
     "overseas_session_field": true,
     "routing_mode": "account_level",
     "FillKind": "reconciled",
-    "BrokerResidentStop": false,
+    "BrokerResidentStop": true,
     "SessionRouting": false,
     "Overseas": true,
     "OverseasReservation": false

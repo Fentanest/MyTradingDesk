@@ -35,8 +35,23 @@
     "requires_org_no": false
   },
   "kiwoom/us": {
-    "supported": false,
-    "status": "deferred"
+    "supported": true,
+    "order_type_code": "34",
+    "allowed_venues": [
+      "NAS",
+      "NYS",
+      "AMS"
+    ],
+    "initial_default_venue": "",
+    "open_order_type_labels": [
+      "34",
+      "STOP LIMIT",
+      "스톱지정가",
+      "stop_limit"
+    ],
+    "requires_trigger_price": true,
+    "requires_limit_price": true,
+    "requires_org_no": false
   },
   "ls/kr": {
     "supported": false,
@@ -47,11 +62,37 @@
     "status": "unsupported"
   },
   "toss/kr": {
-    "supported": false,
-    "status": "deferred"
+    "supported": true,
+    "order_type_code": "STOP",
+    "allowed_venues": [
+      "KRX"
+    ],
+    "initial_default_venue": "KRX",
+    "open_order_type_labels": [
+      "STOP",
+      "SINGLE",
+      "LIMIT"
+    ],
+    "requires_trigger_price": true,
+    "requires_limit_price": true,
+    "requires_org_no": false
   },
   "toss/us": {
-    "supported": false,
-    "status": "deferred"
+    "supported": true,
+    "order_type_code": "STOP",
+    "allowed_venues": [
+      "NAS",
+      "NYS",
+      "AMS"
+    ],
+    "initial_default_venue": "",
+    "open_order_type_labels": [
+      "STOP",
+      "SINGLE",
+      "LIMIT"
+    ],
+    "requires_trigger_price": true,
+    "requires_limit_price": true,
+    "requires_org_no": false
   }
 }

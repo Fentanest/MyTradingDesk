@@ -453,6 +453,18 @@ func ClassifyOrderResponse(provider, path, tr string, status int, raw []byte, co
 	return DecideOrderResponse(responseContract().Adapt(provider, path, tr, status, raw, complete)).PublicProjection()
 }
 
+// ClassifyTossConditionalCancel decides DELETE /api/v1/conditional-orders/{id}.
+// The official success is 204 No Content with an empty body, which no JSON
+// profile field can express; every other status or any body goes through the
+// shared contract profile (409 already-processing stays outcome_unknown).
+func ClassifyTossConditionalCancel(path string, status int, raw []byte, complete bool) ResponseDecision {
+	if complete && status == 204 && len(bytes.TrimSpace(raw)) == 0 &&
+		responseContract().Version == 1 {
+		return DecideOrderResponse(ResponseInput{Available: true, Complete: true, HTTPStatus: status, Success: true}).PublicProjection()
+	}
+	return ClassifyOrderResponse("toss", path, "", status, raw, complete)
+}
+
 // ResponseError carries a sent broker result; it is never a Denial/no-send.
 type ResponseError struct {
 	Decision ResponseDecision

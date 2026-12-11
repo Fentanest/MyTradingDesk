@@ -29,7 +29,8 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 	bounds, bounded := c.Locals(orderInputKey{}).(trustedInputBounds)
 	if op == orderguard.Cancel {
 		if bounded && bounds.Reason == orderguard.DependentStopCancel {
-			if provider != "kiwoom" || market != "kr" || bounds.InputEnd <= 0 {
+			if (provider != "kiwoom" && provider != "toss") || (market != "kr" && market != "us") ||
+				!brokerStopSpecFor(provider, market).Supported || bounds.InputEnd <= 0 {
 				return nil, orderguard.InputUnavailable()
 			}
 			w := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: bounds.Reason}
@@ -57,7 +58,8 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 			w.EndUTC = bounds.SessionEnd
 		}
 		if bounds.Reason == orderguard.StopRestore {
-			if provider != "kiwoom" || market != "kr" || kind != "28" || bounds.InputEnd != 0 || op != orderguard.New {
+			if (provider != "kiwoom" && provider != "toss") || brokerStopSpecFor(provider, market).OrderTypeCode != kind || !brokerStopSpecFor(provider, market).Supported ||
+				bounds.InputEnd != 0 || op != orderguard.New {
 				return nil, orderguard.InputUnavailable()
 			}
 			w.InputValidityReason = orderguard.StopRestore
@@ -314,7 +316,9 @@ func orderWindowPhaseAllowed(provider, market, axis, venue, kind, phase string) 
 		}
 		// A3: 정규화된 세션 종류와 실제 활성 시장 창이 다르면 차단한다.
 		// kind가 비어 있거나 레거시 코드("00"/"LIMIT" 등)면 계약 세션 필터를 건너뛴다.
-		if kind == "daytime" || kind == "non_daytime" {
+		// 브로커 손절 코드("34" kiwoom 정규장 한정, "STOP" toss 미국 개장 전 세션)도
+		// 하드코딩 없이 공용 계약 execution_window_allowlist.us.broker_special_codes 로 판정한다.
+		if kind == "daytime" || kind == "non_daytime" || kind == "34" || kind == "STOP" {
 			if !executionWindowPhaseAllowedByContract(provider, "us", "regular", "", kind, phase) {
 				return false
 			}

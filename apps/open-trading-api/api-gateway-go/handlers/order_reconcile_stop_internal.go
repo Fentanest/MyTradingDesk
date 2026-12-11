@@ -17,13 +17,15 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+// Market is "kr" or "us". A seven-element scope array is the historical KR
+// form; an eight-element array appends the market.
 type stopScope struct {
-	User, Job, Provider, Profile, Account, Symbol, TradingDate string
+	User, Job, Provider, Profile, Account, Symbol, TradingDate, Market string
 }
 
 func parseStopScope(value string) (stopScope, error) {
 	var parts []string
-	if json.Unmarshal([]byte(value), &parts) != nil || len(parts) != 7 {
+	if json.Unmarshal([]byte(value), &parts) != nil || (len(parts) != 7 && len(parts) != 8) {
 		return stopScope{}, errors.New("stop scope unavailable")
 	}
 	for _, part := range parts {
@@ -31,10 +33,20 @@ func parseStopScope(value string) (stopScope, error) {
 			return stopScope{}, errors.New("stop scope unavailable")
 		}
 	}
-	scope := stopScope{parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]}
+	scope := stopScope{parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], "kr"}
+	if len(parts) == 8 {
+		scope.Market = parts[7]
+	}
 	_, invalidDate := time.Parse("20060102", scope.TradingDate)
-	if scope.Profile != "prod" || !brokerStopSpecFor(scope.Provider, "kr").Supported ||
-		invalidDate != nil || !validDomesticOrderCode(scope.Provider, scope.Symbol) {
+	symbolOK := false
+	switch scope.Market {
+	case "kr":
+		symbolOK = validDomesticOrderCode(scope.Provider, scope.Symbol)
+	case "us":
+		symbolOK = normalizeUSStopSymbol(scope.Symbol) == scope.Symbol
+	}
+	if scope.Profile != "prod" || (scope.Market != "kr" && scope.Market != "us") || !scope.spec().Supported ||
+		invalidDate != nil || !symbolOK {
 		return stopScope{}, errors.New("stop scope unsupported")
 	}
 	return scope, nil
@@ -90,12 +102,41 @@ func (r stopFacts) number(key string) *uint64 {
 }
 
 func sameStopOrder(a, b string) bool {
+	if strings.Trim(a, "0123456789") != "" || strings.Trim(b, "0123456789") != "" {
+		// Alphanumeric identifiers (Toss) are opaque: exact comparison only.
+		return a != "" && a == b
+	}
 	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
 	return a != "" && a == b
 }
 
 func realStopOrder(order string) bool {
 	return order != "" && strings.Trim(order, "0123456789") == "" && strings.TrimLeft(order, "0") != ""
+}
+
+// realStopOrderFor/sameStopOrderFor keep the numeric KIS/Kiwoom order numbers
+// (leading zeros ignored) apart from Toss conditionalOrderId / orderId values,
+// which are opaque [A-Za-z0-9_-]{1,64} strings compared exactly.
+func realStopOrderFor(provider, order string) bool {
+	if provider != "toss" {
+		return realStopOrder(order)
+	}
+	if order == "" || len(order) > 64 {
+		return false
+	}
+	for _, r := range order {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func sameStopOrderFor(provider, a, b string) bool {
+	if provider == "toss" {
+		return a != "" && a == b
+	}
+	return sameStopOrder(a, b)
 }
 
 func (r stopFacts) kisExchange(requireName bool) *stopExchangeProof {
@@ -130,20 +171,32 @@ func (r stopFacts) kisExchange(requireName bool) *stopExchangeProof {
 	return &proof
 }
 
-func (r stopFacts) seller(provider string) bool {
-	switch provider {
+func (r stopFacts) seller(scope stopScope) bool {
+	switch scope.Provider {
 	case "kis":
 		return r.text("side") == "01"
+	case "toss":
+		return r.text("side") == "SELL"
 	case "kiwoom":
 		side := strings.TrimLeft(r.text("side"), "+-")
+		if scope.Market == "us" {
+			// ust21050 slby_tp "1" = sell; ust21150 slby_tp_nm is the sell name.
+			return side == "1" || side == "매도" || side == "현금매도"
+		}
 		return side == "매도" || side == "현금매도"
 	default:
 		return false
 	}
 }
 
-func (r stopFacts) stopType(provider string) bool {
-	return brokerStopSpecFor(provider, "kr").matchesOpenOrderType(r.text("order_type"))
+func (r stopFacts) stopType(scope stopScope) bool {
+	if scope.Provider == "toss" {
+		// Conditional rows: the leg type (first.type) is the stop proof; the group
+		// orderType is the LIMIT order the trigger will place.
+		return r.text("stop_type") == scope.spec().OrderTypeCode && scope.spec().matchesOpenOrderType(r.text("stop_type")) &&
+			r.text("order_type") == "LIMIT"
+	}
+	return scope.spec().matchesOpenOrderType(r.text("order_type"))
 }
 
 func readStopContract() (reconcile.Contract, error) {
@@ -157,33 +210,54 @@ func readStopContract() (reconcile.Contract, error) {
 func readStopEvidence(c *fiber.Ctx, d *Deps, contract reconcile.Contract, scope stopScope, key string, history bool, venue string) (stopEvidence, error) {
 	var native [][]byte
 	var err error
+	var perPage []tossStopPage
 	profile := "kiwoom_kr_pending"
-	if scope.Provider == "kis" {
+	if scope.Provider == "toss" {
+		perPage, err = tossStopPages(c.UserContext(), d, scope, history)
+		for _, page := range perPage {
+			native = append(native, page.Raw)
+		}
+	} else if scope.Provider == "kis" {
 		profile = "kis_kr_possible"
 		if history {
 			profile = "kis_kr_history"
 		}
 		native, err = kisStopPages(executionKISContext(c), d, scope, history, venue)
+	} else if scope.Market == "us" {
+		profile = "kiwoom_us_pending"
+		if history {
+			profile = "kiwoom_us_history"
+		}
+		native, err = kiwoomUSStopPages(c.UserContext(), d, scope, history)
 	} else {
 		if history {
 			profile = "kiwoom_kr_history"
 		}
 		native, err = kiwoomStopPages(c.UserContext(), d, scope, history, venue)
 	}
+	if scope.Provider == "toss" {
+		profile = "toss_conditional"
+	}
 	evidence := stopEvidence{Scope: key, Selector: contract.Profiles[profile].Selector, QueryVenue: venue, ReceivedAt: n18Now(d)}
 	if len(native) == 0 && err == nil {
 		err = errors.New("stop query has no pages")
 	}
 	seen := make(map[string]bool, len(native))
-	for _, raw := range native {
+	for index, raw := range native {
 		digest := orderguard.Digest(raw)
+		pageProfile := profile
+		if perPage != nil {
+			// OPEN and CLOSED queries may legitimately return identical empty pages.
+			pageProfile = perPage[index].Profile
+			digest += "|" + perPage[index].Tag
+		}
 		if seen[digest] {
 			evidence.Failure = "repeated_page"
 			return evidence, errors.New("stop query repeated a page")
 		}
 		seen[digest] = true
 		evidence.PageHashes = append(evidence.PageHashes, digest)
-		page, pageErr := reconcile.PreservePage(contract, profile, raw)
+		page, pageErr := reconcile.PreservePage(contract, pageProfile, raw)
 		if pageErr != nil {
 			evidence.Failure = "invalid_native_page"
 			return evidence, pageErr
@@ -210,31 +284,55 @@ type stopPreflight struct {
 	KISExchange *stopExchangeProof `json:"kis_exchange,omitempty"`
 }
 
-func proveStopPreflight(scope stopScope, e stopEvidence, orderNo, organization string) (stopPreflight, error) {
+func proveStopPreflight(scope stopScope, e stopEvidence, orderNo, organization, venue string) (stopPreflight, error) {
 	var unique *stopPreflight
-	if !e.Complete || !realStopOrder(orderNo) {
+	if !e.Complete || !realStopOrderFor(scope.Provider, orderNo) {
 		return stopPreflight{}, errors.New("stop preflight incomplete")
 	}
 	for _, page := range e.Pages {
 		for _, native := range page.Rows {
 			row := stopFacts(native)
-			if !sameStopOrder(row.text("order_no"), orderNo) ||
-				normalizeDomesticStockCode(row.text("symbol")) != scope.Symbol {
+			if page.Profile == "toss_orders" {
 				continue
 			}
-			if unique != nil || !row.seller(scope.Provider) || !row.stopType(scope.Provider) {
+			if !sameStopOrderFor(scope.Provider, row.text("order_no"), orderNo) ||
+				scope.symbolOf(row.text("symbol")) != scope.Symbol {
+				continue
+			}
+			if unique != nil || !row.seller(scope) || !row.stopType(scope) {
 				return stopPreflight{}, errors.New("stop ownership or type is ambiguous")
 			}
 			stop := stopOrder{OrderNo: orderNo, OrganizationNo: row.text("organization_no")}
 			var exchange *stopExchangeProof
 			possible := row.number("possible_qty")
-			spec := brokerStopSpecFor(scope.Provider, "kr")
+			spec := scope.spec()
 			if scope.Provider == "kis" {
 				exchange = row.kisExchange(true)
 				if exchange == nil || (spec.RequiresOrgNo && stop.OrganizationNo == "") || (organization != "" && organization != stop.OrganizationNo) {
 					return stopPreflight{}, errors.New("KIS stop exchange or organization mismatch")
 				}
 				stop.Venue, stop.ExchangeDivision = exchange.ID, exchange.Division
+			} else if scope.Provider == "toss" {
+				// An un-triggered, watching, single-leg SELL STOP of this market is the
+				// only preflight-provable shape; a triggered or two-leg row is not ours.
+				// The venue is the caller's confirmed exchange (NAS/NYS/AMS for us);
+				// a Toss row carries only the market, so the venue is bound, not read.
+				if row.text("market") != strings.ToUpper(scope.Market) || row.text("second_stop_type") != "" || row.text("triggered_order_no") != "" ||
+					row.text("state") != "WATCHING" || row.text("stop_state") != "WATCHING" || !spec.allowsVenue(venue) {
+					return stopPreflight{}, errors.New("Toss stop is not a watching single stop of this market")
+				}
+				stop.Venue = venue
+				possible = scope.qty(row, "ordered_qty")
+			} else if scope.Market == "us" {
+				// ust21050 rows carry only the exchange group name ("미국"), so the
+				// exact exchange is the caller's asserted venue; a row that does
+				// name NASDAQ/NYSE/AMEX must agree with it.
+				named := kiwoomExchangeNameCode(row.text("venue"))
+				if !spec.allowsVenue(venue) || (named != "" && named != venue) {
+					return stopPreflight{}, errors.New("Kiwoom US stop exchange mismatch")
+				}
+				stop.Venue = venue
+				possible = scope.qty(row, "remaining_qty")
 			} else {
 				if row.text("account_no") != scope.Account || row.text("smart_routing") == "Y" {
 					return stopPreflight{}, errors.New("Kiwoom stop account or exchange mismatch")
@@ -250,7 +348,7 @@ func proveStopPreflight(scope stopScope, e stopEvidence, orderNo, organization s
 				}
 				possible = row.number("remaining_qty")
 			}
-			ordered, trigger, limit := row.number("ordered_qty"), row.number("stop_price"), row.number("limit_price")
+			ordered, trigger, limit := scope.qty(row, "ordered_qty"), scope.price(row, "stop_price"), scope.price(row, "limit_price")
 			if !spec.allowsVenue(stop.Venue) || possible == nil || ordered == nil || trigger == nil || limit == nil ||
 				*possible == 0 || *possible > *ordered ||
 				(spec.RequiresTrigger && *trigger == 0) || (spec.RequiresLimit && *limit == 0) {
@@ -465,6 +563,7 @@ func stopReceiptDecision(body json.RawMessage) orderguard.ResponseDecision {
 		RawDecision   orderguard.ResponseDecision `json:"_order_response"`
 		Kiwoom        json.RawMessage             `json:"kiwoom"`
 		KIS           json.RawMessage             `json:"kis"`
+		Toss          json.RawMessage             `json:"toss"`
 	}
 	if json.Unmarshal(body, &dto) != nil {
 		return orderguard.ResponseDecision{}
@@ -474,7 +573,7 @@ func stopReceiptDecision(body json.RawMessage) orderguard.ResponseDecision {
 			return decision
 		}
 	}
-	for _, nested := range []json.RawMessage{dto.Kiwoom, dto.KIS} {
+	for _, nested := range []json.RawMessage{dto.Kiwoom, dto.KIS, dto.Toss} {
 		if len(nested) != 0 {
 			if decision := stopReceiptDecision(nested); decision.Supported() {
 				return decision
@@ -492,6 +591,9 @@ func stopQuantityString(n *uint64) string {
 }
 
 func assembleStopObservation(contract reconcile.Contract, scope stopScope, record stopRecord, evidence stopEvidence) stopObservation {
+	if scope.Provider == "toss" {
+		return assembleTossStopObservation(contract, scope, record, evidence)
+	}
 	cmd := record.Command
 	in := reconcile.Input{OperationID: cmd.OperationID, Version: 1, ExpectedScope: cmd.Scope,
 		ObservedScope: evidence.Scope, ReadOK: evidence.Complete, Complete: evidence.Complete,
@@ -522,7 +624,7 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 	for _, page := range evidence.Pages {
 		for _, row := range page.Rows {
 			fact := stopFacts(row)
-			if normalizeDomesticStockCode(fact.text("symbol")) != scope.Symbol ||
+			if scope.symbolOf(fact.text("symbol")) != scope.Symbol ||
 				(scope.Provider == "kis" && fact.text("order_date") != scope.TradingDate) {
 				continue
 			}
@@ -551,13 +653,13 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 	result.OriginalOrderNo, result.OrderNo = target, target
 	result.OrganizationNo = original.text("organization_no")
 	result.KISExchange = original.kisExchange(false)
-	result.FilledQty = original.number("filled_qty")
+	result.FilledQty = scope.qty(original, "filled_qty")
 	result.CumulativeAmount = original.number("cumulative_filled_amount")
 	in.ExpectedOrderNo, in.OrderNo, in.OriginalOrderNo = target, target, target
-	in.StopVerified = original.stopType(scope.Provider)
-	in.Ordered = stopQuantityString(original.number("ordered_qty"))
+	in.StopVerified = original.stopType(scope)
+	in.Ordered = stopQuantityString(scope.qty(original, "ordered_qty"))
 	in.Filled = stopQuantityString(result.FilledQty)
-	remaining := original.number("remaining_qty")
+	remaining := scope.qty(original, "remaining_qty")
 	in.Remaining = stopQuantityString(remaining)
 
 	venueOK := original.text("venue") == evidence.QueryVenue
@@ -568,12 +670,18 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 			result.Venue = result.KISExchange.ID
 		}
 	}
-	in.Conflicting = in.Conflicting || !original.seller(scope.Provider) || !venueOK
+	if scope.Market == "us" {
+		// History/pending rows name only the exchange group; a row that does name
+		// NASDAQ/NYSE/AMEX must agree with the registered exchange.
+		named := kiwoomExchangeNameCode(original.text("venue"))
+		venueOK = scope.spec().allowsVenue(evidence.QueryVenue) && (named == "" || named == evidence.QueryVenue)
+	}
+	in.Conflicting = in.Conflicting || !original.seller(scope) || !venueOK
 	if cmd.Stop == nil {
 		in.Conflicting = in.Conflicting || cmd.Quantity == 0 ||
 			in.Ordered != strconv.FormatUint(cmd.Quantity, 10)
 		if in.Operation == "stop_new" {
-			trigger, price := original.number("stop_price"), original.number("limit_price")
+			trigger, price := scope.price(original, "stop_price"), scope.price(original, "limit_price")
 			in.Conflicting = in.Conflicting || trigger == nil || price == nil ||
 				*trigger != cmd.TriggerPrice || *price != cmd.LimitPrice
 		}
@@ -587,6 +695,12 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 			result.CancelledQty = original.number("cancelled_qty")
 			in.CancelConfirmed = original.text("cancel_flag") == "Y" ||
 				(result.CancelledQty != nil && *result.CancelledQty > 0)
+		} else if scope.Market == "us" {
+			// ust21150 has no linked original-number column, so the cancelled
+			// quantity and cancel state come from the original order row itself.
+			result.CancelledQty = scope.qty(original, "cancelled_qty")
+			state := original.text("state")
+			in.CancelConfirmed = (result.CancelledQty != nil && *result.CancelledQty > 0) || state == "취소" || state == "취소확인"
 		} else {
 			in.CancelConfirmed = original.text("state") == "취소확인"
 			// An explicit cancellation history row may be the original or the
@@ -601,7 +715,7 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 					matches := 0
 					for _, candidate := range cancelEvents {
 						if sameStopOrder(candidate.text("order_no"), event) &&
-							candidate.text("venue") == evidence.QueryVenue && candidate.seller(scope.Provider) {
+							candidate.text("venue") == evidence.QueryVenue && candidate.seller(scope) {
 							matches++
 						}
 					}
@@ -617,8 +731,8 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 	if child != nil {
 		childNo := child.text("order_no")
 		result.ChildOrderNo = &childNo
-		result.ChildRemaining = child.number("remaining_qty")
-		filled := child.number("filled_qty")
+		result.ChildRemaining = scope.qty(child, "remaining_qty")
+		filled := scope.qty(child, "filled_qty")
 		childVenueOK := child.text("venue") == evidence.QueryVenue
 		if scope.Provider == "kis" {
 			proof := child.kisExchange(false)
@@ -627,7 +741,7 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 				child.text("organization_no") == result.OrganizationNo
 		}
 		result.ChildrenComplete = result.ChildrenComplete && realStopOrder(childNo) &&
-			child.seller(scope.Provider) && childVenueOK && result.ChildRemaining != nil && filled != nil
+			child.seller(scope) && childVenueOK && result.ChildRemaining != nil && filled != nil
 		cancel := cmd.Stop != nil
 		if !result.ChildrenComplete || (cancel && (*result.ChildRemaining != 0 || remaining == nil || *remaining != 0)) ||
 			(result.FilledQty != nil && *result.FilledQty > 0 && *result.FilledQty != *filled) {
@@ -806,12 +920,13 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 		}
 		if cmd.CancelOperationID == "" {
 			scope, scopeErr := parseStopScope(cmd.Scope)
-			spec := brokerStopSpecFor(scope.Provider, "kr")
+			spec := scope.spec()
 			venueOK := spec.allowsVenue(cmd.Venue)
 			if cmd.ReattachOf == "" {
 				if scope.Provider == "kis" {
 					venueOK = venueOK && cmd.Venue == spec.InitialDefaultVenue
-				} else {
+				} else if scope.Market != "us" {
+					// A US stop needs the confirmed listing exchange; never defaulted.
 					venueOK = venueOK || cmd.Venue == ""
 				}
 			}
@@ -919,9 +1034,9 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 	}
 	observation := assembleStopObservation(contract, scope, record, evidence)
 	now := n18Now(d)
-	if d.OrderAuthority != nil && now.In(kstZone).Format("20060102") == scope.TradingDate {
-		kind := brokerStopSpecFor(scope.Provider, "kr").OrderTypeCode
-		_, err := d.OrderAuthority.executionWindow(scope.Provider, "kr", venue, kind, orderguard.New, now)
+	if d.OrderAuthority != nil && stopTradingDate(scope, now) == scope.TradingDate {
+		kind := scope.spec().OrderTypeCode
+		_, err := d.OrderAuthority.executionWindow(scope.Provider, scope.Market, venue, kind, orderguard.New, now)
 		observation.SessionOpen = err == nil
 	}
 	if observation.SessionOpen && record.RestoreID != "" {
@@ -935,7 +1050,9 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 			observation.SessionChanged = true
 		}
 	}
-	if scope.Provider == "kiwoom" && observation.FilledQty != nil && *observation.FilledQty > 0 &&
+	// ust21050/ust21150 carry no cumulative fill amount, so a US stop with fills
+	// stays unconfirmed (fail-closed) instead of inventing an amount.
+	if scope.Provider == "kiwoom" && scope.Market == "kr" && observation.FilledQty != nil && *observation.FilledQty > 0 &&
 		observation.CumulativeAmount == nil && observation.OrderNo != "" {
 		pending, err := readStopEvidence(c, d, contract, scope, request.Scope, false, "")
 		if err != nil {
@@ -950,7 +1067,7 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 					row := stopFacts(native)
 					filled := row.number("filled_qty")
 					if sameStopOrder(row.text("order_no"), observation.OrderNo) &&
-						row.text("account_no") == scope.Account && row.seller(scope.Provider) &&
+						row.text("account_no") == scope.Account && row.seller(scope) &&
 						normalizeDomesticStockCode(row.text("symbol")) == scope.Symbol &&
 						filled != nil && *filled == *observation.FilledQty {
 						amounts = append(amounts, row.number("cumulative_filled_amount"))
@@ -1008,8 +1125,11 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 func (s stopLedger) claimAttempt(id, scope string, now time.Time) error {
 	return s.change(id, func(record *stopRecord) error {
 		cmd := record.Command
-		if cmd.Purpose != "orphan_cancel" && now.In(kstZone).Format("20060102") != cmd.TradingDate {
-			return orderguard.SessionUnavailable()
+		if cmd.Purpose != "orphan_cancel" {
+			owner, scopeErr := parseStopScope(cmd.Scope)
+			if scopeErr != nil || stopTradingDate(owner, now) != cmd.TradingDate {
+				return orderguard.SessionUnavailable()
+			}
 		}
 		if cmd.Scope != scope || record.Attempted || len(record.Receipt) != 0 || !s.registeredLink(cmd) {
 			return errors.New("registered stop operation has no available send")
@@ -1071,6 +1191,7 @@ func (s stopLedger) finish(id, scope string, raw json.RawMessage, coreKiwoomNoSe
 		if record.Command.Purpose == orderguard.DependentStopCancel || record.Command.Purpose == "orphan_cancel" {
 			var payload struct {
 				Kiwoom json.RawMessage `json:"kiwoom"`
+				Toss   json.RawMessage `json:"toss"`
 			}
 			if json.Unmarshal(raw, &payload) != nil {
 				return errors.New("invalid stop receipt")
@@ -1079,7 +1200,7 @@ func (s stopLedger) finish(id, scope string, raw json.RawMessage, coreKiwoomNoSe
 				len(record.KiwoomAck) == 0 {
 				return errors.New("Kiwoom stop cancellation ACK was not recorded")
 			}
-			if len(payload.Kiwoom) != 0 {
+			if len(payload.Kiwoom) != 0 || len(payload.Toss) != 0 {
 				decision := stopReceiptDecision(raw)
 				projected, err := json.Marshal(map[string]any{"order_response": decision.PublicProjection()})
 				if err != nil {
@@ -1114,7 +1235,7 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 		now := n18Now(d)
 		switch cmd.Endpoint {
 		case "preflight":
-			if now.In(kstZone).Format("20060102") != scope.TradingDate {
+			if stopTradingDate(scope, now) != scope.TradingDate {
 				return inputUnknown(c, 422, "stop_input_trading_date_mismatch")
 			}
 			contract, err := readStopContract()
@@ -1128,7 +1249,7 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 				}
 				return inputUnknown(c, 502, "stop_preflight_read_unverified")
 			}
-			proof, err := proveStopPreflight(scope, query, cmd.OrderNo, cmd.OrganizationNo)
+			proof, err := proveStopPreflight(scope, query, cmd.OrderNo, cmd.OrganizationNo, cmd.Venue)
 			if err != nil {
 				return inputUnknown(c, 422, "stop_preflight_unverified")
 			}
@@ -1138,14 +1259,16 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 			}
 			return c.JSON(proof)
 		case "stop_session":
-			spec := brokerStopSpecFor(scope.Provider, "kr")
+			spec := scope.spec()
 			if !spec.allowsVenue(cmd.Venue) {
 				return inputUnknown(c, 422, "stop_venue_unverified")
 			}
-			if d.OrderAuthority == nil || now.In(kstZone).Format("20060102") != scope.TradingDate {
+			if d.OrderAuthority == nil || stopTradingDate(scope, now) != scope.TradingDate {
 				return c.JSON(fiber.Map{"session_end_utc": nil})
 			}
-			window, err := d.OrderAuthority.executionWindow(scope.Provider, "kr", cmd.Venue, spec.OrderTypeCode, orderguard.New, now)
+			// KR: the venue session. US: only the calendar-owned regular window
+			// (kind "34" admits no other US phase); everything else is null.
+			window, err := d.OrderAuthority.executionWindow(scope.Provider, scope.Market, cmd.Venue, spec.OrderTypeCode, orderguard.New, now)
 			if err != nil {
 				return c.JSON(fiber.Map{"session_end_utc": nil})
 			}
@@ -1217,6 +1340,8 @@ func stopAccountMatches(d *Deps, scope stopScope) bool {
 	switch scope.Provider {
 	case "kiwoom":
 		return kiwoomStopAccountMatches(d, scope)
+	case "toss":
+		return tossStopAccountMatches(d, scope)
 	case "kis":
 		if d.Auth == nil || d.Auth.Config() == nil {
 			return false
@@ -1229,10 +1354,47 @@ func stopAccountMatches(d *Deps, scope stopScope) bool {
 }
 
 func (cmd stopCommand) orderJSON() (json.RawMessage, error) {
-	return cmd.orderJSONFor("kiwoom")
+	return cmd.orderJSONFor("kiwoom", "kr")
 }
 
-func (cmd stopCommand) orderJSONFor(provider string) (json.RawMessage, error) {
+// usOrderJSON is the overseas-order body (prepareOverseasCall input) for a US
+// stop command. Prices are USD fixed point at 10_000 and rendered exactly.
+func (cmd stopCommand) usOrderJSON(provider string) (json.RawMessage, error) {
+	if cmd.Stop != nil {
+		return json.Marshal(map[string]any{"PDNO": cmd.Symbol, "OVRS_EXCG_CD": cmd.Stop.Venue,
+			"RVSE_CNCL_DVSN_CD": "02", "ORGN_ODNO": cmd.Stop.OrderNo})
+	}
+	if cmd.Quantity == 0 || cmd.Venue == "" {
+		return nil, errors.New("US stop order incomplete")
+	}
+	order := map[string]any{"PDNO": cmd.Symbol, "OVRS_EXCG_CD": cmd.Venue, "ORD_QTY": strconv.FormatUint(cmd.Quantity, 10),
+		"ord_dv": "sell", "ORD_DVSN": "00"}
+	switch {
+	case cmd.TriggerPrice > 0:
+		if cmd.LimitPrice == 0 {
+			return nil, errors.New("US stop order incomplete")
+		}
+		order["stop_price"] = formatScaledUSD4(cmd.TriggerPrice)
+		order["OVRS_ORD_UNPR"] = formatScaledUSD4(cmd.LimitPrice)
+		if provider != "toss" {
+			// Kiwoom STOP LIMIT is verified only in the regular session. A Toss
+			// conditional order fires in any open session, so it names none.
+			order["session"] = "regular"
+		}
+	case cmd.OrderType == "market":
+		order["ORD_DVSN"], order["OVRS_ORD_UNPR"] = "03", "0"
+	case cmd.OrderType == "limit" && cmd.LimitPrice > 0:
+		order["OVRS_ORD_UNPR"] = formatScaledUSD4(cmd.LimitPrice)
+	default:
+		return nil, errors.New("US stop order incomplete")
+	}
+	return json.Marshal(order)
+}
+
+func (cmd stopCommand) orderJSONFor(provider, market string) (json.RawMessage, error) {
+	if market == "us" {
+		return cmd.usOrderJSON(provider)
+	}
 	if cmd.Stop != nil {
 		if provider == "kis" {
 			return json.Marshal(map[string]any{
@@ -1259,8 +1421,8 @@ func (cmd stopCommand) orderJSONFor(provider string) (json.RawMessage, error) {
 }
 
 func (s stopLedger) verifyEnvelope(envelope orderInputEnvelope, now time.Time) (string, error) {
-	if !brokerStopSpecFor(envelope.Provider, envelope.Market).Supported || envelope.Market != "kr" ||
-		envelope.RequestID != envelope.OperationID {
+	if !brokerStopSpecFor(envelope.Provider, envelope.Market).Supported ||
+		(envelope.Market != "kr" && envelope.Market != "us") || envelope.RequestID != envelope.OperationID {
 		return "", errors.New("registered stop envelope has wrong scope")
 	}
 	record, err := s.read(envelope.OperationID)
@@ -1270,14 +1432,15 @@ func (s stopLedger) verifyEnvelope(envelope orderInputEnvelope, now time.Time) (
 	cmd := record.Command
 	scope, err := parseStopScope(cmd.Scope)
 	if err != nil || scope.User != envelope.UserID || scope.Provider != envelope.Provider ||
-		scope.TradingDate != now.In(kstZone).Format("20060102") || cmd.Purpose != envelope.Reason {
+		scope.Market != envelope.Market ||
+		scope.TradingDate != stopTradingDate(scope, now) || cmd.Purpose != envelope.Reason {
 		return "", errors.New("registered stop envelope scope mismatch")
 	}
 	var inputEnd int64
 	if cmd.InputEnd != nil {
 		inputEnd = *cmd.InputEnd
 	}
-	expected, err := cmd.orderJSONFor(envelope.Provider)
+	expected, err := cmd.orderJSONFor(envelope.Provider, envelope.Market)
 	if err != nil || inputEnd != envelope.InputEnd {
 		return "", errors.New("registered stop envelope validity mismatch")
 	}
@@ -1300,7 +1463,7 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 	request.Endpoint = ""
 	if request.Purpose == "orphan_cancel" && request.InputEnd == nil &&
 		errors.Is(err, os.ErrNotExist) && s.verifiedCancellation(request) {
-		raw, encodeErr := request.orderJSONFor(scope.Provider)
+		raw, encodeErr := request.orderJSONFor(scope.Provider, scope.Market)
 		if encodeErr != nil {
 			return inputUnknown(c, 422, "stop_input_invalid")
 		}
@@ -1310,7 +1473,7 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 		c.Request().Header.Set("X-Confirm-Live", "yes")
 		c.Request().URI().SetQueryString("execution_provider=" + scope.Provider + "&execution_profile=prod")
 		c.Request().SetBody(raw)
-		c.Path("/api/domestic-stock/order/cancel")
+		c.Path(stopCancelRoute(scope.Market))
 		return c.RestartRouting()
 	}
 	same, compareErr := sameStopJSON(record.Command, request)
@@ -1319,7 +1482,7 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 	}
 	now := n18Now(d)
 	envelope := orderInputEnvelope{Version: 1, RequestID: request.OperationID, OperationID: request.OperationID,
-		IssuedAt: now.Unix(), Market: "kr", Provider: scope.Provider, Profile: scope.Profile,
+		IssuedAt: now.Unix(), Market: scope.Market, Provider: scope.Provider, Profile: scope.Profile,
 		UserID: scope.User, Reason: request.Purpose}
 	if request.InputEnd != nil {
 		envelope.InputEnd = *request.InputEnd
@@ -1329,7 +1492,25 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 		if d.OrderAuthority != nil {
 			venue, kind := request.Venue, ""
 			blocked := false
-			if scope.Provider == "kis" {
+			if scope.Market == "us" {
+				// US stops use kind "34", which the window layer opens only inside
+				// the calendar-owned regular session. Exits use the non-daytime
+				// windows; a market exit additionally needs the regular session.
+				kind = "non_daytime"
+				if request.TriggerPrice > 0 {
+					kind = scope.spec().OrderTypeCode
+				}
+			} else if scope.Provider == "toss" {
+				kind = "LIMIT"
+				if request.TriggerPrice > 0 {
+					kind = scope.spec().OrderTypeCode
+				} else if request.OrderType == "market" {
+					kind = "MARKET"
+				}
+				if venue == "" {
+					venue = tossDomesticVenue(d.OrderAuthority.Capability("toss", scope.Profile, "kr", request.Symbol, "SELL", "").AllowedVenues)
+				}
+			} else if scope.Provider == "kis" {
 				switch {
 				case request.TriggerPrice > 0:
 					kind = brokerStopSpecFor("kis", "kr").OrderTypeCode
@@ -1372,12 +1553,21 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 				}
 			}
 			if !blocked {
-				window, err = d.OrderAuthority.executionWindow(scope.Provider, "kr", venue, kind, orderguard.New, now)
+				if scope.Market == "us" && request.TriggerPrice == 0 && request.OrderType == "market" && usOrderSession(now) != "regular" {
+					err = orderguard.SessionUnavailable()
+				} else {
+					window, err = d.OrderAuthority.executionWindow(scope.Provider, scope.Market, venue, kind, orderguard.New, now)
+				}
 			}
 		}
 		if window == nil || err != nil {
 			denial := fiber.Map{"status": "error", "sent": false, "blocked": true, "phase": "admission_rejected",
 				"code": "order_session_unavailable", "message": "주문 세션을 확인할 수 없어 전송하지 않았습니다"}
+			if (scope.Market == "us" || scope.Provider == "toss") && request.TriggerPrice > 0 {
+				// Kiwoom US STOP LIMIT and Toss conditional stops are verified only
+				// in the regular session.
+				denial["message"] = kiwoomUSStopRegularOnly
+			}
 			if raw, err := json.Marshal(denial); err != nil || s.finish(request.OperationID, request.Scope, raw, false) != nil {
 				return inputUnknown(c, 503, "stop_receipt_unavailable")
 			}
@@ -1385,7 +1575,7 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 		}
 		envelope.SessionEnd = window.EndUTC
 	}
-	envelope.Order, err = request.orderJSONFor(scope.Provider)
+	envelope.Order, err = request.orderJSONFor(scope.Provider, scope.Market)
 	if err != nil {
 		return inputUnknown(c, 422, "stop_input_invalid")
 	}
@@ -1397,4 +1587,12 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 	c.Request().Header.Set(orderInputSignature, orderguard.Sign(d.FillStream.key, orderInputPurpose, raw))
 	c.Path("/internal/watch-bot/order")
 	return c.RestartRouting()
+}
+
+// stopCancelRoute is the internal order-cancel route for a stop scope's market.
+func stopCancelRoute(market string) string {
+	if market == "us" {
+		return "/api/overseas-stock/order/order-rvsecncl"
+	}
+	return "/api/domestic-stock/order/cancel"
 }

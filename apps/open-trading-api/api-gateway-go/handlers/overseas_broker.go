@@ -14,6 +14,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
@@ -49,14 +50,21 @@ type overseasSessionPolicy struct {
 }
 
 type overseasPreparedCall struct {
-	Mutation   orderguard.Operation `json:"-"`
-	Provider   string               `json:"provider"`
-	Operation  string               `json:"operation"`
-	Resource   string               `json:"resource"`
-	Session    string               `json:"-"`
-	Selector   string               `json:"selector,omitempty"`
-	HTTPMethod string               `json:"http_method,omitempty"`
-	Body       map[string]any       `json:"body,omitempty"`
+	Mutation  orderguard.Operation `json:"-"`
+	Provider  string               `json:"provider"`
+	Operation string               `json:"operation"`
+	Resource  string               `json:"resource"`
+	Session   string               `json:"-"`
+	// BrokerStop marks a kiwoom/us ust20001 trde_tp "34" STOP LIMIT order. Its
+	// execution window kind is the stop code, which only the regular session opens.
+	BrokerStop bool `json:"-"`
+	// TossStop marks a toss/us conditional-order stop (POST
+	// /api/v1/conditional-orders). Its window kind is "STOP", which opens every
+	// calendar-open US session; the wire body is rebuilt by placeTossConditionalStop.
+	TossStop   *tossStopOrder `json:"-"`
+	Selector   string         `json:"selector,omitempty"`
+	HTTPMethod string         `json:"http_method,omitempty"`
+	Body       map[string]any `json:"body,omitempty"`
 }
 
 func normalizeOverseasSession(value string) string {
@@ -185,9 +193,14 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 	if err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	if prepared.TossStop != nil {
+		prepared.Body["expireDate"] = tossUSExpireDate(d)
+	}
 	// A3: 정규화한 세션이 실행 창 종류를 결정한다. daytime 계열만 전용 창을
 	// 쓰고, 나머지(프리·정규·애프터)는 비-주간 창으로 검증한다.
-	if session == "daytime" {
+	if prepared.BrokerStop || prepared.TossStop != nil {
+		// Keep the stop window kind chosen by prepareOverseasCall.
+	} else if session == "daytime" {
 		prepared.Session = "daytime"
 	} else {
 		prepared.Session = "non_daytime"
@@ -249,7 +262,7 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 		opID, regErr := d.preRegisterReconcile(c, reconcileOp, broker.Name(), executionProfile(c, d), "us",
 			strings.ToUpper(strings.TrimSpace(mapString(raw, "PDNO", "symbol", "stock_code"))), side,
 			mapString(raw, "ORD_QTY", "FT_ORD_QTY", "quantity"), mapString(raw, "OVRS_ORD_UNPR", "FT_ORD_UNPR3", "price"),
-			mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no"), traceID, false)
+			mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no"), traceID, prepared.BrokerStop || prepared.TossStop != nil)
 		if regErr != nil {
 			// Independent cancel is always sent; record the failed preparation
 			// and go through the existing egress boundary (recovered later).
@@ -286,7 +299,8 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 }
 
 func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[string]any) (overseasPreparedCall, error) {
-	if !brokerStopSpecFor(provider, "us").Supported && asString(raw["stop_price"]) != "" && asString(raw["stop_price"]) != "0" {
+	stopRequested := (asString(raw["stop_price"]) != "" && asString(raw["stop_price"]) != "0") || mapBool(raw, "use_broker_stop")
+	if stopRequested && !brokerStopSpecFor(provider, "us").Supported {
 		return overseasPreparedCall{}, errBrokerStopUnsupported(provider)
 	}
 	symbol := strings.ToUpper(strings.TrimSpace(mapString(raw, "PDNO", "symbol", "stock_code")))
@@ -351,6 +365,33 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 		}
 		apiID := "ust20000"
 		body := map[string]any{"stex_tp": stex, "stk_cd": symbol}
+		if stopRequested {
+			// Broker-resident STOP LIMIT (ust20001 trde_tp "34"). Official wire:
+			// docs/broker-apis/attachments/kiwoom/getApiInfoListAjax-20261111.json
+			// resp_data[299] ust20001 (stop_pric, ord_uv, ord_qty, stex_tp, stk_cd) and
+			// notice seqid=70. The spec does not state whether "34" is accepted outside
+			// the US regular session, so every other session fails closed here and in
+			// the execution window (kind "34" opens only the calendar `regular` window).
+			if operation != "order" || isModify || isCancel || !isSell {
+				return overseasPreparedCall{}, errors.New(kiwoomUSStopRegularOnly)
+			}
+			if requested := mapString(raw, "session"); requested != "" && normalizeOverseasSession(requested) != "regular" {
+				return overseasPreparedCall{}, errors.New(kiwoomUSStopRegularOnly)
+			}
+			stop, stopOK := parseScaledUSD4(mapString(raw, "stop_price"))
+			limit, limitOK := parseScaledUSD4(price)
+			shares, sharesOK := parseScaledUSD4(qty)
+			if !stopOK || !limitOK || !sharesOK || stop == 0 || limit == 0 || shares == 0 || shares%usStopPriceScale != 0 {
+				return overseasPreparedCall{}, fmt.Errorf("증권사 손절에는 양의 손절가·지정가와 정수 수량이 필요합니다")
+			}
+			spec := brokerStopSpecFor("kiwoom", "us")
+			body["ord_qty"] = formatScaledUSD4(shares)
+			body["ord_uv"] = formatScaledUSD4(limit)
+			body["stop_pric"] = formatScaledUSD4(stop)
+			body["trde_tp"] = spec.OrderTypeCode
+			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/us/ordr",
+				Selector: "ust20001", HTTPMethod: http.MethodPost, Body: body, BrokerStop: true, Session: spec.OrderTypeCode}, nil
+		}
 		if isModify {
 			apiID = "ust20002"
 			body["orig_ord_no"] = original
@@ -415,9 +456,41 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 		}}
 		return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/overseas-stock/order", Selector: selector, HTTPMethod: http.MethodPost, Body: body}, nil
 	case "toss":
+		if stopRequested {
+			// Broker-resident conditional order (toss_openapi.json POST
+			// /api/v1/conditional-orders: SINGLE/LIMIT SELL; overseas orders fire in
+			// every tradable session). Only a new confirmed-exchange sell with
+			// positive trigger/limit prices and a whole share count is allowed.
+			venue, venueErr := kiwoomOverseasExchange(exchange)
+			venue = map[string]string{"ND": "NAS", "NY": "NYS", "NA": "AMS"}[venue]
+			if operation != "order" || isModify || isCancel || !isSell || venueErr != nil || venue == "" {
+				return overseasPreparedCall{}, errors.New(tossStopRegularOnly)
+			}
+			stop, stopOK := parseScaledUSD4(mapString(raw, "stop_price"))
+			limit, limitOK := parseScaledUSD4(price)
+			shares, sharesOK := parseScaledUSD4(qty)
+			if !stopOK || !limitOK || !sharesOK || stop == 0 || limit == 0 || shares == 0 || shares%usStopPriceScale != 0 ||
+				shares/usStopPriceScale > math.MaxInt32 {
+				return overseasPreparedCall{}, fmt.Errorf("증권사 손절에는 양의 손절가·지정가와 정수 수량이 필요합니다")
+			}
+			order := &tossStopOrder{Action: "SELL", StockCode: symbol, Venue: venue, Quantity: int(shares / usStopPriceScale),
+				Trigger: formatScaledUSD4(stop), Limit: formatScaledUSD4(limit), Positive: true}
+			body := tossConditionalStopBody(tossClientOrderID(c), tossStopSymbol("us", symbol), order.Quantity, order.Trigger, order.Limit, "")
+			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/conditional-orders",
+				HTTPMethod: http.MethodPost, Body: body, TossStop: order, Session: brokerStopSpecFor("toss", "us").OrderTypeCode}, nil
+		}
 		if isCancel {
 			if original == "" {
 				return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+			}
+			if c != nil {
+				if _, registered := c.Locals(stopEvidenceKey{}).(stopEgress); registered {
+					// A registered stop is a conditional order, not an ordinary order.
+					if !realStopOrderFor("toss", original) {
+						return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
+					}
+					return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/conditional-orders/" + url.PathEscape(original), HTTPMethod: http.MethodDelete}, nil
+				}
 			}
 			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/cancel", HTTPMethod: http.MethodPost, Body: map[string]any{}}, nil
 		}
@@ -454,7 +527,26 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 	}
 	ctx, windowErr := orderWindowContext(c, d, call.Provider, "us", "", call.Session, op)
 	if windowErr != nil {
+		var denial *orderguard.Denial
+		if (call.BrokerStop || call.TossStop != nil) && errors.As(windowErr, &denial) {
+			// Keep the machine-readable code; tell the operator why.
+			return nil, &orderguard.Denial{Code: denial.Code, Message: kiwoomUSStopRegularOnly, PolicyRevision: denial.PolicyRevision}
+		}
 		return nil, windowErr
+	}
+	stopEgressEvidence, registeredStop := c.Locals(stopEvidenceKey{}).(stopEgress)
+	if call.Provider == "kiwoom" && registeredStop {
+		if err := verifyKiwoomUSStopEgress(stopEgressEvidence, call); err != nil {
+			return nil, err
+		}
+	}
+	if call.TossStop != nil {
+		// The shared Toss conditional-order adapter owns the ledger check, window
+		// admission and wire send for both markets.
+		return placeTossStopOverseas(c, d, profile, call)
+	}
+	if call.Provider == "toss" && registeredStop && call.Mutation == orderguard.Cancel {
+		return cancelTossStopOverseas(c, d, profile, stopEgressEvidence, call)
 	}
 	var responseRaw []byte
 	var raw map[string]any
@@ -465,6 +557,18 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 			return nil, fiber.NewError(400, "kiwoom credentials not configured")
 		}
 		responseRaw, raw, err = d.Kiwoom.Call(ctx, profile, call.Resource, call.Selector, call.Body)
+		if err == nil && registeredStop && call.Mutation == orderguard.Cancel {
+			// The native ust20003 ACK stays in the private stop record, like kt10003.
+			if ackErr := stopEgressEvidence.Ledger.change(stopEgressEvidence.OperationID, func(record *stopRecord) error {
+				if record.Command.Scope != stopEgressEvidence.Scope || !record.Attempted {
+					return errors.New("unverified Kiwoom US cancellation attempt")
+				}
+				record.KiwoomAck = append(json.RawMessage(nil), responseRaw...)
+				return nil
+			}); ackErr != nil {
+				return nil, ackErr
+			}
+		}
 	case "ls":
 		if d.LS == nil || !d.LS.Available(profile) {
 			return nil, fiber.NewError(400, "ls credentials not configured")
@@ -1283,3 +1387,61 @@ func isTossUSRow(row map[string]any) bool {
 	}
 }
 func isTossUSOrder(row map[string]any) bool { return isTossUSRow(row) }
+
+// verifyKiwoomUSStopEgress binds the physical ust20001/ust20003 wire to the
+// registered stop command before the one-shot send is claimed: any difference in
+// symbol, exchange, quantity, order number or either price blocks the send.
+func verifyKiwoomUSStopEgress(stop stopEgress, call overseasPreparedCall) error {
+	record, err := stop.Ledger.read(stop.OperationID)
+	if err != nil || record.Command.Scope != stop.Scope {
+		return orderguard.InputUnavailable()
+	}
+	cmd := record.Command
+	wireVenue, err := kiwoomOverseasExchange(cmd.Venue)
+	if cmd.Stop != nil {
+		wireVenue, err = kiwoomOverseasExchange(cmd.Stop.Venue)
+	}
+	if err != nil || call.Body["stex_tp"] != wireVenue || call.Body["stk_cd"] != cmd.Symbol {
+		return orderguard.InputUnavailable()
+	}
+	switch {
+	case cmd.Stop != nil:
+		if call.Selector != "ust20003" || !sameStopOrder(asString(call.Body["orig_ord_no"]), cmd.Stop.OrderNo) {
+			return orderguard.InputUnavailable()
+		}
+	case cmd.TriggerPrice > 0:
+		if call.Selector != "ust20001" || call.Body["trde_tp"] != brokerStopSpecFor("kiwoom", "us").OrderTypeCode ||
+			call.Body["stop_pric"] != formatScaledUSD4(cmd.TriggerPrice) || call.Body["ord_uv"] != formatScaledUSD4(cmd.LimitPrice) ||
+			call.Body["ord_qty"] != strconv.FormatUint(cmd.Quantity, 10) {
+			return orderguard.InputUnavailable()
+		}
+	}
+	return nil
+}
+
+// tossUSExpireDate is the US trading day (YYYY-MM-DD) of the current session; a
+// daytime order after 20:00 ET belongs to the next trading day.
+func tossUSExpireDate(d *Deps) string {
+	return ussession.At(n18Now(d)).TradingDate
+}
+
+func placeTossStopOverseas(c *fiber.Ctx, d *Deps, profile string, call overseasPreparedCall) (fiber.Map, error) {
+	response, err := placeTossConditionalStop(c, d, profile, "us", call.TossStop.Venue, tossUSExpireDate(d), *call.TossStop)
+	if err != nil {
+		return nil, err
+	}
+	return fiber.Map{"status": "success", "message": response["message"], "data": response["data"], "toss": response["toss"]}, nil
+}
+
+func cancelTossStopOverseas(c *fiber.Ctx, d *Deps, profile string, stop stopEgress, call overseasPreparedCall) (fiber.Map, error) {
+	id := strings.TrimPrefix(call.Resource, "/api/v1/conditional-orders/")
+	if unescaped, err := url.PathUnescape(id); err == nil {
+		id = unescaped
+	}
+	response, err := cancelTossConditionalStop(c, d, profile, "us", stop, brokerOrderCancelRequest{OrderNo: id})
+	if err != nil {
+		return nil, err
+	}
+	return fiber.Map{"status": "success", "message": response["message"],
+		"data": fiber.Map{"order_id": id, "status": "cancelled"}, "toss": response["toss"]}, nil
+}

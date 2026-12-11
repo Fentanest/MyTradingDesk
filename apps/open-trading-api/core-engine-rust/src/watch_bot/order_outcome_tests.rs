@@ -187,6 +187,35 @@ fn accepted_id_and_missing_metadata_controls() {
         assert!(matches!(outcome(&payload), Outcome::Unknown));
     }
 }
+/// 토스 영숫자 주문번호는 숫자 전용 필터 없이 접수 주문번호로 추출된다.
+/// (조건주문 `conditionalOrderId` 는 Go 응답 분류가 `order_id` 로 투영한다.)
+#[test]
+fn accepted_id_keeps_alphanumeric_toss_identifier() {
+    let toss = |raw: &str| {
+        let d = order_response::classify("toss", "/api/v1/orders", "", 200, raw.as_bytes(), true);
+        json!({"toss":{"_order_response":d}})
+    };
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let payload = toss(&json!({"result":{"orderId":id}}).to_string());
+    assert_eq!(accepted_order_id(&payload).as_deref(), Some(id));
+    let underscore = toss(r#"{"result":{"orderId":"a_B-9"}}"#);
+    assert_eq!(accepted_order_id(&underscore).as_deref(), Some("a_B-9"));
+    // 앞뒤 공백이 낀 식별자는 접수 증거가 아니다.
+    let padded = toss(r#"{"result":{"orderId":" abc "}}"#);
+    assert!(accepted_order_id(&padded).is_none());
+}
+/// toss/us 조건주문 생성(POST /api/v1/conditional-orders) 응답도 병합된
+/// order-response-contract 로 분류되어 conditionalOrderId 가 접수 번호로 추출된다.
+#[test]
+fn toss_conditional_order_create_is_accepted_with_its_id() {
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let raw = json!({"result":{"conditionalOrderId":id}}).to_string();
+    let d = order_response::classify("toss", "/api/v1/conditional-orders", "", 200, raw.as_bytes(), true);
+    let payload = json!({"toss":{"_order_response":d}});
+    assert_eq!(accepted_order_id(&payload).as_deref(), Some(id));
+    let bad = order_response::classify("toss", "/api/v1/conditional-orders", "", 200, br#"{"result":{}}"#, true);
+    assert!(accepted_order_id(&json!({"toss":{"_order_response":bad}})).is_none());
+}
 #[test]
 fn rt_cd_text_cannot_release_a_buy_slot() {
     assert_unknown_preserves_reservation("RPC read failed (rt_cd=1)");

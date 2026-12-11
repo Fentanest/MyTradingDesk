@@ -34,6 +34,8 @@ pub struct ExecutionWindowAllowlist {
 pub struct ExecutionWindowUsSpec {
     #[serde(default)]
     pub session_windows: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub broker_special_codes: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -501,11 +503,21 @@ pub fn execution_window_phase_allowed(
             }
             false
         }
-        "us" => allow
-            .us
-            .session_windows
-            .get(code_or_session)
-            .is_some_and(|wins| contains(wins, window_code)),
+        "us" => {
+            if let Some(wins) = allow
+                .us
+                .broker_special_codes
+                .get(broker)
+                .and_then(|m| m.get(code_or_session))
+            {
+                return contains(wins, window_code);
+            }
+            allow
+                .us
+                .session_windows
+                .get(code_or_session)
+                .is_some_and(|wins| contains(wins, window_code))
+        }
         _ => false,
     }
 }
@@ -729,7 +741,11 @@ mod tests {
         );
         assert_eq!(
             wire("toss", reg, nxt_main, false, "limit", "", "", true),
-            err("broker_stop_unsupported")
+            ok("KRX", "STOP")
+        );
+        assert_eq!(
+            wire("toss", reg, nxt_main, false, "limit", "", "NXT", true),
+            err("venue_not_supported")
         );
         // D517: Kiwoom post-close limit -> 81, market rejected, no KIS "06" approximation.
         let post = ("KnownOpen", "post_offhours_close");

@@ -755,7 +755,7 @@ impl WatchBotManager {
         let stop_cycle = broker_stop::Cycle {
             gateway: super::gateway::StopGateway {
                 state: &state, user_id, mode, provider: &execution_provider, profile: &execution_profile,
-                account: &execution_account, job_id,
+                account: &execution_account, job_id, market: execution_market,
             },
             workspace_kind, money, costs: &execution_settings.costs,
         };
@@ -3583,11 +3583,25 @@ impl WatchBotManager {
                     let stop = row.broker_stop_protection.as_mut().ok_or("보호 주문 상태 미확인")?;
                     let scope = stop_cycle.gateway.scope(&row.code, &stop.trading_date);
                     let native_route = kis_domestic_route.as_ref();
+                    let us_exit_venue = if money.is_us() {
+                        lookup_watch_stock(&updated.config.stocks, &row.code)
+                            .and_then(|stock| us_stop_venue(stock).ok())
+                            .unwrap_or("")
+                    } else { "" };
                     let exit_venue = native_route.map(|route| route.2.as_str())
                         .or_else(|| explicit_domestic_venue.as_ref().map(|choice| choice.0.as_str()))
-                        .unwrap_or("");
+                        .unwrap_or(us_exit_venue);
                     let exit_limit = if order_is_limit && !native_route.is_some_and(|route| route.1) {
-                        limit_price.round().max(1.0) as u64
+                        if money.is_us() {
+                            let Some(exact) = super::WatchBotMoney::to_ledger_usd4_exact(limit_price) else {
+                                broker_stop::record_symbol_failure(row, "미장 보호 청산 지정가가 소수점 4자리 범위를 벗어났습니다".into())?;
+                                stop_blocked.insert(row.code.to_uppercase());
+                                continue;
+                            };
+                            exact
+                        } else {
+                            limit_price.round().max(1.0) as u64
+                        }
                     } else { 0 };
                     let command = serde_json::json!({
                         "operation_id": intent_id, "scope": scope, "symbol": row.code,
@@ -3776,15 +3790,40 @@ impl WatchBotManager {
                         // B2 브래킷: 진입(BUY) 접수 뒤 잔류 보호 스톱을 별도 의도로 발주.
                         // 엔진/피드가 죽어도 브로커가 stop_price에서 자동 손절. 실패 시 D2
                         // 소프트스톱이 폴백(이벤트 기록).
+                        // 미국 종목의 확인된 거래소(NAS/NYS/AMS)가 없으면 추측하지 않고 스톱을 걸지 않는다.
+                        let us_venue = if money.is_us() {
+                            lookup_watch_stock(&updated.config.stocks, &candidate.stock_code)
+                                .ok_or_else(|| "미국 종목 거래소 미확인".to_string())
+                                .and_then(us_stop_venue)
+                        } else { Ok("") };
                         if broker_stop_eligible
                             && matches!(candidate.side, Side::Buy)
                             && row.broker_stop_order_no.is_none()
+                            && us_venue.is_ok()
                         {
-                            if let Some(stop) = broker_stop_price {
+                            if let Some(stop) = broker_stop_price.filter(|p| p.is_finite() && *p > 0.0) {
                                 let stop_quantity = quantity;
-                                let stop_limit = stop.round().max(1.0) as u64;
-                                let stop_venue = if execution_provider == "kis" {
-                                    broker_stop_spec.map_or("", |spec| spec.initial_default_venue.as_str())
+                                // KR: 정수 원, US: exact USD×10_000 고정소수점(소수 4자리 초과·<$0.0001·오버플로우 차단).
+                                let stop_limit = if money.is_us() {
+                                    let Some(exact) = super::WatchBotMoney::to_ledger_usd4_exact(stop) else {
+                                        continue;
+                                    };
+                                    exact
+                                } else {
+                                    stop.round().max(1.0) as u64
+                                };
+                                if stop_limit == 0 {
+                                    continue;
+                                }
+                                let stop_venue = if money.is_us() {
+                                    us_venue.unwrap_or("")
+                                } else if let Some(venue) = broker_stop_spec
+                                    .map(|spec| spec.initial_default_venue.as_str())
+                                    .filter(|venue| !venue.is_empty() && execution_provider != "kiwoom")
+                                {
+                                    // kis/kr·toss/kr: 계약의 초기 기본 거래소(KRX). kiwoom/kr 은
+                                    // 명시 거래소 우선(빈 값 허용) 규칙을 아래에서 유지한다.
+                                    venue
                                 } else {
                                     explicit_domestic_venue.as_ref().map_or("", |choice| choice.0.as_str())
                                 };
@@ -3793,7 +3832,12 @@ impl WatchBotManager {
                                     async {
                                         let at = super::order_candle_guard::now();
                                         super::gateway::check_input_until(input_until)?;
-                                        let date = at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
+                                        let date = if money.is_us() {
+                                            crate::us_session::stop_trading_date_yyyymmdd(&execution_provider, at.timestamp())
+                                                .ok_or_else(|| "미국 브로커 영업일 미확인".to_string())?
+                                        } else {
+                                            at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
+                                        };
                                         let operation = format!("{intent_id}:broker-stop");
                                         let scope = stop_cycle.gateway.scope(&candidate.stock_code, &date);
                                         let command = serde_json::json!({
@@ -3838,7 +3882,7 @@ impl WatchBotManager {
                                                 "info",
                                                 Some(&row.code),
                                                 Some(&row.name),
-                                                format!("브로커 잔류 보호스톱 {stop}원 발주(OCO)"),
+                                                format!("브로커 잔류 보호스톱 {stop}{} 발주(OCO)", if money.is_us() { "달러" } else { "원" }),
                                                 updated.config.dry_run,
                                                 None,
                                             ),
@@ -4297,6 +4341,16 @@ fn n18_block_candidate(
 /// 진입 후 브로커 잔류 보호 스톱(SELL 스탑지정가)을 발주한다. KIS `CNDT_PRIC`(트리거)
 /// + 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
+/// 종목의 확인된 미국 거래소를 증권사 손절 계약 거래소(NAS/NYS/AMS)로 옮긴다. 추측 금지.
+pub(super) fn us_stop_venue(stock: &WatchBotStock) -> Result<&'static str, String> {
+    match overseas_order_exchange(stock)? {
+        "NASD" => Ok("NAS"),
+        "NYSE" => Ok("NYS"),
+        "AMEX" => Ok("AMS"),
+        _ => Err(format!("{}의 미국 거래소 미확인", stock.code)),
+    }
+}
+
 async fn place_broker_stop(
     cycle: &super::model::broker_stop::Cycle<'_>,
     operation: &str,

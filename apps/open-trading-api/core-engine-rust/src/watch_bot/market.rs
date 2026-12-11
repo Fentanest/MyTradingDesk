@@ -43,6 +43,45 @@ impl WatchBotMoney {
         (value * self.scale as f64).round().max(1.0) as u64
     }
 
+    /// Exact USD×10,000 fixed-point conversion for broker-stop trigger/limit prices
+    /// (B1). Never rounds or clamps via `.max(1.0)`: rejects non-finite, `<= 0`,
+    /// `< $0.0001`, overflow, or any non-zero digit past 4 decimal places.
+    pub(super) fn to_ledger_usd4_exact(value: f64) -> Option<u64> {
+        if !value.is_finite() || value <= 0.0 {
+            return None;
+        }
+        let text = format!("{value}");
+        if text.is_empty() || text.contains(['e', 'E', '+', '-']) {
+            return None;
+        }
+        let mut parts = text.split('.');
+        let whole_str = parts.next()?;
+        let frac_str = parts.next().unwrap_or("");
+        if parts.next().is_some() || whole_str.is_empty() || !whole_str.bytes().all(|b| b.is_ascii_digit()) || !frac_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let whole: u64 = whole_str.parse().ok()?;
+        // Above 2^53 / 10_000 (~$900.7B/share), IEEE-754 f64 cannot represent
+        // $0.0001 increments without rounding, and u64/i64 scaling risks overflow.
+        if whole > (1u64 << 53) / Self::USD.scale {
+            return None;
+        }
+        let mut frac: u64 = 0;
+        for (i, byte) in frac_str.bytes().enumerate() {
+            let digit = (byte - b'0') as u64;
+            if i < 4 {
+                frac = frac * 10 + digit;
+            } else if digit != 0 {
+                return None;
+            }
+        }
+        for _ in frac_str.len()..4 {
+            frac *= 10;
+        }
+        let scaled = whole.checked_mul(Self::USD.scale)?.checked_add(frac)?;
+        (scaled > 0).then_some(scaled)
+    }
+
     pub(super) fn to_display(self, value: u64) -> f64 {
         value as f64 / self.scale as f64
     }
@@ -252,5 +291,33 @@ mod tests {
                 .code,
             "daytime"
         );
+    }
+
+    #[test]
+    fn b1_usd4_exact_rejects_sub_tick_rounding_clamping_and_overflow() {
+        assert_eq!(WatchBotMoney::to_ledger_usd4_exact(0.0001), Some(1));
+        assert_eq!(WatchBotMoney::to_ledger_usd4_exact(101.5), Some(1_015_000));
+        assert_eq!(WatchBotMoney::to_ledger_usd4_exact(100.0001), Some(1_000_001));
+        assert_eq!(WatchBotMoney::to_ledger_usd4_exact(210.05), Some(2_100_500));
+        for rejected in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            0.00001,
+            0.00004,
+            0.00005,
+            100.00004,
+            100.00005,
+            128.00005,
+            1e15,
+            1e20,
+        ] {
+            assert_eq!(
+                WatchBotMoney::to_ledger_usd4_exact(rejected),
+                None,
+                "must fail closed for {rejected}"
+            );
+        }
     }
 }

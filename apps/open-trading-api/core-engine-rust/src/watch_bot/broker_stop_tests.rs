@@ -100,7 +100,7 @@ fn zero_fill_cancel_vs_null_qty_and_legacy_stop_exchange_proof() {
         "order_type":"22", "evidence_ref":"private:pre", "complete":true, "possible_qty":10, "stop":state.stop,
         "kis_exchange":{"excg_id_dvsn_cd":"KRX","excg_dvsn_cd":"02","excg_id_dvsn_name":"한국거래소"},
     });
-    let proves = |candidate| serde_json::from_value::<Preflight>(candidate).unwrap().proves("scope", &row, "kis");
+    let proves = |candidate| serde_json::from_value::<Preflight>(candidate).unwrap().proves("scope", &row, "kis", "kr");
     assert!(proves(pre.clone()));
     pre["kis_exchange"]["excg_id_dvsn_cd"] = "NXT".into();
     assert!(!proves(pre));
@@ -293,6 +293,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                 profile: "prod",
                 account: "1234567890",
                 job_id: "job",
+                market: "kr",
             },
             workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             money: WatchBotMoney::KRW,
@@ -704,6 +705,7 @@ async fn w8b_n26_n42_stop_fill_restart_reconcile_exact_once_and_no_duplicate_ord
                 profile: "prod",
                 account: "1234567890",
                 job_id: "job",
+                market: "kr",
             },
             workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             money: WatchBotMoney::KRW,
@@ -1045,7 +1047,76 @@ fn kiwoom_preflight_uses_the_query_stop_label() {
             "symbol":"005930","side":"SELL","order_type":label,"stop":state.stop,"evidence_ref":"fixture:ka10075",
             "possible_qty":10,"complete":true}))
         .unwrap();
-        assert_eq!(candidate.proves("scope", &row, "kiwoom"), expected, "{label}");
+        assert_eq!(candidate.proves("scope", &row, "kiwoom", "kr"), expected, "{label}");
+    }
+}
+
+/// 토스 `conditionalOrderId`(영숫자·`-`·`_`)는 숫자 전용 필터에 탈락하지 않고,
+/// 계약 밖 거래소(NXT)·잘못된 주문유형은 거부된다.
+#[test]
+fn toss_kr_preflight_keeps_alphanumeric_conditional_order_id() {
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let mut state = pending();
+    state.stop.order_no = id.into();
+    state.stop.organization_no = String::new();
+    let row = WatchBotStockRuntime {
+        code: "005930".into(),
+        broker_stop_order_no: Some(id.into()),
+        ..Default::default()
+    };
+    let build = |venue: &str, label: &str, order_no: &str| {
+        let mut stop = state.stop.clone();
+        stop.venue = venue.into();
+        stop.order_no = order_no.into();
+        serde_json::from_value::<Preflight>(json!({"scope":"scope","trading_date":state.trading_date,
+            "symbol":"005930","side":"SELL","order_type":label,"stop":stop,"evidence_ref":"fixture:toss-conditional",
+            "possible_qty":10,"complete":true})).unwrap()
+    };
+    for (venue, label, order_no, expected) in [
+        ("KRX", "STOP", id, true),
+        ("KRX", "SINGLE", id, true),
+        ("KRX", "LIMIT", id, true),
+        ("NXT", "STOP", id, false),
+        ("SOR", "STOP", id, false),
+        ("KRX", "OCO", id, false),
+        ("KRX", "00", id, false),
+        ("KRX", "STOP", "other-id", false),
+    ] {
+        assert_eq!(build(venue, label, order_no).proves("scope", &row, "toss", "kr"), expected, "{venue} {label} {order_no}");
+    }
+    // toss/kr 의 KRX 증명은 미국 계약(NAS/NYS/AMS)과 섞이지 않는다.
+    assert!(!build("KRX", "STOP", id).proves("scope", &row, "toss", "us"));
+}
+
+/// toss/us(③-3): 확인 거래소(NAS/NYS/AMS)에 묶인 영숫자 conditionalOrderId 만 증명된다.
+#[test]
+fn toss_us_preflight_binds_confirmed_exchange_and_alphanumeric_id() {
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let mut state = pending();
+    state.stop.organization_no = String::new();
+    let row = WatchBotStockRuntime {
+        code: "AAPL".into(),
+        broker_stop_order_no: Some(id.into()),
+        ..Default::default()
+    };
+    let build = |venue: &str, label: &str, order_no: &str| {
+        let mut stop = state.stop.clone();
+        stop.venue = venue.into();
+        stop.order_no = order_no.into();
+        serde_json::from_value::<Preflight>(json!({"scope":"scope","trading_date":state.trading_date,
+            "symbol":"AAPL","side":"SELL","order_type":label,"stop":stop,"evidence_ref":"fixture:toss-conditional",
+            "possible_qty":10,"complete":true})).unwrap()
+    };
+    for (venue, label, order_no, expected) in [
+        ("NAS", "STOP", id, true),
+        ("NYS", "SINGLE", id, true),
+        ("AMS", "LIMIT", id, true),
+        ("KRX", "STOP", id, false),
+        ("", "STOP", id, false),
+        ("NAS", "OCO", id, false),
+        ("NAS", "STOP", "other-id", false),
+    ] {
+        assert_eq!(build(venue, label, order_no).proves("scope", &row, "toss", "us"), expected, "{venue} {label} {order_no}");
     }
 }
 
@@ -1264,7 +1335,7 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
             let cycle = Cycle {
                 gateway: StopGateway {
                     state: &engine, user_id: "stop-fixture", mode: "prod", provider: "kiwoom",
-                    profile: "prod", account: "1234567890", job_id: "job",
+                    profile: "prod", account: "1234567890", job_id: "job", market: "kr",
                 },
                 workspace_kind: kind,
                 money: WatchBotMoney::KRW,
@@ -1303,6 +1374,125 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
     server.abort();
 }
 
+#[test]
+fn kiwoom_us_stop_uses_the_us_contract_scope_and_usd_fixed_point() {
+    let test_temp = crate::test_temp::TestTempDir::new("kiwoom-us-stop-scope");
+    let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), "http://127.0.0.1:1");
+    let gateway = |market| StopGateway {
+        state: &engine, user_id: "u", mode: "prod", provider: "kiwoom",
+        profile: "prod", account: "1234567890", job_id: "job", market,
+    };
+    let kr: Value = serde_json::from_str(&gateway("kr").scope("005930", "20261006")).unwrap();
+    assert_eq!(kr, json!(["u", "job", "kiwoom", "prod", "1234567890", "005930", "20261006"]));
+    let us: Value = serde_json::from_str(&gateway("us").scope("AAPL", "20261006")).unwrap();
+    assert_eq!(us, json!(["u", "job", "kiwoom", "prod", "1234567890", "AAPL", "20261006", "us"]));
+
+    // USD 10_000 fixed point: $101.5 trigger/limit survive as exact integers.
+    let ledger = WatchBotMoney::USD.to_ledger(101.5);
+    assert_eq!(ledger, 1_015_000);
+    let mut stop = pending().stop;
+    stop.venue = "NAS".into();
+    stop.trigger_price = ledger;
+    stop.limit_price = ledger;
+    let row = WatchBotStockRuntime {
+        code: "AAPL".into(),
+        broker_stop_order_no: Some(stop.order_no.clone()),
+        ..Default::default()
+    };
+    for (label, venue, market, expected) in [
+        ("STOP LIMIT", "NAS", "us", true),
+        ("34", "NYS", "us", true),
+        ("34", "KRX", "us", false),
+        ("28", "NAS", "us", false),
+        ("STOP LIMIT", "NAS", "kr", false),
+    ] {
+        let mut s = stop.clone();
+        s.venue = venue.into();
+        let candidate: Preflight = serde_json::from_value(json!({"scope":"scope","trading_date":"20261006",
+            "symbol":"AAPL","side":"SELL","order_type":label,"stop":s,"evidence_ref":"fixture:ust21050",
+            "possible_qty":10,"complete":true}))
+        .unwrap();
+        assert_eq!(candidate.proves("scope", &row, "kiwoom", market), expected, "{label} {venue} {market}");
+    }
+}
+
+#[tokio::test]
+async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("kiwoom-us-preflight-venue");
+    let key = test_temp.path().join("key");
+    std::fs::write(&key, vec![b'k'; 64]).unwrap();
+    struct RestoreKey(Option<std::ffi::OsString>);
+    impl Drop for RestoreKey {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("FILL_STREAM_SECRET_FILE", v),
+                None => std::env::remove_var("FILL_STREAM_SECRET_FILE"),
+            }
+        }
+    }
+    let _restore = RestoreKey(std::env::var_os("FILL_STREAM_SECRET_FILE"));
+    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    let app = Router::new().route("/internal/watch-bot/stop/preflight", post(move |Json(body): Json<Value>| {
+        let sink = sink.clone();
+        async move {
+            sink.lock().unwrap().push(body);
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"code":"stop_preflight_unverified"})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), &base);
+    let manager = WatchBotManager::default();
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+    let cycle = Cycle {
+        gateway: StopGateway {
+            state: &engine, user_id: "u", mode: "prod", provider: "kiwoom",
+            profile: "prod", account: "1234567890", job_id: "job", market: "us",
+        },
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        money: WatchBotMoney::USD,
+        costs: &costs,
+    };
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00-04:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    // Unconfirmed exchange fails closed with 0 HTTP requests.
+    let mut bad_job: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","stocks":[{"code":"AAPL","exchange":""}]}
+    })).unwrap();
+    let mut row = WatchBotStockRuntime { code: "AAPL".into(), broker_stop_order_no: Some("000000283".into()), ..Default::default() };
+    let mut rev = 1;
+    let err = history::TEST_CANDLE_NOW
+        .scope(at, cycle.cancel(&manager, &mut bad_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
+        .await
+        .unwrap_err();
+    assert!(!err.is_empty());
+    assert!(seen.lock().unwrap().is_empty(), "unknown US exchange must not send preflight");
+
+    // Confirmed NASDAQ exchange sends venue="NAS" and 8-element US scope.
+    let mut good_job: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","stocks":[{"code":"AAPL","exchange":"NASD"}]}
+    })).unwrap();
+    let _ = history::TEST_CANDLE_NOW
+        .scope(at, cycle.cancel(&manager, &mut good_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
+        .await;
+    server.abort();
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["venue"], "NAS");
+    let scope: Value = serde_json::from_str(requests[0]["scope"].as_str().unwrap()).unwrap();
+    assert_eq!(scope[7], "us");
+}
+
 // T18: only the explicitly linked execution child C is applied to the owned
 // quantity, once. A repeated parent roll-up adds nothing and an order that
 // belongs to someone else (U) is never touched or taken over by an ack.
@@ -1315,7 +1505,7 @@ async fn t18_triggered_child_applies_once_and_foreign_order_is_untouched() {
     let cycle = Cycle {
         gateway: StopGateway {
             state: &state, user_id: "stop-fixture", mode: "prod", provider: "kiwoom",
-            profile: "prod", account: "1234567890", job_id: "job",
+            profile: "prod", account: "1234567890", job_id: "job", market: "kr",
         },
         workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
         money: WatchBotMoney::KRW,
@@ -1361,4 +1551,92 @@ async fn t18_triggered_child_applies_once_and_foreign_order_is_untouched() {
     assert!(cycle.apply_accounting(&mut job, &mut row, &chain, &hijack, 5).is_err());
     assert_eq!(owned(&job), 7);
     assert_eq!(foreign_before, facts(&job));
+}
+
+// B3: US broker-stop reconciliation (both reconcile_resting during Toss US
+// daytime after 20:00 ET and resolve_unresolved_submission when ET is previous
+// day relative to KST) MUST use stop_trading_date_yyyymmdd, never KST or et_date.
+#[tokio::test]
+async fn b3_us_stop_reconcile_uses_broker_stop_trading_date_across_daytime_and_kst_rollover() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("b3-us-stop-reconcile-date");
+    let key = test_temp.path().join("key");
+    std::fs::write(&key, vec![b'k'; 64]).unwrap();
+    struct RestoreKey(Option<std::ffi::OsString>);
+    impl Drop for RestoreKey {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("FILL_STREAM_SECRET_FILE", v),
+                None => std::env::remove_var("FILL_STREAM_SECRET_FILE"),
+            }
+        }
+    }
+    let _restore = RestoreKey(std::env::var_os("FILL_STREAM_SECRET_FILE"));
+    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    let app = Router::new().route("/internal/watch-bot/stop/reconcile", post(move |Json(body): Json<Value>| {
+        let sink = sink.clone();
+        async move {
+            sink.lock().unwrap().push(body);
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"code":"stop_reconcile_unverified"})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), &base);
+    let manager = WatchBotManager::default();
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+    let cycle = Cycle {
+        gateway: StopGateway {
+            state: &engine, user_id: "u", mode: "prod", provider: "toss",
+            profile: "prod", account: "TEST-ACCT", job_id: "job", market: "us",
+        },
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        money: WatchBotMoney::USD,
+        costs: &costs,
+    };
+
+    // (a) Toss US daytime at 2026-12-10 22:00 EST (ET date=20261210, trading_date=20261211).
+    let mut job_resting: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","execution_provider":"toss","stocks":[{"code":"AAPL","exchange":"NAS"}]},
+        "stocks":[{"code":"AAPL","broker_stop_order_no":"CO-1"}],
+        "fills":[
+          {"id":"stop-op-1","timestamp":"2026-12-10T22:00:00-05:00","stock_code":"AAPL","side":"SELL",
+           "provider":"toss","profile":"prod","account":"TEST-ACCT","order_id":"CO-1",
+           "parent_stop_order_id":"CO-1","is_broker_stop_ledger":true,
+           "submitted_quantity":5,"quantity":0,"price":0,"remaining_quantity":5,
+           "reconciliation_status":"submitted"}]
+    })).unwrap();
+    let mut row_resting = job_resting.stocks[0].clone();
+    let mut rev = 1;
+    let _ = cycle.reconcile_resting(&manager, &mut job_resting, &mut rev, &mut row_resting).await;
+
+    // (b) US regular at 2026-12-10 11:00 EST = 2026-12-11 01:00 KST (trading_date=20261210, NOT KST 20261211).
+    let mut job_unknown: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","execution_provider":"toss","stocks":[{"code":"AAPL","exchange":"NAS"}]},
+        "stocks":[{"code":"AAPL"}],
+        "fills":[
+          {"id":"parent-buy","client_intent_id":"parent-buy","timestamp":"2026-12-10T11:00:00-05:00",
+           "stock_code":"AAPL","side":"BUY","provider":"toss","profile":"prod","account":"TEST-ACCT",
+           "order_id":"BUY-1","submitted_quantity":5,"quantity":5,"price":2100000,"gross_amount":10500000,"amount":10500000,
+           "remaining_quantity":0,"reconciliation_status":"filled",
+           "broker_stop_intent":{
+             "id":"parent-buy:broker-stop","state":"submission_unknown","created_at":"2026-12-10T11:00:00-05:00",
+             "venue":"NAS","quantity":5,"trigger_price":2000000,"limit_price":2000000
+           }}]
+    })).unwrap();
+    let mut row_unknown = job_unknown.stocks[0].clone();
+    let _ = cycle.resolve_unresolved_submission(&manager, &mut job_unknown, &mut rev, &mut row_unknown).await;
+
+    server.abort();
+    let reqs = seen.lock().unwrap();
+    assert_eq!(reqs.len(), 2, "expected 2 reconcile requests: {reqs:?}");
+    assert_eq!(reqs[0]["trading_date"], "20261211", "toss/us daytime 22:00 ET must query next US trading_date 20261211");
+    assert_eq!(reqs[1]["trading_date"], "20261210", "US regular 11:00 ET (=KST next day 01:00) must query 20261210, not KST 20261211");
 }

@@ -355,7 +355,15 @@
             "after_execution"
           ]
         },
-        "special_codes": {}
+        "special_codes": {
+          "STOP": {
+            "axis": "krx",
+            "windows": [
+              "regular"
+            ],
+            "require_venue": "KRX"
+          }
+        }
       }
     },
     "us": {
@@ -370,6 +378,23 @@
           "regular",
           "after"
         ]
+      },
+      "broker_special_codes": {
+        "kiwoom": {
+          "34": [
+            "regular"
+          ]
+        },
+        "toss": {
+          "STOP": [
+            "daytime_previous",
+            "daytime_current",
+            "daytime",
+            "premarket",
+            "regular",
+            "after"
+          ]
+        }
       }
     }
   },
@@ -3244,6 +3269,210 @@
         "axis": "krx",
         "venue": "KRX",
         "code_or_session": "99",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_toss_krx_stop_regular_krx_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "STOP",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_toss_krx_stop_regular_nxt_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "NXT",
+        "code_or_session": "STOP",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_toss_krx_stop_opening_auction_krx_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "STOP",
+        "window_code": "opening_auction"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_toss_nxt_stop_main_nxt_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "STOP",
+        "window_code": "main"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kiwoom_34_regular_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "34",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kiwoom_34_premarket_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "34",
+        "window_code": "premarket"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kiwoom_34_after_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "34",
+        "window_code": "after"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kiwoom_34_daytime_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "34",
+        "window_code": "daytime"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_34_regular_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "34",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_toss_34_regular_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "34",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_toss_stop_daytime_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
+        "window_code": "daytime"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_toss_stop_premarket_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
+        "window_code": "premarket"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_toss_stop_regular_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_toss_stop_after_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
+        "window_code": "after"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_toss_stop_closed_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
+        "window_code": "closed"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kiwoom_stop_regular_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_stop_regular_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "regular",
+        "venue": "",
+        "code_or_session": "STOP",
         "window_code": "regular"
       },
       "expected": false

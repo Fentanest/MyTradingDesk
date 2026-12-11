@@ -135,7 +135,7 @@ func TestOrderRoutingContractD1SuneungAndStopReconcile(t *testing.T) {
 		root := t.TempDir()
 		ledger := stopLedgerAt(root)
 		key := bytes.Repeat([]byte("k"), 64)
-		scope := stopScope{User: "fixture", Job: "job", Provider: "kiwoom", Profile: "prod", Account: "1234567890", Symbol: "005930", TradingDate: at.In(kstZone).Format("20060102")}
+		scope := stopScope{User: "fixture", Job: "job", Provider: "kiwoom", Profile: "prod", Account: "1234567890", Symbol: "005930", TradingDate: at.In(kstZone).Format("20060102"), Market: "kr"}
 		scopeBytes, err := json.Marshal([]string{scope.User, scope.Job, scope.Provider, scope.Profile, scope.Account, scope.Symbol, scope.TradingDate})
 		if err != nil {
 			t.Fatal(err)
