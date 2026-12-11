@@ -258,6 +258,10 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 			}
 			return c.Status(statusCode).Send(respBody)
 		}
+		opID, regErr := d.preRegisterProxyOrder(c, apiURL, realTRID, preparedPayload, traceID)
+		if regErr != nil {
+			return reconcileBlockedResponse(c, regErr)
+		}
 		outboundPayload := map[string]any{}
 		statusCode, respBody, contentType, err := callJSONWithAuthMutate(c, d.RustEngine, d, "/api/orders/proxy", func(payload map[string]any) {
 			preservedMode := payload["mode"]
@@ -280,6 +284,7 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 		})
 		operation := strings.ReplaceAll(strings.Trim(path.Base(apiURL), "/"), "-", "_")
 		if err != nil {
+			d.recordReconcileTransportFailure(opID)
 			errorStatus := fiber.StatusBadGateway
 			var fiberErr *fiber.Error
 			if errors.As(err, &fiberErr) {
@@ -303,6 +308,7 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 			}
 			return mutateErrJSON(c, err)
 		}
+		d.recordReconcileHttpOutcome(opID, "kis", apiURL, realTRID, statusCode, respBody)
 		respBody = normalizeMutationPayloadBytes(respBody, statusCode, traceID)
 		outcome := "success"
 		if !mutationCallSucceeded(statusCode, respBody) {

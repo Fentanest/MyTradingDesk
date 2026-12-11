@@ -90,6 +90,7 @@ export {
   type CancelOrderRequest,
   type CancelOrderResponse,
   type ModifyOrderRequest,
+  getOrderBuyable,
 } from "./orders";
 
 // Market
@@ -111,6 +112,21 @@ export {
   type RealtimeCatalogResponse,
   type RealtimeCatalogQuery,
 } from "./realtime";
+
+// Order reconcile (국장·미장 공용 읽기 전용 상태 + 관리자 종결·재개)
+export {
+  getOrderReconcileStatus,
+  refreshOrderReconcile,
+  getAdminOrderReconcileOperations,
+  runAdminOrderReconcile,
+  closeOrderReconcileOperation,
+  resumeOrderReconcile,
+  type OrderReconcileStatus,
+  type ReconcileOperationDTO,
+  type AdminOrderReconcileResponse,
+  type ReconcileCloseBody,
+  type ReconcileResumeBody,
+} from "./order-reconcile";
 
 // Generated registry-backed SDK
 export * as generatedApi from "./generated";

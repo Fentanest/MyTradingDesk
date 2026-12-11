@@ -42,14 +42,15 @@ type sharedContractDocument struct {
 		AuthSignatureHeader         string         `json:"auth_signature_header"`
 	} `json:"wire_protocol"`
 	RateAndRetry struct {
-		SafetyMarginPercent            int  `json:"safety_margin_percent"`
-		ReadMaxAttempts                int  `json:"read_max_attempts"`
-		ReadRetryBackoffBaseMS         int  `json:"read_retry_backoff_base_ms"`
-		ThrottleBackoffMaxMultiplier   int  `json:"throttle_backoff_max_multiplier"`
-		CircuitBreakerFailureThreshold int  `json:"circuit_breaker_failure_threshold"`
-		CircuitBreakerOpenMS           int  `json:"circuit_breaker_open_ms"`
-		RunawayRepeatedCursorThreshold int  `json:"runaway_repeated_cursor_threshold"`
-		CallerCancelTripsCircuit       bool `json:"caller_cancel_trips_circuit"`
+		SafetyMarginPercent            int   `json:"safety_margin_percent"`
+		ReadMaxAttempts                int   `json:"read_max_attempts"`
+		ReadRetryBackoffBaseMS         int   `json:"read_retry_backoff_base_ms"`
+		ThrottleBackoffMaxMultiplier   int   `json:"throttle_backoff_max_multiplier"`
+		CircuitBreakerFailureThreshold int   `json:"circuit_breaker_failure_threshold"`
+		CircuitBreakerOpenMS           int   `json:"circuit_breaker_open_ms"`
+		RunawayRepeatedCursorThreshold int   `json:"runaway_repeated_cursor_threshold"`
+		ReadResponseProtectionMS       int64 `json:"read_response_protection_ms"`
+		CallerCancelTripsCircuit       bool  `json:"caller_cancel_trips_circuit"`
 		SharedRates                    map[string]struct {
 			RequestsPerSecond int   `json:"requests_per_second"`
 			IntervalNS        int64 `json:"interval_ns"`
@@ -103,6 +104,9 @@ func TestSharedContractConstantsRateTableAndTRPaths(t *testing.T) {
 	contract := loadSharedContract(t)
 	if contract.SchemaVersion != 1 || contract.ContractID != "ls-coordinator-shared-v1" {
 		t.Fatalf("contract identity: schema=%d id=%q", contract.SchemaVersion, contract.ContractID)
+	}
+	if time.Duration(contract.RateAndRetry.ReadResponseProtectionMS)*time.Millisecond != responseProtectionInterval {
+		t.Fatalf("read_response_protection_ms=%d, want %s", contract.RateAndRetry.ReadResponseProtectionMS, responseProtectionInterval)
 	}
 	if contract.Ledger.MaxBytes != defaultLedgerMaxBytes ||
 		contract.Ledger.KeepRotations != defaultLedgerKeep ||

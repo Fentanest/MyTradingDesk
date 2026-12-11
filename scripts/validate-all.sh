@@ -122,6 +122,22 @@ run_step "Track 6 env 계약" \
 run_step "Track 9 생성물 드리프트" \
   "${TEST_PYTHON}" "${ROOT}/scripts/check-generated-drift.py"
 
+# 2-2 교차 계약 드리프트: WTS·BT 두 저장소의 ls-coordinator 공유 계약 JSON 이
+# 바이트 단위로 같아야 한다. 형제 BT 가 없거나 아직 계약을 싣지 않은 단독
+# 포크에서는 파일 부재로 건너뛴다(스크립트가 안내 후 exit 0).
+BT_ROOT="${MTD_BT_ROOT:-}"
+if [[ -z "${BT_ROOT}" ]]; then
+  # 연결된 worktree에서도 WTS 본저장소 옆의 BT를 찾는다.
+  git_common_dir="$(git -C "${ROOT}" rev-parse --path-format=absolute --git-common-dir)"
+  BT_ROOT="${git_common_dir%/*}/../mytradingdesk-backtest"
+fi
+if [[ -f "${BT_ROOT}/apps/open-trading-api/contracts/ls-coordinator-shared-contract.json" ]]; then
+  run_step "ls-coordinator-shared-contract cross-repo drift" \
+    bash "${ROOT}/apps/open-trading-api/scripts/check-ls-coordinator-contract-drift.sh" "${BT_ROOT}"
+else
+  echo "⏭️ ls-coordinator-shared-contract cross-repo drift: 형제 BT 계약 파일 없음 — 건너뜀"
+fi
+
 # 시간대 행렬의 칸별 원출력을 남긴다. 운영 데이터·비밀값이 마운트되는 `data/` 와
 # 분리된 검사 전용 숨김 폴더다. `.gitignore` 대상이라 작업트리를 더럽히지 않고,
 # /tmp 와 달리 검사 뒤에도 남는다. 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.
@@ -149,6 +165,7 @@ fi
 shell_tests=(
   "${ROOT}/scripts/tests/upstream-merge-scaffold.test.sh"
   "${ROOT}/scripts/tests/validate-evidence-retention.test.sh"
+  "${ROOT}/scripts/tests/ls-coordinator-contract-drift.test.sh"
 )
 for shell_test in "${shell_tests[@]}"; do
   run_step "shell test: ${shell_test##*/}" bash "${shell_test}"

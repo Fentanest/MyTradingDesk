@@ -554,7 +554,7 @@ func TestN18RepairQueuedClaimStopsAfterEarlierUnknown(t *testing.T) {
 	go func() { result, _ := second.Send(client, request2, issuer.Consume); done <- result }()
 	close(release)
 	firstResult, secondResult := <-done, <-done
-	if sends.Load() != 1 || b.Available() || firstResult.Sent == secondResult.Sent {
+	if sends.Load() != 1 || !b.Available() || firstResult.Sent != true || secondResult.Sent != false || !b.store.SymbolLocked(submission.Command) {
 		t.Fatalf("M=%d available=%v sent flags %v/%v", sends.Load(), b.Available(), firstResult.Sent, secondResult.Sent)
 	}
 }
@@ -678,9 +678,16 @@ func TestOrderWindowSupervisedNoSendPhaseAndRestart(t *testing.T) {
 				}
 			} else {
 				if scenario == "after_do" {
-					if sends.Load() != 1 || result.Phase != "send_entered" || result.Outcome != "outcome_unknown" {
+					// D2: a complete private outcome_unknown record locks only
+					// this symbol; the connection stays available.
+					if sends.Load() != 1 || result.Phase != "send_entered" || result.Outcome != "outcome_unknown" || !result.EvidencePersisted || !book.store.Available() || !book.store.SymbolLocked(submission.Command) {
 						t.Fatalf("entered response lost: %+v", result)
 					}
+					restarted, e := NewEvidenceStore(book.store.root, clock)
+					if e != nil || !restarted.Available() || !restarted.SymbolLocked(submission.Command) {
+						t.Fatalf("D2 symbol lock did not survive restart: %v", e)
+					}
+					return
 				}
 				if err == nil || book.store.Available() || result.Outcome != "outcome_unknown" {
 					t.Fatalf("ordinary failure lost HALT: err=%v result=%+v", err, result)

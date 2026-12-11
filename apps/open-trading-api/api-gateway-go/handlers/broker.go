@@ -258,7 +258,17 @@ func finishOrderExecute(
 	res brokerExecResult,
 	err error,
 ) error {
+	opID, _ := c.Locals(reconcileOpKey{}).(string)
+	recorded, _ := c.Locals(reconcileRecordedKey{}).(bool)
 	if err != nil {
+		if !recorded {
+			var denial *orderguard.Denial
+			if errors.As(err, &denial) && !denial.Sent {
+				d.recordReconcileNoSend(opID, denial.Code)
+			} else {
+				d.recordReconcileTransportFailure(opID)
+			}
+		}
 		recordWriteAudit(d, writeAuditEvent{
 			TraceID: traceID, Category: "order", Operation: "execute",
 			UserID: user(c), Mode: requestMode, Route: c.Path(),
@@ -271,6 +281,15 @@ func finishOrderExecute(
 	statusCode := res.StatusCode
 	if statusCode == 0 {
 		statusCode = fiber.StatusOK
+	}
+	if !recorded {
+		recordRaw := res.Raw
+		if recordRaw == nil {
+			recordRaw = mustJSON(res.Body)
+		}
+		provider := executionProvider(c, d)
+		path, tr := reconcileResponsePathTR(provider, reconcileOperationNew)
+		d.recordReconcileHttpOutcome(opID, provider, path, tr, statusCode, recordRaw)
 	}
 	// Audit outcome: KIS (Raw) derives from mutationCallSucceeded; adapters always
 	// audited success when no transport error (blocked orders included), preserved.
@@ -345,7 +364,17 @@ func finishOrderCancel(
 	res brokerExecResult,
 	err error,
 ) error {
+	opID, _ := c.Locals(reconcileOpKey{}).(string)
+	recorded, _ := c.Locals(reconcileRecordedKey{}).(bool)
 	if err != nil {
+		if !recorded {
+			var denial *orderguard.Denial
+			if errors.As(err, &denial) && !denial.Sent {
+				d.recordReconcileNoSend(opID, denial.Code)
+			} else {
+				d.recordReconcileTransportFailure(opID)
+			}
+		}
 		recordWriteAudit(d, writeAuditEvent{
 			TraceID: traceID, Category: "order", Operation: "cancel",
 			UserID: user(c), Mode: requestMode, Route: c.Path(),
@@ -358,6 +387,15 @@ func finishOrderCancel(
 	statusCode := res.StatusCode
 	if statusCode == 0 {
 		statusCode = fiber.StatusOK
+	}
+	if !recorded {
+		recordRaw := res.Raw
+		if recordRaw == nil {
+			recordRaw = mustJSON(res.Body)
+		}
+		provider := executionProvider(c, d)
+		path, tr := reconcileResponsePathTR(provider, reconcileOperationCancel)
+		d.recordReconcileHttpOutcome(opID, provider, path, tr, statusCode, recordRaw)
 	}
 	var respSnapshot map[string]any
 	outcome := "success"
