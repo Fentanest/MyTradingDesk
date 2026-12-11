@@ -243,14 +243,14 @@ test("US: missing exchange prevents account request while account-wide orders st
   await assert.rejects(h.fetchAccount(h.ctx), /해외 잔고 조회 실패/);
 });
 
-test("US: kiwoom keeps +1 day KST ord_dt end adjustment with account-wide order scope and drops wildcard venue (D519)", async () => {
+test("US: kiwoom sends the same ET range without a +1 day branch (gateway adds the KST covering day), keeps account-wide scope and drops wildcard venue (D519)", async () => {
   const h = harness("us", "kiwoom");
   h.responses[h.pending] = h.envelope([{ ...orderFixture("us", "k1", "100000", true), exchange: "%", symbol: "MSFT" }]);
   h.responses[h.history] = h.envelope([{ ...orderFixture("us", "k2", "090000"), exchange: "ALL", symbol: "NVDA" }]);
   const patch = await h.fetchOrders(h.ctx);
   assert.deepEqual(h.calls, [
     [h.pending, ["%", undefined, "pre"]],
-    [h.history, ["", "%", "20260924", "20260925", undefined, "pre"]],
+    [h.history, ["", "%", "20260924", "20260924", undefined, "pre"]],
   ]);
   assert.equal(patch.partialNote, "");
   assert.deepEqual(patch.overlay.orders?.map((row) => [row.code, row.orderVenue]), [

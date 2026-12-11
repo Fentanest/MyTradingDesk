@@ -230,6 +230,9 @@ func TestOverseasOrdersDailyRange(t *testing.T) {
 				}
 				rows := firstArrayObjectsByKeys(body, "output")
 				want := 2*days - 1
+				if provider == "kiwoom" {
+					want++ // gateway-added KST covering day (one single-page call/row)
+				}
 				if status != 200 || len(rows) != want || len(calls) != want {
 					t.Fatalf("HTTP %d rows=%d calls=%v body=%v", status, len(rows), calls, body)
 				}
@@ -409,6 +412,34 @@ func TestOverseasOrdersKiwoomImplicitDate(t *testing.T) {
 	}
 }
 
+func TestOverseasOrdersKiwoomETToKSTCoveringDay(t *testing.T) {
+	// EST (winter) and EDT (summer): ET day D ends on KST D+1 in both.
+	for _, tc := range []struct{ name, et, want string }{
+		{"EST", "20260115", "20260115,20260116"},
+		{"EDT", "20260924", "20260924,20260925"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dates []string
+			app := overseasDailyFixture(t, "kiwoom", func(body map[string]any, _ string) (map[string]any, bool) {
+				dates = append(dates, mapString(body, "ord_dt"))
+				return overseasDailyResponse("kiwoom", []any{}), false
+			})
+			status, _ := overseasHistoryRequest(t, app, "kiwoom", "ORD_STRT_DT="+tc.et+"&ORD_END_DT="+tc.et)
+			if status != 200 || strings.Join(dates, ",") != tc.want {
+				t.Fatalf("ET->KST covering day: HTTP %d dates=%v want %s", status, dates, tc.want)
+			}
+		})
+	}
+	var dates []string
+	app := overseasDailyFixture(t, "kiwoom", func(body map[string]any, _ string) (map[string]any, bool) {
+		dates = append(dates, mapString(body, "ord_dt"))
+		return overseasDailyResponse("kiwoom", []any{}), false
+	})
+	if status, _ := overseasHistoryRequest(t, app, "kiwoom", ""); status != 200 || strings.Join(dates, ",") != "" || len(dates) != 1 {
+		t.Fatalf("implicit date must stay a single empty date: HTTP %d %q", status, dates)
+	}
+}
+
 func TestKiwoomOrderReadsPairSymbolAndExchange(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(fmt.Sprint(pending), func(t *testing.T) {
@@ -452,7 +483,8 @@ func TestKiwoomOrderReadsPairSymbolAndExchange(t *testing.T) {
 					t.Fatalf("invalid or missing exchange accepted: HTTP %d", status)
 				}
 			}
-			if strings.Join(ledgerDates, ",") != "20261020,20261021," {
+			// Gateway adds the KST covering day (ET 20261021 ends 20261022 KST) after the ET range.
+			if strings.Join(ledgerDates, ",") != "20261020,20261021,20261022," {
 				t.Fatalf("requested ledger dates changed or invalid request reached broker: %q", ledgerDates)
 			}
 		})
@@ -623,7 +655,13 @@ func TestOverseasOrdersKiwoomNoHistoryResponse(t *testing.T) {
 					t.Fatalf("invalid response exposed as success/raw error: %v", body)
 				}
 			}
-			if calls != 2 {
+			// 2 routes x one page per day: success covers ET day 20261018 + KST covering day
+			// 20261019 (4 calls); an invalid response aborts at the first day (2 calls).
+			wantCalls := 4
+			if tc.want != 200 {
+				wantCalls = 2
+			}
+			if calls != wantCalls {
 				t.Fatalf("unexpected retry/page calls: %d", calls)
 			}
 		})
@@ -650,8 +688,10 @@ func TestOverseasOrdersKiwoomNoHistoryRangeAndMiddlePage(t *testing.T) {
 	query := "ORD_STRT_DT=20261018&ORD_END_DT=20261019"
 	status, body := overseasHistoryRequest(t, app, "kiwoom", query)
 	rows := firstArrayObjectsByKeys(body, "output")
-	if status != 200 || calls != 4 || len(rows) != 2 || rows[0]["odno"] != "1" || rows[1]["odno"] != "page31" ||
-		rows[0]["ord_dt"] != "20261019" || rows[1]["ord_dt"] != "20261019" {
+	// Dates 18 (empty), 19 (3 pages) plus the KST covering day 20 (3 pages): 7 calls.
+	if status != 200 || calls != 7 || len(rows) != 4 || rows[0]["odno"] != "1" || rows[1]["odno"] != "page31" ||
+		rows[0]["ord_dt"] != "20261019" || rows[1]["ord_dt"] != "20261019" ||
+		rows[2]["ord_dt"] != "20261020" || rows[3]["ord_dt"] != "20261020" {
 		t.Fatalf("empty day/page lost traversal or rows: HTTP %d calls=%d %v", status, calls, body)
 	}
 	failLastPage, calls = true, 0
@@ -687,12 +727,16 @@ func TestOverseasOrdersEightDayBudget(t *testing.T) {
 			elapsed := time.Since(start)
 			wantCalls := 8
 			if provider == "kiwoom" {
-				wantCalls = 9 // same date retried after the real client cooldown
+				wantCalls = 10 // 8 ET days + 1 KST covering day, one date retried after the real client cooldown (== maxCalls)
 			}
 			if status != 200 || body["rt_cd"] != "0" || calls != wantCalls || elapsed >= 15*time.Second {
 				t.Fatalf("eight-day budget: HTTP %d calls=%d elapsed=%s %v", status, calls, elapsed, body)
 			}
-			if strings.Join(dates, ",") != "20261014,20261015,20261016,20261017,20261018,20261019,20261020,20261021" {
+			wantDates := "20261014,20261015,20261016,20261017,20261018,20261019,20261020,20261021"
+			if provider == "kiwoom" {
+				wantDates += ",20261022" // KST covering day
+			}
+			if strings.Join(dates, ",") != wantDates {
 				t.Fatalf("retry lost or duplicated ledger dates: %v", dates)
 			}
 			t.Logf("eight days complete: calls=%d elapsed=%s caller_budget=15s", calls, elapsed)
@@ -864,7 +908,9 @@ func TestOverseasOrdersAllBrokerWildcardAccountScope(t *testing.T) {
 			}
 			resp.Body.Close()
 			rows := firstArrayObjectsByKeys(body, "output")
-			if resp.StatusCode != 200 || strings.Join(seenPairs, ",") != "|" || len(rows) != 2 ||
+			// Two ledger calls (ET day + KST covering day), each with the wildcard pair omitted ("|").
+			// The fixture returns the same two rows for each call, hence four rows.
+			if resp.StatusCode != 200 || strings.Join(seenPairs, ",") != "|,|" || len(rows) != 4 ||
 				rows[0]["pdno"] != "AAPL" || rows[1]["pdno"] != "MSFT" {
 				t.Fatalf("kiwoom %s wildcard failed: HTTP %d seen=%v body=%v", route, resp.StatusCode, seenPairs, body)
 			}

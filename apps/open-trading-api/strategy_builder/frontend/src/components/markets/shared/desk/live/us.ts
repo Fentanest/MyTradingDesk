@@ -1139,12 +1139,7 @@ async function fetchOrders(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 주기는 어댑터 intervals.orders 하나뿐이다). 선택 종목 거래소 확인 실패로 계좌 전체 조회를 막지 않는다(D519).
   // "오늘"은 ET 거래일 기준 — KST 고정 오프셋 계산 금지(규칙 12).
   const range = recentNewYorkDateRange(1);
-  if (getStoredExecutionBroker() === "kiwoom") {
-    const date = range.end;
-    const next = new Date(`${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T00:00:00Z`);
-    next.setUTCDate(next.getUTCDate() + 1);
-    range.end = next.toISOString().slice(0, 10).replaceAll("-", "");
-  }
+  // 키움 ord_dt(KST) 덮개일은 게이트웨이(overseas_broker.go)가 IANA 변환으로 추가한다 — 프런트는 모든 증권사에 같은 ET 범위를 보낸다.
   const explicitVenue = (value: string) => {
     const trimmed = value.trim();
     const upper = trimmed.toUpperCase();
