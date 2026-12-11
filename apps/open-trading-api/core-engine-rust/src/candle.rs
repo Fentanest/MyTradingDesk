@@ -34,11 +34,13 @@ impl Candle {
 /// The index keeps weak references: the combined budget owns residency and a
 /// consumer pin keeps an evicted allocation charged until the pin is released.
 ///
+#[cfg(test)]
 pub struct CandleStore {
     inner: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<String, CandleStoreEntry>>>,
     budget: crate::candle_cache_budget::SharedCandleBudget,
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 struct CandleStoreEntry {
     candles: crate::candle_cache_budget::WeakCandles,
@@ -47,6 +49,7 @@ struct CandleStoreEntry {
 /// Budget charge for one index slot beyond the candle rows themselves: the
 /// key (owned twice, once by the eviction cleanup), the map's key/value slot
 /// layout, and a fixed allocator/map allowance.
+#[cfg(test)]
 pub(crate) fn store_entry_bookkeeping_bytes(code: &str) -> usize {
     code.len()
         .saturating_mul(2)
@@ -55,6 +58,7 @@ pub(crate) fn store_entry_bookkeeping_bytes(code: &str) -> usize {
         .saturating_add(128)
 }
 
+#[cfg(test)]
 impl CandleStore {
     pub fn new() -> Self {
         Self::with_budget(crate::candle_cache_budget::SharedCandleBudget::new())
@@ -148,6 +152,7 @@ impl CandleStore {
     }
 }
 
+#[cfg(test)]
 impl Default for CandleStore {
     fn default() -> Self {
         Self::new()

@@ -48,6 +48,7 @@ mod calendar_contract;
 mod calendar_rules;
 mod candle;
 mod candlestick;
+#[cfg(test)]
 mod candle_cache_budget;
 pub mod candle_expectations;
 mod candle_time;
