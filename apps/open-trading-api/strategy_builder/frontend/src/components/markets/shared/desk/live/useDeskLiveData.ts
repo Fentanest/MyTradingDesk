@@ -69,7 +69,7 @@ import { getWatchBotJob, listWatchBotJobs } from "@/lib/api/watch-bot";
 import { getServerWebSessionView, getWebSessionView, subscribeWebSession, webSessionChain, webSessionGeneration } from "@/lib/api/web-session";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { getDeskProductInfo, type DeskProductType } from "@/lib/api/product-info";
-import { resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
+import { resolveConfirmedDeskProductType } from "@/lib/desk-product";
 import { normalizeOverseasExchangeCode } from "@/lib/overseas-stocks";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
@@ -518,6 +518,7 @@ export function useDeskLiveData({
   minuteIntentAt,
   usAuthority,
   readOnlyProduct = false,
+  productPending = false,
   productType,
 }: {
   market: MarketId;
@@ -532,6 +533,8 @@ export function useDeskLiveData({
   usAuthority?: Readonly<SessionAuthority>;
   /** 조회 전용 상품군 — 종목별 주식 도메인·context-service 4패널을 전면 차단한다. */
   readOnlyProduct?: boolean;
+  /** 상품군 판정 전 — 판정이 끝나기 전에는 주식 전용 보호 호출(chart-cache views)도 열지 않는다. */
+  productPending?: boolean;
   /** 상품 정보 단독 조회에 쓸 상품군(URL 직접 진입 추론 포함). */
   productType?: DeskProductType;
 }): {
@@ -773,11 +776,11 @@ export function useDeskLiveData({
   const minuteSource = useMemo(() => new DeskMinuteSource(market), [market]);
   const [chartProtection] = useState(() => new DeskChartProtection());
   useEffect(() => {
-    if (!enabled || !entryVisible || readOnlyProduct || webSession.state !== "authenticated") return;
+    if (!enabled || !entryVisible || readOnlyProduct || productPending || webSession.state !== "authenticated") return;
     const key = chartCacheKey(market, code, exchange, session, timeframe);
     if (!key) return;
     return chartProtection.open([key]);
-  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, readOnlyProduct, webSession.state]);
+  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, readOnlyProduct, productPending, webSession.state]);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
       return {
@@ -2322,7 +2325,7 @@ export function useDeskLiveData({
     // stockInfoRetry: 「다시 시도」 버튼이 같은 도메인을 새로 시작한다.
   }, [ready, readOnlyProduct, productType, code, market, adapter, runDomain, stockInfoRetry]);
 
-  // `product_type` 없는 직접 URL(`/markets?code=57JBHH`·`A01609`)은 느린 context-service
+  // `product_type` 없는 직접 URL(`/markets?code=57JBHH`·`A01609`)·일반 종목은 느린 context-service
   // 4패널(`fetchStockInfo`)을 기다리지 않고 상품 판정 1건을 즉시 조회해 조회 전용이면 바로 잠근다.
   useEffect(() => {
     if (!ready || readOnlyProduct || productType) return;
@@ -2330,7 +2333,9 @@ export function useDeskLiveData({
     getDeskProductInfo(market, code, { signal: controller.signal })
       .then(productInfo => {
         if (controller.signal.aborted) return;
-        if (!resolveDiscoveredReadOnlyProductType(market, code, productInfo)) return;
+        // 주식·ETF 도 응답이 현재 (시장, 종목)과 일치하면 반영해 주문 패널 잠금을 풀고,
+        // 조회 전용 상품이면 같은 응답으로 즉시 조회 전용으로 전환한다.
+        if (resolveConfirmedDeskProductType(market, code, undefined, productInfo) === undefined) return;
         setOverlay(prev => ({
           ...prev,
           stockInfo: prev.stockInfo

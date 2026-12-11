@@ -119,6 +119,29 @@ export function inferDomesticDeskProductType(
 }
 
 /**
+ * 주문 패널 잠금 해제용 상품군 확정 — 명시값·코드 추론이 없으면 현재 (시장, 종목)과 일치하는
+ * `product-info` 응답의 상품군(주식·ETF·ETN·ELW·채권·선옵 모두)을 쓴다.
+ * 아직 판정되지 않았으면 `undefined` — 호출자는 주문 패널을 「확인 중」으로 잠가야 한다.
+ */
+export function resolveConfirmedDeskProductType(
+  market: string,
+  selected: string,
+  explicitProductType: DeskProductType | undefined,
+  productInfo?: {
+    market: string;
+    symbol: string;
+    productType?: DeskProductType | null;
+  } | null,
+): DeskProductType | undefined {
+  const known = explicitProductType ?? inferDomesticDeskProductType(selected);
+  if (known) return known;
+  if (!productInfo || !productInfo.productType) return undefined;
+  if (productInfo.market !== market) return undefined;
+  if (productInfo.symbol.trim().toUpperCase() !== selected.trim().toUpperCase()) return undefined;
+  return productInfo.productType;
+}
+
+/**
  * `product-info` 응답으로 발견한 조회 전용 상품군 — URL 에 `product_type` 이 없어도
  * 서버 판정(`readOnly`·`orderSupported=false`)을 따라 화면을 조회 전용으로 전환한다.
  * 현재 선택 종목·시장과 일치하는 응답만 인정해 이전 종목 응답의 늦은 도착을 막는다.

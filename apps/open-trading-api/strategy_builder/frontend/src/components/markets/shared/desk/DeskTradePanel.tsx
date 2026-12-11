@@ -354,6 +354,8 @@ export type DeskOrderController = {
   symbolUnconfirmed?: boolean;
   /** 조회 전용 상품군 — 신규 주문 입력 UI 대신 잠금 카드를 그린다. */
   orderUnsupported?: boolean;
+  /** 상품군 판정 전 — 판정이 끝날 때까지 주문 입력·사전점검·제출을 전면 잠근다. */
+  orderProductPending?: boolean;
   /** 현재 티켓 입력까지 포함한 제출 차단 사유. 정정·취소에는 적용하지 않는다. */
   submitDisabledReason: string | null;
   /** Display only: background read failures never dismiss the consent prompt. */
@@ -405,6 +407,7 @@ export function useDeskOrderController({
   enabled,
   keyboardShortcuts = true,
   orderUnsupported = false,
+  orderProductPending = false,
   onRefresh,
   onCheckOrders,
   reconcile,
@@ -424,13 +427,15 @@ export function useDeskOrderController({
   keyboardShortcuts?: boolean;
   /** 조회 전용 상품 — 신규 주문·사전점검·매수가능·단축키를 전면 차단한다. */
   orderUnsupported?: boolean;
+  /** 상품군 판정 전 — 사전점검·매수가능·preview·단축키·제출을 전면 차단한다. */
+  orderProductPending?: boolean;
   onRefresh: () => void;
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
   reconcile?: DeskReconcileView;
 }): DeskOrderController {
   const code = market === "kr" ? normalizeDomesticStockCode(selectedCode) : selectedCode;
   // 조회 전용 상품은 주문 관련 조회/키보드/제출을 전면 차단한다(취소·정정은 별도 경로).
-  const effectiveEnabled = enabled && !orderUnsupported;
+  const effectiveEnabled = enabled && !orderUnsupported && !orderProductPending;
   const instrumentKey = orderInstrumentKey(market, code, exchange, session);
   const { authenticated, mode } = useAuth();
   const liveOrders = useLiveOrders();
@@ -931,7 +936,7 @@ export function useDeskOrderController({
   const closedRevision = useRef<string | null>(null);
   useEffect(() => {
     // 조회 전용 상품은 panelVenue 사전점검 HTTP 를 전면 차단한다.
-    if (!effectiveEnabled || orderUnsupported) return;
+    if (!effectiveEnabled || orderUnsupported || orderProductPending) return;
     // 기본 수량·실시간 현재가 시드는 주문 입력이 아니다(모바일 티켓이 닫혀 있어도 실행됨).
     if (!state.orderInputTouched) return;
     if (symbolUnconfirmed || !hydrated || market !== "kr" || state.orderCapability?.routing_mode !== "sor_supported" || !code || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)) return;
@@ -955,7 +960,7 @@ export function useDeskOrderController({
       });
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [code, requestPrice, fingerprint, hydrated, market, quantity, symbolUnconfirmed, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue, effectiveEnabled, orderUnsupported]);
+  }, [code, requestPrice, fingerprint, hydrated, market, quantity, symbolUnconfirmed, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue, effectiveEnabled, orderUnsupported, orderProductPending]);
   const latestFingerprint = useRef(fingerprint);
   latestFingerprint.current = fingerprint;
   const skipRef = useRef(false);
@@ -999,7 +1004,7 @@ export function useDeskOrderController({
 
   const submit = useCallback(async () => {
     // 조회 전용 상품은 제출 경로에 절대 진입하지 않는다.
-    if (orderUnsupported) return;
+    if (orderUnsupported || orderProductPending) return;
     const invalid = validate();
     if (invalid) {
       setError(invalid);
@@ -1060,7 +1065,7 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { submitting: false } });
     }
-  }, [provider, profile, resolveAndConfirm, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, orderUnsupported, validate, venue]);
+  }, [provider, profile, resolveAndConfirm, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, orderUnsupported, orderProductPending, validate, venue]);
 
   const requireMutationSafety = useCallback((label: string): boolean => {
     if (!state.dryRun && !liveOrders.enabled) { setError(liveOrders.message); return false; }
@@ -1209,6 +1214,7 @@ export function useDeskOrderController({
     disabledReason,
     symbolUnconfirmed,
     orderUnsupported,
+    orderProductPending,
     submitDisabledReason,
     liveConsentRequired: mode === "prod" && !state.dryRun && !state.confirmLive,
     accountPending: !sellQuantityKnown || !!account.stale,
@@ -1279,6 +1285,15 @@ export function DeskTradePanel({
         <span className="ds-badge ds-badge--muted">조회 전용</span>
       </div>
       <p className="ds-ob-note" role="status">이 상품군은 데스크 주문을 지원하지 않습니다</p>
+    </div>;
+  }
+  if (controller.orderProductPending) {
+    return <div className="ds-card ds-card--flush" data-testid="order-ticket-product-pending">
+      <div className="ds-card-head">
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>주문</span>
+        <span className="ds-badge ds-badge--muted">확인 중</span>
+      </div>
+      <p className="ds-ob-note" role="status">상품군 확인 중입니다</p>
     </div>;
   }
   const { state } = controller;

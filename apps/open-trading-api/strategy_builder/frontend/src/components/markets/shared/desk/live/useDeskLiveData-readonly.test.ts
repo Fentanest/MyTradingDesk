@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { isReadOnlyDeskProduct, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
+import { isReadOnlyDeskProduct, resolveConfirmedDeskProductType, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
 
 const source = readFileSync(new URL("./useDeskLiveData.ts", import.meta.url), "utf8");
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -148,7 +148,7 @@ test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 
   const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
   const create = new Function(
     "useEffect", "ready", "readOnlyProduct", "productType", "market", "code",
-    "getDeskProductInfo", "resolveDiscoveredReadOnlyProductType", "setOverlay", js,
+    "getDeskProductInfo", "resolveConfirmedDeskProductType", "setOverlay", js,
   );
   const runProbe = async (
     opts: { readOnlyProduct: boolean; productType?: string; code: string },
@@ -160,7 +160,7 @@ test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 
       (effect: () => (() => void) | void) => { effect(); },
       true, opts.readOnlyProduct, opts.productType, "kr", opts.code,
       async () => { calls += 1; return response; },
-      resolveDiscoveredReadOnlyProductType,
+      resolveConfirmedDeskProductType,
       (updater: (prev: typeof overlay) => typeof overlay) => { overlay = updater(overlay); },
     );
     await flush();
@@ -170,10 +170,14 @@ test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 
   const discovered = await runProbe({ readOnlyProduct: false, code: "57JBHH" }, elw);
   assert.equal(discovered.calls, 1);
   assert.deepEqual(discovered.overlay.stockInfo?.productInfo, elw);
-  // 일반 주식은 overlay 를 건드리지 않고, 이미 productType 이 확정된 호출은 프로브를 생략한다.
-  const stock = await runProbe({ readOnlyProduct: false, code: "005930" }, { market: "kr", symbol: "005930", productType: "stock", orderSupported: true });
+  // 일반 주식·ETF 도 일치하는 응답이면 overlay 에 반영해 주문 패널 잠금을 즉시 푼다.
+  const stockInfo = { market: "kr", symbol: "005930", productType: "stock", orderSupported: true };
+  const stock = await runProbe({ readOnlyProduct: false, code: "005930" }, stockInfo);
   assert.equal(stock.calls, 1);
-  assert.equal(stock.overlay.stockInfo, undefined);
+  assert.deepEqual(stock.overlay.stockInfo?.productInfo, stockInfo);
+  // 현재 종목과 다른 응답(늦게 도착한 이전 종목)은 반영하지 않는다.
+  const stale = await runProbe({ readOnlyProduct: false, code: "000660" }, stockInfo);
+  assert.equal(stale.overlay.stockInfo, undefined);
   const explicit = await runProbe({ readOnlyProduct: false, productType: "stock", code: "005930" }, elw);
   assert.equal(explicit.calls, 0);
 });

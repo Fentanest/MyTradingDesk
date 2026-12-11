@@ -57,8 +57,8 @@ import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
 import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
-import { inferDomesticDeskProductType, isReadOnlyDeskProduct, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
-import type { DeskProductType } from "@/lib/api/product-info";
+import { inferDomesticDeskProductType, isReadOnlyDeskProduct, resolveConfirmedDeskProductType, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
+import type { DeskProductInfo, DeskProductType } from "@/lib/api/product-info";
 
 export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now, authority]: Parameters<typeof chooseDisplayedQuote>) {
   if (!axis || market === "us") return chooseDisplayedQuote(live, item, market, axis, pollMs, chart, now, authority);
@@ -124,6 +124,11 @@ function usAuthoritySessionId(value: ActiveSession | null | undefined): string |
 /** KR desk tab ids are exchange axes; the selected tab owns one exchange. */
 function krAuthoritySessionId(exchange: AuthorityExchange | null): "J" | "NX" | "UN" | null {
   return exchange === "KRX" ? "J" : exchange === "NXT" ? "NX" : exchange === "UN" ? "UN" : null;
+}
+
+function matchProductInfo(market: string, selected: string, info?: DeskProductInfo | null): DeskProductInfo | null {
+  if (!info || info.market !== market) return null;
+  return info.symbol.trim().toUpperCase() === selected.trim().toUpperCase() ? info : null;
 }
 
 export function useDeskController(
@@ -329,7 +334,13 @@ export function useDeskController(
   // 상품군은 명시 선택값이 있으면 그것을, 없으면 종목코드 패턴으로 보수 추론한다.
   // 조회 전용이면 첫 프레임부터 탭을 `info` 로 두어 주문 폼·주식 탭 깜빡임을 막는다.
   const inferredProductType = selectedProductType ?? inferDomesticDeskProductType(selected);
-  const readOnlyProduct = isReadOnlyDeskProduct(inferredProductType);
+  // 상품군 판정 전(명시·추론 없음 + 일치하는 product-info 응답 없음)에는 주문 패널을 첫 프레임부터
+  // 「확인 중」으로 잠근다. 응답은 한 번 확정되면 늦은 기업정보 덮어쓰기에도 유지한다.
+  const [confirmedInfo, setConfirmedInfo] = useState<DeskProductInfo | null>(null);
+  const matchingConfirmedInfo = matchProductInfo(presentation.id, selected, confirmedInfo);
+  const confirmedProductType = resolveConfirmedDeskProductType(presentation.id, selected, selectedProductType, matchingConfirmedInfo);
+  const readOnlyProduct = isReadOnlyDeskProduct(confirmedProductType) || Boolean(matchingConfirmedInfo && matchingConfirmedInfo.orderSupported === false);
+  const productPending = Boolean(selected) && !confirmedProductType && !readOnlyProduct;
   useEffect(() => {
     if (readOnlyProduct) setTab("info");
   }, [readOnlyProduct, selected]);
@@ -357,8 +368,19 @@ export function useDeskController(
     minuteIntentAt: minuteIntent.current,
     usAuthority: authority,
     readOnlyProduct,
+    productPending,
     productType: inferredProductType,
   });
+
+  const overlayProductInfo = matchProductInfo(presentation.id, selected, overlay.stockInfo?.productInfo);
+  useEffect(() => {
+    if (overlayProductInfo) setConfirmedInfo(overlayProductInfo);
+  }, [overlayProductInfo]);
+  // 주문 패널은 렌더 시점의 최신 응답을 바로 쓴다(상태 반영을 기다리는 한 프레임도 잠금 해제·전환 지연 없음).
+  const orderProductInfo = overlayProductInfo ?? matchingConfirmedInfo;
+  const orderConfirmedType = resolveConfirmedDeskProductType(presentation.id, selected, selectedProductType, orderProductInfo);
+  const orderReadOnly = isReadOnlyDeskProduct(orderConfirmedType) || Boolean(orderProductInfo && orderProductInfo.orderSupported === false);
+  const orderProductPending = Boolean(selected) && !orderConfirmedType && !orderReadOnly;
 
   // `product_type` 없는 직접 URL(`/markets?code=57JBHH`)도 서버 판정(product-info)으로
   // 조회 전용 상품군을 발견하면 즉시 전환한다 — 주식 폴링·SSE·주문 폼을 멈춘다.
@@ -591,7 +613,8 @@ export function useDeskController(
     position: merged.myPosition,
     enabled: feedEnabled,
     keyboardShortcuts,
-    orderUnsupported: readOnlyProduct,
+    orderUnsupported: orderReadOnly,
+    orderProductPending,
     onRefresh: handleBrokerChange,
     onCheckOrders: checkOrders,
     reconcile,

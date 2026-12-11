@@ -6,6 +6,7 @@ import {
   isNonStockProductInfo,
   isReadOnlyDeskProduct,
   normalizeDeskDomesticSymbol,
+  resolveConfirmedDeskProductType,
   resolveDiscoveredReadOnlyProductType,
 } from "@/lib/desk-product";
 
@@ -80,4 +81,16 @@ test("product-info 응답으로 조회 전용 상품군을 발견하되 이전 �
   assert.equal(resolveDiscoveredReadOnlyProductType("kr", "069500", info({ symbol: "069500", productType: "etf", orderSupported: true })), undefined);
   assert.equal(resolveDiscoveredReadOnlyProductType("kr", "57JBHH", undefined), undefined);
   assert.equal(resolveDiscoveredReadOnlyProductType("kr", "57JBHH", null), undefined);
+});
+
+test("resolveConfirmedDeskProductType 은 명시·추론·일치하는 product-info 순으로 확정하고 미확정이면 undefined", () => {
+  assert.equal(resolveConfirmedDeskProductType("kr", "005930", "etf", null), "etf");
+  assert.equal(resolveConfirmedDeskProductType("kr", "KR2033022D33", undefined, null), "domestic_bond");
+  assert.equal(resolveConfirmedDeskProductType("kr", "57JBHH", undefined, null), undefined);
+  assert.equal(resolveConfirmedDeskProductType("kr", "005930", undefined, { market: "kr", symbol: "005930", productType: "stock" }), "stock");
+  assert.equal(resolveConfirmedDeskProductType("kr", "57jbhh", undefined, { market: "kr", symbol: "57JBHH", productType: "elw" }), "elw");
+  // 다른 종목·다른 시장 응답, 상품군 없는 응답은 확정하지 않는다.
+  assert.equal(resolveConfirmedDeskProductType("kr", "000660", undefined, { market: "kr", symbol: "005930", productType: "stock" }), undefined);
+  assert.equal(resolveConfirmedDeskProductType("us", "005930", undefined, { market: "kr", symbol: "005930", productType: "stock" }), undefined);
+  assert.equal(resolveConfirmedDeskProductType("kr", "005930", undefined, { market: "kr", symbol: "005930", productType: null }), undefined);
 });

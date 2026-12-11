@@ -176,6 +176,22 @@ func checkOrderInputBounds(bounds trustedInputBounds, now time.Time) error {
 	}
 }
 
+func proxyPayloadString(payload map[string]any, key string) string {
+	for k, v := range payload {
+		if strings.EqualFold(k, key) {
+			return strings.TrimSpace(asString(v))
+		}
+	}
+	return ""
+}
+
+// proxyDomesticCancelOnly is true for a plain cancel on order-rvsecncl ("02"),
+// which keeps working for already-placed orders.
+func proxyDomesticCancelOnly(apiURL string, payload map[string]any) bool {
+	return apiURL == "/uapi/domestic-stock/v1/trading/order-rvsecncl" &&
+		proxyPayloadString(payload, "RVSE_CNCL_DVSN_CD") == "02"
+}
+
 func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if rejectDisabledLiveOrder(c, liveOrderDryRun(c, false)) {
@@ -194,6 +210,13 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 			}
 			if err != nil {
 				return n18Error(c, err)
+			}
+		}
+		if strings.HasPrefix(apiURL, "/uapi/domestic-stock/v1/trading/order-") && !proxyDomesticCancelOnly(apiURL, preparedPayload) {
+			if pdno := proxyPayloadString(preparedPayload, "PDNO"); pdno != "" {
+				if err := rejectUnsupportedDomesticOrderProduct(d, pdno); err != nil {
+					return mutateErrJSON(c, err)
+				}
 			}
 		}
 		requestPayload := map[string]any{}

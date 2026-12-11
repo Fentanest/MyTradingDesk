@@ -379,6 +379,68 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 	}
 }
 
+const (
+	productGuardELW      = "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardBond     = "국내 채권 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardFO       = "국내 선물·옵션 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardELWBlind = "ELW 마스터가 확인되지 않아 ELW 형식 종목의 주문을 차단했습니다"
+)
+
+// isLikelyKRELWCode matches the KRX ELW short code shape: 6 chars, leading 5-8,
+// remaining [0-9A-Z], at least one letter (e.g. 57JBHH, 58J297, 52K577).
+func isLikelyKRELWCode(code string) bool {
+	if len(code) != 6 || code[0] < '5' || code[0] > '8' {
+		return false
+	}
+	letter := false
+	for i := 1; i < len(code); i++ {
+		c := code[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			letter = true
+		case c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return letter
+}
+
+// rejectUnsupportedDomesticOrderProduct stops ELW / bond / futures-options codes
+// before any ledger registration or broker transmission on the domestic stock
+// order paths. Without the ELW master, ELW-shaped codes not confirmed as listed
+// stock/ETF/ETN fail closed.
+func rejectUnsupportedDomesticOrderProduct(d *Deps, rawCode string) error {
+	lookup := strings.ToUpper(strings.TrimSpace(rawCode))
+	if lookup == "" {
+		return nil
+	}
+	if len(lookup) == 7 && lookup[0] == 'A' && validELWSymbol(lookup[1:]) {
+		lookup = lookup[1:]
+	}
+	stores := sharedCatalogStores(dataRootOf(d))
+	if _, ok := stores.krELW.find(lookup); ok {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELW)
+	}
+	if _, ok := stores.krBonds.find(lookup); ok || (validBondSecuritySymbol(lookup) && strings.HasPrefix(lookup, "KR")) {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardBond)
+	}
+	if _, ok := stores.krFO.find(lookup); ok {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardFO)
+	}
+	if _, collected := stores.krELW.load(); !collected && isLikelyKRELWCode(lookup) {
+		if list, err := stores.kr.loadCurrent(); err == nil {
+			for _, row := range list {
+				if strings.EqualFold(strings.TrimSpace(row.Code), lookup) {
+					return nil
+				}
+			}
+		}
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELWBlind)
+	}
+	return nil
+}
+
 func dataRootOf(d *Deps) string {
 	if d == nil {
 		return ""

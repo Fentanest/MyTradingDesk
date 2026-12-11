@@ -483,7 +483,13 @@ function controllerHarness(market = "us", watchlist = [{ code: "AAPL", exchange:
         refresh(exchange: string) { const response = deferred(); requests.push({ exchange, ...response }); return response.promise.then(next => this.current = next); }
       }, sessionAuthorityRefreshDue: () => false,
     },
-    "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: () => data },
+    // The live feed answers the product-info probe for whatever code is selected (a listed stock),
+    // so the order panel is not held in the 「상품군 확인 중」 lock these watchlist scenarios do not test.
+    "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: ({ code }: { code: string }) => {
+      const cached = (data.overlay as Value).stockInfo?.productInfo;
+      if (!cached || cached.symbol !== code) (data.overlay as Value).stockInfo = { facts: [], financials: [], filings: [], reports: [], productInfo: { market, symbol: code, productType: "stock" } };
+      return data;
+    } },
     "./DeskTradePanel": { useDeskOrderController: (props: Value) => props },
   }).useDeskController;
   r.mount(() => hook(market, { initialCode }));

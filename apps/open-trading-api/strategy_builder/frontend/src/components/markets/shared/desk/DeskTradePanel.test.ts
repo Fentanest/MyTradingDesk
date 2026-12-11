@@ -104,6 +104,26 @@ test("조회 전용 상품은 주문 입력 대신 잠금 카드만 그린다", 
   assert.doesNotMatch(html, /주문 전송|주문 점검|매수가능|주문 가능/);
 });
 
+test("상품군 판정 전에는 확인 중 카드만 그리고 매수·매도 제출 버튼을 그리지 않으며 판정 뒤 해제된다", () => {
+  const render = (orderProductPending: boolean) => renderToStaticMarkup(createElement(DeskTradePanel, {
+    presentation: KR_PRESENTATION,
+    controller: {
+      orderProductPending, orderUnsupported: false, symbolUnconfirmed: false,
+      market: "kr", provider: "kis", providerLabel: "한국투자증권", routeLabel: "자동 최선집행", supportedOrderTypes: ["limit"],
+      estimatedAmount: 100, effectivePrice: 100, displayBuyable: null, maxQuantity: 1,
+      state: { side: "BUY", priceType: "limit", quantity: "1", price: "100", dryRun: true },
+    } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"],
+  }));
+  const pending = render(true);
+  assert.match(pending, /data-testid="order-ticket-product-pending"/);
+  assert.match(pending, /확인 중/);
+  assert.match(pending, /상품군 확인 중입니다/);
+  assert.doesNotMatch(pending, /<button|매수|매도|주문 전송|주문 점검/);
+  const released = render(false);
+  assert.doesNotMatch(released, /order-ticket-product-pending|상품군 확인 중입니다/);
+  assert.match(released, /<button/);
+});
+
 test("미장 상품 기본정보(CTPF1702R) 502 실패 시 오류 문구와 다시 조회 버튼을 숨기지 않고 표시한다", () => {
   const controller = {
     orderUnsupported: false,
