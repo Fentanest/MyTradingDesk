@@ -33,12 +33,10 @@
     "main_manifest": "data/shared/catalog/us/symbols.json",
     "shadow_manifest": "data/core-engine/catalog/nasdaq/shadow-routing-latest.json",
     "trade_tr": "GSC",
-    "expected_symbols": [
-      "AAPL",
-      "IBM",
-      "NVDA",
-      "SPY",
-      "VOO"
+    "required_listing_exchanges": [
+      "NASDAQ",
+      "NYSE",
+      "NYSE_ARCA"
     ],
     "terminal_states": [
       "captured",
