@@ -14,12 +14,13 @@ import (
 )
 
 func TestOptionalRevisionPreservesNonLSPendingFields(t *testing.T) {
-	// KIS resolution uses only this local core-engine stand-in; no broker clients.
+	// B2/CM-02 Phase 1: KIS Resolve evaluates the shared domestic routing contract
+	// directly in Go from the same calendar snapshot — no Rust HTTP roundtrip.
+	engineCalls := 0
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/orders/resolution" {
-			t.Errorf("unexpected request: %s", r.URL.Path)
-		}
-		_ = json.NewEncoder(w).Encode(OrderResolution{ResolvedVenue: "SOR", ResolvedOrderTypeCode: "01", ResolvedOrderTypeLabel: "시장가", NormalizedPrice: 0})
+		engineCalls++
+		t.Errorf("unexpected core-engine HTTP request: %s", r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer engine.Close()
 	a := &OrderAuthority{Calendar: n6Calendar{}, Now: func() time.Time { return time.Date(2026, 9, 4, 1, 0, 0, 0, time.UTC) }}
@@ -31,6 +32,9 @@ func TestOptionalRevisionPreservesNonLSPendingFields(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if preview.ResolvedVenue != "KRX" || preview.ResolvedOrderTypeCode != "01" || preview.NormalizedPrice != 0 {
+			t.Errorf("unexpected KIS direct resolution: %+v", preview)
+		}
 		resolution, err := a.Prepare(c, d, req, preview.CapabilityRevision, false, false, false)
 		if err != nil || resolution != nil {
 			t.Errorf("%s: optional revision must not populate orderReq.Resolution: %+v, %v", executionProvider(c, d), resolution, err)
@@ -40,7 +44,6 @@ func TestOptionalRevisionPreservesNonLSPendingFields(t *testing.T) {
 		}
 		return c.SendStatus(204)
 	})
-	// Representative non-LS path: KIS resolves market price to zero in the local core mock.
 	req := httptest.NewRequest(http.MethodPost, "/prepare", nil)
 	req.Header.Set("X-Execution-Broker", "kis")
 	res, err := app.Test(req, testWaitLimitMS(t))
@@ -50,6 +53,9 @@ func TestOptionalRevisionPreservesNonLSPendingFields(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 204 {
 		t.Fatalf("KIS preparation failed: %d", res.StatusCode)
+	}
+	if engineCalls != 0 {
+		t.Fatalf("KIS Resolve made %d core-engine HTTP calls, want 0", engineCalls)
 	}
 }
 

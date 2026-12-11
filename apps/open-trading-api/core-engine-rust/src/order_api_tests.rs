@@ -503,7 +503,6 @@ fn order_resolution_uses_suneung_boundary_windows() {
 #[test]
 fn suppressed_boundary_window_does_not_open_live_order_session() {
     use crate::calendar_contract::{BoundaryOverrides, BoundaryWindow};
-    use crate::session::{MarketSession, NxtPhase};
     let boundaries = BoundaryOverrides {
         suppressed_windows: vec!["after_execution".into()],
         timezone: "Asia/Seoul".into(),
@@ -515,15 +514,293 @@ fn suppressed_boundary_window_does_not_open_live_order_session() {
         candle_slot_contract_sha256: String::new(),
         boundary_proof_id: String::new(),
     };
-    let mut session = MarketSession::from_seconds_on(17 * 3600, true, "20261207");
-    session.nxt = NxtPhase::Closed;
-    apply_boundary_windows(&mut session, "nxt", &boundaries, 17 * 3600).unwrap();
-    assert_eq!(session.nxt, NxtPhase::Closed, "suppressed window opened NXT");
+    let mut nxt_phase = "closed".to_string();
+    let mut pre_active = false;
+    apply_boundary_windows(&mut nxt_phase, &mut pre_active, "nxt", &boundaries, 17 * 3600).unwrap();
+    assert_eq!(nxt_phase, "closed", "suppressed window opened NXT");
     let mut unsuppressed = boundaries.clone();
     unsuppressed.suppressed_windows.clear();
-    session.nxt = NxtPhase::Closed;
-    apply_boundary_windows(&mut session, "nxt", &unsuppressed, 17 * 3600).unwrap();
-    assert_eq!(session.nxt, NxtPhase::After, "control window must open NXT");
+    nxt_phase = "closed".to_string();
+    apply_boundary_windows(&mut nxt_phase, &mut pre_active, "nxt", &unsuppressed, 17 * 3600).unwrap();
+    assert_eq!(nxt_phase, "after", "control window must open NXT");
+}
+
+#[test]
+fn boundary_windows_preserve_overlap_after_order_entry_and_restricted() {
+    use crate::calendar_contract::{BoundaryOverrides, BoundaryWindow};
+    // D3: pre_offhours_close + opening_auction overlap keeps primary opening_auction AND sets pre_active.
+    for reversed in [false, true] {
+        let mut windows = vec![
+            BoundaryWindow {
+                window_code: "opening_auction".into(),
+                start: "08:30:00".into(),
+                end: "09:00:00".into(),
+            },
+            BoundaryWindow {
+                window_code: "pre_offhours_close".into(),
+                start: "08:30:00".into(),
+                end: "08:40:00".into(),
+            },
+        ];
+        if reversed {
+            windows.reverse();
+        }
+        let boundaries = BoundaryOverrides {
+            suppressed_windows: vec![],
+            timezone: "Asia/Seoul".into(),
+            windows,
+            candle_slot_contract_sha256: String::new(),
+            boundary_proof_id: String::new(),
+        };
+        let mut krx_phase = "closed".to_string();
+        let mut pre_active = false;
+        apply_boundary_windows(
+            &mut krx_phase,
+            &mut pre_active,
+            "krx",
+            &boundaries,
+            8 * 3600 + 35 * 60,
+        )
+        .unwrap();
+        assert_eq!(krx_phase, "opening_auction", "reversed={reversed}");
+        assert!(pre_active, "reversed={reversed}");
+    }
+
+    // D3: NXT after_order_entry -> "after" and closing_price never overwrites "after".
+    let nxt_after_boundaries = BoundaryOverrides {
+        suppressed_windows: vec![],
+        timezone: "Asia/Seoul".into(),
+        windows: vec![
+            BoundaryWindow {
+                window_code: "after_order_entry".into(),
+                start: "15:30:00".into(),
+                end: "20:00:00".into(),
+            },
+            BoundaryWindow {
+                window_code: "closing_price".into(),
+                start: "15:30:00".into(),
+                end: "16:00:00".into(),
+            },
+        ],
+        candle_slot_contract_sha256: String::new(),
+        boundary_proof_id: String::new(),
+    };
+    let mut nxt_phase = "closed".to_string();
+    let mut pre_active = false;
+    apply_boundary_windows(
+        &mut nxt_phase,
+        &mut pre_active,
+        "nxt",
+        &nxt_after_boundaries,
+        15 * 3600 + 35 * 60,
+    )
+    .unwrap();
+    assert_eq!(nxt_phase, "after");
+
+    // D3: NXT restricted_order_entry stays restricted_order_entry (not open).
+    let restricted = BoundaryOverrides {
+        suppressed_windows: vec![],
+        timezone: "Asia/Seoul".into(),
+        windows: vec![BoundaryWindow {
+            window_code: "restricted_order_entry".into(),
+            start: "15:20:00".into(),
+            end: "15:30:00".into(),
+        }],
+        candle_slot_contract_sha256: String::new(),
+        boundary_proof_id: String::new(),
+    };
+    nxt_phase = "closed".to_string();
+    apply_boundary_windows(
+        &mut nxt_phase,
+        &mut pre_active,
+        "nxt",
+        &restricted,
+        15 * 3600 + 25 * 60,
+    )
+    .unwrap();
+    assert_eq!(nxt_phase, "restricted_order_entry");
+}
+
+#[test]
+fn live_order_plan_and_resolution_enforce_d515_to_d518_n2_n6() {
+    let temp = crate::test_temp::TestTempDir::new("cm02-phase1-resolution");
+    let root = temp.path().to_path_buf();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+    let entries = vec![
+        crate::candle_expectations::tests::entry("kr", "krx", day, CalendarState::RuleProjectedOpen),
+        crate::candle_expectations::tests::entry("kr", "nxt", day, CalendarState::RuleProjectedOpen),
+    ];
+    crate::wts_calendar::write_fixture(&root, entries);
+    let root_str = root.to_str().unwrap();
+
+    // D515: 08:35 auto limit -> KRX/00 (price preserved); explicit pre_offhours_close -> KRX/05 (0원); explicit NXT + GTP -> 27.
+    let at_0835 = chrono::DateTime::parse_from_rfc3339("2026-10-06T08:35:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(auto_0835) = order_resolution_with_clock(root_str, &hotfix_b_request(None), at_0835);
+    assert_eq!(auto_0835["blocked"], false, "{auto_0835}");
+    assert_eq!(auto_0835["resolved_venue"], "KRX", "{auto_0835}");
+    assert_eq!(auto_0835["resolved_order_type_code"], "00", "{auto_0835}");
+    assert_eq!(auto_0835["normalized_price"], 70000, "{auto_0835}");
+
+    let pre_close_req: UiOrderRequest = serde_json::from_value(serde_json::json!({
+        "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 70000,
+        "order_type": "limit", "intent": "pre_offhours_close", "venue": "KRX"
+    }))
+    .unwrap();
+    let Json(pre_close) = order_resolution_with_clock(root_str, &pre_close_req, at_0835);
+    assert_eq!(pre_close["blocked"], false, "{pre_close}");
+    assert_eq!(pre_close["resolved_venue"], "KRX", "{pre_close}");
+    assert_eq!(pre_close["resolved_order_type_code"], "05", "{pre_close}");
+    assert_eq!(pre_close["normalized_price"], 0, "{pre_close}");
+
+    let gtp_req: UiOrderRequest = serde_json::from_value(serde_json::json!({
+        "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 70000,
+        "order_type": "limit", "intent": "limit_gtp", "venue": "NXT"
+    }))
+    .unwrap();
+    let Json(gtp) = order_resolution_with_clock(root_str, &gtp_req, at_0835);
+    assert_eq!(gtp["blocked"], false, "{gtp}");
+    assert_eq!(gtp["resolved_venue"], "NXT", "{gtp}");
+    assert_eq!(gtp["resolved_order_type_code"], "27", "{gtp}");
+
+    // D517 P3-PostClose-A: 15:45 explicit KRX limit -> 06(0원), market -> blocked.
+    let at_1545 = chrono::DateTime::parse_from_rfc3339("2026-10-06T15:45:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(pc_limit) =
+        order_resolution_with_clock(root_str, &hotfix_b_request(Some("KRX")), at_1545);
+    assert_eq!(pc_limit["blocked"], false, "{pc_limit}");
+    assert_eq!(pc_limit["resolved_venue"], "KRX", "{pc_limit}");
+    assert_eq!(pc_limit["resolved_order_type_code"], "06", "{pc_limit}");
+    assert_eq!(pc_limit["normalized_price"], 0, "{pc_limit}");
+
+    let pc_market_req: UiOrderRequest = serde_json::from_value(serde_json::json!({
+        "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+        "order_type": "market", "venue": "KRX"
+    }))
+    .unwrap();
+    let Json(pc_market) = order_resolution_with_clock(root_str, &pc_market_req, at_1545);
+    assert_eq!(pc_market["blocked"], true, "{pc_market}");
+
+    // Unknown order_type fails closed.
+    let bad_type_req: UiOrderRequest = serde_json::from_value(serde_json::json!({
+        "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 70000,
+        "order_type": "lmit"
+    }))
+    .unwrap();
+    let at_1000 = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(bad_type) = order_resolution_with_clock(root_str, &bad_type_req, at_1000);
+    assert_eq!(bad_type["blocked"], true, "{bad_type}");
+    assert_eq!(bad_type["block_reason"], "invalid_order_type", "{bad_type}");
+
+    // Public calendar helper for watch-bot callers (D516 Kiwoom auto blocked vs explicit NXT allowed).
+    let at_1700 = chrono::DateTime::parse_from_rfc3339("2026-10-06T17:00:00+09:00")
+        .unwrap()
+        .timestamp();
+    let kiwoom_auto = resolve_domestic_live_routing(root_str, "kiwoom", at_1700, "limit", "").unwrap();
+    assert!(!kiwoom_auto.allowed);
+    assert_eq!(
+        kiwoom_auto.block_reason_code,
+        "kiwoom_aftermarket_order_code_unconfirmed"
+    );
+    let kiwoom_nxt =
+        resolve_domestic_live_routing(root_str, "kiwoom", at_1700, "market", "NXT").unwrap();
+    assert!(kiwoom_nxt.allowed);
+    assert_eq!(kiwoom_nxt.resolved_venue, "NXT");
+    assert_eq!(kiwoom_nxt.order_type_code, "3");
+
+    // N2 & N6: per-axis partial Unknown (krx missing, nxt open at 08:10).
+    let partial_temp = crate::test_temp::TestTempDir::new("cm02-phase1-partial-unknown");
+    let partial_root = partial_temp.path().to_path_buf();
+    let nxt_only = vec![crate::candle_expectations::tests::entry(
+        "kr",
+        "nxt",
+        day,
+        CalendarState::RuleProjectedOpen,
+    )];
+    crate::wts_calendar::write_fixture(&partial_root, nxt_only);
+    let at_0810 = chrono::DateTime::parse_from_rfc3339("2026-10-06T08:10:00+09:00")
+        .unwrap()
+        .timestamp();
+    let Json(n2_auto) =
+        order_resolution_with_clock(partial_root.to_str().unwrap(), &hotfix_b_request(None), at_0810);
+    assert_eq!(n2_auto["blocked"], true, "{n2_auto}");
+    let Json(n6_nxt) = order_resolution_with_clock(
+        partial_root.to_str().unwrap(),
+        &hotfix_b_request(Some("NXT")),
+        at_0810,
+    );
+    assert_eq!(n6_nxt["blocked"], false, "{n6_nxt}");
+    assert_eq!(n6_nxt["resolved_venue"], "NXT", "{n6_nxt}");
+}
+
+#[test]
+fn market_order_with_limit_only_price_intent_is_blocked() {
+    let temp = crate::test_temp::TestTempDir::new("cm02-market-price-intent-conflict");
+    let root = temp.path().to_path_buf();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+    let entries = vec![
+        crate::candle_expectations::tests::entry("kr", "krx", day, CalendarState::RuleProjectedOpen),
+        crate::candle_expectations::tests::entry("kr", "nxt", day, CalendarState::RuleProjectedOpen),
+    ];
+    crate::wts_calendar::write_fixture(&root, entries);
+    let root_str = root.to_str().unwrap();
+
+    // 08:35 KST: market order_type or ord_dvsn="01" + pre_offhours_close must fail closed.
+    let at_0835 = chrono::DateTime::parse_from_rfc3339("2026-10-06T08:35:00+09:00")
+        .unwrap()
+        .timestamp();
+    for payload in [
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "order_type": "market", "intent": "pre_offhours_close", "venue": "KRX"
+        }),
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "ord_dvsn": "01", "intent": "pre_offhours_close", "venue": "KRX"
+        }),
+    ] {
+        let req: UiOrderRequest = serde_json::from_value(payload).unwrap();
+        let Json(body) = order_resolution_with_clock(root_str, &req, at_0835);
+        assert_eq!(body["blocked"], true, "{body}");
+        assert_eq!(body["block_reason"], "invalid_order_intent", "{body}");
+    }
+
+    // 08:10 KST: market order_type or ord_dvsn="01" + limit_gtp must fail closed.
+    let at_0810 = chrono::DateTime::parse_from_rfc3339("2026-10-06T08:10:00+09:00")
+        .unwrap()
+        .timestamp();
+    for payload in [
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "order_type": "market", "intent": "limit_gtp", "venue": "NXT"
+        }),
+        serde_json::json!({
+            "mode": "prod", "code": "005930", "side": "buy", "qty": 1, "price": 0,
+            "ord_dvsn": "01", "intent": "limit_gtp", "venue": "NXT"
+        }),
+    ] {
+        let req: UiOrderRequest = serde_json::from_value(payload).unwrap();
+        let Json(body) = order_resolution_with_clock(root_str, &req, at_0810);
+        assert_eq!(body["blocked"], true, "{body}");
+        assert_eq!(body["block_reason"], "invalid_order_intent", "{body}");
+    }
+
+    // 10:00 KST: position intents (e.g. scale-out) with market order remain allowed.
+    let at_1000 = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00+09:00")
+        .unwrap()
+        .timestamp();
+    let pos_market_req: UiOrderRequest = serde_json::from_value(serde_json::json!({
+        "mode": "prod", "code": "005930", "side": "sell", "qty": 1, "price": 0,
+        "order_type": "market", "intent": "scale-out", "venue": "KRX"
+    }))
+    .unwrap();
+    let Json(pos_market) = order_resolution_with_clock(root_str, &pos_market_req, at_1000);
+    assert_eq!(pos_market["blocked"], false, "{pos_market}");
+    assert_eq!(pos_market["resolved_order_type_code"], "01", "{pos_market}");
 }
 
 fn cancel_for(venue: &str, ord_dvsn: &str) -> kis_rest::CancelRequest {

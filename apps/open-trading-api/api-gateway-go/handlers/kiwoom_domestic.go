@@ -256,11 +256,9 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 	if strings.EqualFold(req.Action, "SELL") {
 		apiID = "kt10001"
 	}
-	// 세션 라우팅: 진입 시각에 맞는 거래소(dmst_stex_tp)·매매구분(trde_tp)을 고른다.
-	// KRX 마감·NXT 개장 시 NXT 연속매매로, 시간외 종가는 가격 0으로. 비거래시간 차단.
-	wantMarket := orderType == "market"
-	route := resolveKiwoomRouting(c, d, wantMarket)
-	route = applyKiwoomRequestedVenue(route, req.Venue)
+	// 세션 라우팅: 공식 달력 스냅샷 + 공용 계약(D515~D518)으로 거래소(dmst_stex_tp)·
+	// 매매구분(trde_tp)을 산출한다. 명시 거래소·GTP·장전시간외 모두 계약 평가기가 검증한다.
+	route := resolveKiwoomRouting(d, orderType, req.Intent, req.Venue)
 	if route.Block {
 		return nil, fiber.NewError(400, route.Reason)
 	}

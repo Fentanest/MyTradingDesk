@@ -147,13 +147,26 @@ fn krx_phase(seconds: i32, aftermarket_effective: bool) -> KrxPhase {
     }
 }
 
-/// 장전 시간외 종가(08:30–08:40)는 시작동시호가 창에 포함되므로 별도 판정한다.
-fn is_pre_offhours(seconds: i32) -> bool {
-    within(
-        seconds,
-        boundary("krx_opening_auction_open"),
-        boundary("krx_pre_offhours_close"),
-    )
+pub fn krx_phase_code(phase: KrxPhase) -> &'static str {
+    match phase {
+        KrxPhase::Closed => "closed",
+        KrxPhase::OpeningAuction => "opening_auction",
+        KrxPhase::Regular => "regular",
+        KrxPhase::ClosingAuction => "closing_auction",
+        KrxPhase::PostOffhoursClose => "post_offhours_close",
+        KrxPhase::PostOffhoursSingle => "post_offhours_single",
+        KrxPhase::Aftermarket => "krx_aftermarket",
+    }
+}
+
+pub fn nxt_phase_code(phase: NxtPhase) -> &'static str {
+    match phase {
+        NxtPhase::Closed => "closed",
+        NxtPhase::Pre => "pre",
+        NxtPhase::Main => "main",
+        NxtPhase::RestrictedOrderEntry => "restricted_order_entry",
+        NxtPhase::After => "after",
+    }
 }
 
 fn nxt_phase(seconds: i32) -> NxtPhase {
@@ -228,11 +241,14 @@ impl MarketSession {
                 boundary("nxt_after_execution_open"),
                 boundary("nxt_after_close"),
             );
-        let offhours = is_pre_offhours(seconds)
-            || matches!(
-                krx,
-                KrxPhase::PostOffhoursClose | KrxPhase::PostOffhoursSingle | KrxPhase::Aftermarket
-            );
+        let offhours =
+            crate::order_routing_contract::krx_pre_offhours_active_for_ordinary(seconds)
+                || matches!(
+                    krx,
+                    KrxPhase::PostOffhoursClose
+                        | KrxPhase::PostOffhoursSingle
+                        | KrxPhase::Aftermarket
+                );
         MarketSession {
             krx,
             nxt,
@@ -244,6 +260,7 @@ impl MarketSession {
     }
 
     /// 현재 KST 시각(unix seconds)으로 세션 판정. 주말은 비거래일, 공휴일 집합은 선택.
+    #[cfg(test)]
     pub fn from_unix(ts: i64, holidays: &std::collections::HashSet<String>) -> Self {
         let kst = ts + 9 * 3600;
         let secs_of_day = kst.rem_euclid(86_400);
@@ -258,6 +275,7 @@ impl MarketSession {
 }
 
 /// unix-day(1970 기준) → "YYYY-MM-DD"(KST 달력일). Howard Hinnant 알고리즘.
+#[cfg(test)]
 fn civil_from_days(z: i64) -> String {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -322,81 +340,8 @@ impl KisOrderPlan {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KisRoutingDecision {
-    Holiday,
-    Continuous(Venue, &'static str),
-    KrxPreOffhours,
-    KrxPostClose,
-    KrxAftermarket,
-    Closed,
-}
-
-// KIS-specific policy chooses a market/session outcome here; resolve_kis_order
-// only maps that outcome to EXCG_ID_DVSN_CD/ORD_DVSN. Track 4 invariant: the
-// former branch priority is preserved, including NXT precedence over KRX
-// off-hours and the 08:30–08:40 NXT-pre exception.
-fn decide_kis_routing(
-    session: MarketSession,
-    seconds: i32,
-    requested_venue: Option<Venue>,
-) -> KisRoutingDecision {
-    if !session.is_trading_day {
-        return KisRoutingDecision::Holiday;
-    }
-
-    if session.krx == KrxPhase::Regular {
-        let venue = requested_venue.unwrap_or(Venue::Krx);
-        let venue = if venue == Venue::Nxt && session.nxt != NxtPhase::Main {
-            Venue::Krx
-        } else {
-            venue
-        };
-        return KisRoutingDecision::Continuous(venue, "본장");
-    }
-
-    if session.krx == KrxPhase::Aftermarket {
-        if requested_venue == Some(Venue::Nxt) {
-            return KisRoutingDecision::Continuous(Venue::Nxt, "NXT 애프터마켓");
-        }
-        return KisRoutingDecision::KrxAftermarket;
-    }
-
-    if matches!(
-        session.krx,
-        KrxPhase::OpeningAuction | KrxPhase::ClosingAuction
-    ) {
-        if session.krx == KrxPhase::OpeningAuction && is_pre_offhours(seconds) {
-            if session.nxt == NxtPhase::Pre {
-                return KisRoutingDecision::Continuous(Venue::Nxt, "프리장");
-            }
-            return KisRoutingDecision::KrxPreOffhours;
-        }
-        if session.nxt == NxtPhase::Main && requested_venue == Some(Venue::Nxt) {
-            return KisRoutingDecision::Continuous(Venue::Nxt, "동시호가");
-        }
-        return KisRoutingDecision::Continuous(Venue::Krx, "동시호가");
-    }
-
-    if matches!(
-        session.nxt,
-        NxtPhase::Pre | NxtPhase::Main | NxtPhase::After
-    ) {
-        let label = match session.nxt {
-            NxtPhase::Pre => "프리장",
-            NxtPhase::After => "애프터장",
-            _ => "본장",
-        };
-        return KisRoutingDecision::Continuous(Venue::Nxt, label);
-    }
-
-    if session.krx == KrxPhase::PostOffhoursClose {
-        return KisRoutingDecision::KrxPostClose;
-    }
-    KisRoutingDecision::Closed
-}
-
 /// 공식 KIS KRX 애프터마켓 주문 의도를 wire code로 투영한다.
+#[allow(dead_code)]
 pub fn kis_aftermarket_ord_dvsn(intent: &str) -> Option<&'static str> {
     match intent {
         "limit" => Some("41"),
@@ -411,6 +356,7 @@ pub fn kis_aftermarket_ord_dvsn(intent: &str) -> Option<&'static str> {
 }
 
 /// NXT 프리마켓에서만 쓸 수 있는 공식 GTP 주문 의도를 wire code로 투영한다.
+#[allow(dead_code)]
 pub fn kis_nxt_gtp_ord_dvsn(intent: &str) -> Option<&'static str> {
     match intent {
         "limit_gtp" => Some("27"),
@@ -420,31 +366,102 @@ pub fn kis_nxt_gtp_ord_dvsn(intent: &str) -> Option<&'static str> {
     }
 }
 
-fn is_kis_aftermarket_only_intent(intent: &str) -> bool {
-    matches!(
-        intent,
-        "limit_ioc"
-            | "limit_fok"
-            | "best_limit"
-            | "best_limit_ioc"
-            | "best_limit_fok"
-            | "priority_limit"
-    )
+fn kis_session_label(decision: &str, krx_phase: &str, nxt_phase: &str) -> &'static str {
+    match decision {
+        "krx_pre_offhours" => "장전시간외",
+        "krx_post_close" => "장후시간외",
+        "krx_aftermarket" => "KRX 애프터마켓",
+        "nxt_gtp" => "NXT 프리마켓 GTP",
+        "sor_continuous" => "본장",
+        "krx_continuous" => match krx_phase {
+            "opening_auction" | "closing_auction" => "동시호가",
+            _ => "본장",
+        },
+        "nxt_continuous" => match nxt_phase {
+            "pre" => "프리장",
+            "after" => {
+                if krx_phase == "krx_aftermarket" {
+                    "NXT 애프터마켓"
+                } else {
+                    "애프터장"
+                }
+            }
+            _ => "본장",
+        },
+        _ => "장마감",
+    }
 }
 
-fn unsupported_special_intent(label: &'static str) -> KisOrderPlan {
-    KisOrderPlan::blocked("현재 세션에서 지원하지 않는 가격조건", label)
+fn kis_excg_static(venue: &str) -> &'static str {
+    match venue {
+        "KRX" => "KRX",
+        "NXT" => "NXT",
+        "SOR" => "SOR",
+        _ => "KRX",
+    }
+}
+
+/// 달력 축별 3상태(KnownOpen/KnownClosed/Unknown)와 phase로 공용 계약(D515~D518, N2/N3/N6)을
+/// 평가해 KIS 주문 계획을 반환한다.
+pub fn resolve_kis_order_from_axes(
+    krx_state: &str,
+    krx_phase: &str,
+    nxt_state: &str,
+    nxt_phase: &str,
+    krx_pre_offhours_active: bool,
+    intent: &str,
+    requested_venue: &str,
+) -> KisOrderPlan {
+    let input = crate::order_routing_contract::DomesticRoutingInput {
+        broker: "kis".to_string(),
+        krx_state: krx_state.to_string(),
+        krx_phase: krx_phase.to_string(),
+        nxt_state: nxt_state.to_string(),
+        nxt_phase: nxt_phase.to_string(),
+        krx_pre_offhours_active,
+        requested_venue: requested_venue.to_string(),
+        intent: intent.to_string(),
+    };
+    let out = crate::order_routing_contract::evaluate_domestic_routing(&input);
+    if out.allowed {
+        return KisOrderPlan {
+            ord_dvsn: out.order_type_code,
+            excg_id: kis_excg_static(&out.resolved_venue),
+            zero_price: out.zero_price,
+            blocked: None,
+            session_label: kis_session_label(&out.decision, krx_phase, nxt_phase),
+        };
+    }
+    match out.block_reason_code.as_str() {
+        "calendar_unverified" => KisOrderPlan::blocked("calendar_unverified", "세션 확인 불가"),
+        "market_closed" => KisOrderPlan::blocked("휴장일 — 주문 불가", "휴장"),
+        "venue_closed" | "session_closed" => KisOrderPlan::blocked("장 마감 — 주문 불가", "장마감"),
+        "unsupported_order_intent" => {
+            if krx_phase == "krx_aftermarket"
+                && (requested_venue.is_empty() || requested_venue == "KRX")
+            {
+                KisOrderPlan::blocked(
+                    "KRX 애프터마켓에서 지원하지 않는 가격조건",
+                    "KRX 애프터마켓",
+                )
+            } else if intent.ends_with("_gtp") {
+                KisOrderPlan::blocked("NXT GTP는 프리마켓에서만 허용", "동시호가")
+            } else if krx_phase == "post_offhours_close"
+                && (requested_venue == "KRX" || requested_venue.is_empty())
+            {
+                KisOrderPlan::blocked("현재 세션에서 지원하지 않는 가격조건", "장후시간외")
+            } else {
+                KisOrderPlan::blocked("현재 세션에서 지원하지 않는 가격조건", "본장")
+            }
+        }
+        other => KisOrderPlan::blocked(other, "주문 불가"),
+    }
 }
 
 /// 세션 + 주문의도(시장가 여부) + (선택)요청 거래소 → KIS 주문 계획.
 ///
-/// 규칙(보수적·KIS 공식 코드만):
-/// - 비거래/전 거래소 마감 → 차단.
-/// - 정규/마감동시호가/시작동시호가(NXT 미개장 시) → KRX 지정가·시장가. 정규는 요청 거래소
-///   존중(미지정 시 KRX). NXT만 열린 시간대 → NXT 연속매매.
-/// - 장전시간외(08:30–08:40) → ord_dvsn=05(KRX), 가격 0. 단 NXT 프리도 열려 있어 NXT 라우팅 가능.
-/// - 장후시간외종가(15:40–16:00) → ord_dvsn=06(KRX), 가격 0.
-/// - 시행일 이후 KRX 애프터마켓(16:00–20:00) → 공식 가격조건 41~47만 허용한다.
+/// 공용 계약 `order-session-routing-contract.json` (`D515`~`D518`, `N2`/`N3`/`N6`)에 위임한다.
+#[cfg(test)]
 pub fn resolve_kis_order(
     session: MarketSession,
     seconds: i32,
@@ -459,81 +476,31 @@ pub fn resolve_kis_order(
     )
 }
 
+#[cfg(test)]
 pub fn resolve_kis_order_intent(
     session: MarketSession,
     seconds: i32,
     intent: &str,
     requested_venue: Option<Venue>,
 ) -> KisOrderPlan {
-    let want_market = intent == "market";
-    match decide_kis_routing(session, seconds, requested_venue) {
-        KisRoutingDecision::Holiday => KisOrderPlan::blocked("휴장일 — 주문 불가", "휴장"),
-        KisRoutingDecision::Continuous(venue, label) => {
-            if intent.ends_with("_gtp") {
-                let Some(code) = kis_nxt_gtp_ord_dvsn(intent) else {
-                    return KisOrderPlan::blocked("지원하지 않는 NXT GTP 가격조건", label);
-                };
-                if venue != Venue::Nxt || session.nxt != NxtPhase::Pre {
-                    return KisOrderPlan::blocked("NXT GTP는 프리마켓에서만 허용", label);
-                }
-                return KisOrderPlan {
-                    ord_dvsn: code.into(),
-                    excg_id: "NXT",
-                    zero_price: false,
-                    blocked: None,
-                    session_label: "NXT 프리마켓 GTP",
-                };
-            }
-            if is_kis_aftermarket_only_intent(intent) {
-                return unsupported_special_intent(label);
-            }
-            KisOrderPlan {
-                ord_dvsn: if want_market { "01" } else { "00" }.into(),
-                excg_id: venue.kis_excg_id(),
-                zero_price: false,
-                blocked: None,
-                session_label: label,
-            }
-        }
-        KisRoutingDecision::KrxPreOffhours
-            if intent.ends_with("_gtp") || is_kis_aftermarket_only_intent(intent) =>
-        {
-            unsupported_special_intent("장전시간외")
-        }
-        KisRoutingDecision::KrxPreOffhours => KisOrderPlan {
-            ord_dvsn: "05".into(),
-            excg_id: "KRX",
-            zero_price: true,
-            blocked: None,
-            session_label: "장전시간외",
-        },
-        KisRoutingDecision::KrxPostClose
-            if intent.ends_with("_gtp") || is_kis_aftermarket_only_intent(intent) =>
-        {
-            unsupported_special_intent("장후시간외")
-        }
-        KisRoutingDecision::KrxPostClose => KisOrderPlan {
-            ord_dvsn: "06".into(),
-            excg_id: "KRX",
-            zero_price: true,
-            blocked: None,
-            session_label: "장후시간외",
-        },
-        KisRoutingDecision::KrxAftermarket => match kis_aftermarket_ord_dvsn(intent) {
-            Some(code) => KisOrderPlan {
-                ord_dvsn: code.into(),
-                excg_id: "KRX",
-                zero_price: false,
-                blocked: None,
-                session_label: "KRX 애프터마켓",
-            },
-            None => KisOrderPlan::blocked(
-                "KRX 애프터마켓에서 지원하지 않는 가격조건",
-                "KRX 애프터마켓",
-            ),
-        },
-        KisRoutingDecision::Closed => KisOrderPlan::blocked("장 마감 — 주문 불가", "장마감"),
-    }
+    let axis_state = if session.is_trading_day {
+        "KnownOpen"
+    } else {
+        "KnownClosed"
+    };
+    let krx_pre_offhours_active = session.is_trading_day
+        && session.krx == KrxPhase::OpeningAuction
+        && crate::order_routing_contract::krx_pre_offhours_active_for_ordinary(seconds);
+    let requested = requested_venue.map(Venue::kis_excg_id).unwrap_or("");
+    resolve_kis_order_from_axes(
+        axis_state,
+        krx_phase_code(session.krx),
+        axis_state,
+        nxt_phase_code(session.nxt),
+        krx_pre_offhours_active,
+        intent,
+        requested,
+    )
 }
 
 #[cfg(test)]
@@ -702,28 +669,6 @@ mod tests {
             .unwrap_or_else(|| panic!("desk projection이 {second}초를 덮지 않는다"))
     }
 
-    fn krx_phase_code(phase: KrxPhase) -> &'static str {
-        match phase {
-            KrxPhase::Closed => "closed",
-            KrxPhase::OpeningAuction => "opening_auction",
-            KrxPhase::Regular => "regular",
-            KrxPhase::ClosingAuction => "closing_auction",
-            KrxPhase::PostOffhoursClose => "post_offhours_close",
-            KrxPhase::PostOffhoursSingle => "post_offhours_single",
-            KrxPhase::Aftermarket => "krx_aftermarket",
-        }
-    }
-
-    fn nxt_phase_code(phase: NxtPhase) -> &'static str {
-        match phase {
-            NxtPhase::Closed => "closed",
-            NxtPhase::Pre => "pre",
-            NxtPhase::Main => "main",
-            NxtPhase::RestrictedOrderEntry => "restricted_order_entry",
-            NxtPhase::After => "after",
-        }
-    }
-
     fn sess(seconds: i32) -> MarketSession {
         MarketSession::from_seconds(seconds, true)
     }
@@ -775,7 +720,7 @@ mod tests {
         for second in 0..24 * 60 * 60 {
             assert_second_matches_contract(second, &contract);
             assert_eq!(
-                is_pre_offhours(second),
+                crate::order_routing_contract::krx_pre_offhours_active_for_ordinary(second),
                 pre_start <= second && second < pre_end,
                 "KRX pre-offhours second={second}"
             );
@@ -891,12 +836,30 @@ mod tests {
     }
 
     #[test]
-    fn pre_offhours_routes_to_nxt_pre() {
-        let s = sess(hms(8, 35, 0)); // 장전시간외 08:30-08:40 + NXT pre
-        let p = resolve_kis_order(s, hms(8, 35, 0), false, None);
-        // NXT 프리가 열려 있으므로 NXT 연속매매로 라우팅(더 유연).
-        assert_eq!(p.excg_id, "NXT");
-        assert!(p.blocked.is_none());
+    fn pre_offhours_auto_routes_to_krx_auction_and_honors_explicit_intents_d515() {
+        let s = sess(hms(8, 35, 0)); // 장전시간외 08:30-08:40 + 시작동시호가 + NXT pre
+        // D515 P1-Auto-KRX + P1-K1: 미지정 limit는 KRX 동시호가(00, 가격 보존).
+        let auto = resolve_kis_order(s, hms(8, 35, 0), false, None);
+        assert_eq!(auto.excg_id, "KRX");
+        assert_eq!(auto.ord_dvsn, "00");
+        assert!(!auto.zero_price);
+        assert!(auto.blocked.is_none());
+        // D515 P1-K1: 명시 pre_offhours_close만 장전시간외종가(05, 0원).
+        let pre_close =
+            resolve_kis_order_intent(s, hms(8, 35, 0), "pre_offhours_close", Some(Venue::Krx));
+        assert_eq!(pre_close.excg_id, "KRX");
+        assert_eq!(pre_close.ord_dvsn, "05");
+        assert!(pre_close.zero_price);
+        assert!(pre_close.blocked.is_none());
+        // D515: 08:30~08:50 명시 NXT + GTP 모두 허용.
+        let nxt = resolve_kis_order(s, hms(8, 35, 0), false, Some(Venue::Nxt));
+        assert_eq!(nxt.excg_id, "NXT");
+        assert_eq!(nxt.ord_dvsn, "00");
+        assert!(nxt.blocked.is_none());
+        let nxt_gtp = resolve_kis_order_intent(s, hms(8, 45, 0), "limit_gtp", Some(Venue::Nxt));
+        assert_eq!(nxt_gtp.excg_id, "NXT");
+        assert_eq!(nxt_gtp.ord_dvsn, "27");
+        assert!(nxt_gtp.blocked.is_none());
     }
 
     #[test]
@@ -994,152 +957,67 @@ mod tests {
         assert!(plan.blocked.is_some());
     }
 
-    fn legacy_resolve_kis_order(
-        session: MarketSession,
-        seconds: i32,
-        want_market: bool,
-        requested_venue: Option<Venue>,
-    ) -> KisOrderPlan {
-        if !session.is_trading_day {
-            return KisOrderPlan::blocked("휴장일 — 주문 불가", "휴장");
-        }
-        let continuous = |excg: &'static str, label: &'static str| KisOrderPlan {
-            ord_dvsn: if want_market { "01" } else { "00" }.into(),
-            excg_id: excg,
-            zero_price: false,
-            blocked: None,
-            session_label: label,
-        };
-        if session.krx == KrxPhase::Regular {
-            let venue = requested_venue.unwrap_or(Venue::Krx);
-            let venue = if venue == Venue::Nxt && session.nxt != NxtPhase::Main {
-                Venue::Krx
-            } else {
-                venue
-            };
-            return continuous(venue.kis_excg_id(), "본장");
-        }
-        if matches!(
-            session.krx,
-            KrxPhase::OpeningAuction | KrxPhase::ClosingAuction
-        ) {
-            if session.krx == KrxPhase::OpeningAuction && is_pre_offhours(seconds) {
-                if session.nxt == NxtPhase::Pre {
-                    return continuous("NXT", "프리장");
-                }
-                return KisOrderPlan {
-                    ord_dvsn: "05".into(),
-                    excg_id: "KRX",
-                    zero_price: true,
-                    blocked: None,
-                    session_label: "장전시간외",
-                };
-            }
-            if session.nxt == NxtPhase::Main && requested_venue == Some(Venue::Nxt) {
-                return continuous("NXT", "동시호가");
-            }
-            return continuous("KRX", "동시호가");
-        }
-        if matches!(
-            session.nxt,
-            NxtPhase::Pre | NxtPhase::Main | NxtPhase::After
-        ) {
-            let label = match session.nxt {
-                NxtPhase::Pre => "프리장",
-                NxtPhase::After => "애프터장",
-                _ => "본장",
-            };
-            return continuous("NXT", label);
-        }
-        if session.krx == KrxPhase::PostOffhoursClose {
-            return KisOrderPlan {
-                ord_dvsn: "06".into(),
-                excg_id: "KRX",
-                zero_price: true,
-                blocked: None,
-                session_label: "장후시간외",
-            };
-        }
-        if session.krx == KrxPhase::Aftermarket {
-            return KisOrderPlan {
-                ord_dvsn: "41".into(),
-                excg_id: "KRX",
-                zero_price: false,
-                blocked: None,
-                session_label: "KRX 애프터마켓",
-            };
-        }
-        KisOrderPlan::blocked("장 마감 — 주문 불가", "장마감")
-    }
-
     #[test]
-    fn routing_consolidation_is_exhaustively_equivalent_to_legacy_ladder() {
-        let krx_phases = [
-            KrxPhase::Closed,
-            KrxPhase::OpeningAuction,
-            KrxPhase::Regular,
-            KrxPhase::ClosingAuction,
-            KrxPhase::PostOffhoursClose,
-            KrxPhase::PostOffhoursSingle,
-        ];
-        let nxt_phases = [
-            NxtPhase::Closed,
-            NxtPhase::Pre,
-            NxtPhase::Main,
-            NxtPhase::RestrictedOrderEntry,
-            NxtPhase::After,
-        ];
-        let venues = [None, Some(Venue::Krx), Some(Venue::Nxt), Some(Venue::Sor)];
-        let mut second_probes = (0..24 * 60 * 60).step_by(60).collect::<Vec<_>>();
-        second_probes.extend([
-            hms(9, 0, 29),
-            hms(9, 0, 30),
-            hms(9, 0, 31),
-            hms(15, 19, 59),
-            hms(15, 20, 0),
-            hms(15, 29, 59),
-            hms(15, 30, 0),
-            hms(15, 39, 59),
-            hms(15, 40, 0),
-        ]);
-        second_probes.sort_unstable();
-        second_probes.dedup();
-        for krx in krx_phases {
-            for nxt in nxt_phases {
-                for is_trading_day in [false, true] {
-                    let session = MarketSession {
-                        krx,
-                        nxt,
-                        is_trading_day,
-                        tradeable: false,
-                        order_entry_only: false,
-                        execution_open: false,
-                    };
-                    for &seconds in &second_probes {
-                        for requested_venue in venues {
-                            for want_market in [false, true] {
-                                let got = resolve_kis_order(
-                                    session,
-                                    seconds,
-                                    want_market,
-                                    requested_venue,
-                                );
-                                let want = legacy_resolve_kis_order(
-                                    session,
-                                    seconds,
-                                    want_market,
-                                    requested_venue,
-                                );
-                                assert_eq!(
-                                    got, want,
-                                    "krx={krx:?} nxt={nxt:?} day={is_trading_day} seconds={seconds} venue={requested_venue:?} market={want_market}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    fn routing_delegates_to_shared_contract_d515_to_d518() {
+        // D517 P3-FailClosed: 09:00:15 명시 NXT·SOR 차단(무음 폴백 금지).
+        let lead = MarketSession::from_seconds_on(hms(9, 0, 15), true, "2026-09-14");
+        assert!(resolve_kis_order(lead, hms(9, 0, 15), false, Some(Venue::Nxt))
+            .blocked
+            .is_some());
+        assert!(resolve_kis_order(lead, hms(9, 0, 15), false, Some(Venue::Sor))
+            .blocked
+            .is_some());
+        // D517 P3-FailClosed: 08:10 명시 KRX 차단, 15:25 명시 NXT 차단.
+        let pre = MarketSession::from_seconds_on(hms(8, 10, 0), true, "2026-09-14");
+        assert!(resolve_kis_order(pre, hms(8, 10, 0), false, Some(Venue::Krx))
+            .blocked
+            .is_some());
+        let closing = MarketSession::from_seconds_on(hms(15, 25, 0), true, "2026-09-14");
+        assert!(resolve_kis_order(closing, hms(15, 25, 0), false, Some(Venue::Nxt))
+            .blocked
+            .is_some());
+        // D517 P3-PostClose-A: 15:45 명시 KRX limit -> 06(0원), market -> 차단.
+        let post_close = MarketSession::from_seconds_on(hms(15, 45, 0), true, "2026-09-14");
+        let pc_limit = resolve_kis_order(post_close, hms(15, 45, 0), false, Some(Venue::Krx));
+        assert_eq!(pc_limit.excg_id, "KRX");
+        assert_eq!(pc_limit.ord_dvsn, "06");
+        assert!(pc_limit.zero_price);
+        assert!(pc_limit.blocked.is_none());
+        assert!(resolve_kis_order(post_close, hms(15, 45, 0), true, Some(Venue::Krx))
+            .blocked
+            .is_some());
+        // D516 + N3: 17:00 명시 NXT limit/market 모두 허용, NXT 닫힌 날은 차단.
+        let after = MarketSession::from_seconds_on(hms(17, 0, 0), true, "2026-09-14");
+        let nxt_mkt = resolve_kis_order(after, hms(17, 0, 0), true, Some(Venue::Nxt));
+        assert_eq!(nxt_mkt.excg_id, "NXT");
+        assert_eq!(nxt_mkt.ord_dvsn, "01");
+        assert!(nxt_mkt.blocked.is_none());
+        let mut nxt_closed_after = after;
+        nxt_closed_after.nxt = NxtPhase::Closed;
+        assert!(resolve_kis_order(nxt_closed_after, hms(17, 0, 0), false, Some(Venue::Nxt))
+            .blocked
+            .is_some());
+        // D518: 시행 전 post_offhours_single KRX는 KIS 차단.
+        let legacy = MarketSession::from_seconds_on(hms(17, 0, 0), true, "2026-09-11");
+        assert_eq!(legacy.krx, KrxPhase::PostOffhoursSingle);
+        assert!(resolve_kis_order(legacy, hms(17, 0, 0), false, Some(Venue::Krx))
+            .blocked
+            .is_some());
+        // N2/N6: 축별 Unknown 독립 처리.
+        let krx_only = resolve_kis_order_from_axes(
+            "KnownOpen", "regular", "Unknown", "unknown", false, "limit", "",
+        );
+        assert!(krx_only.blocked.is_none());
+        assert_eq!(krx_only.excg_id, "KRX");
+        let n2_blocked = resolve_kis_order_from_axes(
+            "Unknown", "unknown", "KnownOpen", "pre", false, "limit", "",
+        );
+        assert_eq!(n2_blocked.blocked.as_deref(), Some("calendar_unverified"));
+        let n6_nxt = resolve_kis_order_from_axes(
+            "Unknown", "unknown", "KnownOpen", "pre", false, "limit", "NXT",
+        );
+        assert!(n6_nxt.blocked.is_none());
+        assert_eq!(n6_nxt.excg_id, "NXT");
     }
 
     #[test]

@@ -218,11 +218,26 @@ func TestN6SessionVenueTypeBoundaries(t *testing.T) {
 				t.Fatalf("%s %s %v", tc.clock, code, err)
 			}
 		}
+		// D517 P3-PostClose-A & D518: 15:40 post_offhours_close and 16:00 legacy post_offhours_single reject market.
+		if tc.clock == "15:40:00" || tc.clock == "16:00:00" {
+			if _, _, err := resolveLsVenueType(cap, "KRX", "market", 0); err == nil {
+				t.Fatalf("%s KRX market must be rejected", tc.clock)
+			}
+		}
 		if containsVenue(cap.AllowedVenues, "NXT") {
 			code, _, err := resolveLsVenueType(cap, "NXT", "limit", 70000)
 			if err != nil || code != "00" {
 				t.Fatal(code, err)
 			}
+		}
+	}
+	// D516 P2-A: post-cutover krx_aftermarket DefaultVenue is KRX for KIS and "" for Kiwoom/LS.
+	*now, _ = time.Parse(time.RFC3339, "2026-09-14T16:30:00+09:00")
+	d.OrderAuthority.Membership.snapshot.MembershipAsOfTradingDate = "20260914"
+	for provider, wantDefault := range map[string]string{"kis": "KRX", "kiwoom": "", "ls": ""} {
+		cap := d.OrderAuthority.Capability(provider, "prod", "kr", "005930", "BUY", "")
+		if cap.DefaultVenue != wantDefault {
+			t.Fatalf("D516 %s DefaultVenue=%q want %q", provider, cap.DefaultVenue, wantDefault)
 		}
 	}
 	if transport.calls.Load() != 0 {

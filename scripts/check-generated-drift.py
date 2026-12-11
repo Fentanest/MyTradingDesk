@@ -635,10 +635,211 @@ def validate_contracts() -> None:
         "market.nasdaq_observer.terminal_states: capture/reject만 허용합니다",
     )
 
+    routing_raw = (OPEN_API_ROOT / "contracts/order-session-routing-contract.json").read_text(
+        encoding="utf-8"
+    )
+    require(
+        re.search(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]", routing_raw) is None,
+        "order-session-routing-contract.json: 한글 문자열 0바이트 원칙 위반",
+    )
+    require(
+        re.search(r"\b\d{1,2}:\d{2}\b", routing_raw) is None,
+        "order-session-routing-contract.json: 시각 숫자(HH:MM) 0바이트 원칙 위반",
+    )
+    routing = load_contract("order-session-routing-contract.json")
+    require_integer(routing.get("version"), "routing.version")
+    require(routing["version"] == 1, "routing.version: 1이어야 합니다")
+    extends = require_list(routing.get("extends"), "routing.extends")
+    require(
+        extends
+        == [
+            "domestic-session-contract.json",
+            "us-session-contract.json",
+            "us-broker-order-window-contract.json",
+        ],
+        "routing.extends: domestic/us/us-broker 계약 3종이어야 합니다",
+    )
+    for parent in extends:
+        require_string(parent, "routing.extends[]")
+        require(
+            (OPEN_API_ROOT / "contracts" / parent).is_file(),
+            f"routing.extends: 참조 파일이 없습니다: {parent}",
+        )
+
+    domestic_routing = require_object(
+        routing.get("domestic_routing"), "routing.domestic_routing"
+    )
+    for key in (
+        "brokers",
+        "axis_states",
+        "requested_venues",
+        "intents",
+        "krx_continuous_phases",
+        "krx_offhours_phases",
+        "nxt_open_phases",
+    ):
+        items = require_list(domestic_routing.get(key), f"routing.domestic_routing.{key}")
+        for idx, item in enumerate(items):
+            if key == "requested_venues" and item == "":
+                continue
+            require_string(item, f"routing.domestic_routing.{key}[{idx}]")
+    require(
+        set(domestic_routing["brokers"]) == {"kis", "kiwoom", "ls", "toss"},
+        "routing.domestic_routing.brokers: kis/kiwoom/ls/toss",
+    )
+    require(
+        set(domestic_routing["axis_states"]) == {"KnownOpen", "KnownClosed", "Unknown"},
+        "routing.domestic_routing.axis_states: KnownOpen/KnownClosed/Unknown",
+    )
+    require(
+        set(domestic_routing["requested_venues"]) == {"", "KRX", "NXT", "SOR"},
+        "routing.domestic_routing.requested_venues: '', KRX, NXT, SOR",
+    )
+
+    valid_krx_phases = (
+        {w["phase"] for w in venues["krx"]}
+        | {selector["legacy_overrides"]["krx_phase"]["phase"]}
+        | {"pre_offhours_close"}
+    )
+    valid_nxt_phases = {w["phase"] for w in venues["nxt"]}
+    for phase in (
+        domestic_routing["krx_continuous_phases"] + domestic_routing["krx_offhours_phases"]
+    ):
+        require(
+            phase in valid_krx_phases,
+            f"routing.domestic_routing: 알 수 없는 KRX phase {phase!r}",
+        )
+    for phase in domestic_routing["nxt_open_phases"]:
+        require(
+            phase in valid_nxt_phases,
+            f"routing.domestic_routing: 알 수 없는 NXT phase {phase!r}",
+        )
+    sor_phases = require_object(
+        domestic_routing.get("sor_required_phases"),
+        "routing.domestic_routing.sor_required_phases",
+    )
+    require(
+        sor_phases.get("krx") in valid_krx_phases and sor_phases.get("nxt") in valid_nxt_phases,
+        "routing.domestic_routing.sor_required_phases: 유효한 krx/nxt phase여야 합니다",
+    )
+    broker_codes = require_object(
+        domestic_routing.get("broker_codes"), "routing.domestic_routing.broker_codes"
+    )
+    require(
+        set(broker_codes) == set(domestic_routing["brokers"]),
+        "routing.domestic_routing.broker_codes: brokers 집합과 일치해야 합니다",
+    )
+
+    allowlist = require_object(
+        routing.get("execution_window_allowlist"), "routing.execution_window_allowlist"
+    )
+    valid_kr_windows = {
+        "krx": {w["code"] for w in official["krx"]}
+        | {selector["legacy_overrides"]["krx_window"]["code"]},
+        "nxt": {w["code"] for w in official["nxt"]},
+    }
+    kr_allowlist = require_object(allowlist.get("kr"), "routing.execution_window_allowlist.kr")
+    require(
+        set(kr_allowlist) == {"kis", "kiwoom", "ls", "toss"},
+        "routing.execution_window_allowlist.kr: kis/kiwoom/ls/toss",
+    )
+    for bname, bval in kr_allowlist.items():
+        where = f"routing.execution_window_allowlist.kr.{bname}"
+        bobj = require_object(bval, where)
+        for idx, code in enumerate(require_list(bobj.get("continuous_codes"), f"{where}.continuous_codes")):
+            require_string(code, f"{where}.continuous_codes[{idx}]")
+        cont_windows = require_object(
+            bobj.get("continuous_windows"), f"{where}.continuous_windows"
+        )
+        require(set(cont_windows) == {"krx", "nxt"}, f"{where}.continuous_windows: krx/nxt")
+        for axis in ("krx", "nxt"):
+            for idx, wcode in enumerate(
+                require_list(cont_windows.get(axis), f"{where}.continuous_windows.{axis}")
+            ):
+                require_string(wcode, f"{where}.continuous_windows.{axis}[{idx}]")
+                require(
+                    wcode in valid_kr_windows[axis],
+                    f"{where}.continuous_windows.{axis}: 없는 창 코드 {wcode!r}",
+                )
+        special = require_object(bobj.get("special_codes"), f"{where}.special_codes")
+        for scode, sval in special.items():
+            swhere = f"{where}.special_codes.{scode}"
+            sobj = require_object(sval, swhere)
+            axis = sobj.get("axis")
+            require(axis in ("krx", "nxt"), f"{swhere}.axis: krx|nxt")
+            for idx, wcode in enumerate(require_list(sobj.get("windows"), f"{swhere}.windows")):
+                require_string(wcode, f"{swhere}.windows[{idx}]")
+                require(
+                    wcode in valid_kr_windows[axis],
+                    f"{swhere}.windows: 없는 {axis} 창 코드 {wcode!r}",
+                )
+
+    valid_us_windows = {w["code"] for w in us["windows"]} | {
+        "daytime_previous",
+        "daytime_current",
+    }
+    us_allowlist = require_object(allowlist.get("us"), "routing.execution_window_allowlist.us")
+    us_session_windows = require_object(
+        us_allowlist.get("session_windows"),
+        "routing.execution_window_allowlist.us.session_windows",
+    )
+    require(
+        set(us_session_windows) == {"daytime", "non_daytime"},
+        "routing.execution_window_allowlist.us.session_windows: daytime/non_daytime",
+    )
+    for skey, swindows in us_session_windows.items():
+        for idx, wcode in enumerate(
+            require_list(swindows, f"routing.execution_window_allowlist.us.session_windows.{skey}")
+        ):
+            require_string(wcode, f"routing.execution_window_allowlist.us.session_windows.{skey}[{idx}]")
+            require(
+                wcode in valid_us_windows,
+                f"routing.execution_window_allowlist.us.session_windows.{skey}: 없는 US 창 코드 {wcode!r}",
+            )
+
+    parity_cases = require_list(routing.get("parity_cases"), "routing.parity_cases")
+    seen_parity_ids: set[str] = set()
+    input_keys = {
+        "broker",
+        "krx_state",
+        "krx_phase",
+        "nxt_state",
+        "nxt_phase",
+        "krx_pre_offhours_active",
+        "requested_venue",
+        "intent",
+    }
+    expected_keys = {
+        "allowed",
+        "decision",
+        "resolved_venue",
+        "order_type_code",
+        "zero_price",
+        "gtp_allowed",
+        "block_reason_code",
+    }
+    for index, value in enumerate(parity_cases):
+        where = f"routing.parity_cases[{index}]"
+        case = require_object(value, where)
+        require_string(case.get("id"), f"{where}.id")
+        require(case["id"] not in seen_parity_ids, f"{where}.id: 중복 {case['id']!r}")
+        seen_parity_ids.add(case["id"])
+        inp = require_object(case.get("input"), f"{where}.input")
+        require(set(inp) == input_keys, f"{where}.input: 필드 집합이 계약과 다릅니다")
+        for key in ("broker", "krx_state", "krx_phase", "nxt_state", "nxt_phase", "requested_venue", "intent"):
+            require(isinstance(inp[key], str), f"{where}.input.{key}: string이어야 합니다")
+        require_boolean(inp.get("krx_pre_offhours_active"), f"{where}.input.krx_pre_offhours_active")
+        exp = require_object(case.get("expected"), f"{where}.expected")
+        require(set(exp) == expected_keys, f"{where}.expected: 필드 집합이 계약과 다릅니다")
+        for key in ("allowed", "zero_price", "gtp_allowed"):
+            require_boolean(exp.get(key), f"{where}.expected.{key}")
+        for key in ("decision", "resolved_venue", "order_type_code", "block_reason_code"):
+            require(isinstance(exp[key], str), f"{where}.expected.{key}: string이어야 합니다")
+
     print(
         "Validated contract schemas: domestic-session-contract.json, "
         "us-session-contract.json, us-daily-settlement-contract.json, "
-        "ls-market-event-contract.json"
+        "ls-market-event-contract.json, order-session-routing-contract.json"
     )
 
 
