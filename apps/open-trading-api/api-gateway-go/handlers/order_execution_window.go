@@ -164,7 +164,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 			if wireSOR && market != "us" && !(axis == "krx" && code == "regular") && !(axis == "nxt" && code == "main") {
 				return
 			}
-			if orderWindowPhaseAllowed(provider, market, axis, kind, code) {
+			if orderWindowPhaseAllowed(provider, market, axis, venue, kind, code) {
 				perAxis[axis] = append(perAxis[axis], orderguard.ExecutionWindow{StartUTC: start.Unix(), EndUTC: end.Unix()})
 			}
 		}
@@ -209,7 +209,17 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 		}
 		var doc struct {
 			Boundaries map[string]int `json:"boundaries"`
-			Official   map[string][]struct {
+			Selector   struct {
+				Legacy struct {
+					Boundaries map[string]int `json:"boundaries"`
+					KrxWindow  struct {
+						Code  string `json:"code"`
+						Start string `json:"start_boundary"`
+						End   string `json:"end_boundary"`
+					} `json:"krx_window"`
+				} `json:"legacy_overrides"`
+			} `json:"effective_selector"`
+			Official map[string][]struct {
 				Code  string `json:"code"`
 				Start string `json:"start_boundary"`
 				End   string `json:"end_boundary"`
@@ -230,6 +240,22 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 				return nil, orderguard.SessionUnavailable()
 			}
 			add(w.Code, orderWindowAt(date, start), orderWindowAt(date, end))
+		}
+		// D518: 시행일 전에는 레거시 시간외 단일가 창(legacy_overrides.krx_window)을 쓴다.
+		if lw := doc.Selector.Legacy.KrxWindow; axis == "krx" && lw.Code != "" && p.MarketTradingDate < contract.domesticEffectiveFrom {
+			at := func(name string) (int, bool) {
+				if v, ok := doc.Selector.Legacy.Boundaries[name]; ok {
+					return v, true
+				}
+				v, ok := doc.Boundaries[name]
+				return v, ok
+			}
+			start, ok1 := at(lw.Start)
+			end, ok2 := at(lw.End)
+			if !ok1 || !ok2 {
+				return nil, orderguard.SessionUnavailable()
+			}
+			add(lw.Code, orderWindowAt(date, start), orderWindowAt(date, end))
 		}
 	}
 	if len(axes) == 1 {
@@ -281,36 +307,19 @@ func combineAxisExecutionWindows(axes []string, perAxis map[string][]orderguard.
 	return &window, nil
 }
 
-// Broker codes select existing contract windows; this table contains no times.
-func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
+// Broker codes select existing contract windows; the allowlist lives in
+// contracts/order-session-routing-contract.json (shared with Rust, D8/M5).
+func orderWindowPhaseAllowed(provider, market, axis, venue, kind, phase string) bool {
 	if market == "us" {
 		if strings.HasPrefix(phase, "daytime_") {
 			phase = "daytime"
 		}
 		// A3: 정규화된 세션 종류와 실제 활성 시장 창이 다르면 차단한다.
-		// kind가 비어 있거나 레거시 코드("00"/"LIMIT" 등)면 기존 정책 판정을 쓴다.
-		switch kind {
-		case "34":
-			// kiwoom ust20001 STOP LIMIT: the official spec (resp_data[299],
-			// notice seqid=70) never says it is accepted outside the regular
-			// session, so only the calendar `regular` window may open (fail-closed).
-			if provider != "kiwoom" || phase != "regular" {
-				return false
-			}
-		case "STOP":
-			// toss_openapi.json POST /api/v1/conditional-orders: "해외 주식: 장 구분과
-			// 상관없이, 거래 가능한 모든 시간대에 발동됩니다." Every calendar-open US
-			// session opens (the broker policy below still gates each one); a closed
-			// or unknown calendar never reaches here (fail-closed in executionWindow).
-			if provider != "toss" || (phase != "daytime" && phase != "premarket" && phase != "regular" && phase != "after") {
-				return false
-			}
-		case "daytime":
-			if phase != "daytime" {
-				return false
-			}
-		case "non_daytime":
-			if phase != "premarket" && phase != "regular" && phase != "after" {
+		// kind가 비어 있거나 레거시 코드("00"/"LIMIT" 등)면 계약 세션 필터를 건너뛴다.
+		// 브로커 손절 코드("34" kiwoom 정규장 한정, "STOP" toss 미국 개장 전 세션)도
+		// 하드코딩 없이 공용 계약 execution_window_allowlist.us.broker_special_codes 로 판정한다.
+		if kind == "daytime" || kind == "non_daytime" || kind == "34" || kind == "STOP" {
+			if !executionWindowPhaseAllowedByContract(provider, "us", "regular", "", kind, phase) {
 				return false
 			}
 		}
@@ -331,67 +340,7 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 			return false
 		}
 	}
-	switch provider {
-	case "kis":
-		switch kind {
-		case "22":
-			return axis == "krx" && phase == "regular"
-		case "00", "01":
-			if axis == "krx" {
-				return phase == "opening_auction" || phase == "regular" || phase == "closing_auction"
-			}
-			return axis == "nxt" && (phase == "pre" || phase == "main" || phase == "after_order_entry" || phase == "after_execution")
-		case "05":
-			return axis == "krx" && phase == "pre_offhours_close"
-		case "06":
-			return axis == "krx" && phase == "post_offhours_close"
-		case "41", "42", "43", "44", "45", "46", "47":
-			return axis == "krx" && phase == "krx_aftermarket"
-		default:
-			return false
-		}
-	case "kiwoom":
-		switch kind {
-		case "61":
-			return axis == "krx" && phase == "pre_offhours_close"
-		case "81":
-			return axis == "krx" && phase == "post_offhours_close"
-		case "40", "46", "47":
-			return axis == "nxt" && phase == "pre"
-		case "0", "3", "5", "6", "7", "10", "13", "16", "20", "23", "26", "28", "29", "30", "31":
-		default:
-			return false
-		}
-	case "ls":
-		switch kind {
-		case "61":
-			return axis == "krx" && phase == "pre_offhours_close"
-		case "81":
-			return axis == "krx" && phase == "post_offhours_close"
-		case "82":
-			return axis == "krx" && phase == "post_offhours_single"
-		case "00", "03", "05", "06", "07", "12":
-		default:
-			return false
-		}
-	case "toss":
-		switch kind {
-		case "LIMIT", "MARKET":
-		case "STOP":
-			// toss_openapi.json POST /api/v1/conditional-orders: domestic
-			// conditional orders trigger only in the KRX regular session, so the
-			// stop window opens for no other phase or exchange (fail-closed).
-			return axis == "krx" && phase == "regular"
-		default:
-			return false
-		}
-	default:
-		return false
-	}
-	if axis == "krx" {
-		return phase == "opening_auction" || phase == "regular" || phase == "closing_auction"
-	}
-	return axis == "nxt" && (phase == "pre" || phase == "main" || phase == "after_order_entry" || phase == "after_execution")
+	return executionWindowPhaseAllowedByContract(provider, "kr", axis, venue, kind, phase)
 }
 
 // Construct ET wall-clock endpoints instead of adding elapsed hours across DST.

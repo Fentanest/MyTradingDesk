@@ -215,14 +215,14 @@ func TestTossKRStopSignedInitialStopRegularOnly(t *testing.T) {
 func TestTossKRStopOrderWindowKindStopIsKRXRegularOnly(t *testing.T) {
 	for phase, want := range map[string]bool{"regular": true, "closing_auction": false, "opening_auction": false,
 		"pre": false, "after_execution": false} {
-		if got := orderWindowPhaseAllowed("toss", "kr", "krx", "STOP", phase); got != want {
+		if got := orderWindowPhaseAllowed("toss", "kr", "krx", "KRX", "STOP", phase); got != want {
 			t.Fatalf("krx/%s: %v", phase, got)
 		}
 	}
-	if orderWindowPhaseAllowed("toss", "kr", "nxt", "STOP", "main") || orderWindowPhaseAllowed("kiwoom", "kr", "krx", "STOP", "regular") {
+	if orderWindowPhaseAllowed("toss", "kr", "nxt", "NXT", "STOP", "main") || orderWindowPhaseAllowed("toss", "kr", "krx", "NXT", "STOP", "regular") || orderWindowPhaseAllowed("kiwoom", "kr", "krx", "KRX", "STOP", "regular") {
 		t.Fatal("STOP kind opened on another axis/provider")
 	}
-	if !orderWindowPhaseAllowed("toss", "kr", "krx", "LIMIT", "closing_auction") || !orderWindowPhaseAllowed("toss", "kr", "nxt", "MARKET", "main") {
+	if !orderWindowPhaseAllowed("toss", "kr", "krx", "KRX", "LIMIT", "closing_auction") || !orderWindowPhaseAllowed("toss", "kr", "nxt", "NXT", "MARKET", "main") {
 		t.Fatal("ordinary toss orders regressed")
 	}
 }

@@ -131,18 +131,18 @@ func TestTossUSStopSignedInitialStopOpensEverySessionAndNothingElse(t *testing.T
 // phases keep their narrower rules.
 func TestTossUSStopWindowKindOpensOnlyTossTradingPhases(t *testing.T) {
 	for _, phase := range []string{"daytime", "premarket", "regular", "after"} {
-		if !orderWindowPhaseAllowed("toss", "us", "regular", "STOP", phase) {
+		if !orderWindowPhaseAllowed("toss", "us", "regular", "", "STOP", phase) {
 			t.Fatalf("toss us STOP closed in %s", phase)
 		}
 	}
 	for _, phase := range []string{"closed", "", "overnight"} {
-		if orderWindowPhaseAllowed("toss", "us", "regular", "STOP", phase) {
+		if orderWindowPhaseAllowed("toss", "us", "regular", "", "STOP", phase) {
 			t.Fatalf("toss us STOP opened in %q", phase)
 		}
 	}
-	if orderWindowPhaseAllowed("kiwoom", "us", "regular", "STOP", "regular") ||
-		orderWindowPhaseAllowed("kiwoom", "us", "regular", "34", "premarket") || !orderWindowPhaseAllowed("kiwoom", "us", "regular", "34", "regular") ||
-		orderWindowPhaseAllowed("toss", "kr", "krx", "STOP", "pre") {
+	if orderWindowPhaseAllowed("kiwoom", "us", "regular", "", "STOP", "regular") ||
+		orderWindowPhaseAllowed("kiwoom", "us", "regular", "", "34", "premarket") || !orderWindowPhaseAllowed("kiwoom", "us", "regular", "", "34", "regular") ||
+		orderWindowPhaseAllowed("toss", "kr", "krx", "KRX", "STOP", "pre") {
 		t.Fatal("other provider/market stop windows changed")
 	}
 }

@@ -155,3 +155,17 @@ func TestCM02LSPostOffhoursSingleOnlyBeforeEffective(t *testing.T) {
 		t.Fatalf("post-effective krx_aftermarket: %v", err)
 	}
 }
+
+// KIS "22" 스톱지정가는 계약 require_venue=KRX 이므로 KRX 정규장 창에서만 허용한다.
+func TestCM02KisStopLimitRequiresKRXVenue(t *testing.T) {
+	at := cm02At(t, "2026-09-14T10:00:00+09:00")
+	a := &OrderAuthority{Calendar: n6Calendar{}}
+	if _, err := a.executionWindow("kis", "kr", "KRX", "22", orderguard.New, at); err != nil {
+		t.Fatalf("KRX 22: %v", err)
+	}
+	for _, venue := range []string{"NXT", "SOR"} {
+		if w, err := a.executionWindow("kis", "kr", venue, "22", orderguard.New, at); err == nil {
+			t.Fatalf("%s 22 admitted window=%+v", venue, w)
+		}
+	}
+}

@@ -13,7 +13,6 @@ pub struct OrderSessionRoutingContract {
     pub version: u32,
     pub domestic_routing: DomesticRoutingSpec,
     #[serde(default)]
-    #[allow(dead_code)]
     pub execution_window_allowlist: ExecutionWindowAllowlist,
     #[serde(default)]
     #[allow(dead_code)]
@@ -24,7 +23,6 @@ pub struct OrderSessionRoutingContract {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[allow(dead_code)]
 pub struct ExecutionWindowAllowlist {
     #[serde(default)]
     pub kr: HashMap<String, ExecutionWindowBrokerSpec>,
@@ -33,14 +31,14 @@ pub struct ExecutionWindowAllowlist {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[allow(dead_code)]
 pub struct ExecutionWindowUsSpec {
     #[serde(default)]
     pub session_windows: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub broker_special_codes: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[allow(dead_code)]
 pub struct ExecutionWindowBrokerSpec {
     #[serde(default)]
     pub continuous_codes: Vec<String>,
@@ -51,7 +49,6 @@ pub struct ExecutionWindowBrokerSpec {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[allow(dead_code)]
 pub struct ExecutionWindowSpecialCode {
     #[serde(default)]
     pub axis: String,
@@ -475,7 +472,6 @@ pub fn evaluate_domestic_routing(input: &DomesticRoutingInput) -> DomesticRoutin
 
 /// Shared execution-window allowlist evaluator (WTS #2 CM-02 Phase 2B-1).
 /// Identical to Go `executionWindowPhaseAllowedByContract`; fail-closed on unknown input.
-#[allow(dead_code)]
 pub fn execution_window_phase_allowed(
     broker: &str,
     market: &str,
@@ -507,11 +503,21 @@ pub fn execution_window_phase_allowed(
             }
             false
         }
-        "us" => allow
-            .us
-            .session_windows
-            .get(code_or_session)
-            .is_some_and(|wins| contains(wins, window_code)),
+        "us" => {
+            if let Some(wins) = allow
+                .us
+                .broker_special_codes
+                .get(broker)
+                .and_then(|m| m.get(code_or_session))
+            {
+                return contains(wins, window_code);
+            }
+            allow
+                .us
+                .session_windows
+                .get(code_or_session)
+                .is_some_and(|wins| contains(wins, window_code))
+        }
         _ => false,
     }
 }
@@ -557,7 +563,7 @@ fn normalize_price_intent(order_type: &str, intent: &str) -> Result<String, Stri
 /// Pure derivation of the `(venue, order_type_code)` wire pair for the gateway
 /// `for_gateway` path (WTS #2 CM-02 Phase 2B-1). Returns the contract block
 /// reason code on rejection.
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_gateway_domestic_wire_kind(
     broker: &str,
     krx_state: &str,
