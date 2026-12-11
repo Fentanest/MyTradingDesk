@@ -398,13 +398,11 @@ func TestIndexObservationLateOlderResponseDoesNotRollBackEvidence(t *testing.T) 
 	}
 }
 
-// 기본(t3518) 경로: 코어가 최신 봉의 첫 페이지 수신 시각을 말한다 → 응답·캐시 적중·실패 재생이 같은 시각 T1.
-// 증거가 없으면 시각을 만들지 않고 시각 미상으로 밝힌다. 다른 키(count)의 시각은 독립.
+// 보드 기본 경로(코어 저장 이력): 코어가 최신 봉의 첫 페이지 수신 시각을 말한다 → 응답·캐시 적중·실패 재생이 같은 시각 T1.
+// 수신 증거(latest_received)가 없으면 시각을 만들지 않고 시각 미상으로 밝힌다. 다른 키(count)의 시각은 독립.
 func TestIndexObservationDefaultPathCarriesCoreReceiptTime(t *testing.T) {
-	failing := false
-	candle := func(ts int64, close float64) map[string]any {
-		return map[string]any{"ts": ts, "open": close, "high": close, "low": close, "close": close, "volume": 0}
-	}
+	failing, withEvidence := false, true
+	var serial atomic.Uint64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if failing {
@@ -412,23 +410,21 @@ func TestIndexObservationDefaultPathCarriesCoreReceiptTime(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":"provider_throttled","message":"rate limited"}`))
 			return
 		}
-		out := map[string]any{"source": "ls-t3518", "candles": []any{candle(86400, 100), candle(172800, 105)}, "pages": 2, "truncated": false}
-		if r.URL.Query().Get("count") == "50" {
-			out["latest_received"] = map[string]any{"ts": 172800, "at": obsT1}
+		var in map[string]any
+		json.NewDecoder(r.Body).Decode(&in)
+		out := boardBody(in, []map[string]any{boardBar(nyMidnightUTC(2), 100, false, true), boardBar(nyMidnightUTC(1), 105, false, true)}, "healthy", true)
+		out["observation_revision"] = map[string]any{"core_epoch": 1, "serial": serial.Add(1)}
+		if withEvidence {
+			out["latest_received"].(map[string]any)["at"] = obsT1
+		} else {
+			delete(out, "latest_received")
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}))
 	defer server.Close()
 	for _, count := range []string{"50", "40"} {
-		key := marketCacheKey("overseas-index-ls", "SPX", "1d", count)
-		marketDataCache.mu.Lock()
-		delete(marketDataCache.items, key)
-		marketDataCache.mu.Unlock()
-		defer func(key string) {
-			marketDataCache.mu.Lock()
-			delete(marketDataCache.items, key)
-			marketDataCache.mu.Unlock()
-		}(key)
+		resetIndexObservation(marketCacheKey("overseas-index-ls", "SPX", "1d", count))
+		defer resetIndexObservation(marketCacheKey("overseas-index-ls", "SPX", "1d", count))
 	}
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
@@ -442,7 +438,9 @@ func TestIndexObservationDefaultPathCarriesCoreReceiptTime(t *testing.T) {
 		json.NewDecoder(resp.Body).Decode(&out)
 		return out
 	}
-	first, plain := read("50"), read("40")
+	first := read("50")
+	withEvidence = false
+	plain := read("40")
 	if first["observed_at"] != obsT1 {
 		t.Fatalf("receipt time not carried: %v", first["observed_at"])
 	}
@@ -455,9 +453,10 @@ func TestIndexObservationDefaultPathCarriesCoreReceiptTime(t *testing.T) {
 	failing = true
 	for _, count := range []string{"50", "40"} {
 		marketDataCache.mu.Lock()
-		entry := marketDataCache.items[marketCacheKey("overseas-index-ls", "SPX", "1d", count)]
+		k := marketCacheKey("overseas-index-ls", "SPX", "1d", count)
+		entry := marketDataCache.items[k]
 		entry.expiresAt = time.Now().Add(-time.Hour)
-		marketDataCache.items[marketCacheKey("overseas-index-ls", "SPX", "1d", count)] = entry
+		marketDataCache.items[k] = entry
 		marketDataCache.mu.Unlock()
 	}
 	for i := 0; i < 2; i++ {
@@ -621,17 +620,19 @@ func TestIndexObservationReorderedResponsesDoNotRevertCorrections(t *testing.T) 
 					json.NewEncoder(w).Encode(out)
 					return
 				}
-				latest, at := obsBar(3, 105), obsT0
+				var in map[string]any
+				json.NewDecoder(r.Body).Decode(&in)
+				close, at := 105.0, obsT0
 				if i == 2 {
-					latest, at = obsBar(3, 109), obsT1
+					close, at = 109.0, obsT1
 				}
 				if tc.sameSecond {
 					at = obsT0
 				}
-				json.NewEncoder(w).Encode(fiber.Map{
-					"candles":         []any{obsA.Candle, latest.Candle},
-					"latest_received": fiber.Map{"ts": latest.Candle.Ts, "at": at},
-				})
+				out := boardBody(in, []map[string]any{boardBar(nyMidnightUTC(2), 100, false, true), boardBar(nyMidnightUTC(1), close, false, true)}, "healthy", true)
+				out["latest_received"].(map[string]any)["at"] = at
+				out["observation_revision"] = map[string]any{"core_epoch": 1, "serial": i}
+				json.NewEncoder(w).Encode(out)
 			}))
 			defer core.Close()
 
