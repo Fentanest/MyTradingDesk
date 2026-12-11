@@ -150,6 +150,38 @@ def test_nasdaq_listing_coverage_rejects_out_of_index_and_market_mismatch():
     assert pending == required
 
 
+def test_nasdaq_previous_capture_reuse_keeps_live_capture_schema():
+    observer = _observer_module()
+    main, shadow = _nasdaq_manifests()
+    index = observer.nasdaq_manifest_index(main, shadow)
+    previous = {
+        "schema_version": 2,
+        "captured": {
+            "spy": {
+                "market": "us-amex",
+                "price": 1.5,
+                "session_code": "regular",
+                "observed_at": "2026-12-10T00:00:00Z",
+            },
+            "AAPL": {"market": "us-nyse", "price": 2.0},
+        },
+    }
+
+    captures = observer.validated_previous_captures(previous, index)
+
+    assert set(captures) == {"SPY"}
+    assert captures["SPY"] == {
+        "observed_at": "2026-12-10T00:00:00Z",
+        "listing_exchange": "NYSE_ARCA",
+        "broker_market": "AMS",
+        "ls_exchcd": "81",
+        "market": "us-amex",
+        "price": 1.5,
+        "session_code": "regular",
+    }
+    assert "expected_redis_market" not in captures["SPY"]
+
+
 def test_nasdaq_terminal_evidence_requires_capture_or_explicit_reject():
     observer = _observer_module()
 

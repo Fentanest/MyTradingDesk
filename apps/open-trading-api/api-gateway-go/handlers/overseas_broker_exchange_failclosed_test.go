@@ -34,6 +34,7 @@ func TestKiwoomExchangeNameCodeFailClosed(t *testing.T) {
 func TestLSMarketExchangeFailClosed(t *testing.T) {
 	for raw, want := range map[string]string{
 		"82":     "NAS",
+		"81":     "",
 		"NASDAQ": "",
 		"NYSE":   "",
 		"AMEX":   "",

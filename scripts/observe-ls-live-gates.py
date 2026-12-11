@@ -139,6 +139,47 @@ def redis_mget_json(keys: list[str]) -> tuple[dict[str, dict[str, Any]], str | N
     return decoded, None
 
 
+def redis_scan_keys(pattern: str) -> tuple[list[str], str | None]:
+    keys: list[str] = []
+    cursor = "0"
+    try:
+        with socket.create_connection(("127.0.0.1", 6379), timeout=5) as conn:
+            conn.settimeout(5)
+            while True:
+                conn.sendall(
+                    resp_command(["SCAN", cursor, "MATCH", pattern, "COUNT", "200"])
+                )
+                buffer = b""
+                while True:
+                    parsed = parse_resp(buffer)
+                    if parsed is not None:
+                        value, _ = parsed
+                        break
+                    chunk = conn.recv(1024 * 1024)
+                    if not chunk:
+                        return keys, "redis_connection_closed"
+                    buffer += chunk
+                if not isinstance(value, list) or len(value) != 2:
+                    return keys, "unexpected_redis_response"
+                cursor = str(value[0])
+                if isinstance(value[1], list):
+                    keys.extend(str(key) for key in value[1])
+                if cursor == "0":
+                    break
+    except (OSError, ValueError) as error:
+        return keys, type(error).__name__
+    return keys, None
+
+
+def redis_scan_json(pattern: str) -> tuple[dict[str, dict[str, Any]], str | None]:
+    keys, error = redis_scan_keys(pattern)
+    if error is not None:
+        return {}, error
+    if not keys:
+        return {}, None
+    return redis_mget_json(keys)
+
+
 def subscribe(
     channels: list[str], duration_seconds: int, patterns: list[str] | None = None
 ):
@@ -406,16 +447,21 @@ def validated_previous_captures(
     if not isinstance(raw, dict):
         return {}
     captures: dict[str, dict[str, Any]] = {}
-    for symbol, capture in raw.items():
+    for raw_symbol, capture in raw.items():
+        symbol = str(raw_symbol).strip().upper()
         routing = index.get(symbol)
         if routing is None or not isinstance(capture, dict):
             continue
         if capture.get("market") != routing["expected_redis_market"]:
             continue
         captures[symbol] = {
-            **capture,
-            **routing,
+            "observed_at": capture.get("observed_at"),
+            "listing_exchange": routing["listing_exchange"],
+            "broker_market": routing["broker_market"],
+            "ls_exchcd": routing["ls_exchcd"],
             "market": routing["expected_redis_market"],
+            "price": capture.get("price"),
+            "session_code": capture.get("session_code"),
         }
     return captures
 
@@ -516,13 +562,12 @@ def observe_nasdaq(args: argparse.Namespace) -> int:
 
     captured = validated_previous_captures(previous, index)
     status_key_pattern = str(contract["redis"]["subscription_status_key_pattern"])
-    status_keys = {
-        symbol: status_key_pattern.format(tr_cd=trade_tr, symbol=symbol)
-        for symbol in index
-    }
-    persisted, redis_status_error = redis_mget_json(list(status_keys.values()))
+    persisted, redis_status_error = redis_scan_json(
+        status_key_pattern.format(tr_cd=trade_tr, symbol="*")
+    )
     subscriptions: dict[str, dict[str, Any]] = {}
-    for symbol, key in status_keys.items():
+    for symbol in index:
+        key = status_key_pattern.format(tr_cd=trade_tr, symbol=symbol)
         parsed = subscription_event_for_symbol(
             persisted.get(key), indexed_symbols, trade_tr, status_kinds
         )
@@ -595,7 +640,7 @@ def observe_nasdaq(args: argparse.Namespace) -> int:
         "required_listing_exchanges": required,
         "satisfied_listing_exchanges": satisfied,
         "pending_listing_exchanges": pending,
-        "manifest_intersection": sorted(index),
+        "manifest_intersection_count": len(index),
         "acknowledged_symbols": acknowledged,
         "rejected_symbols": rejected,
         "captured_symbols": captured_symbols,
