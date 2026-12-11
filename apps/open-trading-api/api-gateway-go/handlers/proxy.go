@@ -110,6 +110,10 @@ func callJSONWithAuthMutate(
 		return 0, nil, "", fiber.NewError(fiber.StatusBadGateway, err.Error())
 	}
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	// The core resolves the owner account and original-order venue by user.
+	if u := c.Get("X-User-Id"); u != "" {
+		req.Header.Set("X-User-Id", u)
+	}
 
 	if hasProof && orderInputProofPath(path) {
 		bounds, ok := c.Locals(orderInputKey{}).(trustedInputBounds)
