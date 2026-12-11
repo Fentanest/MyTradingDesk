@@ -2300,16 +2300,22 @@ export function useDeskLiveData({
   // 같이 번진다. 도메인이 갈려 있으니 폴 주기(15분)도 따로 잡힌다.
   const [stockInfoRetry, setStockInfoRetry] = useState(0);
   // 상품 판정 프로브 실패는 잠금을 풀지 않고(fail-closed) 실패 문구와 재시도 경로만 노출한다.
-  const [productProbeError, setProductProbeError] = useState<string | null>(null);
+  // 종목 키를 함께 저장해 종목 전환 첫 프레임에 이전 종목의 확인 실패가 깜빡이지 않게 한다.
+  const productProbeKey = `${market}:${code}`;
+  const [productProbeErrorState, setProductProbeErrorState] = useState<{ key: string; message: string } | null>(null);
+  const productProbeError = productProbeErrorState?.key === productProbeKey ? productProbeErrorState.message : null;
+  const setProductProbeError = (message: string | null) => {
+    setProductProbeErrorState(message ? { key: productProbeKey, message } : null);
+  };
   const [productProbeRetry, setProductProbeRetry] = useState(0);
   const retryProductInfo = useCallback(() => {
-    setProductProbeError(null);
+    setProductProbeErrorState(null);
     setProductProbeRetry(n => n + 1);
   }, []);
   const retryStockInfo = useCallback(() => {
     setStatus(prev => ({ ...prev, stockInfo: { origin: "sample", loading: true } }));
     setStockInfoRetry(n => n + 1);
-    setProductProbeError(null);
+    setProductProbeErrorState(null);
     setProductProbeRetry(n => n + 1);
   }, []);
   useEffect(() => {
