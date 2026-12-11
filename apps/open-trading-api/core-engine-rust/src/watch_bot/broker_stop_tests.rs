@@ -100,7 +100,7 @@ fn zero_fill_cancel_vs_null_qty_and_legacy_stop_exchange_proof() {
         "order_type":"22", "evidence_ref":"private:pre", "complete":true, "possible_qty":10, "stop":state.stop,
         "kis_exchange":{"excg_id_dvsn_cd":"KRX","excg_dvsn_cd":"02","excg_id_dvsn_name":"한국거래소"},
     });
-    let proves = |candidate| serde_json::from_value::<Preflight>(candidate).unwrap().proves("scope", &row, "kis");
+    let proves = |candidate| serde_json::from_value::<Preflight>(candidate).unwrap().proves("scope", &row, "kis", "kr");
     assert!(proves(pre.clone()));
     pre["kis_exchange"]["excg_id_dvsn_cd"] = "NXT".into();
     assert!(!proves(pre));
@@ -293,6 +293,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                 profile: "prod",
                 account: "1234567890",
                 job_id: "job",
+                market: "kr",
             },
             workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             money: WatchBotMoney::KRW,
@@ -704,6 +705,7 @@ async fn w8b_n26_n42_stop_fill_restart_reconcile_exact_once_and_no_duplicate_ord
                 profile: "prod",
                 account: "1234567890",
                 job_id: "job",
+                market: "kr",
             },
             workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             money: WatchBotMoney::KRW,
@@ -1045,7 +1047,7 @@ fn kiwoom_preflight_uses_the_query_stop_label() {
             "symbol":"005930","side":"SELL","order_type":label,"stop":state.stop,"evidence_ref":"fixture:ka10075",
             "possible_qty":10,"complete":true}))
         .unwrap();
-        assert_eq!(candidate.proves("scope", &row, "kiwoom"), expected, "{label}");
+        assert_eq!(candidate.proves("scope", &row, "kiwoom", "kr"), expected, "{label}");
     }
 }
 
@@ -1264,7 +1266,7 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
             let cycle = Cycle {
                 gateway: StopGateway {
                     state: &engine, user_id: "stop-fixture", mode: "prod", provider: "kiwoom",
-                    profile: "prod", account: "1234567890", job_id: "job",
+                    profile: "prod", account: "1234567890", job_id: "job", market: "kr",
                 },
                 workspace_kind: kind,
                 money: WatchBotMoney::KRW,
@@ -1301,4 +1303,46 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
         }
     }
     server.abort();
+}
+
+#[test]
+fn kiwoom_us_stop_uses_the_us_contract_scope_and_usd_fixed_point() {
+    let test_temp = crate::test_temp::TestTempDir::new("kiwoom-us-stop-scope");
+    let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), "http://127.0.0.1:1");
+    let gateway = |market| StopGateway {
+        state: &engine, user_id: "u", mode: "prod", provider: "kiwoom",
+        profile: "prod", account: "1234567890", job_id: "job", market,
+    };
+    let kr: Value = serde_json::from_str(&gateway("kr").scope("005930", "20261006")).unwrap();
+    assert_eq!(kr, json!(["u", "job", "kiwoom", "prod", "1234567890", "005930", "20261006"]));
+    let us: Value = serde_json::from_str(&gateway("us").scope("AAPL", "20261006")).unwrap();
+    assert_eq!(us, json!(["u", "job", "kiwoom", "prod", "1234567890", "AAPL", "20261006", "us"]));
+
+    // USD 10_000 fixed point: $101.5 trigger/limit survive as exact integers.
+    let ledger = WatchBotMoney::USD.to_ledger(101.5);
+    assert_eq!(ledger, 1_015_000);
+    let mut stop = pending().stop;
+    stop.venue = "NAS".into();
+    stop.trigger_price = ledger;
+    stop.limit_price = ledger;
+    let row = WatchBotStockRuntime {
+        code: "AAPL".into(),
+        broker_stop_order_no: Some(stop.order_no.clone()),
+        ..Default::default()
+    };
+    for (label, venue, market, expected) in [
+        ("STOP LIMIT", "NAS", "us", true),
+        ("34", "NYS", "us", true),
+        ("34", "KRX", "us", false),
+        ("28", "NAS", "us", false),
+        ("STOP LIMIT", "NAS", "kr", false),
+    ] {
+        let mut s = stop.clone();
+        s.venue = venue.into();
+        let candidate: Preflight = serde_json::from_value(json!({"scope":"scope","trading_date":"20261006",
+            "symbol":"AAPL","side":"SELL","order_type":label,"stop":s,"evidence_ref":"fixture:ust21050",
+            "possible_qty":10,"complete":true}))
+        .unwrap();
+        assert_eq!(candidate.proves("scope", &row, "kiwoom", market), expected, "{label} {venue} {market}");
+    }
 }
