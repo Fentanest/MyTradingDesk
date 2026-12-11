@@ -1914,5 +1914,1339 @@
         "block_reason_code": "calendar_unverified"
       }
     }
+  ],
+  "execution_window_parity_cases": [
+    {
+      "id": "kr_kis_krx_22_regular_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "22",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_22_regular_nxt_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "NXT",
+        "code_or_session": "22",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_22_regular_sor_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "SOR",
+        "code_or_session": "22",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_22_opening_auction_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "22",
+        "window_code": "opening_auction"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_22_closing_auction_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "22",
+        "window_code": "closing_auction"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_nxt_22_main_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "KRX",
+        "code_or_session": "22",
+        "window_code": "main"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_00_opening_auction_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_00_regular_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_00_closing_auction_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_00_pre_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_00_main_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_00_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_00_after_execution_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_01_opening_auction_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "01",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_01_regular_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "01",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_01_closing_auction_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "01",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_01_pre_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "01",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_01_main_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "01",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_01_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "01",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_01_after_execution_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "01",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_00_post_offhours_close_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "post_offhours_close"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_00_krx_aftermarket_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "krx_aftermarket"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_nxt_00_restricted_order_entry_nxt_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "restricted_order_entry"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_01_post_offhours_close_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "01",
+        "window_code": "post_offhours_close"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_01_krx_aftermarket_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "01",
+        "window_code": "krx_aftermarket"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_nxt_01_restricted_order_entry_nxt_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "01",
+        "window_code": "restricted_order_entry"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_05_pre_offhours_close_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "05",
+        "window_code": "pre_offhours_close"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_05_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "05",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_06_post_offhours_close_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "06",
+        "window_code": "post_offhours_close"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_06_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "06",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_41_krx_aftermarket_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "41",
+        "window_code": "krx_aftermarket"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_41_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "41",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_47_krx_aftermarket_krx_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "47",
+        "window_code": "krx_aftermarket"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_krx_47_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "47",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_nxt_27_pre_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "27",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_27_main_nxt_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "27",
+        "window_code": "main"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_nxt_29_pre_nxt_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "29",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kis_nxt_29_main_nxt_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "29",
+        "window_code": "main"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kiwoom_krx_0_opening_auction_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "0",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_0_regular_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "0",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_0_closing_auction_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "0",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_0_pre_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "0",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_0_main_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "0",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_0_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "0",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_0_after_execution_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "0",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_3_opening_auction_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "3",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_3_regular_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "3",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_3_closing_auction_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "3",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_3_pre_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "3",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_3_main_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "3",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_3_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "3",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_3_after_execution_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "3",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_28_opening_auction_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "28",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_28_regular_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "28",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_28_closing_auction_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "28",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_28_pre_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "28",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_28_main_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "28",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_28_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "28",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_28_after_execution_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "28",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_61_pre_offhours_close_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "61",
+        "window_code": "pre_offhours_close"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_61_regular_krx_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "61",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kiwoom_krx_81_post_offhours_close_krx_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "81",
+        "window_code": "post_offhours_close"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_krx_81_regular_krx_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "81",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kiwoom_nxt_40_pre_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "40",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_40_main_nxt_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "40",
+        "window_code": "main"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kiwoom_nxt_47_pre_nxt_allowed",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "47",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_kiwoom_nxt_47_main_nxt_blocked",
+      "input": {
+        "broker": "kiwoom",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "47",
+        "window_code": "main"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_ls_krx_00_opening_auction_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_00_regular_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_00_closing_auction_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_00_pre_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_00_main_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_00_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_00_after_execution_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "00",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_03_opening_auction_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "03",
+        "window_code": "opening_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_03_regular_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "03",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_03_closing_auction_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "03",
+        "window_code": "closing_auction"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_03_pre_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "03",
+        "window_code": "pre"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_03_main_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "03",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_03_after_order_entry_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "03",
+        "window_code": "after_order_entry"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_nxt_03_after_execution_nxt_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "03",
+        "window_code": "after_execution"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_61_pre_offhours_close_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "61",
+        "window_code": "pre_offhours_close"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_61_regular_krx_blocked",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "61",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_ls_krx_81_post_offhours_close_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "81",
+        "window_code": "post_offhours_close"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_81_regular_krx_blocked",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "81",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_ls_krx_82_post_offhours_single_krx_allowed",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "82",
+        "window_code": "post_offhours_single"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_ls_krx_82_krx_aftermarket_krx_blocked",
+      "input": {
+        "broker": "ls",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "82",
+        "window_code": "krx_aftermarket"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_toss_krx_LIMIT_regular_krx_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "LIMIT",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_toss_nxt_LIMIT_main_nxt_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "LIMIT",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_toss_krx_MARKET_regular_krx_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "MARKET",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_toss_nxt_MARKET_main_nxt_allowed",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "nxt",
+        "venue": "NXT",
+        "code_or_session": "MARKET",
+        "window_code": "main"
+      },
+      "expected": true
+    },
+    {
+      "id": "kr_toss_krx_81_regular_krx_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "81",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_toss_krx_00_regular_krx_blocked",
+      "input": {
+        "broker": "toss",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_daytime_daytime_previous_novenue_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "daytime",
+        "window_code": "daytime_previous"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kis_us_daytime_daytime_current_novenue_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "daytime",
+        "window_code": "daytime_current"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kis_us_daytime_daytime_novenue_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "daytime",
+        "window_code": "daytime"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kis_us_daytime_premarket_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "daytime",
+        "window_code": "premarket"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_daytime_regular_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "daytime",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_daytime_after_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "daytime",
+        "window_code": "after"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_non_daytime_premarket_novenue_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "non_daytime",
+        "window_code": "premarket"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kis_us_non_daytime_regular_novenue_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "non_daytime",
+        "window_code": "regular"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kis_us_non_daytime_after_novenue_allowed",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "non_daytime",
+        "window_code": "after"
+      },
+      "expected": true
+    },
+    {
+      "id": "us_kis_us_non_daytime_daytime_previous_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "non_daytime",
+        "window_code": "daytime_previous"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_non_daytime_daytime_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "non_daytime",
+        "window_code": "daytime"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_empty_regular_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_kis_us_after_after_novenue_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "after",
+        "window_code": "after"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_unknown_krx_00_regular_krx_blocked",
+      "input": {
+        "broker": "unknown",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "us_unknown_us_non_daytime_regular_novenue_blocked",
+      "input": {
+        "broker": "unknown",
+        "market": "us",
+        "axis": "us",
+        "venue": "",
+        "code_or_session": "non_daytime",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "jp_kis_krx_00_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "jp",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_unknown_00_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "unknown",
+        "venue": "KRX",
+        "code_or_session": "00",
+        "window_code": "regular"
+      },
+      "expected": false
+    },
+    {
+      "id": "kr_kis_krx_99_regular_krx_blocked",
+      "input": {
+        "broker": "kis",
+        "market": "kr",
+        "axis": "krx",
+        "venue": "KRX",
+        "code_or_session": "99",
+        "window_code": "regular"
+      },
+      "expected": false
+    }
   ]
 }

@@ -836,6 +836,24 @@ def validate_contracts() -> None:
         for key in ("decision", "resolved_venue", "order_type_code", "block_reason_code"):
             require(isinstance(exp[key], str), f"{where}.expected.{key}: string이어야 합니다")
 
+    window_cases = require_list(
+        routing.get("execution_window_parity_cases"), "routing.execution_window_parity_cases"
+    )
+    require(len(window_cases) > 0, "routing.execution_window_parity_cases: 비어 있으면 안 됩니다")
+    seen_window_ids: set[str] = set()
+    window_input_keys = {"broker", "market", "axis", "venue", "code_or_session", "window_code"}
+    for index, value in enumerate(window_cases):
+        where = f"routing.execution_window_parity_cases[{index}]"
+        case = require_object(value, where)
+        require_string(case.get("id"), f"{where}.id")
+        require(case["id"] not in seen_window_ids, f"{where}.id: 중복 {case['id']!r}")
+        seen_window_ids.add(case["id"])
+        inp = require_object(case.get("input"), f"{where}.input")
+        require(set(inp) == window_input_keys, f"{where}.input: 필드 집합이 계약과 다릅니다")
+        for key in window_input_keys:
+            require(isinstance(inp[key], str), f"{where}.input.{key}: string이어야 합니다")
+        require_boolean(case.get("expected"), f"{where}.expected")
+
     print(
         "Validated contract schemas: domestic-session-contract.json, "
         "us-session-contract.json, us-daily-settlement-contract.json, "

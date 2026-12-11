@@ -14,9 +14,43 @@ import (
 )
 
 type orderSessionRoutingContract struct {
-	Version         int                   `json:"version"`
-	DomesticRouting domesticRoutingSpec   `json:"domestic_routing"`
-	ParityCases     []domesticParityCase  `json:"parity_cases"`
+	Version                    int                         `json:"version"`
+	DomesticRouting            domesticRoutingSpec         `json:"domestic_routing"`
+	ExecutionWindowAllowlist   executionWindowAllowlist    `json:"execution_window_allowlist"`
+	ParityCases                []domesticParityCase        `json:"parity_cases"`
+	ExecutionWindowParityCases []executionWindowParityCase `json:"execution_window_parity_cases"`
+}
+
+type executionWindowAllowlist struct {
+	KR map[string]executionWindowBrokerSpec `json:"kr"`
+	US struct {
+		SessionWindows map[string][]string `json:"session_windows"`
+	} `json:"us"`
+}
+
+type executionWindowBrokerSpec struct {
+	ContinuousCodes   []string                           `json:"continuous_codes"`
+	ContinuousWindows map[string][]string                `json:"continuous_windows"`
+	SpecialCodes      map[string]executionWindowSpecCode `json:"special_codes"`
+}
+
+type executionWindowSpecCode struct {
+	Axis         string   `json:"axis"`
+	Windows      []string `json:"windows"`
+	RequireVenue string   `json:"require_venue"`
+}
+
+type executionWindowParityCase struct {
+	ID    string `json:"id"`
+	Input struct {
+		Broker        string `json:"broker"`
+		Market        string `json:"market"`
+		Axis          string `json:"axis"`
+		Venue         string `json:"venue"`
+		CodeOrSession string `json:"code_or_session"`
+		WindowCode    string `json:"window_code"`
+	} `json:"input"`
+	Expected bool `json:"expected"`
 }
 
 type domesticRoutingSpec struct {
@@ -37,16 +71,16 @@ type sorRequiredPhasesSpec struct {
 }
 
 type brokerCodeSpec struct {
-	AccountLevel               bool              `json:"account_level"`
-	Continuous                 map[string]string `json:"continuous"`
-	PreOffhoursClose           string            `json:"pre_offhours_close"`
-	PostOffhoursClose          string            `json:"post_offhours_close"`
-	LegacyPostSingle           string            `json:"legacy_post_single"`
-	Aftermarket                map[string]string `json:"aftermarket"`
-	AftermarketBlockReason     string            `json:"aftermarket_block_reason"`
-	NxtGTP                     map[string]string `json:"nxt_gtp"`
-	SupportsSOR                bool              `json:"supports_sor"`
-	LegacyPostSingleBlockReason string           `json:"legacy_post_single_block_reason"`
+	AccountLevel                bool              `json:"account_level"`
+	Continuous                  map[string]string `json:"continuous"`
+	PreOffhoursClose            string            `json:"pre_offhours_close"`
+	PostOffhoursClose           string            `json:"post_offhours_close"`
+	LegacyPostSingle            string            `json:"legacy_post_single"`
+	Aftermarket                 map[string]string `json:"aftermarket"`
+	AftermarketBlockReason      string            `json:"aftermarket_block_reason"`
+	NxtGTP                      map[string]string `json:"nxt_gtp"`
+	SupportsSOR                 bool              `json:"supports_sor"`
+	LegacyPostSingleBlockReason string            `json:"legacy_post_single_block_reason"`
 }
 
 type DomesticRoutingInput struct {
@@ -87,6 +121,42 @@ var loadOrderSessionRoutingContract = sync.OnceValues(func() (*orderSessionRouti
 	}
 	return &doc, nil
 })
+
+// executionWindowPhaseAllowedByContract evaluates the shared execution-window
+// allowlist (WTS #2 CM-02 Phase 2B-1). Identical to Rust
+// `execution_window_phase_allowed`. Fail-closed on any unknown input.
+func executionWindowPhaseAllowedByContract(broker, market, axis, venue, codeOrSession, windowCode string) bool {
+	contract, err := loadOrderSessionRoutingContract()
+	if err != nil || contract == nil {
+		return false
+	}
+	if !slices.Contains(contract.DomesticRouting.Brokers, broker) {
+		return false
+	}
+	allow := &contract.ExecutionWindowAllowlist
+	switch market {
+	case "kr":
+		b, ok := allow.KR[broker]
+		if !ok {
+			return false
+		}
+		if special, ok := b.SpecialCodes[codeOrSession]; ok {
+			return axis == special.Axis &&
+				(special.RequireVenue == "" || venue == special.RequireVenue) &&
+				slices.Contains(special.Windows, windowCode)
+		}
+		if slices.Contains(b.ContinuousCodes, codeOrSession) {
+			wins, ok := b.ContinuousWindows[axis]
+			return ok && slices.Contains(wins, windowCode)
+		}
+		return false
+	case "us":
+		wins, ok := allow.US.SessionWindows[codeOrSession]
+		return ok && slices.Contains(wins, windowCode)
+	default:
+		return false
+	}
+}
 
 func domesticRoutingBlocked(reason string) DomesticRoutingOutput {
 	return DomesticRoutingOutput{
