@@ -1234,7 +1234,7 @@ pub(super) fn build_upserted_job(
 impl super::WatchBotManager {
     pub(crate) async fn kis_cancel_venue(
         &self, state: &crate::state::EngineState, user_id: &str,
-        account: &str, order_no: &str, org_no: &str, stock_code: &str,
+        account: &str, order_no: &str, org_no: &str, stock_code: &str, requested_venue: &str,
     ) -> Result<String, String> {
         let today = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul).date_naive();
         let guard = self.inner.lock().await;
@@ -1252,26 +1252,31 @@ impl super::WatchBotManager {
                     .is_some_and(|at| at.with_timezone(&chrono_tz::Asia::Seoul).date_naive() == today))
             .map(|fill| fill.venue.clone()).collect::<Vec<_>>();
         drop(guard);
-        if let Some(venue) = original_kis_cancel_venue(&intents, &[], order_no, org_no, stock_code)? {
+        if let Some(venue) = original_kis_cancel_venue(&intents, &[], order_no, org_no, stock_code, requested_venue)? {
             return Ok(venue);
         }
         let orders = super::fetch_gateway_pending(&state.http, &state.gateway_internal_url,
             user_id, "prod", "kis", "prod").await
             .map_err(|_| "원주문 거래소 확인 실패".to_string())?;
-        original_kis_cancel_venue(&[], &orders, order_no, org_no, stock_code)?
+        original_kis_cancel_venue(&[], &orders, order_no, org_no, stock_code, requested_venue)?
             .ok_or_else(|| "원주문 거래소 확인 실패".into())
     }
 }
 
 fn original_kis_cancel_venue(
     intents: &[Option<String>], orders: &[super::GatewayPendingOrder],
-    order_no: &str, org_no: &str, stock_code: &str,
+    order_no: &str, org_no: &str, stock_code: &str, requested_venue: &str,
 ) -> Result<Option<String>, String> {
     let error = || "원주문 거래소 확인 실패".to_string();
     // Conflicting or duplicated intent identities are not evidence.
     if intents.len() > 1 { return Err(error()); }
+    let requested = requested_venue.trim();
     if let Some(Some(venue)) = intents.first() {
         if !venue.trim().is_empty() {
+            // The UI venue may only confirm, never replace, the recorded venue.
+            if !requested.is_empty() && !venue.trim().eq_ignore_ascii_case(requested) {
+                return Err(error());
+            }
             return crate::kis_rest::verified_cancel_venue(venue)
                 .map(|v| Some(v.to_string())).map_err(|_| error());
         }
@@ -1280,12 +1285,21 @@ fn original_kis_cancel_venue(
         && row.order_no == order_no && row.unfilled_qty > 0
         && (org_no.is_empty() || row.org_no == org_no)
         && (stock_code.is_empty() || row.stock_code == stock_code)).collect::<Vec<_>>();
-    match matches.as_slice() {
-        [] => Ok(None),
-        [row] => crate::kis_rest::verified_cancel_venue(&row.venue)
-            .map(|v| Some(v.to_string())).map_err(|_| error()),
-        _ => Err(error()),
-    }
+    // A SOR split order appears as several KIS rows sharing one order number;
+    // the UI venue only selects among those broker-reported rows.
+    let chosen = match matches.as_slice() {
+        [] => return Ok(None),
+        [row] if requested.is_empty() || row.venue.trim().eq_ignore_ascii_case(requested) => *row,
+        [_] => return Err(error()),
+        rows if !requested.is_empty() => {
+            let legs = rows.iter().filter(|row| row.venue.trim().eq_ignore_ascii_case(requested))
+                .collect::<Vec<_>>();
+            match legs.as_slice() { [row] => **row, _ => return Err(error()) }
+        }
+        _ => return Err(error()),
+    };
+    crate::kis_rest::verified_cancel_venue(&chosen.venue)
+        .map(|v| Some(v.to_string())).map_err(|_| error())
 }
 
 #[cfg(test)]
@@ -1323,13 +1337,35 @@ mod swp4f1_tests {
         })).unwrap();
         let mut rows = wire.data.orders;
         let pick = |intents: &[Option<String>], rows: &[super::super::GatewayPendingOrder]| {
-            original_kis_cancel_venue(intents, rows, "123", "org", "005930")
+            original_kis_cancel_venue(intents, rows, "123", "org", "005930", "")
         };
         assert_eq!(pick(&[Some("SOR".into())], &rows).unwrap().as_deref(), Some("SOR"));
         assert_eq!(pick(&[], &rows).unwrap().as_deref(), Some("NXT"));
         rows[0].venue.clear();
         assert_eq!(pick(&[], &rows).unwrap_err(), "원주문 거래소 확인 실패");
         assert_eq!(pick(&[Some("KRX".into())], &rows).unwrap().as_deref(), Some("KRX"));
+    }
+
+    #[test]
+    fn rt3_48_sor_split_legs_need_requested_venue_from_broker_rows() {
+        let wire: super::super::GatewayPendingResponse = serde_json::from_value(serde_json::json!({
+            "data":{"orders":[
+                {"order_no":"123","org_no":"org","stock_code":"005930","unfilled_qty":1,"venue":"KRX"},
+                {"order_no":"123","org_no":"org","stock_code":"005930","unfilled_qty":2,"venue":"NXT"}]}
+        })).unwrap();
+        let rows = wire.data.orders;
+        let pick = |venue: &str| original_kis_cancel_venue(&[], &rows, "123", "org", "005930", venue);
+        assert_eq!(pick("KRX").unwrap().as_deref(), Some("KRX"));
+        assert_eq!(pick("nxt").unwrap().as_deref(), Some("NXT"));
+        assert!(pick("").is_err());
+        assert!(pick("SOR").is_err());
+        let single = &rows[..1];
+        let one = |venue: &str| original_kis_cancel_venue(&[], single, "123", "org", "005930", venue);
+        assert_eq!(one("").unwrap().as_deref(), Some("KRX"));
+        assert_eq!(one("KRX").unwrap().as_deref(), Some("KRX"));
+        assert!(one("NXT").is_err());
+        // UI venue never overrides a recorded intent venue.
+        assert!(original_kis_cancel_venue(&[Some("KRX".into())], &[], "123", "org", "005930", "NXT").is_err());
     }
 }
 

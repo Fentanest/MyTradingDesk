@@ -1276,6 +1276,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       // Domestic pending and history endpoints both query this KST date.
       orderDate: today,
       orderVenue: order.venue ?? (order.order_venue || order.exchname),
+      ...(order.split_venues ? { splitVenues: true } : {}),
       requestedVenue: order.requested_venue,
       originalOrderNo: order.orgordno,
       brokerPriceType: order.hogagb,

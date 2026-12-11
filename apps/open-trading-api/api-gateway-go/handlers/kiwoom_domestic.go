@@ -413,6 +413,10 @@ func (kiwoomBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, request
 }
 
 func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (fiber.Map, error) {
+	// kt10002/kt10003: '0' means the whole remaining quantity; negatives are never valid.
+	if req.Qty < 0 {
+		return nil, fiber.NewError(400, "qty must be 0 or a positive integer for kiwoom cancel/modify")
+	}
 	if req.IsModify {
 		if err := n18Check(d, orderguard.Revise); err != nil {
 			return nil, err

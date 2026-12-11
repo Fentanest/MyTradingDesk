@@ -76,6 +76,7 @@ import { canSkipOrderConfirmation, rememberOrderConfirmation, resetOrderConfirma
 import { DsConfirmSheet } from "@/components/ui/DsConfirmSheet";
 import { DeskOrderNumberInput, normalizeOrderInput, parseOrderPrice } from "./DeskOrderNumberInput";
 
+import { MODIFY_PARTIAL_FILL_MESSAGE, cancelBlockReason, deskOrderRowKey, isOrderProvenUnfilled, modifyQuantityBlockReason, orderAmendCancelContract } from "./orderQtyContract";
 import { ORDER_RESULT_LOCK_MESSAGE, orderResultLockKey, readOrderResultLock, subscribeOrderResultLock, lockOrderResult, clearOrderResultLock } from "./order-result-lock";
 
 type Side = "BUY" | "SELL";
@@ -1109,12 +1110,15 @@ export function useDeskOrderController({
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
     }
-    dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    const contract = orderAmendCancelContract(market, provider);
+    const blocked = cancelBlockReason(order, contract);
+    if (blocked) { setError(blocked); return; }
+    dispatch({ type: "patch", patch: { actionBusy: deskOrderRowKey(order), error: null, message: null } });
     try {
       let dryRun = state.dryRun;
       if (market === "kr") {
         const response = await cancelOrder(
-          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0 },
+          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0, ...(provider === "kis" ? { qty_all_ord_yn: "Y" as const } : {}) },
           mutationOptions,
         );
         if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
@@ -1130,8 +1134,8 @@ export function useDeskOrderController({
           PDNO: order.code ?? code,
           ORGN_ODNO: order.orderNo,
           RVSE_CNCL_DVSN_CD: "02",
-          // An unknown remaining quantity still allows the cancel; the broker validates it.
-          ORD_QTY: String(order.openQty != null ? Math.max(1, order.openQty) : order.qty ?? 0),
+          // 확인된 미체결 잔량만 보낸다. 잔량 미확인이면 원주문량으로 대신하지 않는다(수량 생략이 명세에 있는 증권사만 여기까지 온다).
+          ORD_QTY: order.openQty != null ? String(order.openQty) : "",
           OVRS_ORD_UNPR: "0",
           MGCO_APTM_ODNO: "",
           ORD_SVR_DVSN_CD: "0",
@@ -1166,7 +1170,11 @@ export function useDeskOrderController({
       setError("정정 수량과 가격을 확인해 주세요");
       return;
     }
-    dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    const contract = orderAmendCancelContract(market, provider);
+    const quantityBlocked = modifyQuantityBlockReason(order, nextQuantity, contract);
+    if (quantityBlocked) { setError(quantityBlocked); return; }
+    if (!contract.modifyOnPartialFill && !isOrderProvenUnfilled(order)) { setError(MODIFY_PARTIAL_FILL_MESSAGE); return; }
+    dispatch({ type: "patch", patch: { actionBusy: deskOrderRowKey(order), error: null, message: null } });
     let sent = false;
     try {
       const snapshot: OrderResolutionRequest = { operation: "modify", market, stock_code: orderCode, action: order.side === "매수" ? "BUY" : "SELL", quantity: nextQuantity, price: market === "kr" ? Math.round(nextPrice) : Number(nextPrice.toFixed(2)), order_type: "limit", order_no: order.orderNo, org_no: order.orgNo ?? "" };
@@ -1177,7 +1185,8 @@ export function useDeskOrderController({
       if (market === "kr") {
         sent = true;
         const response = await modifyOrder(
-          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision },
+          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision,
+            ...(provider === "kis" ? { qty_all_ord_yn: order.openQty != null && snapshot.quantity === order.openQty ? "Y" as const : "N" as const } : {}) },
           mutationOptions,
         );
         if (!response.success) throw response;
