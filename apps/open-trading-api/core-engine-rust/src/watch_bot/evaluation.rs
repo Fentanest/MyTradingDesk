@@ -581,22 +581,8 @@ impl WatchBotManager {
         super::cycle_metrics::context(&snapshot.config);
         drop(_quotes_stage);
         let _account_stage = enter(Stage::AccountReconcile);
-        let (history_start_date, history_end_date) = if money.is_us() {
-            let trading_date = crate::us_session::at(Utc::now().timestamp()).trading_date;
-            let end = chrono::NaiveDate::parse_from_str(&trading_date, "%Y-%m-%d")
-                .unwrap_or_else(|_| Utc::now().date_naive());
-            (
-                (end - chrono::Duration::days(7))
-                    .format("%Y%m%d")
-                    .to_string(),
-                end.format("%Y%m%d").to_string(),
-            )
-        } else {
-            (
-                watch_bot_history_start_date(&snapshot.config),
-                crate::util::today_kst_date().format("%Y%m%d").to_string(),
-            )
-        };
+        let (history_start_date, history_end_date) =
+            super::gateway::watch_bot_history_date_window(Some(&snapshot.config), money, Utc::now());
         let account = async {
             if snapshot.config.dry_run {
                 Ok((
@@ -606,62 +592,21 @@ impl WatchBotManager {
                     Vec::<GatewayOrderHistoryOrder>::new(),
                 ))
             } else {
-                let (holdings, balance_summary, pending, order_history) = if money.is_us() {
-                    fetch_gateway_overseas_account(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                        &snapshot.config.stocks,
-                        &price_map,
-                        &history_start_date,
-                        &history_end_date,
-                        money,
-                    )
-                    .await?
-                } else {
-                    let order_history = fetch_gateway_order_history(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                        &history_start_date,
-                        &history_end_date,
-                    )
-                    .await?;
-                    let holdings = fetch_gateway_holdings(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                    )
-                    .await?;
-                    let balance_summary = fetch_gateway_balance_summary(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                    )
-                    .await?;
-                    let pending = fetch_gateway_pending(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                    )
-                    .await?;
-                    (holdings, balance_summary, pending, order_history)
+                let market_ctx = super::gateway::GatewayMarketContext {
+                    client: &state.http,
+                    gateway_base: &state.gateway_internal_url,
+                    user_id,
+                    mode: &execution_profile,
+                    execution_provider: &execution_provider,
+                    execution_profile: &execution_profile,
+                    money,
+                    stocks: &snapshot.config.stocks,
                 };
+                let (holdings, balance_summary, pending, order_history) =
+                    super::gateway::fetch_gateway_market_account(
+                        &market_ctx, &price_map, &history_start_date, &history_end_date,
+                    )
+                    .await?;
                 let holdings_map: HashMap<String, GatewayHolding> = holdings
                     .into_iter()
                     .map(|holding| (holding.stock_code.to_uppercase(), holding))
@@ -3636,53 +3581,46 @@ impl WatchBotManager {
                         return stop_cycle.gateway.dispatch("decision_input", command).await;
                     }
                     let gateway_input = super::gateway::GatewayOrderInput { request_id: &intent_id, input_until };
-                    if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
-                    submit_gateway_overseas_order(
-                        &state.data_root,
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        overseas_stock
-                            .as_ref()
-                            .ok_or_else(|| "미장 주문 사전검증 결과가 없습니다".to_string())?,
-                        action,
-                        quantity,
-                        submission,
-                        gateway_input,
-                    )
-                    .await
-                } else if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayDomestic {
-                    submit_gateway_live_order(
-                        &state.data_root,
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &candidate.stock_code,
-                        &row.name,
-                        action,
-                        quantity,
-                        &execution_provider,
-                        submission.order_type(),
-                        if order_is_limit {
-                            limit_price.round().max(1.0) as u64
-                        } else {
-                            0
+                    use super::execution_policy::OrderAdapter;
+                    let target = match execution_capabilities.submit {
+                        OrderAdapter::GatewayOverseas => super::gateway::MarketOrderTarget::Overseas {
+                            stock: overseas_stock
+                                .as_ref()
+                                .ok_or_else(|| "미장 주문 사전검증 결과가 없습니다".to_string())?,
                         },
-                        explicit_domestic_venue
-                            .as_ref()
-                            .map(|choice| choice.0.as_str()),
-                        0, // 일반 진입 주문(스톱 아님)
-                        Some(&updated.config),
-                        execution_settings.costs.venue_fee_bps(&candidate.stock_code),
-                        gateway_input,
+                        OrderAdapter::GatewayDomestic => super::gateway::MarketOrderTarget::Domestic {
+                            stock_code: &candidate.stock_code,
+                            stock_name: &row.name,
+                            order_type: submission.order_type(),
+                            price: if order_is_limit {
+                                limit_price.round().max(1.0) as u64
+                            } else {
+                                0
+                            },
+                            venue: explicit_domestic_venue
+                                .as_ref()
+                                .map(|choice| choice.0.as_str()),
+                            stop_price: 0, // 일반 진입 주문(스톱 아님)
+                            config: Some(&updated.config),
+                            venue_fee_bps: execution_settings.costs.venue_fee_bps(&candidate.stock_code),
+                        },
+                        _ => return Err("선택한 증권사 주문 방식을 지원하지 않습니다".to_string()),
+                    };
+                    let market_ctx = super::gateway::GatewayMarketContext {
+                        client: &state.http,
+                        gateway_base: &state.gateway_internal_url,
+                        user_id,
+                        mode: &execution_profile,
+                        execution_provider: &execution_provider,
+                        execution_profile: &execution_profile,
+                        money,
+                        stocks: &updated.config.stocks,
+                    };
+                    super::gateway::submit_gateway_market_order(
+                        &state.data_root, &market_ctx, target, action, quantity, submission, gateway_input,
                     )
                     .await
-                } else {
-                    Err("선택한 증권사 주문 방식을 지원하지 않습니다".to_string())
-                } }).await;
+                }).await;
                 let live_order = match (&live_order, protected_scope) {
                     (Err(error), Some(scope))
                         if matches!(broker_stop::denial(error).as_deref(), Some("stale_candles" | "order_input_expired")) =>

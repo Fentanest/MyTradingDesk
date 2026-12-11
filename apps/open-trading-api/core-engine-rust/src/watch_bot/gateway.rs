@@ -649,44 +649,7 @@ pub(super) async fn fetch_gateway_overseas_order_history(
         let history: Value =
             gateway_get_json(client, url, user_id, mode, "해외 주문 내역").await?;
         ensure_overseas_success(&history, "해외 주문 내역")?;
-        for row in overseas_rows(&history, "output")? {
-            let order_no = loose_string(row.get("odno"));
-            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
-            if order_no.is_empty() || code.is_empty() {
-                continue;
-            }
-            let status = loose_string(row.get("prcs_stat_name"));
-            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
-            let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
-                optional_quantity(row.get("ft_ord_qty")),
-                optional_quantity(row.get("ft_ccld_qty")),
-                optional_quantity(row.get("nccs_qty")),
-            ) else {
-                return Err("해외 주문 내역 수량 미확인".to_string());
-            };
-            history_by_order.insert(
-                key,
-                GatewayOrderHistoryOrder {
-                    order_no,
-                    stock_code: code,
-                    stock_name: loose_string(row.get("prdt_name")),
-                    order_type: loose_string(row.get("sll_buy_dvsn_cd")),
-                    order_qty,
-                    order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
-                    avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
-                    total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
-                    filled_qty,
-                    unfilled_qty,
-                    order_date: loose_string(row.get("ord_dt")),
-                    cancelled: status.contains("취소")
-                        || status.to_ascii_lowercase().contains("cancel"),
-                    status,
-                    // Overseas history has no settled cost field: estimate kept.
-                    fee_amount: None,
-                    tax_amount: None,
-                },
-            );
-        }
+        parse_overseas_history_rows(&history, money, None, &mut history_by_order)?;
     }
     Ok(history_by_order.into_values().collect())
 }
@@ -740,31 +703,7 @@ pub(super) async fn fetch_gateway_overseas_account(
         let balance: Value =
             gateway_get_json(client, balance_url, user_id, mode, "해외 보유 종목").await?;
         ensure_overseas_success(&balance, "해외 보유 종목")?;
-        for row in overseas_rows(&balance, "output1")? {
-            let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
-            if code.is_empty() {
-                continue;
-            }
-            let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
-                .ok_or("보유 수량 미확인")?;
-            let quantity = loose_u64(Some(quantity));
-            let available_quantity = overseas_available_quantity(row);
-            let avg = optional_f64(row.get("pchs_avg_pric"));
-            let current = optional_f64(row.get("now_pric2"));
-            let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
-            holdings_by_code.insert(
-                code.clone(),
-                GatewayHolding {
-                    stock_code: code,
-                    stock_name: String::new(),
-                    quantity,
-                    available_quantity,
-                    avg_price: avg.map(|value| money.to_ledger(value)),
-                    current_price: current.map(|value| money.to_ledger(value)),
-                    eval_amount: eval.map(|value| money.to_ledger(value)),
-                },
-            );
-        }
+        parse_overseas_holdings(&balance, money, &mut holdings_by_code)?;
 
         let pending_url = format!(
             "{}/api/overseas-stock/account/inquire-nccs?{}&OVRS_EXCG_CD={}&SORT_SQN=DS",
@@ -804,46 +743,7 @@ pub(super) async fn fetch_gateway_overseas_account(
         let history: Value =
             gateway_get_json(client, history_url, user_id, mode, "해외 주문 내역").await?;
         ensure_overseas_success(&history, "해외 주문 내역")?;
-        for row in overseas_rows(&history, "output")? {
-            let order_no = loose_string(row.get("odno"));
-            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
-            if order_no.is_empty() || code.is_empty() {
-                continue;
-            }
-            let status = loose_string(row.get("prcs_stat_name"));
-            let cancelled =
-                status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
-            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
-            let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
-                optional_quantity(row.get("ft_ord_qty")),
-                optional_quantity(row.get("ft_ccld_qty")),
-                optional_quantity(row.get("nccs_qty")),
-            ) else {
-                quantities_unknown = true;
-                continue;
-            };
-            history_by_order.insert(
-                key,
-                GatewayOrderHistoryOrder {
-                    order_no,
-                    stock_code: code,
-                    stock_name: loose_string(row.get("prdt_name")),
-                    order_type: loose_string(row.get("sll_buy_dvsn_cd")),
-                    order_qty,
-                    order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
-                    avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
-                    total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
-                    filled_qty,
-                    unfilled_qty,
-                    order_date: loose_string(row.get("ord_dt")),
-                    cancelled,
-                    status,
-                    // Overseas history has no settled cost field: estimate kept.
-                    fee_amount: None,
-                    tax_amount: None,
-                },
-            );
-        }
+        parse_overseas_history_rows(&history, money, Some(&mut quantities_unknown), &mut history_by_order)?;
     }
 
     let sample = stocks
@@ -902,6 +802,203 @@ pub(super) async fn fetch_gateway_overseas_account(
     ))
 }
 
+/// Shared overseas holdings parser (account snapshot and holdings-only read).
+/// A missing or non-numeric `ovrs_cblc_qty` is unknown and fails the read; a
+/// blank `ord_psbl_qty` stays `None` and is never confirmed as 0.
+fn parse_overseas_holdings(
+    balance: &Value,
+    money: WatchBotMoney,
+    out: &mut HashMap<String, GatewayHolding>,
+) -> Result<(), String> {
+    for row in overseas_rows(balance, "output1")? {
+        let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
+        if code.is_empty() {
+            continue;
+        }
+        let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
+            .ok_or("보유 수량 미확인")?;
+        let quantity = loose_u64(Some(quantity));
+        let available_quantity = overseas_available_quantity(row);
+        let avg = optional_f64(row.get("pchs_avg_pric"));
+        let current = optional_f64(row.get("now_pric2"));
+        let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
+        out.insert(
+            code.clone(),
+            GatewayHolding {
+                stock_code: code,
+                stock_name: String::new(),
+                quantity,
+                available_quantity,
+                avg_price: avg.map(|value| money.to_ledger(value)),
+                current_price: current.map(|value| money.to_ledger(value)),
+                eval_amount: eval.map(|value| money.to_ledger(value)),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Shared overseas order-history parser. `quantities_unknown = Some(flag)` is the
+/// account snapshot: an unknown quantity sets the flag (BUY only is blocked)
+/// and the row is skipped. `None` is the standalone history read: an unknown
+/// quantity fails closed.
+fn parse_overseas_history_rows(
+    history: &Value,
+    money: WatchBotMoney,
+    mut quantities_unknown: Option<&mut bool>,
+    out: &mut HashMap<(String, String, String), GatewayOrderHistoryOrder>,
+) -> Result<(), String> {
+    for row in overseas_rows(history, "output")? {
+        let order_no = loose_string(row.get("odno"));
+        let code = loose_string(row.get("pdno")).to_ascii_uppercase();
+        if order_no.is_empty() || code.is_empty() {
+            continue;
+        }
+        let status = loose_string(row.get("prcs_stat_name"));
+        let cancelled = status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
+        let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
+        let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
+            optional_quantity(row.get("ft_ord_qty")),
+            optional_quantity(row.get("ft_ccld_qty")),
+            optional_quantity(row.get("nccs_qty")),
+        ) else {
+            match quantities_unknown.as_deref_mut() {
+                Some(flag) => {
+                    *flag = true;
+                    continue;
+                }
+                None => return Err("해외 주문 내역 수량 미확인".to_string()),
+            }
+        };
+        out.insert(
+            key,
+            GatewayOrderHistoryOrder {
+                order_no,
+                stock_code: code,
+                stock_name: loose_string(row.get("prdt_name")),
+                order_type: loose_string(row.get("sll_buy_dvsn_cd")),
+                order_qty,
+                order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
+                avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
+                total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
+                filled_qty,
+                unfilled_qty,
+                order_date: loose_string(row.get("ord_dt")),
+                cancelled,
+                status,
+                // Overseas history has no settled cost field: estimate kept.
+                fee_amount: None,
+                tax_amount: None,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Market-neutral gateway read/submit context: KR and US differ only in the
+/// inputs (money, stocks) and the payload adapter, not in the flow.
+#[derive(Clone, Copy)]
+pub(super) struct GatewayMarketContext<'a> {
+    pub client: &'a reqwest::Client,
+    pub gateway_base: &'a str,
+    pub user_id: &'a str,
+    pub mode: &'a str,
+    pub execution_provider: &'a str,
+    pub execution_profile: &'a str,
+    pub money: WatchBotMoney,
+    pub stocks: &'a [WatchBotStock],
+}
+
+pub(super) type GatewayMarketAccount = (
+    Vec<GatewayHolding>,
+    Option<GatewayBalanceSummary>,
+    Vec<GatewayPendingOrder>,
+    Vec<GatewayOrderHistoryOrder>,
+);
+
+pub(super) async fn fetch_gateway_market_account(
+    ctx: &GatewayMarketContext<'_>,
+    prices: &HashMap<String, GatewayBatchPrice>,
+    start_date: &str,
+    end_date: &str,
+) -> Result<GatewayMarketAccount, String> {
+    if ctx.money.is_us() {
+        return fetch_gateway_overseas_account(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, ctx.stocks, prices, start_date, end_date, ctx.money,
+        ).await;
+    }
+    let order_history = fetch_gateway_order_history(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+        ctx.execution_profile, start_date, end_date,
+    ).await?;
+    let holdings = fetch_gateway_holdings(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+    ).await?;
+    let balance_summary = fetch_gateway_balance_summary(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+    ).await?;
+    let pending = fetch_gateway_pending(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+    ).await?;
+    Ok((holdings, balance_summary, pending, order_history))
+}
+
+pub(super) async fn fetch_gateway_market_holdings(
+    ctx: &GatewayMarketContext<'_>,
+) -> Result<Vec<GatewayHolding>, String> {
+    if ctx.money.is_us() {
+        fetch_gateway_overseas_holdings(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, ctx.stocks, ctx.money,
+        ).await
+    } else {
+        fetch_gateway_holdings(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+        ).await
+    }
+}
+
+pub(super) async fn fetch_gateway_market_order_history(
+    ctx: &GatewayMarketContext<'_>,
+    start_date: &str,
+    end_date: &str,
+) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
+    if ctx.money.is_us() {
+        fetch_gateway_overseas_order_history(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, ctx.stocks, start_date, end_date, ctx.money,
+        ).await
+    } else {
+        fetch_gateway_order_history(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, start_date, end_date,
+        ).await
+    }
+}
+
+/// History query window (YYYYMMDD start, end) for either market. US ends on the
+/// US trading date (unparseable → UTC date); KR ends on the KST date. With a job
+/// config, KR starts at `watch_bot_history_start_date` (job creation, at most
+/// 7 days back); otherwise (and for US) the window is `end - 7d ..= end`.
+pub(super) fn watch_bot_history_date_window(
+    config: Option<&WatchBotJobConfig>,
+    money: WatchBotMoney,
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let end = if money.is_us() {
+        NaiveDate::parse_from_str(&crate::us_session::at(now.timestamp()).trading_date, "%Y-%m-%d")
+            .unwrap_or_else(|_| now.date_naive())
+    } else {
+        now.with_timezone(&crate::util::kst_offset()).date_naive()
+    };
+    let end_text = end.format("%Y%m%d").to_string();
+    match config {
+        Some(config) if !money.is_us() => (watch_bot_history_start_date_at(config, now), end_text),
+        _ => ((end - chrono::Duration::days(7)).format("%Y%m%d").to_string(), end_text),
+    }
+}
+
 /// Ownership diagnostics need holdings only. Keeping this read separate from
 /// buying-power, pending, and history endpoints preserves success-empty versus
 /// fetch failure without inventing empty account state from an unrelated call.
@@ -936,31 +1033,7 @@ pub(super) async fn fetch_gateway_overseas_holdings(
         let balance: Value =
             gateway_get_json(client, url, user_id, mode, "해외 보유 종목").await?;
         ensure_overseas_success(&balance, "해외 보유 종목")?;
-        for row in overseas_rows(&balance, "output1")? {
-            let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
-            if code.is_empty() {
-                continue;
-            }
-            let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
-                .ok_or("보유 수량 미확인")?;
-            let quantity = loose_u64(Some(quantity));
-            let available_quantity = overseas_available_quantity(row);
-            let avg = optional_f64(row.get("pchs_avg_pric"));
-            let current = optional_f64(row.get("now_pric2"));
-            let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
-            holdings_by_code.insert(
-                code.clone(),
-                GatewayHolding {
-                    stock_code: code,
-                    stock_name: String::new(),
-                    quantity,
-                    available_quantity,
-                    avg_price: avg.map(|value| money.to_ledger(value)),
-                    current_price: current.map(|value| money.to_ledger(value)),
-                    eval_amount: eval.map(|value| money.to_ledger(value)),
-                },
-            );
-        }
+        parse_overseas_holdings(&balance, money, &mut holdings_by_code)?;
     }
     let mut holdings = holdings_by_code.into_values().collect::<Vec<_>>();
     holdings.sort_by(|left, right| left.stock_code.cmp(&right.stock_code));
@@ -1059,6 +1132,45 @@ pub(super) async fn submit_gateway_overseas_order(
     submit_gateway_order_input(
         data_root, client, gateway_base, user_id, execution_profile, execution_provider, "us", payload, input,
     ).await
+}
+
+/// Market-neutral order target; only the payload adapter differs per market.
+pub(super) enum MarketOrderTarget<'a> {
+    Domestic {
+        stock_code: &'a str,
+        stock_name: &'a str,
+        order_type: &'a str,
+        price: u64,
+        venue: Option<&'a str>,
+        stop_price: u64,
+        config: Option<&'a WatchBotJobConfig>,
+        venue_fee_bps: Option<(f64, f64)>,
+    },
+    Overseas { stock: &'a WatchBotStock },
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn submit_gateway_market_order(
+    data_root: &str,
+    ctx: &GatewayMarketContext<'_>,
+    target: MarketOrderTarget<'_>,
+    action: &str,
+    quantity: u64,
+    submission: super::execution_policy::OrderSubmission,
+    input: GatewayOrderInput<'_>,
+) -> Result<Value, String> {
+    match target {
+        MarketOrderTarget::Overseas { stock } => submit_gateway_overseas_order(
+            data_root, ctx.client, ctx.gateway_base, ctx.user_id, ctx.execution_profile,
+            ctx.execution_provider, stock, action, quantity, submission, input,
+        ).await,
+        MarketOrderTarget::Domestic { stock_code, stock_name, order_type, price, venue, stop_price, config, venue_fee_bps } =>
+            submit_gateway_live_order(
+                data_root, ctx.client, ctx.gateway_base, ctx.user_id, ctx.execution_profile,
+                stock_code, stock_name, action, quantity, ctx.execution_provider, order_type,
+                price, venue, stop_price, config, venue_fee_bps, input,
+            ).await,
+    }
 }
 
 fn overseas_submission_payload(
@@ -1425,20 +1537,14 @@ pub(super) async fn cancel_gateway_broker_stop(
     super::order_outcome::receive(std::path::Path::new(data_root), &payload).map(|_| ())
 }
 
-pub(super) fn watch_bot_history_start_date(config: &WatchBotJobConfig) -> String {
-    let fallback = Utc::now()
+fn watch_bot_history_start_date_at(config: &WatchBotJobConfig, now: DateTime<Utc>) -> String {
+    let min_start = now
         .checked_sub_signed(chrono::Duration::days(7))
-        .unwrap_or_else(Utc::now)
-        .format("%Y%m%d")
-        .to_string();
+        .unwrap_or(now);
     let Ok(parsed) = DateTime::parse_from_rfc3339(&config.created_at) else {
-        return fallback;
+        return min_start.format("%Y%m%d").to_string();
     };
-    let created = parsed.with_timezone(&Utc);
-    let min_start = Utc::now()
-        .checked_sub_signed(chrono::Duration::days(7))
-        .unwrap_or_else(Utc::now);
-    created.max(min_start).format("%Y%m%d").to_string()
+    parsed.with_timezone(&Utc).max(min_start).format("%Y%m%d").to_string()
 }
 
 pub(super) async fn fetch_gateway_batch_prices(
@@ -3515,5 +3621,212 @@ mod kis_stop_wire_tests {
             super::overseas_live_order_gate(root, "kiwoom", at("2026-12-07T20:30:00-05:00"))
                 .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod market_neutral_tests {
+    use super::*;
+    use super::super::execution_policy::{execution_capabilities, OrderSubmission};
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        (base, tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); }))
+    }
+
+    fn ctx<'a>(
+        client: &'a reqwest::Client, base: &'a str, money: WatchBotMoney, stocks: &'a [WatchBotStock],
+    ) -> GatewayMarketContext<'a> {
+        GatewayMarketContext {
+            client, gateway_base: base, user_id: "fixture", mode: "prod",
+            execution_provider: "kiwoom", execution_profile: "prod", money, stocks,
+        }
+    }
+
+    fn us_stocks() -> Vec<WatchBotStock> {
+        vec![WatchBotStock { code: "AAPL".into(), exchange: "NAS".into(), ..Default::default() }]
+    }
+
+    /// Loopback US gateway: `pending_qty`/`history_qty` set the `nccs_qty` /
+    /// `ft_ord_qty` fields; `psbl` sets `ord_psbl_qty`.
+    fn us_gateway(pending_qty: Value, history_qty: Value, psbl: Value) -> Router {
+        Router::new().fallback(move |request: axum::extract::Request| {
+            let (pending_qty, history_qty, psbl) = (pending_qty.clone(), history_qty.clone(), psbl.clone());
+            async move {
+                assert_eq!(request.method(), axum::http::Method::GET);
+                Json(match request.uri().path() {
+                    "/api/overseas-stock/account/inquire-balance" => serde_json::json!({"rt_cd":"0","output1":[
+                        {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":psbl,
+                         "pchs_avg_pric":"10","now_pric2":"10","ovrs_stck_evlu_amt":"100"}]}),
+                    "/api/overseas-stock/account/inquire-nccs" => serde_json::json!({"rt_cd":"0","output":[
+                        {"pdno":"AAPL","odno":"1","ord_dt":"20261020","nccs_qty":pending_qty}]}),
+                    "/api/overseas-stock/account/inquire-ccnl" => serde_json::json!({"rt_cd":"0","output":[
+                        {"pdno":"AAPL","odno":"2","ord_dt":"20261020","ft_ord_qty":history_qty,
+                         "ft_ccld_qty":"1","nccs_qty":"0","prcs_stat_name":"체결"}]}),
+                    "/api/overseas-stock/account/inquire-psamount" =>
+                        serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"125"}}),
+                    path => panic!("unexpected mock path: {path}"),
+                })
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn us_account_unknown_quantity_blocks_buy_only_and_blank_available_stays_none() {
+        let client = reqwest::Client::new();
+        let stocks = us_stocks();
+        // Confirmed quantities: summary present; blank ord_psbl_qty is None, never Some(0).
+        let (base, server) = serve(us_gateway("1".into(), "1".into(), "".into())).await;
+        let (holdings, summary, pending, history) = fetch_gateway_market_account(
+            &ctx(&client, &base, WatchBotMoney::USD, &stocks), &HashMap::new(), "20261020", "20261021",
+        ).await.unwrap();
+        server.abort();
+        assert!(summary.is_some());
+        assert_eq!(holdings[0].available_quantity, None);
+        assert_eq!((pending.len(), history.len()), (1, 1));
+        // Unknown pending or history quantity: balance_summary None, holdings kept.
+        for (pending_qty, history_qty) in [(Value::from(""), Value::from("1")), (Value::from("1"), Value::from(""))] {
+            let (base, server) = serve(us_gateway(pending_qty, history_qty, "10".into())).await;
+            let (holdings, summary, _, _) = fetch_gateway_market_account(
+                &ctx(&client, &base, WatchBotMoney::USD, &stocks), &HashMap::new(), "20261020", "20261021",
+            ).await.unwrap();
+            server.abort();
+            assert!(summary.is_none(), "unknown quantity must block BUY via no summary");
+            assert_eq!(holdings[0].quantity, 10);
+            assert_eq!(holdings[0].available_quantity, Some(10));
+        }
+    }
+
+    #[tokio::test]
+    async fn us_standalone_history_and_holdings_fail_closed_on_unknown_quantity() {
+        let client = reqwest::Client::new();
+        let stocks = us_stocks();
+        let (base, server) = serve(us_gateway("1".into(), "".into(), "10".into())).await;
+        let c = ctx(&client, &base, WatchBotMoney::USD, &stocks);
+        let error = fetch_gateway_market_order_history(&c, "20261020", "20261021").await.unwrap_err();
+        assert_eq!(error, "해외 주문 내역 수량 미확인");
+        server.abort();
+        let (base, server) = serve(us_gateway("1".into(), "1".into(), "".into())).await;
+        let c = ctx(&client, &base, WatchBotMoney::USD, &stocks);
+        assert_eq!(fetch_gateway_market_order_history(&c, "20261020", "20261021").await.unwrap().len(), 1);
+        let holdings = fetch_gateway_market_holdings(&c).await.unwrap();
+        assert_eq!(holdings[0].available_quantity, None);
+        server.abort();
+        // Missing holding quantity is unknown, not zero.
+        let app = Router::new().fallback(|| async {
+            Json(serde_json::json!({"rt_cd":"0","output1":[{"ovrs_pdno":"AAPL"}]}))
+        });
+        let (base, server) = serve(app).await;
+        let c = ctx(&client, &base, WatchBotMoney::USD, &stocks);
+        assert_eq!(fetch_gateway_market_holdings(&c).await.unwrap_err(), "보유 수량 미확인");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn kr_market_paths_share_flow_and_reject_stale_history() {
+        let client = reqwest::Client::new();
+        for stale in [false, true] {
+            let app = Router::new().fallback(move |request: axum::extract::Request| async move {
+                Json(match request.uri().path() {
+                    "/api/domestic-stock/account/holdings" => serde_json::json!({"data":[
+                        {"stock_code":"005930","stock_name":"s","quantity":3,"available_quantity":3,
+                         "avg_price":1,"current_price":1,"eval_amount":3}]}),
+                    "/api/domestic-stock/order/history" => serde_json::json!({"stale":stale,"data":{"orders":[]}}),
+                    "/api/domestic-stock/order/pending" => serde_json::json!({"data":{"orders":[]}}),
+                    "/api/domestic-stock/account/balance" => serde_json::json!({"data":{}}),
+                    path => panic!("unexpected mock path: {path}"),
+                })
+            });
+            let (base, server) = serve(app).await;
+            let c = ctx(&client, &base, WatchBotMoney::KRW, &[]);
+            let history = fetch_gateway_market_order_history(&c, "20261020", "20261021").await;
+            let account = fetch_gateway_market_account(&c, &HashMap::new(), "20261020", "20261021").await;
+            if stale {
+                assert!(history.unwrap_err().contains("미확인"), "stale KR history must fail closed");
+                assert!(account.is_err(), "stale KR history blocks the whole account read");
+            } else {
+                assert!(history.unwrap().is_empty());
+                assert_eq!(fetch_gateway_market_holdings(&c).await.unwrap().len(), 1);
+                assert_eq!(account.unwrap().0[0].stock_code, "005930");
+            }
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn history_window_kr_uses_kst_date_and_us_uses_trading_date() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        // KST 2026-10-07 02:00 is ET 2026-10-06 13:00: KR is already on the 7th,
+        // US still on the 6th trading date.
+        let now = at("2026-10-07T02:00:00+09:00");
+        assert_eq!(watch_bot_history_date_window(None, WatchBotMoney::KRW, now),
+            ("20260930".to_string(), "20261007".to_string()));
+        assert_eq!(watch_bot_history_date_window(None, WatchBotMoney::USD, now),
+            ("20260929".to_string(), "20261006".to_string()));
+        // With a job config the KR start is the job's creation date, at most 7 days back.
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"w","name":"w","strategy_name":"w"})).unwrap();
+        config.created_at = "2026-10-05T00:00:00+09:00".into();
+        assert_eq!(watch_bot_history_date_window(Some(&config), WatchBotMoney::KRW, now),
+            ("20261004".to_string(), "20261007".to_string()));
+        // Old job: start is now-7d, formatted as the UTC date (existing behavior kept).
+        config.created_at = "2026-01-01T00:00:00+09:00".into();
+        assert_eq!(watch_bot_history_date_window(Some(&config), WatchBotMoney::KRW, now).0, "20260929");
+    }
+
+    #[tokio::test]
+    async fn market_submit_uses_one_path_with_market_specific_payloads() {
+        let _consent = super::super::tests::MockLiveConsent::enable();
+        let fixture = signed_gateway_fixture::GatewayInputFixture::new();
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = sent.clone();
+        let app = Router::new().route("/internal/watch-bot/order", post(move |Json(body): Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(body);
+                Json(super::super::order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"1234567"}"#))
+            }
+        }));
+        let (base, server) = serve(app).await;
+        let client = reqwest::Client::new();
+        let stocks = us_stocks();
+        let kr_at = signed_gateway_fixture::GatewayInputFixture::at();
+        // KR: 2026-10-06 10:00 KST; US: 2026-10-06 10:00 ET (regular session).
+        let us_at = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00-04:00").unwrap().with_timezone(&Utc);
+        let kr_plan = OrderSubmission::build(
+            execution_capabilities("kiwoom", WatchBotMoney::KRW),
+            Some("limit"), 50000.0, true, 0.5).unwrap();
+        let us_plan = OrderSubmission::build(
+            execution_capabilities("kiwoom", WatchBotMoney::USD),
+            Some("limit"), 12.3456, true, 0.5).unwrap();
+        for (money, at, us) in [(WatchBotMoney::KRW, kr_at, false), (WatchBotMoney::USD, us_at, true)] {
+            let request_id = super::super::reconcile::new_attempt_id().unwrap();
+            let c = ctx(&client, &base, money, &stocks);
+            let target = if us {
+                MarketOrderTarget::Overseas { stock: &stocks[0] }
+            } else {
+                MarketOrderTarget::Domestic {
+                    stock_code: "005930", stock_name: "s", order_type: kr_plan.order_type(),
+                    price: kr_plan.price as u64, venue: None, stop_price: 0, config: None, venue_fee_bps: None,
+                }
+            };
+            super::super::history::TEST_CANDLE_NOW.scope(at, submit_gateway_market_order(
+                fixture.root.to_str().unwrap(), &c, target, "BUY", 2, if us { us_plan } else { kr_plan },
+                GatewayOrderInput { request_id: &request_id, input_until: at.timestamp() + 1 },
+            )).await.unwrap();
+        }
+        server.abort();
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!((sent[0]["market"].as_str(), sent[1]["market"].as_str()), (Some("kr"), Some("us")));
+        assert_eq!(sent[0]["order"]["stock_code"], "005930");
+        assert_eq!(sent[0]["order"]["quantity"], 2);
+        assert_eq!(sent[1]["order"]["PDNO"], "AAPL");
+        assert_eq!(sent[1]["order"]["ORD_QTY"], "2");
+        assert_eq!(sent[1]["order"]["ord_dv"], "buy");
+        assert_eq!(sent[1]["provider"], "kiwoom");
     }
 }
