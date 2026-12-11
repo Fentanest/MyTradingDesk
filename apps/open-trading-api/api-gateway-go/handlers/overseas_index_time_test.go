@@ -302,3 +302,47 @@ func TestMarketOverseasIndexQuoteUsesLSForSupportedCodes(t *testing.T) {
 		t.Fatalf("quote calls=%d", calls.Load())
 	}
 }
+
+// 마지막으로 확인한 지수 봉은 캐시 보관 한도(12시간)가 지난 뒤 코어 조회가 실패해도 사라지면 안 된다.
+// 값은 지어내지 않고 마지막 확인 시각과 「조회 실패」 고정 문구로 밝힌다(보드 첫 화면 경로).
+func TestIndexBoardFailureAfterStaleLimitKeepsLastObservedBar(t *testing.T) {
+	observed := time.Now().Add(-30 * time.Hour).UTC().Format(time.RFC3339)
+	for _, tc := range []struct {
+		name  string
+		setup func(key string)
+	}{
+		{"expired_cache_entry", func(key string) {
+			at, _ := time.Parse(time.RFC3339, observed)
+			marketDataCache.mu.Lock()
+			marketDataCache.items[key] = marketCacheEntry{trID: "LS-index",
+				payload:   fiber.Map{"candles": []any{fiber.Map{"ts": 86400, "close": 100}}, "observed_at": observed},
+				expiresAt: at.Add(time.Minute), staleUntil: at.Add(12 * time.Hour)}
+			marketDataCache.mu.Unlock()
+		}},
+		{"observation_snapshot", func(key string) {
+			at, _ := time.Parse(time.RFC3339, observed)
+			indexObservations.Lock()
+			indexObservations.items[key] = indexSnapshot{candles: []any{fiber.Map{"ts": 86400, "close": 100}},
+				observedAt: observed, observedTime: at}
+			indexObservations.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := clearBoardKey(t, "SPX", "1d", "50")
+			tc.setup(key)
+			server, _ := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
+				return 503, map[string]any{"code": "provider_throttled", "message": "rate limited"}
+			})
+			status, body := boardGet(t, boardApp(server.URL), "/index/SPX?timeframe=1d&count=50")
+			if status != 200 || len(asArray(body["candles"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["stale"] != true {
+				t.Fatalf("last observed bar vanished after the stale limit: status=%d %v", status, body)
+			}
+			if body["observed_at"] != observed || !strings.HasPrefix(asString(body["stale_reason"]), "조회 실패 · 마지막 확인 ") {
+				t.Fatalf("failure notice or last-observed time missing: %v", body)
+			}
+			if !strings.Contains(asString(body["diagnostic"]), "HTTP 503") || body["series_status"] != "query_failed" {
+				t.Fatalf("upstream failure was hidden: %v", body)
+			}
+		})
+	}
+}

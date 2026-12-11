@@ -170,3 +170,113 @@ async fn forming_index_bar_stays_in_the_response_but_not_in_the_store() {
     assert!(!stored_ts.contains(&forming), "forming bar was stored: {stored_ts:?}");
     assert!(stored_ts.contains(&closed), "closed bar must still be stored: {stored_ts:?}");
 }
+
+/// MAX_PAGES must report "unread rest" only when more pages are really needed.
+/// Mock pages end on 11-26, 11-21, 11-16 (calls 1..3).
+async fn capped_read(from: &str) -> (usize, Response) {
+    let mut r = us_index_request("D");
+    r.from = from.parse().unwrap();
+    r.min_bars = 1;
+    let root = FixtureRoot::new();
+    let (url, seen, server) = t3518_mock(true).await;
+    let response = provider::MAX_PAGES.scope(Some(3), super::super::read(root.root(), &r, &mut broker(&url))).await.unwrap();
+    let calls = seen.lock().unwrap().len();
+    server.abort();
+    (calls, response)
+}
+
+#[tokio::test]
+async fn page_cap_does_not_report_unread_history_when_range_is_already_covered() {
+    // Page 3 ends on 11-16 < from 11-18: the requested range is complete at the cap.
+    let (calls, response) = capped_read("2026-11-18").await;
+    assert_eq!(calls, 3);
+    assert!(!response.bars.is_empty());
+    assert_eq!(response.health, Health::Healthy, "reason={:?}", response.reason);
+    assert!(response.reason.is_none(), "{:?}", response.reason);
+}
+
+#[tokio::test]
+async fn page_cap_reports_unread_history_when_range_is_not_covered() {
+    // Page 3 ends on 11-16 >= from 11-10: more pages would be needed.
+    let (calls, response) = capped_read("2026-11-10").await;
+    assert_eq!(calls, 3);
+    assert!(!response.bars.is_empty(), "received bars must be kept");
+    assert_ne!(response.health, Health::Healthy);
+}
+
+struct Seq { first: Vec<(&'static str, &'static str, f64)>, tail: Vec<(&'static str, &'static str, f64)>, reads: usize }
+fn seq_batch(rows: &[(&'static str, &'static str, f64)]) -> Batch {
+    let mut batch = Batch::default();
+    for (t, at, close) in rows {
+        let ts = format!("2026-12-04T{t}Z").parse::<DateTime<Utc>>().unwrap().timestamp();
+        batch.bars.insert(ts, candle(ts, *close));
+        batch.row_received.insert(ts, format!("2026-12-04T{at}Z").parse().unwrap());
+    }
+    batch.received_at = batch.row_received.values().max().copied();
+    batch
+}
+impl Provider for Seq {
+    async fn fetch(&mut self, _r: &Request, calls: &mut usize) -> Result<Batch, Failure> {
+        *calls += 2; // two pages
+        self.reads += 1;
+        // The second request sees the same closed bars and a changed forming close.
+        Ok(seq_batch(if self.reads == 1 { &self.first } else { &self.tail }))
+    }
+    async fn fetch_tail(&mut self, _r: &Request, calls: &mut usize, _since: i64) -> Result<Batch, Failure> {
+        *calls += 1;
+        Ok(seq_batch(&self.tail))
+    }
+}
+fn seq() -> Seq {
+    Seq {
+        // 15:00 bar ends 15:15 but was received 15:05: forming.
+        first: vec![("14:30:00", "15:05:00", 100.0), ("14:45:00", "15:05:00", 101.0), ("15:00:00", "15:05:00", 102.0)],
+        tail: vec![("14:30:00", "15:06:00", 100.0), ("14:45:00", "15:06:00", 101.0), ("15:00:00", "15:06:00", 103.0)],
+        reads: 0,
+    }
+}
+fn seq_request(as_of: &str) -> Request {
+    let mut r = us_index_request("15m");
+    r.from = "2026-12-04".parse().unwrap();
+    r.min_bars = 1;
+    r.as_of = as_of.parse().unwrap();
+    r
+}
+
+/// Two-page first read keeps the forming tail bar in the answer but not in the store; when the
+/// forming bar's close changes, the next request neither discards the stored window nor re-walks.
+#[tokio::test]
+async fn forming_tail_change_does_not_discard_or_rewalk() {
+    let forming = "2026-12-04T15:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let root = FixtureRoot::new();
+    let first = super::super::read(root.root(), &seq_request("2026-12-04T15:10:00Z"), &mut seq()).await.unwrap();
+    assert_eq!(first.provider_calls, 2);
+    assert!(first.bars.iter().any(|b| b.candle.ts == forming && b.candle.close == 102.0), "forming bar stays in the answer");
+    let key = seq_request("2026-12-04T15:10:00Z").key;
+    let stored: Vec<i64> = segments::load_v2(root.root(), &key, None, Some(("2026-12-04".parse().unwrap(), "2026-12-04".parse().unwrap())))
+        .unwrap().map(|s| s.saved.bars.iter().map(|c| c.ts).collect()).unwrap_or_default();
+    assert!(!stored.contains(&forming) && stored.len() == 2, "{stored:?}");
+    let mut provider = seq();
+    provider.reads = 1;
+    let second = super::super::read(root.root(), &seq_request("2026-12-04T15:12:00Z"), &mut provider).await.unwrap();
+    assert!(!second.discarded, "changed forming close must not discard the stored window");
+    // Index minutes have no tail-splice lane (that is the observation-bearing equity path), so the
+    // second request is one bounded provider read of the window, never a discard + extra walk.
+    assert_eq!(second.provider_calls, 2, "one windowed read, no re-walk after a discard");
+    assert!(second.bars.iter().any(|b| b.candle.ts == forming && b.candle.close == 103.0));
+}
+
+/// Watch-bot consumers get the same bars/state/health as any other reader, forming tail included.
+#[tokio::test]
+async fn watch_bot_response_keeps_forming_bar_unchanged() {
+    let forming = "2026-12-04T15:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let normal = {
+        let root = FixtureRoot::new();
+        super::super::read(root.root(), &seq_request("2026-12-04T15:10:00Z"), &mut seq()).await.unwrap()
+    };
+    let root = FixtureRoot::new();
+    let bot = super::super::read_for_consumer(root.root(), &seq_request("2026-12-04T15:10:00Z"), &mut seq(), true).await.unwrap();
+    assert!(bot.bars.iter().any(|b| b.candle.ts == forming && b.candle.close == 102.0));
+    assert_eq!(serde_json::to_value(&bot.bars).unwrap(), serde_json::to_value(&normal.bars).unwrap());
+    assert_eq!(bot.health, normal.health);
+}

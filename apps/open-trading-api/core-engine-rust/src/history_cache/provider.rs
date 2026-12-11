@@ -1210,17 +1210,19 @@ impl BrokerProvider {
                     break;
                 }
             }
-            // Caller-capped first screen: keep what was received, report the unread rest.
-            if MAX_PAGES.try_with(|m| *m).ok().flatten().is_some_and(|m| *calls - initial_calls >= m) {
-                batch.pending_before = Some(end_of_received(r, &batch));
-                break;
-            }
             cts_date = next_date.into();
             cts_tail = next_tail.into();
             continuation_key = wire.headers.get("tr_cont_key").cloned().unwrap_or_default();
             // Range coverage is a valid stopping boundary; no walk of irrelevant history.
             if date(&cts_date)? < source_start {
                 if let Some(observation) = batch.observation.as_mut() { observation.reached_floor = true; }
+                break;
+            }
+            // Caller-capped first screen: only when more pages are really needed
+            // (the requested range is not yet covered) keep what was received and
+            // report the unread rest.
+            if MAX_PAGES.try_with(|m| *m).ok().flatten().is_some_and(|m| *calls - initial_calls >= m) {
+                batch.pending_before = Some(end_of_received(r, &batch));
                 break;
             }
         }
