@@ -66,14 +66,6 @@
       "release_condition": "N17 공급자 fixture가 정정 종료를 증명하고 소비자가 Final을 생성해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/candle_cache_budget.rs",
-      "symbol": "CacheBudgetMetrics",
-      "code": "dead_code",
-      "owner": "W-F4",
-      "purpose": "통합 3차 W-F4: 합산 캔들 캐시 예산의 resident·pin·축출 계측값을 표현한다.",
-      "release_condition": "운영 계측 소비자가 합산 예산 metrics를 읽어 진단이 사라지면 삭제한다."
-    },
-    {
       "file": "src/history_cache/mod.rs",
       "symbol": "venue",
       "code": "dead_code",

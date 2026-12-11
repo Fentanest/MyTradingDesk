@@ -1360,11 +1360,6 @@ impl WatchBotManager {
                     )
                 } else {
                     let _history_stage = enter(Stage::StoreHistory);
-                    let candle_cache_key = crate::series_fetch::session_candle_cache_key(
-                        candle_session,
-                        &stock_code,
-                        &updated.config.signal_timeframe,
-                    );
                     let readiness = minute_view.as_ref().ok().copied().flatten();
                     let history = super::history::fetch_for_minute_input(
                         &state,
@@ -1471,14 +1466,6 @@ impl WatchBotManager {
                             candles, &mut clocks, &feed_1m, &updated.config.signal_timeframe, feed,
                             candle_session, candle_now.timestamp(),
                         )?;
-                        if candle_source_error.is_none() {
-                            if let Err(error) =
-                                state.candles.put(&candle_cache_key, candles.clone())
-                            {
-                                tracing::warn!(code = %stock_code, %error, "candle cache put failed");
-                                candle_source_error = Some("분봉 임시 저장 실패".to_string());
-                            }
-                        }
                     }
                     let mut boundary_evidence = boundary_minute_grid
                         .as_ref()
@@ -1567,14 +1554,6 @@ impl WatchBotManager {
                                     clocks.insert(bar.ts, tick.received_at_millis);
                                 }
                                 candles.push(bar);
-                            }
-                        }
-                        if candle_source_error.is_none() {
-                            if let Err(error) =
-                                state.candles.put(&candle_cache_key, candles.clone())
-                            {
-                                tracing::warn!(code = %stock_code, %error, "candle cache put failed");
-                                candle_source_error = Some("분봉 임시 저장 실패".to_string());
                             }
                         }
                     }
@@ -2394,7 +2373,7 @@ impl WatchBotManager {
                             if held_symbol.eq_ignore_ascii_case(&normalized_code) {
                                 continue;
                             }
-                            let held = match super::history::healthy_candles(
+                            let held = match super::history::healthy_candles_with_timing(
                                 &state,
                                 held_symbol,
                                 "self",
@@ -2403,6 +2382,7 @@ impl WatchBotManager {
                                 candle_now,
                                 lookback + 1,
                                 Some(history_deadline),
+                                updated.config.us_daily_signal_timing,
                             )
                             .await
                             {
@@ -2416,7 +2396,7 @@ impl WatchBotManager {
                                 continue;
                             }
                             match super::portfolio_risk::aligned_return_correlation(
-                                signal_candles,
+                                &candles[..closed_count],
                                 &held,
                                 lookback,
                             ) {

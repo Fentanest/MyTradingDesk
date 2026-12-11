@@ -4,7 +4,8 @@
 #
 # --baseline은 Phase 1용이라 FAST TZ 행렬(strict)과 호스트 계약 테스트만 실행한다. 컨테이너
 # 전체 Python 스위트를 호스트 의존성으로 흉내 내는 방식은 환경 계약을 바꾸므로 기각했고,
-# --full에서 기존 tz-matrix의 context-full/agents-full 컨테이너 경로를 호출한다.
+# --full에서 기존 tz-matrix의 context-full/agents-full 컨테이너 경로와
+# TradingAgents 제품 이미지 기반 전체 pytest(scripts/container-tradingagents-python.sh)를 호출한다.
 # Go/TypeScript 경로는 동적 탐색하지 않고 정본 모듈 허용목록으로 고정해 새 패키지가
 # 검증 없이 조용히 편입되는 일을 막는다. Track 9 생성물은 baseline 대상이 아니며,
 # 전체 재생성 뒤 파일 단위 명시 허용목록의 diff가 언제나 0이어야 한다.
@@ -42,7 +43,7 @@ BASELINE_MANIFEST="${ROOT}/scripts/validation-warning-baseline.json"
 usage() {
   echo "사용법: scripts/validate-all.sh --baseline|--full"
   echo "  --baseline  FAST strict TZ + 호스트 계약 + 코드별 경고 기준선 (Phase 1)"
-  echo "  --full      all --strict TZ + 컨테이너 전체 Python 경로"
+  echo "  --full      all --strict TZ + TradingAgents 전체 pytest + 컨테이너 전체 Python 경로"
   echo "  공통        N17용 격리 REDIS_TEST_URL 필수 (운영 Redis 사용 금지)"
 }
 
@@ -140,6 +141,9 @@ else
   run_step "시간대 행렬 (전체 strict; 컨테이너 Python 포함)" \
     env TZ_MATRIX_EVIDENCE_DIR="${tz_matrix_evidence}" \
     bash "${ROOT}/scripts/tz-matrix-test.sh" all --strict
+  run_step "TradingAgents 전체 pytest (제품 이미지·오프라인·읽기전용)" \
+    bash "${ROOT}/scripts/container-tradingagents-python.sh" \
+    -m pytest -q -o cache_dir=/tmp/pytest-cache tests
 fi
 
 shell_tests=(

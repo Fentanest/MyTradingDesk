@@ -991,3 +991,77 @@ def test_container_python_keeps_image_python_when_node_is_a_system_binary(tmp_pa
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.strip().endswith("3")
+
+
+def test_validate_all_full_wires_tradingagents_product_image_pytest() -> None:
+    """L4: validate-all --full runs full apps/tradingagents/tests in an offline RO product image."""
+    validate_script = (ROOT / "scripts/validate-all.sh").read_text(encoding="utf-8")
+    runner_path = ROOT / "scripts/container-tradingagents-python.sh"
+    assert runner_path.is_file() and os.access(runner_path, os.X_OK)
+    runner_code = "\n".join(
+        line
+        for line in runner_path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+    baseline_marker = 'if [[ "${validation_mode}" == "baseline" ]]; then'
+    assert baseline_marker in validate_script
+    mode_block = validate_script.split(baseline_marker, 1)[1].split("\nfi\n", 1)[0]
+    baseline_branch, full_branch = mode_block.split("\nelse\n", 1)
+
+    assert "container-tradingagents-python.sh" not in baseline_branch
+    assert "container-tradingagents-python.sh" in full_branch
+    full_code = "\n".join(
+        line for line in full_branch.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "-m pytest -q -o cache_dir=/tmp/pytest-cache tests" in full_code
+    assert "--ignore" not in full_code
+
+    assert 'ta_dir="${ROOT}/apps/tradingagents"' in runner_code
+    assert '${ta_dir}/Dockerfile' in runner_code
+    assert 'mytradingdesk-tradingagents-base:' in runner_code
+    assert 'mytradingdesk-test-tradingagents:' in runner_code
+    assert "--network none" in runner_code
+    assert ':/src:ro' in runner_code
+    assert "PYTHONPATH=/src/apps/tradingagents" in runner_code
+    assert "--exclude='.env*'" in runner_code
+    assert "--exclude='data'" in runner_code
+    assert "DEEPSEEK_API_KEY=placeholder" in runner_code
+    assert "TRADINGAGENTS_CREDENTIALS_DIR=" in runner_code
+    assert "TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES=" in runner_code
+    assert "local/wts-" not in runner_code
+    assert "fentanest/" not in runner_code
+
+
+def test_container_tradingagents_python_imports_mounted_worktree_source() -> None:
+    """Product-image test runner must import live worktree tradingagents over image site-packages."""
+    import shutil
+
+    import pytest
+
+    docker = shutil.which("docker")
+    if (
+        docker is None
+        or subprocess.run([docker, "info"], capture_output=True, check=False).returncode != 0
+    ):
+        pytest.skip("docker daemon is not reachable from this interpreter")
+
+    result = subprocess.run(
+        [
+            str(ROOT / "scripts/container-tradingagents-python.sh"),
+            "-c",
+            (
+                "import fastapi, markdown, tradingagents; "
+                "assert tradingagents.__file__.startswith('/src/apps/tradingagents/'), "
+                "tradingagents.__file__; "
+                "print(tradingagents.__file__)"
+            ),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().startswith("/src/apps/tradingagents/")

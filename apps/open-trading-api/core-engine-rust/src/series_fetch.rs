@@ -18,6 +18,7 @@ use crate::{candle, graph_runtime};
 
 pub(crate) use crate::candle_time::normalize_signal_timeframe;
 
+#[cfg(test)]
 pub(crate) fn candle_cache_key(code: &str, signal_timeframe: &str) -> String {
     format!(
         "{}::{}",
@@ -30,6 +31,7 @@ pub(crate) fn candle_cache_key(code: &str, signal_timeframe: &str) -> String {
 /// to the user's selected session. Keeping this composition in one function
 /// prevents readers (notably held-symbol correlation) from falling back to the
 /// legacy unqualified preview key.
+#[cfg(test)]
 pub(crate) fn session_candle_cache_key(
     session: &str,
     code: &str,
