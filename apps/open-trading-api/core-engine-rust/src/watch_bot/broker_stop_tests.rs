@@ -1624,7 +1624,7 @@ async fn b3_us_stop_reconcile_uses_broker_stop_trading_date_across_daytime_and_k
         "fills":[
           {"id":"parent-buy","client_intent_id":"parent-buy","timestamp":"2026-12-10T11:00:00-05:00",
            "stock_code":"AAPL","side":"BUY","provider":"toss","profile":"prod","account":"TEST-ACCT",
-           "order_id":"BUY-1","submitted_quantity":5,"quantity":5,"price":210.0,"gross_amount":10500000,"amount":10500000,
+           "order_id":"BUY-1","submitted_quantity":5,"quantity":5,"price":2100000,"gross_amount":10500000,"amount":10500000,
            "remaining_quantity":0,"reconciliation_status":"filled",
            "broker_stop_intent":{
              "id":"parent-buy:broker-stop","state":"submission_unknown","created_at":"2026-12-10T11:00:00-05:00",
