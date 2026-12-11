@@ -24,6 +24,7 @@ pub(crate) fn entry_health(response: &Response) -> Result<(), String> {
         || response.block_new_buy
         || response.block_additional_entry
         || !response.protection_requires_fresh_realtime_quote
+        || !response.verified
     {
         tracing::warn!(health = ?response.health, reason = ?response.reason, "history_cache entry blocked");
         if response.health == Health::Gap && response.reason.as_deref() == Some("insufficient_closed_history") {
@@ -920,6 +921,7 @@ impl WatchBotManager {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn healthy_candles(
     state: &EngineState,
     symbol: &str,
@@ -930,8 +932,47 @@ pub(super) async fn healthy_candles(
     minimum_bars: usize,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Vec<Candle>, String> {
-    Ok(healthy_closed_rows(state, symbol, target, timeframe, session, now, minimum_bars, deadline)
-        .await?.into_iter().map(|bar| bar.candle).collect())
+    healthy_candles_with_timing(
+        state,
+        symbol,
+        target,
+        timeframe,
+        session,
+        now,
+        minimum_bars,
+        deadline,
+        crate::history_cache::UsDailySignalTiming::AfterSettlement,
+    )
+    .await
+}
+
+/// Same health gate as the evaluation path: keep only the closed prefix proven
+/// by the signal timing (including the US daily settlement receipt), then demand
+/// the minimum bar count. Callers that compare against held history must supply
+/// the job's `us_daily_signal_timing` instead of assuming the default.
+#[allow(clippy::too_many_arguments)] // mirrors healthy_candles plus the signal timing
+pub(super) async fn healthy_candles_with_timing(
+    state: &EngineState,
+    symbol: &str,
+    target: &str,
+    timeframe: &str,
+    session: &str,
+    now: chrono::DateTime<Utc>,
+    minimum_bars: usize,
+    deadline: Option<tokio::time::Instant>,
+    timing: crate::history_cache::UsDailySignalTiming,
+) -> Result<Vec<Candle>, String> {
+    let rows =
+        healthy_closed_rows(state, symbol, target, timeframe, session, now, minimum_bars, deadline)
+            .await?;
+    let (mut candles, clocks) = observed_history_rows(rows, false);
+    let key = coordinate(&state.data_root, symbol, target, timeframe, session)?;
+    let closed_count = closed_prefix_len_with_timing(&key, &candles, Some(&clocks), now, timing)?;
+    candles.truncate(closed_count);
+    if candles.len() < minimum_bars {
+        return Err(format!("봉 부족(확보 {}봉)", candles.len()));
+    }
+    Ok(candles)
 }
 
 async fn healthy_closed_rows(

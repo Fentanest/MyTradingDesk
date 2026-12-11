@@ -753,6 +753,8 @@ export default function DeskPage({
               onModify={orderController.modify}
               mutationBusy={orderController.state.actionBusy}
               mutationDisabledReason={orderController.disabledReason}
+              reconcileOperations={orderController.reconcile?.status?.operations}
+              provider={orderController.provider}
             />
           </DeskResizable>
           {P.hasFlow && <DeskResizable storageKey="rail-peers" storagePrefix={storagePrefix} initial={240} min={120}>

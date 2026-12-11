@@ -38,6 +38,14 @@ type PreparedBook struct {
 func NewPreparedBook(store *EvidenceStore) *PreparedBook {
 	return &PreparedBook{wires: map[string]*frozenWire{}, store: store, clock: store.clock}
 }
+
+// AccountRef is the keyed account scope ("" when unavailable).
+func (b *PreparedBook) AccountRef(c Command) string {
+	if b == nil || b.store == nil {
+		return ""
+	}
+	return b.store.AccountRef(c)
+}
 func (b *PreparedBook) Available() bool { return b != nil && b.store.Available() }
 func (b *PreparedBook) Prepare(draft Command, req *http.Request) (Prepared, error) {
 	draft.ExecutionWindow = WindowFromContext(req.Context())

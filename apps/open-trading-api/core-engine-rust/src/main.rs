@@ -48,6 +48,7 @@ mod calendar_contract;
 mod calendar_rules;
 mod candle;
 mod candlestick;
+#[cfg(test)]
 mod candle_cache_budget;
 pub mod candle_expectations;
 mod candle_time;
@@ -80,6 +81,7 @@ mod n16_writer_receipt_adapter;
 mod net_egress;
 mod n18_order_guard;
 mod order_response;
+mod order_routing_contract;
 mod order_execution_window;
 mod n18_supervised;
 mod observability;
@@ -231,6 +233,9 @@ async fn engine_main() -> i32 {
             }
         });
     }
+
+    // WTS 달력: 기동 시 1회 워밍 + 가져오기 만료 경계 30초 전 다음 세대 사전 준비.
+    wts_calendar::spawn_boundary_prewarmer(state.data_root.clone());
 
     // 미장 종목 마스터가 없으면(새 설치) 기동 뒤 한 번만 받는다. 기동을 막지 않고 정기 주기는 없다.
     {

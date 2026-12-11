@@ -32,15 +32,16 @@ type AuctionWindow struct {
 }
 
 type MarketSessionProjection struct {
-	AuctionWindows      map[string][]AuctionWindow        `json:"auction_windows,omitempty"`
-	NextBoundary        map[string]time.Time              `json:"next_boundary,omitempty"`
-	Market              string                            `json:"market"`
-	MarketTradingDate   string                            `json:"market_trading_date"`
-	ConfirmationScopeID string                            `json:"confirmation_scope_id"`
-	CalendarState       string                            `json:"calendar_state"`
-	Basis               string                            `json:"basis"`
-	Venues              map[string]SessionVenueProjection `json:"venues"`
-	Revision            string                            `json:"revision"`
+	AuctionWindows       map[string][]AuctionWindow        `json:"auction_windows,omitempty"`
+	NextBoundary         map[string]time.Time              `json:"next_boundary,omitempty"`
+	Market               string                            `json:"market"`
+	MarketTradingDate    string                            `json:"market_trading_date"`
+	ConfirmationScopeID  string                            `json:"confirmation_scope_id"`
+	CalendarState        string                            `json:"calendar_state"`
+	Basis                string                            `json:"basis"`
+	Venues               map[string]SessionVenueProjection `json:"venues"`
+	KrxPreOffhoursActive bool                              `json:"krx_pre_offhours_active,omitempty"`
+	Revision             string                            `json:"revision"`
 }
 type sessionDeclaration struct {
 	Boundaries        map[string]int `json:"boundaries"`
@@ -63,6 +64,10 @@ type sessionDeclaration struct {
 			Start string `json:"start_boundary"`
 			End   string `json:"end_boundary"`
 		} `json:"venue_phase_windows"`
+		KrxPreOffhoursWindow struct {
+			Start string `json:"start_boundary"`
+			End   string `json:"end_boundary"`
+		} `json:"krx_pre_offhours_window"`
 	} `json:"projections"`
 }
 
@@ -215,6 +220,13 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 							break
 						}
 					}
+					if axis == "krx" {
+						preStart := boundarySecond(declaration.Projections.KrxPreOffhoursWindow.Start)
+						preEnd := boundarySecond(declaration.Projections.KrxPreOffhoursWindow.End)
+						if preStart < preEnd && preStart <= seconds && seconds < preEnd {
+							p.KrxPreOffhoursActive = true
+						}
+					}
 				} else {
 					v.Phase = string(ussession.At(now).Code)
 				}
@@ -226,8 +238,8 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 				boundaryInvalid := false
 				for _, window := range e.BoundaryOverrides.Windows {
 					// Suppression is keyed by the declared window code. Compare it
-					// before the after_execution/daytime rename below, otherwise a
-					// suppressed window re-appears under its renamed phase.
+					// before the after_execution/after_order_entry/daytime rename below,
+					// otherwise a suppressed window re-appears under its renamed phase.
 					if containsVenue(e.BoundaryOverrides.SuppressedWindows, window.WindowCode) {
 						continue
 					}
@@ -243,18 +255,46 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 						scopeKnown = true
 					}
 					if start <= seconds && seconds < end {
-						v.Phase = window.WindowCode
-						if axis == "nxt" && window.WindowCode == "after_execution" {
-							v.Phase = "after"
-						}
-						if strings.HasPrefix(window.WindowCode, "daytime_") {
-							v.Phase = "daytime"
+						if market == "kr" && axis == "krx" {
+							if window.WindowCode == "pre_offhours_close" {
+								p.KrxPreOffhoursActive = true
+								// Never overwrite a primary auction/regular phase with pre_offhours_close.
+								if v.Phase == "closed" {
+									v.Phase = "pre_offhours_close"
+								}
+							} else {
+								v.Phase = window.WindowCode
+							}
+						} else if market == "kr" && axis == "nxt" {
+							switch window.WindowCode {
+							case "after_order_entry", "after_execution":
+								v.Phase = "after"
+							case "closing_price":
+								// closing_price must never overwrite an already-open NXT after phase.
+								if v.Phase != "after" {
+									v.Phase = window.WindowCode
+								}
+							case "restricted_order_entry":
+								if v.Phase != "after" {
+									v.Phase = "restricted_order_entry"
+								}
+							default:
+								v.Phase = window.WindowCode
+							}
+						} else {
+							v.Phase = window.WindowCode
+							if strings.HasPrefix(window.WindowCode, "daytime_") {
+								v.Phase = "daytime"
+							}
 						}
 					}
 				}
 				if boundaryInvalid {
 					// A corrupt clock string cannot prove any phase. Fail closed on
 					// this axis rather than treating it as midnight (start of day).
+					if market == "kr" && axis == "krx" {
+						p.KrxPreOffhoursActive = false
+					}
 					v.State, v.Basis, v.Phase, v.Reason = "Unknown", "unverified", "unknown", "boundary_history_unverified"
 					allClosed = false
 					p.Venues[axis] = v

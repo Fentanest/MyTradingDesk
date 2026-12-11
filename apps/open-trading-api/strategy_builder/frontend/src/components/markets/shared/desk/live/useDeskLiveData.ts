@@ -45,6 +45,16 @@ import { planChartRequest } from "./chart-request";
  */
 
 import { clearSharedExecutionReads, getStoredUserId, getStoredTradeMode } from "@/lib/api/client";
+// 시험 실행기(desk-stale)가 `new Function(require)` 로 이 모듈을 적재하므로 alias 대신 상대 경로.
+import { getOrderReconcileStatus, refreshOrderReconcile } from "../../../../../lib/api/order-reconcile";
+import {
+  reconcileContextKey,
+  reconcileExecutionHeaders,
+  reconcileStatusIsNewer,
+  reconcileSymbolLock,
+  runReconcileCheck,
+  type DeskReconcileView,
+} from "../order-reconcile-view";
 
 import {
   useCallback,
@@ -530,6 +540,8 @@ export function useDeskLiveData({
   status: DeskLiveStatus;
   live: DeskLiveSnapshot;
   checkOrders: () => Promise<DeskOrderCheckResult>;
+  /** D1·D2 공용 대사 상태(서버 DTO 표시 전용). */
+  reconcile: DeskReconcileView;
   /** 종목 정보(개요·공시·리포트) 조회를 처음부터 다시 한다. */
   retryStockInfo: () => void;
   retryCandles: () => void;
@@ -639,6 +651,26 @@ export function useDeskLiveData({
   const [lastIdentity, setLastIdentity] = useState(identity);
   const [lastListIdentity, setLastListIdentity] = useState(listIdentity);
   const [lastExecutionIdentity, setLastExecutionIdentity] = useState(executionIdentity);
+  // D1·D2 공용 대사 상태 — 브로커/프로필/시장 문맥이 바뀌면 이전 문맥 상태를 즉시 보이지 않는다.
+  const reconcileContext = reconcileContextKey(executionBroker, profile, market);
+  const [reconcileState, setReconcileState] = useState<DeskReconcileView>({
+    context_key: reconcileContext, status: null, loading: false, error_label: null,
+  });
+  const reconcileContextRef = useRef(reconcileContext);
+  reconcileContextRef.current = reconcileContext;
+  const applyReconcileStatus = useCallback((key: string, status: Parameters<typeof reconcileStatusIsNewer>[0]) => {
+    if (!status) return;
+    setReconcileState(prev => {
+      if (key !== reconcileContextRef.current) return prev;
+      if (prev.context_key !== key) return { context_key: key, status, loading: false, error_label: null };
+      // 역순 응답 가드 — 구 revision 이 최신 revision 을 덮지 못한다.
+      if (!reconcileStatusIsNewer(status, prev.status)) return { ...prev, loading: false };
+      return { ...prev, status, loading: false, error_label: null };
+    });
+  }, []);
+  const reconcileView: DeskReconcileView = reconcileState.context_key === reconcileContext
+    ? reconcileState
+    : { context_key: reconcileContext, status: null, loading: true, error_label: null };
   const [lastChartIdentity, setLastChartIdentity] = useState(chartIdentity);
   /**
    * 사이드바 스파크라인의 코드별 계열 — **백필 시드 + 이 연결의 라이브 꼬리**.
@@ -1365,6 +1397,57 @@ export function useDeskLiveData({
   // 계좌·주문은 사용자가 인증된 상태로 실제 데스크를 보고 있을 때만 폴링한다.
   // 숨은 페이지·로그아웃·비활성 feed에서 KIS 계좌 API를 무조건 깨우지 않는다.
   const executionReady = ready && pageVisible && authenticated;
+
+  /**
+   * 배경 대사 폴링 — 시작 때마다 기존 행/숫자를 지우지 않는다. 문맥별로만
+   * 적용하고, 응답 역전은 revision 가드로 막는다. 브라우저 시계로 잠금을
+   * 확정·해제하지 않는다.
+   */
+  const readReconcileStatus = useCallback(async (signal?: AbortSignal) => {
+    const key = reconcileContextRef.current;
+    const options = {
+      headers: reconcileExecutionHeaders(executionBroker, profile),
+      ...(signal ? { signal } : {}),
+    };
+    try {
+      const status = await getOrderReconcileStatus(market, options);
+      applyReconcileStatus(key, status);
+    } catch {
+      if (key !== reconcileContextRef.current) return;
+      setReconcileState(prev => prev.context_key === key
+        ? { ...prev, loading: false, error_label: "대사 상태를 확인하지 못했습니다" }
+        : prev);
+    }
+  }, [market, executionBroker, profile, applyReconcileStatus]);
+
+  useEffect(() => {
+    if (!executionReady) return;
+    const controller = new AbortController();
+    void readReconcileStatus(controller.signal);
+    const timer = window.setInterval(() => {
+      if (pageVisible) void readReconcileStatus();
+    }, 15_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [executionReady, reconcileContext, market, pageVisible, readReconcileStatus]);
+
+  /**
+   * 「주문 내역 확인」의 서버 경계. 읽기 전용 대사 1회 + 상태 조회를 함께 하고,
+   * 서버에 잠금/연결 정지가 남아 있으면 주문 GET 200 만으로 로컬 잠금을 풀지 않는다(D1).
+   */
+  const checkServerReconcile = useCallback(async (symbol: string): Promise<"locked" | "clear" | "unavailable"> => {
+    const key = reconcileContextRef.current;
+    // 갱신 → 상태 읽기는 순차다. 병렬이면 갱신 전 구 상태로 잠금을 풀 수 있다.
+    const status = await runReconcileCheck(
+      market,
+      { headers: reconcileExecutionHeaders(executionBroker, profile) },
+      { refresh: refreshOrderReconcile, status: getOrderReconcileStatus },
+    );
+    if (!status) return "unavailable";
+    applyReconcileStatus(key, status);
+    if (status.connection_halt?.halted) return "locked";
+    if (reconcileSymbolLock(status, symbol)) return "locked";
+    return "clear";
+  }, [market, executionBroker, profile, applyReconcileStatus]);
 
   // Also bound slots whose request cannot start (e.g. no selected symbol after
   // a list failure, or an unauthenticated account). Successful replies recover
@@ -2261,24 +2344,33 @@ export function useDeskLiveData({
   const checkOrders = useCallback(async (): Promise<DeskOrderCheckResult> => {
     if (!executionReady || !adapter.fetchOrders) return false;
     const scope = requestScope.current;
+    const checkedSymbol = code;
+    // 주문 내역 GET 과 무관하게 서버 대사를 함께 시작한다 — 둘 다 이 계좌·문맥 기준.
+    const serverCheck = checkServerReconcile(checkedSymbol);
     try {
       clearSharedExecutionReads();
       const patch = await adapter.fetchOrders(makeCtx());
       const current = requestScope.current;
       if (scope.identity !== current.identity || scope.executionIdentity !== current.executionIdentity) return false;
       apply("orders", patch);
-      if (Array.isArray(patch.overlay.orders) && !patch.overlay.orderMeta?.authRequired &&
-          patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
-          patch.overlay.orderHistory?.phase === "unsupported") return "history_unsupported";
-      return !patch.retainOrders && Array.isArray(patch.overlay.orders) &&
-        !patch.overlay.orderMeta?.authRequired &&
+      const historyUnsupported = Array.isArray(patch.overlay.orders) && !patch.overlay.orderMeta?.authRequired &&
         patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
-        patch.overlay.orderHistory?.phase === "live";
+        patch.overlay.orderHistory?.phase === "unsupported";
+      const localResult: DeskOrderCheckResult = historyUnsupported
+        ? "history_unsupported"
+        : !patch.retainOrders && Array.isArray(patch.overlay.orders) &&
+          !patch.overlay.orderMeta?.authRequired &&
+          patch.overlay.orderMeta?.pendingStatus?.phase !== "failed" &&
+          patch.overlay.orderHistory?.phase === "live";
+      // 주문 GET 200 이어도 서버에 잠금/연결 정지가 남아 있으면 자동 해제하지 않는다(D1).
+      const server = await serverCheck;
+      if (server === "locked") return "server_locked";
+      return localResult;
     } catch (error) {
       if (scope.identity === requestScope.current.identity && scope.executionIdentity === requestScope.current.executionIdentity) fail("orders", error);
       return false;
     }
-  }, [executionReady, adapter, makeCtx, apply, fail]);
+  }, [executionReady, adapter, makeCtx, apply, fail, code, checkServerReconcile]);
 
   // ── 체결통보 스트림(WS) — **계좌/모드 단위 1연결** ────────────────────
   // 종목·세션과 무관한 스트림이라 deps 에 code/session 이 없다(구
@@ -2413,6 +2505,7 @@ export function useDeskLiveData({
     live,
     selectIntradayHistoryDate,
     checkOrders,
+    reconcile: reconcileView,
     retryStockInfo,
     retryCandles,
   };

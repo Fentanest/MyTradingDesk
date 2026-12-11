@@ -173,7 +173,7 @@ export function buildAccountPatch(config: {
   };
 }
 
-/** History first, then pending rows overwrite matching IDs; anonymous rows survive. */
+/** History first, then pending rows overwrite matching IDs (order number + venue); anonymous rows survive. */
 export function mergeOrderRows<H, P>(
   historyRows: H[] | null,
   pendingRows: P[] | null,
@@ -182,7 +182,17 @@ export function mergeOrderRows<H, P>(
 ): DeskOrder[] {
   const byNo = new Map<string, DeskOrder>();
   const noId: DeskOrder[] = [];
-  const put = (order: DeskOrder) => (order.orderNo && order.orderDate ? byNo.set(`${order.orderDate}:${order.code ?? ""}:${order.orderNo}`, order) : noId.push(order));
+  const put = (order: DeskOrder) => {
+    if (!(order.orderNo && order.orderDate)) { noId.push(order); return; }
+    const baseKey = `${order.orderDate}:${order.code ?? ""}:${order.orderNo}`;
+    const venue = order.orderVenue?.trim().toUpperCase();
+    // KIS SOR 분할 주문은 같은 주문번호가 거래소(KRX·NXT)별 행으로 온다 — 거래소별로 모두 보존한다.
+    // 분할이 아닌 주문은 이력·미체결 조회가 거래소 표기를 달리해도 같은 주문이므로 기존처럼 한 행으로 합친다.
+    if (!order.splitVenues || !venue) { byNo.set(baseKey, order); return; }
+    // 분할 행이 들어오면 거래소 없이 합쳐져 있던 이력 행은 대체한다.
+    byNo.delete(baseKey);
+    byNo.set(`${baseKey}:${venue}`, order);
+  };
   for (const row of historyRows ?? []) put(mapHistory(row));
   for (const row of pendingRows ?? []) put(mapPending(row));
   // Both adapters request today's rows and use HH:MM:SS labels.

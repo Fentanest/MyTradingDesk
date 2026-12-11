@@ -126,7 +126,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile))
 	scope := executionScopeMode(executionTradeMode(c, d), "kiwoom", profile)
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
-		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
+		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}))
 	}
 	var orders []fiber.Map
 	raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
@@ -136,7 +136,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "ka10075", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
+			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -147,7 +147,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 		"orders":      orders,
 		"total_count": len(orders),
 	})
-	out = mergeOptimisticPending(user(c), scope, out)
+	out = mergeOptimisticPending(user(c), scope, out, reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 	storeMarketCache(cacheKey, "ka10075", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
 }
@@ -256,11 +256,9 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 	if strings.EqualFold(req.Action, "SELL") {
 		apiID = "kt10001"
 	}
-	// 세션 라우팅: 진입 시각에 맞는 거래소(dmst_stex_tp)·매매구분(trde_tp)을 고른다.
-	// KRX 마감·NXT 개장 시 NXT 연속매매로, 시간외 종가는 가격 0으로. 비거래시간 차단.
-	wantMarket := orderType == "market"
-	route := resolveKiwoomRouting(c, d, wantMarket)
-	route = applyKiwoomRequestedVenue(route, req.Venue)
+	// 세션 라우팅: 공식 달력 스냅샷 + 공용 계약(D515~D518)으로 거래소(dmst_stex_tp)·
+	// 매매구분(trde_tp)을 산출한다. 명시 거래소·GTP·장전시간외 모두 계약 평가기가 검증한다.
+	route := resolveKiwoomRouting(d, orderType, req.Intent, req.Venue)
 	if route.Block {
 		return nil, fiber.NewError(400, route.Reason)
 	}
@@ -413,6 +411,10 @@ func (kiwoomBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, request
 }
 
 func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelRequest) (fiber.Map, error) {
+	// kt10002/kt10003: '0' means the whole remaining quantity; negatives are never valid.
+	if req.Qty < 0 {
+		return nil, fiber.NewError(400, "qty must be 0 or a positive integer for kiwoom cancel/modify")
+	}
 	if req.IsModify {
 		if err := n18Check(d, orderguard.Revise); err != nil {
 			return nil, err
@@ -611,9 +613,8 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 			return nil, err
 		}
 		filledQty, orderQty, unfilledQty, orderPrice := numbers[0], numbers[1], numbers[2], numbers[3]
-		if unfilledQty == 0 && orderQty > filledQty {
-			unfilledQty = orderQty - filledQty
-		}
+		// E08: a cancelled order legitimately has oso_qty=0. Do not resurrect it
+		// as an outstanding remainder; preserve the broker's actual quantity.
 		avgPrice, ok := mapFirstOptionalInt(item, "avg_pric", "avg_price").(int)
 		if !ok || avgPrice == 0 {
 			avgPrice, err = mapFirstRequiredInt(item, "ccld_pric", "filled_price", "order_price")
@@ -623,6 +624,7 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 		}
 		order := fiber.Map{
 			"order_no":            mapFirstString(item, "ord_no", "order_no"),
+			"original_order_no":   mapFirstString(item, "ori_ord", "orig_ord_no", "original_order_no"),
 			"stock_code":          normalizeDomesticStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":          mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":          firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),

@@ -79,7 +79,7 @@ func TestMK1ProdFailureNeverRoutesOrdersOrAccountsToExtra(t *testing.T) {
 		_, _ = w.Write([]byte(`{"rsp_cd":"00000"}`))
 	})
 	e.coordinator.quarantine(keyFingerprint(e.appKey))
-	for _, tr := range []string{"CSPAT00801", "COSAT00301", "COSAT00311", "t0424", "t0425", "CSPAQ12200", "COSAQ00102", "COSOQ00201", "COSOQ02701"} {
+	for _, tr := range []string{"CSPAT00801", "COSAT00301", "COSAT00311", "t0424", "t0425", "CSPAQ12200", "CSPAQ13700", "COSAQ00102", "COSOQ00201", "COSOQ02701"} {
 		// Additional rates are configured before any request under scheduler ownership.
 		e.coordinator.stateOp(func(_ map[string]*trState) { e.coordinator.rates[tr] = time.Millisecond })
 		lane := "execution"

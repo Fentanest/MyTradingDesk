@@ -508,6 +508,7 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 			"venue":        venue,
 			"stock_code":   normalizeDomesticOrderCode(asString(row["pdno"])),
 			"stock_name":   asString(row["prdt_name"]),
+			"ord_dvsn_cd":  asString(row["ord_dvsn_cd"]),
 			"order_type":   asString(row["sll_buy_dvsn_cd_name"]),
 			"order_qty":    numbers[0],
 			"order_price":  numbers[1],

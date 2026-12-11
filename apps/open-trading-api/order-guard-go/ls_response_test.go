@@ -80,15 +80,18 @@ func TestLSConfirmedRejectionAndUnknownEvidenceSurviveRestart(t *testing.T) {
 				if result.Outcome != "rejected" || result.Code != LSResponseCode([]byte(tc.raw)) || !book.Available() {
 					t.Fatalf("known reject halted/lost: %+v", result)
 				}
-			} else if result.Outcome != "outcome_unknown" || book.Available() {
+			} else if result.Outcome != "outcome_unknown" || !book.Available() || !book.store.SymbolLocked(submission.Command) {
 				t.Fatalf("unproven reject accepted: %+v", result)
 			}
 			if tc.name == "contradictory-order-id" && (result.Decision == nil || result.Decision.ReceivedOrderID != "17") {
 				t.Fatal("contradictory identifier lost", result)
 			}
 			restarted, err := NewEvidenceStore(book.store.root, clock)
-			if err != nil || restarted.Available() != tc.rejected {
-				t.Fatalf("restart available%v err%v", restarted.Available(), err)
+			if err != nil || !restarted.Available() {
+				t.Fatalf("complete evidence halted on restart: available=%v err=%v", restarted != nil && restarted.Available(), err)
+			}
+			if !tc.rejected && !restarted.SymbolLocked(submission.Command) {
+				t.Fatal("outcome_unknown symbol lock was not restored")
 			}
 			if tc.rejected {
 				// Legacy complete observations remain readable without erasing HALT files.

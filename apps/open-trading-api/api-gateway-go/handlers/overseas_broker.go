@@ -85,8 +85,32 @@ func overseasOrderTypes(provider, session, action string) []string {
 	return types
 }
 
+// overseasPolicy의 Enabled 는 us-broker-order-window-contract.json 에서만
+// 도출한다. 계약에 없는 브로커·세션은 fail-closed(blocked).
 func overseasPolicy(provider, session string) overseasSessionPolicy {
 	session = normalizeOverseasSession(session)
+	out := overseasPolicyNotes(provider, session)
+	enabled := false
+	if p, ok := ussession.BrokerOrderPolicyFor(provider); ok {
+		switch session {
+		case "daytime":
+			enabled = p.DaytimeEnabled
+		case "pre":
+			enabled = p.PremarketEnabled
+		case "regular":
+			enabled = p.RegularEnabled
+		case "after":
+			enabled = p.AfterEnabled
+		}
+	}
+	out.Enabled = enabled
+	if !enabled {
+		out.Verification = "blocked"
+	}
+	return out
+}
+
+func overseasPolicyNotes(provider, session string) overseasSessionPolicy {
 	switch provider {
 	case "kiwoom":
 		if session == "daytime" {
@@ -193,15 +217,6 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 		}
 	}
 	dryRun := mapBool(raw, "dry_run") || strings.EqualFold(c.Query("dry_run"), "true")
-	if broker.Name() == "toss" && !dryRun && (operation == "order" || operation == "daytime-order") {
-		projection := d.OrderAuthority.Session("us", d.OrderAuthority.now())
-		current := projection.Venues["regular"]
-		// US Open is Code != Closed. Read the calendar-projected phase so
-		// special-day closed windows remain authoritative as well.
-		if projection.CalendarState != "KnownOpen" || current.State != "KnownOpen" || current.Phase == string(ussession.Closed) {
-			return errJSON(c, fiber.StatusBadRequest, "session_unavailable")
-		}
-	}
 	traceID := ensureMutationTraceID(c)
 	requestSnapshot := mutationAuditRequestSnapshot(raw)
 	if !dryRun {
@@ -219,8 +234,45 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 		recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "success", StatusCode: fiber.StatusOK, Request: requestSnapshot, Response: mutationAuditResponseSnapshot(fiber.StatusOK, mustJSON(response))})
 		return c.JSON(response)
 	}
+	reconcileOp := reconcileOperationNew
+	switch prepared.Mutation {
+	case orderguard.Cancel:
+		reconcileOp = reconcileOperationCancel
+	case orderguard.Revise:
+		reconcileOp = reconcileOperationReplace
+	}
+	if operation == "order" || operation == "daytime-order" || operation == "revise-cancel" {
+		side := "BUY"
+		if sd := strings.ToLower(mapString(raw, "ord_dv", "order_dv", "side")); sd == "sell" || sd == "ussell" {
+			side = "SELL"
+		}
+		opID, regErr := d.preRegisterReconcile(c, reconcileOp, broker.Name(), executionProfile(c, d), "us",
+			strings.ToUpper(strings.TrimSpace(mapString(raw, "PDNO", "symbol", "stock_code"))), side,
+			mapString(raw, "ORD_QTY", "FT_ORD_QTY", "quantity"), mapString(raw, "OVRS_ORD_UNPR", "FT_ORD_UNPR3", "price"),
+			mapString(raw, "ORGN_ODNO", "orig_ord_no", "order_no"), traceID, false)
+		if regErr != nil {
+			// Independent cancel is always sent; record the failed preparation
+			// and go through the existing egress boundary (recovered later).
+			if reconcileOp != reconcileOperationCancel {
+				recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusServiceUnavailable, Message: regErr.Error(), Request: requestSnapshot})
+				return reconcileBlockedResponse(c, regErr)
+			}
+			recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: "reconcile-preregister", UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: fiber.StatusOK, Message: "provider=" + broker.Name() + " err=" + regErr.Error()})
+			opID = ""
+		}
+		c.Locals(reconcileOpKey{}, opID)
+	}
 	response, err := executeOverseasCall(c, d, executionProfile(c, d), prepared)
 	if err != nil {
+		if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" {
+			var denial *orderguard.Denial
+			if errors.As(err, &denial) && !denial.Sent {
+				d.recordReconcileNoSend(opID, denial.Code)
+			} else if recorded, _ := c.Locals(reconcileRecordedKey{}).(bool); !recorded {
+				// No broker response was captured: the send stays unknown.
+				d.recordReconcileTransportFailure(opID)
+			}
+		}
 		recordWriteAudit(d, writeAuditEvent{TraceID: traceID, Category: "overseas-order", Operation: operation, UserID: user(c), Mode: executionTradeMode(c, d), Route: c.Path(), Outcome: "error", StatusCode: brokerErrorStatus(err), Message: err.Error(), Request: requestSnapshot})
 		if result, ok := maybeLSResultIndeterminateJSON(c, err); ok {
 			return result
@@ -423,6 +475,18 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 			return nil, fiber.NewError(400, "toss credentials not configured")
 		}
 		responseRaw, raw, err = d.Toss.Call(ctx, profile, call.HTTPMethod, call.Resource, call.Body, true)
+	}
+	if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" && len(responseRaw) > 0 {
+		status := fiber.StatusOK
+		if err != nil {
+			status = brokerErrorStatus(err)
+		}
+		tr := call.Selector
+		if call.Provider == "toss" {
+			tr = ""
+		}
+		d.recordReconcileHttpOutcome(opID, call.Provider, call.Resource, tr, status, responseRaw)
+		c.Locals(reconcileRecordedKey{}, true)
 	}
 	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {

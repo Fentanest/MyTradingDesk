@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -167,5 +169,21 @@ func TestSWINT1KiwoomOriginalOrderMissingIsPreflight400(t *testing.T) {
 		if status != 400 || body["error_code"] != "invalid_request" || ordr.Load() != 0 {
 			t.Fatalf("oso=%s status=%d body=%v order calls=%d", oso, status, body, ordr.Load())
 		}
+	}
+}
+
+func TestKiwoomCancelModifyQtyZeroAllowedNegativeRejected(t *testing.T) {
+	for _, modify := range []bool{false, true} {
+		_, err := cancelKiwoomOrder(nil, &Deps{}, "prod", brokerOrderCancelRequest{OrderNo: "1", StockCode: "005930", Qty: -1, IsModify: modify})
+		var fe *fiber.Error
+		if !errors.As(err, &fe) || fe.Code != 400 || !strings.Contains(fe.Message, "qty must be 0 or a positive integer") {
+			t.Fatalf("modify=%v negative qty must be rejected, got %v", modify, err)
+		}
+	}
+	// qty 0 (= whole remainder per kt10002/kt10003) must pass the quantity guard.
+	_, err := cancelKiwoomOrder(nil, &Deps{}, "prod", brokerOrderCancelRequest{OrderNo: "1", StockCode: "005930", Qty: 0})
+	var fe *fiber.Error
+	if errors.As(err, &fe) && strings.Contains(fe.Message, "qty must be") {
+		t.Fatalf("qty 0 must not be rejected by the quantity guard: %v", err)
 	}
 }

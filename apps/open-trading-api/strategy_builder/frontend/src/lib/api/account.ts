@@ -36,5 +36,11 @@ export async function getBuyableAmount(
   price: number = 0
 ): Promise<ApiResponse<BuyableInfo> & { stale?: boolean; stale_reason?: string }> {
   const query = price > 0 ? `?price=${price}` : "";
-  return apiGet<ApiResponse<BuyableInfo>>(`/api/domestic-stock/account/buyable/${stockCode}${query}`);
+  try {
+    return await apiGet<ApiResponse<BuyableInfo>>(`/api/domestic-stock/account/buyable/${stockCode}${query}`);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.statusCode !== 502 ||
+        error.payload?.stale !== true || !error.payload.data) throw error;
+    return error.payload as ApiResponse<BuyableInfo> & { stale?: boolean; stale_reason?: string };
+  }
 }

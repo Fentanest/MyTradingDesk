@@ -42,6 +42,8 @@ export interface BuyableInfo {
   price: number;
   amount: number | null;
   quantity: number | null;
+  currency?: string;
+  exchange_rate?: number | null;
   amount_state?: "actual" | "unavailable";
   quantity_state?: "actual" | "estimated" | "unavailable";
   amount_formatted?: string;

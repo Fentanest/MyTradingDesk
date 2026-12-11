@@ -8,9 +8,11 @@
  * - POST /account/clear-cache: 캐시 삭제
  */
 
-import { ApiError, apiGetSharedExecution, apiPost, type LogEntry } from "./client";
+import { ApiError, apiGet, apiGetSharedExecution, apiPost, type LogEntry } from "./client";
 import type { ApiRequestOptions } from "./client";
 import type { OrderRequest } from "@/types/order";
+import type { ApiResponse } from "./client";
+import type { BuyableInfo } from "@/types/account";
 
 export interface MutationRequestOptions extends ApiRequestOptions {
   dryRun?: boolean;
@@ -92,6 +94,8 @@ export interface PendingOrder {
   filled_qty: number;
   unfilled_qty: number;
   order_time: string;
+  /** KIS SOR 분할 주문 — 같은 주문번호가 거래소별 여러 행으로 온다 */
+  split_venues?: boolean;
 }
 
 export interface PendingOrdersResponse {
@@ -106,11 +110,16 @@ export interface PendingOrdersResponse {
 }
 
 export interface CancelOrderRequest {
+  market?: "kr" | "us";
   venue?: string;
   order_no: string;
   org_no: string;
   stock_code: string;
-  qty: number;
+  /** 미상 잔량은 생략한다(미장 키움/토스 #48). 0 이나 원주문량으로 채우지 않는다. */
+  qty?: number;
+  session?: "daytime" | "pre" | "regular" | "after";
+  route_kind?: "order" | "daytime-order";
+  qty_all_ord_yn?: "Y" | "N";
 }
 
 export interface ModifyOrderRequest extends CancelOrderRequest {
@@ -132,6 +141,7 @@ export interface CancelOrderResponse {
   hint?: string;
   trace_id?: string;
   upstream_status?: string;
+  data?: { order_id: string; status: string; message: string };
 }
 
 /**
@@ -143,8 +153,9 @@ export async function executeOrder(
 ): Promise<OrderResponse> {
   const dryRun = options?.dryRun || request.dry_run;
   return apiPost<OrderResponse>(
-    "/api/domestic-stock/order/execute",
+    "/api/orders/execute",
     {
+      market: request.market ?? "kr",
       stock_code: request.stock_code,
       stock_name: request.stock_name,
       action: request.action,
@@ -154,6 +165,8 @@ export async function executeOrder(
       signal_reason: request.signal_reason || "수동 주문",
       ...(request.capability_revision ? { capability_revision: request.capability_revision } : {}),
       ...(request.venue ? { venue: request.venue } : {}),
+      ...(request.session ? { session: request.session } : {}),
+      ...(request.route_kind ? { route_kind: request.route_kind } : {}),
       ...(dryRun ? { dry_run: true } : {}),
     },
     options,
@@ -195,7 +208,7 @@ export async function clearAccountCache(): Promise<{
   message: string;
 }> {
   return apiPost<{ status: string; message: string }>(
-    "/api/domestic-stock/order/account/clear-cache",
+    "/api/orders/account/clear-cache",
   );
 }
 
@@ -292,9 +305,10 @@ export async function cancelOrder(
   options?: MutationRequestOptions,
 ): Promise<CancelOrderResponse> {
   return apiPost<CancelOrderResponse>(
-    "/api/domestic-stock/order/cancel",
+    "/api/orders/cancel",
     {
       ...request,
+      market: request.market ?? "kr",
       ...(options?.dryRun ? { dry_run: true } : {}),
     },
     options,
@@ -308,14 +322,41 @@ export async function modifyOrder(
   request: ModifyOrderRequest,
   options?: MutationRequestOptions,
 ): Promise<CancelOrderResponse> {
+  const market = request.market ?? "kr";
   return apiPost<CancelOrderResponse>(
-    "/api/domestic-stock/order/cancel",
+    "/api/orders/modify",
     {
       ...request,
-      ord_dvsn: request.ord_dvsn ?? "00",
-      rvse_cncl_dvsn_cd: "01",
+      market,
+      ...(market === "kr" ? { ord_dvsn: request.ord_dvsn ?? "00" } : {}),
       ...(options?.dryRun ? { dry_run: true } : {}),
     },
     options,
   );
+}
+
+export type OrderBuyableResult = ApiResponse<BuyableInfo> & { stale?: boolean; stale_reason?: string };
+
+/**
+ * 국장·미장 공용 매수 가능 조회. HTTP 502 + stale 은 마지막 확인 자료로 돌려준다
+ * (account.ts getBalance 와 같은 계약). stale 이 아닌 502 는 그대로 던진다.
+ */
+export async function getOrderBuyable(params: {
+  market: "kr" | "us";
+  stockCode: string;
+  price?: number;
+  exchange?: string;
+  session?: "daytime" | "pre" | "regular" | "after";
+}): Promise<OrderBuyableResult> {
+  const qs = new URLSearchParams({ market: params.market, stock_code: params.stockCode });
+  if (params.price != null && params.price > 0) qs.set("price", String(params.price));
+  if (params.exchange) qs.set("exchange", params.exchange);
+  if (params.session) qs.set("session", params.session);
+  try {
+    return await apiGet<OrderBuyableResult>(`/api/orders/buyable?${qs.toString()}`);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.statusCode !== 502 ||
+        error.payload?.stale !== true || !error.payload.data) throw error;
+    return error.payload as OrderBuyableResult;
+  }
 }

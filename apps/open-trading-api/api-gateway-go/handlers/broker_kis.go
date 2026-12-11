@@ -122,7 +122,7 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-pending", user(c), m, provider, normalizeExecutionProfile(profile), day)
 	scopeMode := executionScopeMode(m, provider, profile)
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
-		return c.JSON(mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload)))
+		return c.JSON(mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}))
 	}
 	cfg := d.Auth.Config()
 	if cfg == nil {
@@ -147,7 +147,7 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
+			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 			stale["stale"] = true
 			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
@@ -159,7 +159,7 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 	if err != nil {
 		logBrokerReadFailure("kis", trID, err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload))
+			stale := mergeOptimisticPending(user(c), scopeMode, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 			stale["stale"] = true
 			stale["stale_reason"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
 			stale["status"] = "error"
@@ -167,7 +167,7 @@ func (kisBroker) Pending(c *fiber.Ctx, d *Deps, profile string) error {
 		}
 		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
 	}
-	out = mergeOptimisticPending(user(c), scopeMode, out)
+	out = mergeOptimisticPending(user(c), scopeMode, out, reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 	storeMarketCache(cacheKey, trID, out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
 }
@@ -481,6 +481,10 @@ func kisAftermarketOrderDivision(intent string) (string, bool) {
 
 func applyKisOfficialPriceIntent(payload map[string]any, intent string) {
 	normalized := strings.ToLower(strings.TrimSpace(intent))
+	if normalized == "pre_offhours_close" {
+		payload["intent"] = normalized
+		return
+	}
 	if _, ok := kisAftermarketOrderDivision(normalized); ok {
 		payload["intent"] = normalized
 		return

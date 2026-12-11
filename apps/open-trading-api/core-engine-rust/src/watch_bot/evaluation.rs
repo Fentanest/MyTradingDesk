@@ -475,7 +475,6 @@ impl WatchBotManager {
         let execution_profile = snapshot.config.execution_profile.clone();
         let execution_capabilities = super::execution_policy::execution_capabilities(&execution_provider, money);
         // 모의 프로필은 제거됐다 — 어떤 프로필이 와도 실전 모드다.
-        let execution_mode_enum = Mode::Prod;
         let execution_account =
             super::fill_runtime::live_execution_account_scope(&state, &execution_provider);
         // Scope diagnostics are persisted only by the workspace reducer. This
@@ -503,7 +502,6 @@ impl WatchBotManager {
         }
         // N18: blocked candidates do not acquire order credentials. Existing
         // timeout/orphan cancellations acquire credentials on their own paths.
-        let mut kis_creds = None;
         // B2 브래킷(opt-in, 기본 OFF): 브로커 잔류 스톱은 KIS 실주문에서만. 함수 스코프로
         // 미리 캡처해 per-stock 루프 안에서 config를 재차용하지 않는다(차용 충돌 회피).
         let broker_stop_use = snapshot.config.use_broker_stop;
@@ -515,15 +513,6 @@ impl WatchBotManager {
         let broker_stop_spec = core_engine_rust::broker_stop_contract::spec(&execution_provider, execution_market);
         let broker_stop_eligible = broker_stop_use && !snapshot.config.dry_run
             && core_engine_rust::broker_stop_contract::is_supported(&execution_provider, execution_market);
-        let kis_account: Option<(String, String)> = if execution_provider == "kis" && !money.is_us()
-        {
-            state
-                .auth
-                .as_ref()
-                .map(|a| a.config().account_for(execution_mode_enum))
-        } else {
-            None
-        };
         let strategy_runtime = resolve_job_runtime(&state, &snapshot.config)?;
         let wake_on_repair = super::quote_runtime::uses_minute_wakeups(&snapshot.config, &strategy_runtime);
         if !wake_on_repair && runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event)) {
@@ -592,22 +581,8 @@ impl WatchBotManager {
         super::cycle_metrics::context(&snapshot.config);
         drop(_quotes_stage);
         let _account_stage = enter(Stage::AccountReconcile);
-        let (history_start_date, history_end_date) = if money.is_us() {
-            let trading_date = crate::us_session::at(Utc::now().timestamp()).trading_date;
-            let end = chrono::NaiveDate::parse_from_str(&trading_date, "%Y-%m-%d")
-                .unwrap_or_else(|_| Utc::now().date_naive());
-            (
-                (end - chrono::Duration::days(7))
-                    .format("%Y%m%d")
-                    .to_string(),
-                end.format("%Y%m%d").to_string(),
-            )
-        } else {
-            (
-                watch_bot_history_start_date(&snapshot.config),
-                crate::util::today_kst_date().format("%Y%m%d").to_string(),
-            )
-        };
+        let (history_start_date, history_end_date) =
+            super::gateway::watch_bot_history_date_window(Some(&snapshot.config), money, Utc::now());
         let account = async {
             if snapshot.config.dry_run {
                 Ok((
@@ -617,62 +592,21 @@ impl WatchBotManager {
                     Vec::<GatewayOrderHistoryOrder>::new(),
                 ))
             } else {
-                let (holdings, balance_summary, pending, order_history) = if money.is_us() {
-                    fetch_gateway_overseas_account(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                        &snapshot.config.stocks,
-                        &price_map,
-                        &history_start_date,
-                        &history_end_date,
-                        money,
-                    )
-                    .await?
-                } else {
-                    let order_history = fetch_gateway_order_history(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                        &history_start_date,
-                        &history_end_date,
-                    )
-                    .await?;
-                    let holdings = fetch_gateway_holdings(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                    )
-                    .await?;
-                    let balance_summary = fetch_gateway_balance_summary(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                    )
-                    .await?;
-                    let pending = fetch_gateway_pending(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &execution_profile,
-                    )
-                    .await?;
-                    (holdings, balance_summary, pending, order_history)
+                let market_ctx = super::gateway::GatewayMarketContext {
+                    client: &state.http,
+                    gateway_base: &state.gateway_internal_url,
+                    user_id,
+                    mode: &execution_profile,
+                    execution_provider: &execution_provider,
+                    execution_profile: &execution_profile,
+                    money,
+                    stocks: &snapshot.config.stocks,
                 };
+                let (holdings, balance_summary, pending, order_history) =
+                    super::gateway::fetch_gateway_market_account(
+                        &market_ctx, &price_map, &history_start_date, &history_end_date,
+                    )
+                    .await?;
                 let holdings_map: HashMap<String, GatewayHolding> = holdings
                     .into_iter()
                     .map(|holding| (holding.stock_code.to_uppercase(), holding))
@@ -831,7 +765,8 @@ impl WatchBotManager {
                 let allow_restore = !kill_switch && snapshot.runtime.status != "halted" && scope_block_reason.is_none();
                 let result = async {
                     stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
-                    stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await
+                    stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await?;
+                    stop_cycle.resolve_unresolved_submission(self, &mut updated, &mut expected_revision, &mut row).await
                 }.await;
                 if let Err(error) = result {
                     broker_stop::record_symbol_failure(&mut row, error)?;
@@ -845,6 +780,39 @@ impl WatchBotManager {
         }
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
         if !updated.config.dry_run {
+            // WTS #16: shared gateway reconciliation. Pull, re-decide with the
+            // Rust contract, apply the ledger effect once, then ACK. A transport
+            // failure leaves the gateway-side lock/unresolved state untouched.
+            let client = super::gateway_reconcile::ReconcileClient {
+                http: &state.http, base: &state.gateway_internal_url, user_id, mode,
+                provider: &execution_provider, profile: &execution_profile,
+            };
+            let contract = crate::calendar_contract::contract_dir().join("order-reconcile-v1.json");
+            match std::fs::read(contract).map_err(|_| "주문 대사 계약을 읽을 수 없습니다".to_string())
+                .and_then(|raw| serde_json::from_slice::<core_engine_rust::order_reconcile::Contract>(&raw)
+                    .map_err(|_| "주문 대사 계약 형식 오류".to_string()))
+            {
+                Ok(contract) => match client.pull_persist_ack(
+                    if money.is_us() { "us" } else { "kr" }, &mut updated, &contract,
+                    &execution_settings.costs, money,
+                    |snapshot| self.persist_job_update(
+                        &state.data_root, user_id, mode, workspace_kind, expected_revision,
+                        &execution_account, snapshot,
+                    ),
+                ).await {
+                    Ok((errors, revision)) => {
+                        if let Some(revision) = revision { expected_revision = revision; }
+                        if !errors.is_empty() {
+                            set_runtime_checkpoint(
+                                &mut updated.runtime, "order_reconcile_rejected",
+                                &format!("주문 대사 결과 적용 거부 · {}", errors.join(" / ")),
+                            );
+                        }
+                    }
+                    Err(reason) => tracing::warn!(job = %job_id, %reason, "gateway order reconcile unavailable"),
+                },
+                Err(reason) => tracing::warn!(job = %job_id, %reason, "order reconcile contract unavailable"),
+            }
             reconcile_unbound_live_order_intents(
                 &mut updated.fills,
                 &mut updated.approval_candidates,
@@ -905,45 +873,23 @@ impl WatchBotManager {
                     );
                 }
                 for cancellation in timeout_cancellations {
-                    let confirmed = if execution_capabilities.cancel == super::execution_policy::OrderAdapter::KisDomestic {
-                        n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
-                        let creds = kis_creds.as_ref().ok_or_else(|| {
-                            "한국투자증권 인증 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
-                        })?;
-                        let (account, product_code) = kis_account.as_ref().ok_or_else(|| {
-                            "한국투자증권 계좌 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
-                        })?;
-                        if cancellation.broker_org_no.trim().is_empty() {
-                            return Err(format!(
-                                "주문 {}의 주문 조직번호가 없어 시간 초과 주문을 취소하지 못했습니다",
-                                cancellation.order_id
-                            ));
-                        }
-                        cancel_broker_stop(
-                            &state.data_root,
-                            execution_mode_enum,
-                            creds,
-                            account,
-                            product_code,
-                            &cancellation.order_id,
-                            &cancellation.broker_org_no,
-                        )
-                        .await
-                    } else {
-                        cancel_gateway_broker_stop(
-                            &state.data_root,
-                            &state.http,
-                            &state.gateway_internal_url,
-                            user_id,
-                            &execution_profile,
-                            &execution_provider,
-                            &cancellation.order_id,
-                            &cancellation.stock_code,
-                            cancellation.remaining_quantity,
-                            &cancellation.broker_org_no,
-                        )
-                        .await
-                    };
+                    // 모든 증권사가 같은 게이트웨이 취소 경로를 쓴다. KIS는 원주문
+                    // 주문구분이 확인되면 그 값을, 미확인이면 빈 값을 보내 코어가
+                    // 원주문 원문에서 확인하게 한다(거래소·구분 추측 금지).
+                    let confirmed = cancel_gateway_broker_stop(
+                        &state.data_root,
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &cancellation.order_id,
+                        &cancellation.stock_code,
+                        cancellation.remaining_quantity,
+                        &cancellation.broker_org_no,
+                        cancellation.broker_ord_dvsn.as_deref(),
+                    )
+                    .await;
                     super::execution_policy::complete_timeout_cancellation(
                         &mut updated.fills,
                         &mut updated.execution_plans,
@@ -1448,11 +1394,6 @@ impl WatchBotManager {
                     )
                 } else {
                     let _history_stage = enter(Stage::StoreHistory);
-                    let candle_cache_key = crate::series_fetch::session_candle_cache_key(
-                        candle_session,
-                        &stock_code,
-                        &updated.config.signal_timeframe,
-                    );
                     let readiness = minute_view.as_ref().ok().copied().flatten();
                     let history = super::history::fetch_for_minute_input(
                         &state,
@@ -1559,14 +1500,6 @@ impl WatchBotManager {
                             candles, &mut clocks, &feed_1m, &updated.config.signal_timeframe, feed,
                             candle_session, candle_now.timestamp(),
                         )?;
-                        if candle_source_error.is_none() {
-                            if let Err(error) =
-                                state.candles.put(&candle_cache_key, candles.clone())
-                            {
-                                tracing::warn!(code = %stock_code, %error, "candle cache put failed");
-                                candle_source_error = Some("분봉 임시 저장 실패".to_string());
-                            }
-                        }
                     }
                     let mut boundary_evidence = boundary_minute_grid
                         .as_ref()
@@ -1657,14 +1590,6 @@ impl WatchBotManager {
                                 candles.push(bar);
                             }
                         }
-                        if candle_source_error.is_none() {
-                            if let Err(error) =
-                                state.candles.put(&candle_cache_key, candles.clone())
-                            {
-                                tracing::warn!(code = %stock_code, %error, "candle cache put failed");
-                                candle_source_error = Some("분봉 임시 저장 실패".to_string());
-                            }
-                        }
                     }
                     if !primary_forming { candles.truncate(closed_count); }
                     if candle_source_error.is_none() {
@@ -1729,6 +1654,10 @@ impl WatchBotManager {
                     process_started_at,
                     boundary_evidence,
                 )?
+                .with_grace_seconds(
+                    crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+                        .map_or(0, |mins| i64::from(mins) * 60),
+                )
                 .scoped(&updated.config.id, &stock_code);
                 row.name = if row.name.trim().is_empty() {
                     price_map
@@ -2105,7 +2034,16 @@ impl WatchBotManager {
                 let price_is_live = quote_still_fresh;
                 let signal = super::freshness::entry_signal(signal, &candle_health, price_is_live);
                 let signal = if matches!(signal.action, Action::Buy) {
-                    match session_context.entry_allowed_for_evaluation(updated.config.dry_run) {
+                    let entry_check = if crate::candle_time::minute_ncnt(
+                        &updated.config.signal_timeframe,
+                    )
+                    .is_some()
+                    {
+                        session_context.entry_allowed_for_intraday_evaluation(updated.config.dry_run)
+                    } else {
+                        session_context.entry_allowed_for_evaluation(updated.config.dry_run)
+                    };
+                    match entry_check {
                         Ok(()) => signal,
                         Err(reason) => strategy::SignalResult {
                             code: signal.code,
@@ -2482,7 +2420,7 @@ impl WatchBotManager {
                             if held_symbol.eq_ignore_ascii_case(&normalized_code) {
                                 continue;
                             }
-                            let held = match super::history::healthy_candles(
+                            let held = match super::history::healthy_candles_with_timing(
                                 &state,
                                 held_symbol,
                                 "self",
@@ -2491,6 +2429,7 @@ impl WatchBotManager {
                                 candle_now,
                                 lookback + 1,
                                 Some(history_deadline),
+                                updated.config.us_daily_signal_timing,
                             )
                             .await
                             {
@@ -2504,7 +2443,7 @@ impl WatchBotManager {
                                 continue;
                             }
                             match super::portfolio_risk::aligned_return_correlation(
-                                signal_candles,
+                                &candles[..closed_count],
                                 &held,
                                 lookback,
                             ) {
@@ -3217,7 +3156,36 @@ impl WatchBotManager {
                                 ("J", "krx")
                             }
                         } else {
-                            watch_bot_orderbook_axis_at(now_ts)
+                            match watch_bot_orderbook_axis_at(
+                                &state.data_root,
+                                &execution_provider,
+                                now_ts,
+                            ) {
+                                Ok(axis) => axis,
+                                Err(reason) => {
+                                    record_blocked_attempt(
+                                        row,
+                                        candidate.signal_label,
+                                        "orderbook_session_blocked",
+                                        &reason,
+                                    );
+                                    push_event(
+                                        &mut updated.events,
+                                        new_event(
+                                            "risk",
+                                            "warning",
+                                            Some(&row.code),
+                                            Some(&row.name),
+                                            reason,
+                                            false,
+                                            None,
+                                        ),
+                                    );
+                                    remaining_buy_candidates =
+                                        remaining_buy_candidates.saturating_sub(1);
+                                    continue;
+                                }
+                            }
                         };
                         let orderbook = fetch_gateway_orderbook(
                             &state.http,
@@ -3357,9 +3325,6 @@ impl WatchBotManager {
                 if n18_block_candidate(row, candidate.signal_label, !money.is_us(), Utc::now()) {
                     continue;
                 }
-                if execution_provider == "kis" && !money.is_us() {
-                    n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
-                }
                 // B2 OCO: 우리가 SELL을 내기 전에 잔류 브로커 스톱을 먼저 취소해 수량을 푼다
                 // (안 그러면 같은 수량에 우리 매도 + 브로커 스톱이 겹쳐 중복매도/공매도 위험).
                 if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT")
@@ -3415,10 +3380,15 @@ impl WatchBotManager {
                     // A4: 정적 us_session::at 은 조기 폐장을 모른다. 실주문
                     // 전송 직전에 달력 활성 세션과 브로커 주문창을 모두 확인한다
                     // (dry_run 은 위에서 이미 continue 하므로 영향 없음).
-                    if let Err(reason) = super::gateway::overseas_live_order_gate(
+                    let selected_session = (matches!(candidate.side, Side::Buy)
+                        && crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+                            .is_some())
+                    .then_some(candle_session);
+                    if let Err(reason) = super::gateway::overseas_live_order_gate_for_session(
                         &state.data_root,
                         &execution_provider,
                         Utc::now(),
+                        selected_session,
                     ) {
                         record_blocked_attempt(
                             row,
@@ -3446,17 +3416,12 @@ impl WatchBotManager {
                 };
                 let kis_domestic_route = if !money.is_us() && execution_provider == "kis" {
                     let now_ts = Utc::now().timestamp();
-                    let session = crate::session::MarketSession::from_unix(
-                        now_ts,
-                        &std::collections::HashSet::new(),
-                    );
-                    let session_seconds = ((now_ts + 9 * 3600).rem_euclid(86_400)) as i32;
                     let explicit_venue = explicit_domestic_venue
                         .as_ref()
                         .map(|choice| choice.0.as_str());
-                    match resolve_kis_domestic_route(
-                        session,
-                        session_seconds,
+                    match resolve_kis_domestic_route_live(
+                        &state.data_root,
+                        now_ts,
                         order_is_limit,
                         explicit_venue,
                     ) {
@@ -3672,95 +3637,46 @@ impl WatchBotManager {
                         return stop_cycle.gateway.dispatch("decision_input", command).await;
                     }
                     let gateway_input = super::gateway::GatewayOrderInput { request_id: &intent_id, input_until };
-                    if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
-                    submit_gateway_overseas_order(
-                        &state.data_root,
-                        &state.http,
-                        &state.gateway_internal_url,
+                    use super::execution_policy::OrderAdapter;
+                    let target = match execution_capabilities.submit {
+                        OrderAdapter::GatewayOverseas => super::gateway::MarketOrderTarget::Overseas {
+                            stock: overseas_stock
+                                .as_ref()
+                                .ok_or_else(|| "미장 주문 사전검증 결과가 없습니다".to_string())?,
+                        },
+                        OrderAdapter::GatewayDomestic => super::gateway::MarketOrderTarget::Domestic {
+                            stock_code: &candidate.stock_code,
+                            stock_name: &row.name,
+                            order_type: submission.order_type(),
+                            price: if order_is_limit {
+                                limit_price.round().max(1.0) as u64
+                            } else {
+                                0
+                            },
+                            venue: explicit_domestic_venue
+                                .as_ref()
+                                .map(|choice| choice.0.as_str()),
+                            stop_price: 0, // 일반 진입 주문(스톱 아님)
+                            config: Some(&updated.config),
+                            venue_fee_bps: execution_settings.costs.venue_fee_bps(&candidate.stock_code),
+                        },
+                        _ => return Err("선택한 증권사 주문 방식을 지원하지 않습니다".to_string()),
+                    };
+                    let market_ctx = super::gateway::GatewayMarketContext {
+                        client: &state.http,
+                        gateway_base: &state.gateway_internal_url,
                         user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        overseas_stock
-                            .as_ref()
-                            .ok_or_else(|| "미장 주문 사전검증 결과가 없습니다".to_string())?,
-                        action,
-                        quantity,
-                        submission,
-                        gateway_input,
+                        mode: &execution_profile,
+                        execution_provider: &execution_provider,
+                        execution_profile: &execution_profile,
+                        money,
+                        stocks: &updated.config.stocks,
+                    };
+                    super::gateway::submit_gateway_market_order(
+                        &state.data_root, &market_ctx, target, action, quantity, submission, gateway_input,
                     )
                     .await
-                } else if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayDomestic {
-                    submit_gateway_live_order(
-                        &state.data_root,
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &candidate.stock_code,
-                        &row.name,
-                        action,
-                        quantity,
-                        &execution_provider,
-                        submission.order_type(),
-                        if order_is_limit {
-                            limit_price.round().max(1.0) as u64
-                        } else {
-                            0
-                        },
-                        explicit_domestic_venue
-                            .as_ref()
-                            .map(|choice| choice.0.as_str()),
-                        0, // 일반 진입 주문(스톱 아님)
-                        Some(&updated.config),
-                        execution_settings.costs.venue_fee_bps(&candidate.stock_code),
-                        gateway_input,
-                    )
-                    .await
-                } else {
-                    let auth = state
-                        .auth
-                        .as_ref()
-                        .ok_or_else(|| "한국투자증권 연결 설정이 없습니다".to_string())?;
-                    let creds = kis_creds
-                        .as_ref()
-                        .ok_or_else(|| "한국투자증권 인증 정보가 없습니다".to_string())?;
-                    let (ord_dvsn, zero_price, excg_id) = kis_domestic_route
-                        .as_ref()
-                        .ok_or_else(|| "한국투자증권 국내 주문 사전 확인 결과가 없습니다".to_string())?;
-                    // 시간외 종가(05/06)·시장가(01)는 가격 0, 그 외 지정가는 limit_price.
-                    let price = if *zero_price || ord_dvsn == "01" {
-                        0
-                    } else if order_is_limit {
-                        limit_price.round().max(1.0) as u64
-                    } else {
-                        0
-                    };
-                    let order = OrderRequest {
-                        _mode: if execution_profile.eq_ignore_ascii_case("paper") {
-                            "vps".to_string()
-                        } else {
-                            "prod".to_string()
-                        },
-                        account: auth.config().account_for(execution_mode_enum).0,
-                        product_code: auth.config().account_for(execution_mode_enum).1,
-                        code: candidate.stock_code.clone(),
-                        side: candidate.side,
-                        qty: quantity,
-                        price,
-                        ord_dvsn: ord_dvsn.clone(),
-                        // B2 broker-resident stops are placed via a separate bracket
-                        // path, not the signal order, so the signal order carries none.
-                        cndt_pric: None,
-                        excg_id: excg_id.clone(),
-                    };
-                    let root = std::path::Path::new(&state.data_root);
-                    let window = kis_rest::order_execution_window(
-                        &state.data_root, &order, super::order_candle_guard::now(),
-                    ).map_err(|error| super::order_outcome::from_anyhow(root, error))?
-                     .with_input_validity(input_until);
-                    super::order_outcome::native(root,
-                        kis_rest::submit_order_in_window(execution_mode_enum, creds, &order, window).await)
-                } }).await;
+                }).await;
                 let live_order = match (&live_order, protected_scope) {
                     (Err(error), Some(scope))
                         if matches!(broker_stop::denial(error).as_deref(), Some("stale_candles" | "order_input_expired")) =>
@@ -3777,11 +3693,21 @@ impl WatchBotManager {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
                         "접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()
                     })?;
-                    Ok((order_id, extract_broker_org_no(&payload)))
+                    Ok((
+                        order_id,
+                        extract_broker_org_no(&payload),
+                        extract_broker_venue(&payload),
+                        extract_broker_ord_dvsn(&payload),
+                    ))
                 });
                 drop(_transport_stage);
                 match live_order_id {
-                    Ok((order_id, broker_org_no)) => {
+                    Ok((order_id, broker_org_no, broker_venue, broker_ord_dvsn)) => {
+                        let explicit_venue = explicit_domestic_venue
+                            .as_ref()
+                            .map(|choice| choice.0.as_str())
+                            .filter(|venue| matches!(*venue, "KRX" | "NXT" | "SOR"));
+                        let persisted_venue = broker_venue.as_deref().or(explicit_venue);
                         expected_revision = self
                             .bind_persisted_live_order_intent(
                                 &state.data_root,
@@ -3793,6 +3719,8 @@ impl WatchBotManager {
                                 &intent_id,
                                 &order_id,
                                 broker_org_no.as_deref(),
+                                persisted_venue,
+                                broker_ord_dvsn.as_deref(),
                             )
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
@@ -3807,6 +3735,12 @@ impl WatchBotManager {
                             .find(|fill| fill.client_intent_id.as_deref() == Some(&intent_id))
                         {
                             fill.broker_org_no = broker_org_no;
+                            if let Some(venue) = persisted_venue {
+                                fill.venue = Some(venue.to_string());
+                            }
+                            if let Some(dvsn) = broker_ord_dvsn {
+                                fill.broker_ord_dvsn = Some(dvsn);
+                            }
                         }
                         row.last_order_action = Some(candidate.signal_label.to_string());
                         row.last_order_status = Some("submitted".to_string());
@@ -3877,7 +3811,7 @@ impl WatchBotManager {
                                     parent_intent_id: &intent_id,
                                 };
                                 let (revision, child, placed) = self.submit_broker_stop_child(
-                                    &scope, expected_revision, row, stop_quantity, stop_limit, send,
+                                    &scope, expected_revision, row, stop_quantity, stop_limit, stop_venue, send,
                                 ).await?;
                                 expected_revision = revision;
                                 if let Some(parent) = updated.fills.iter_mut().find(|fill| fill.client_intent_id.as_deref() == Some(intent_id.as_str())) {
@@ -4190,6 +4124,39 @@ pub(super) fn extract_broker_org_no(payload: &serde_json::Value) -> Option<Strin
     })
 }
 
+pub(super) fn extract_broker_ord_dvsn(payload: &serde_json::Value) -> Option<String> {
+    let paths = [
+        &["data", "ord_dvsn"][..],
+        &["kis", "output", "ORD_DVSN"][..],
+        &["kis", "output", "ord_dvsn"][..],
+    ];
+    paths.into_iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(payload, |value, key| value.get(*key))?;
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+pub(super) fn extract_broker_venue(payload: &serde_json::Value) -> Option<String> {
+    let paths = [
+        &["data", "excg_id"][..],
+        &["kis", "output", "EXCG_ID_DVSN_CD"][..],
+        &["kis", "output", "excg_id_dvsn_cd"][..],
+    ];
+    paths.into_iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(payload, |value, key| value.get(*key))?;
+        let venue = value.as_str()?.trim();
+        matches!(venue, "KRX" | "NXT" | "SOR").then(|| venue.to_string())
+    })
+}
+
 /// True when any node in the plan references a `fund.*` source (테마 E §1.5),
 /// so the per-symbol fundamentals fetch is only paid for value/quality screens.
 fn graph_plan_uses_fundamentals(plan: &crate::graph_runtime::model::RuntimeGraphPlan) -> bool {
@@ -4327,25 +4294,6 @@ fn n18_block_candidate(
     }
 }
 
-async fn n18_kis_credentials(
-    state: &EngineState,
-    mode: kis_rest::Mode,
-    cached: &mut Option<kis_rest::Credentials>,
-) -> Result<(), String> {
-    if cached.is_none() {
-        let auth = state
-            .auth
-            .as_ref()
-            .ok_or_else(|| "한국투자증권 연결 설정이 없습니다".to_string())?;
-        *cached = Some(
-            auth.credentials(mode, "execution")
-                .await
-                .map_err(|e| e.to_string())?,
-        );
-    }
-    Ok(())
-}
-
 /// 진입 후 브로커 잔류 보호 스톱(SELL 스탑지정가)을 발주한다. KIS `CNDT_PRIC`(트리거)
 /// + 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
@@ -4370,41 +4318,6 @@ pub(super) async fn send_registered_broker_stop(
     Ok((id, organization))
 }
 
-fn broker_stop_cancel_request(
-    account: &str, product_code: &str, order_no: &str, org_no: &str,
-) -> kis_rest::CancelRequest {
-    kis_rest::CancelRequest {
-        _mode: "prod".to_string(),
-        account: account.to_string(),
-        product_code: product_code.to_string(),
-        krx_fwdg_ord_orgno: org_no.to_string(),
-        orgn_odno: order_no.to_string(),
-        // This legacy stop is created by place_broker_stop with explicit KRX.
-        excg_id: "KRX".into(),
-        ord_dvsn: kis_rest::kis_stop_ord_dvsn(),
-        rvse_cncl_dvsn_cd: "02".to_string(), // 취소
-        qty_all_ord_yn: "Y".to_string(),
-        qty: 0,
-        price: 0,
-    }
-}
-
-/// 잔류 보호 스톱 취소 결과를 상위 SELL 게이트에 전달한다.
-async fn cancel_broker_stop(
-    data_root: &str,
-    mode: kis_rest::Mode,
-    creds: &kis_rest::Credentials,
-    account: &str,
-    product_code: &str,
-    order_no: &str,
-    org_no: &str,
-) -> Result<(), String> {
-    let _transport_stage = enter(Stage::OrderTransport);
-    let cancel = broker_stop_cancel_request(account, product_code, order_no, org_no);
-    super::order_outcome::native(std::path::Path::new(data_root),
-        kis_rest::submit_cancel(mode, creds, &cancel).await).map(|_| ())
-}
-
 /// Live account exposure inputs. One unknown holding evaluation makes the
 /// whole exposure unknown (BUY only); it is never counted as 0.
 fn live_risk_holdings(holdings: &HashMap<String, GatewayHolding>) -> Option<Vec<(String, u64)>> {
@@ -4414,33 +4327,32 @@ fn live_risk_holdings(holdings: &HashMap<String, GatewayHolding>) -> Option<Vec<
         .collect()
 }
 
-// M1: 명시 거래소가 선택된 경우 그 거래소를 resolve_kis_order 에 직접 전달하고,
-// 계산된 EXCG_ID_DVSN_CD 가 요청과 다르면 사후 덮어쓰기 대신 fail-closed 한다.
-fn resolve_kis_domestic_route(
-    session: crate::session::MarketSession,
-    session_seconds: i32,
+// M1/D2: 공식 달력(wts-calendar.json) + 공용 계약(D515~D518)으로 KIS 국내 주문 라우팅을
+// 산출한다. 명시 거래소가 선택된 경우 직접 전달하고, 계산 결과와 다르면 사후 덮어쓰기 대신
+// fail-closed 한다.
+fn resolve_kis_domestic_route_live(
+    data_root: &str,
+    now_ts: i64,
     order_is_limit: bool,
     explicit_venue: Option<&str>,
 ) -> Result<(String, bool, String), String> {
-    let requested = explicit_venue.and_then(crate::session::Venue::parse);
-    let plan = crate::session::resolve_kis_order(
-        session,
-        session_seconds,
-        !order_is_limit,
-        requested,
-    );
-    if let Some(reason) = plan.blocked {
-        return Err(reason);
+    let intent = if order_is_limit { "limit" } else { "market" };
+    let requested = explicit_venue.unwrap_or("");
+    let out = crate::order_api::resolve_domestic_live_routing(
+        data_root, "kis", now_ts, intent, requested,
+    )?;
+    if !out.allowed {
+        return Err(out.block_reason_code);
     }
     if let Some(explicit) = explicit_venue {
-        if plan.excg_id != explicit {
+        if out.resolved_venue != explicit {
             return Err(format!(
                 "요청 거래소 {explicit} 와 계산 거래소 {} 가 다릅니다",
-                plan.excg_id
+                out.resolved_venue
             ));
         }
     }
-    Ok((plan.ord_dvsn, plan.zero_price, plan.excg_id.to_string()))
+    Ok((out.order_type_code, out.zero_price, out.resolved_venue))
 }
 
 #[cfg(test)]
@@ -4448,43 +4360,111 @@ mod tests {
     use super::*;
     use crate::graph_runtime::interpreter::GraphOrderSize;
 
-    /// M1: 명시 거래소가 resolve 결과와 다르면 사후 덮어쓰지 않고 fail-closed.
+    /// M1/D2/D515~D517: 달력 기반 공용 계약으로 명시·미지정 거래소·휴장·수능일 경계를 검증한다.
     #[test]
     fn kis_domestic_route_honors_explicit_venue() {
-        use crate::session::MarketSession;
-        let at = |h: i32, m: i32, s: i32| h * 3600 + m * 60 + s;
-        let session = |secs: i32| MarketSession::from_seconds_on(secs, true, "2026-09-14");
-        let route = super::resolve_kis_domestic_route(
-            session(at(16, 30, 0)),
-            at(16, 30, 0),
-            true,
-            Some("NXT"),
-        )
-        .expect("16:30 NXT is a valid NXT after-market limit");
-        assert_eq!(route, ("00".to_string(), false, "NXT".to_string()));
-        assert!(super::resolve_kis_domestic_route(
-            session(at(15, 45, 0)),
-            at(15, 45, 0),
-            true,
+        use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow, Contract};
+        use crate::wts_calendar::types::CalendarState;
+        let ts = |rfc3339: &str| {
+            chrono::DateTime::parse_from_rfc3339(rfc3339)
+                .expect("valid RFC3339")
+                .timestamp()
+        };
+        let temp = crate::test_temp::TestTempDir::new("cm02-eval-kis-route");
+        let root = temp.path().to_path_buf();
+        let d_open = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap();
+        let d_holiday = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
+        let d_suneung = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+
+        let mut suneung_krx =
+            crate::candle_expectations::tests::entry("kr", "krx", d_suneung, CalendarState::ConfirmedOpen);
+        let mut suneung_bounds = BoundaryOverrides {
+            suppressed_windows: vec![],
+            timezone: "Asia/Seoul".into(),
+            windows: vec![BoundaryWindow {
+                window_code: "regular".into(),
+                start: "10:00:00".into(),
+                end: "16:30:00".into(),
+            }],
+            candle_slot_contract_sha256: Contract::load().unwrap().sha256,
+            boundary_proof_id: String::new(),
+        };
+        let sources = suneung_krx
+            .proof
+            .source_refs
+            .iter()
+            .cloned()
+            .zip(suneung_krx.proof.source_row_hashes.iter().cloned())
+            .collect::<Vec<_>>();
+        suneung_bounds.boundary_proof_id =
+            boundary_proof_id("kr", "krx", &suneung_krx.date, &suneung_bounds, &sources);
+        suneung_krx.boundary_overrides = Some(suneung_bounds);
+
+        let entries = vec![
+            crate::candle_expectations::tests::entry("kr", "krx", d_open, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_open, CalendarState::RuleProjectedOpen),
+            crate::candle_expectations::tests::entry("kr", "krx", d_holiday, CalendarState::ConfirmedClosed),
+            crate::candle_expectations::tests::entry("kr", "nxt", d_holiday, CalendarState::ConfirmedClosed),
+            suneung_krx,
+        ];
+        crate::wts_calendar::write_fixture(&root, entries);
+        let root_str = root.to_str().unwrap();
+
+        // D516: 16:30 Some("NXT") limit -> ("00", false, "NXT"); None -> ("41", false, "KRX").
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T16:30:00+09:00"), true, Some("NXT")),
+            Ok(("00".to_string(), false, "NXT".to_string()))
+        );
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T16:30:00+09:00"), true, None),
+            Ok(("41".to_string(), false, "KRX".to_string()))
+        );
+        // D517 P3-PostClose-A: 15:45 Some("KRX") limit -> ("06", true, "KRX"), market -> Err.
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T15:45:00+09:00"), true, Some("KRX")),
+            Ok(("06".to_string(), true, "KRX".to_string()))
+        );
+        assert!(super::resolve_kis_domestic_route_live(
+            root_str,
+            ts("2026-10-06T15:45:00+09:00"),
+            false,
             Some("KRX"),
         )
         .is_err());
-        assert!(super::resolve_kis_domestic_route(
-            session(at(9, 0, 15)),
-            at(9, 0, 15),
+        // D517 P3-FailClosed: 09:00:15 Some("NXT") limit -> Err.
+        assert!(super::resolve_kis_domestic_route_live(
+            root_str,
+            ts("2026-10-06T09:00:15+09:00"),
             true,
             Some("NXT"),
         )
         .is_err());
-        // 명시 거래소가 없으면 기존 라우팅 결과를 그대로 쓴다.
-        let route = super::resolve_kis_domestic_route(
-            session(at(16, 30, 0)),
-            at(16, 30, 0),
+        // D515 P1-Auto-KRX + P1-K1: 08:35 None limit -> ("00", false, "KRX").
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-10-06T08:35:00+09:00"), true, None),
+            Ok(("00".to_string(), false, "KRX".to_string()))
+        );
+        // D2: holiday (2026-10-09 10:00) and missing calendar -> Err.
+        assert!(super::resolve_kis_domestic_route_live(
+            root_str,
+            ts("2026-10-09T10:00:00+09:00"),
             true,
             None,
         )
-        .expect("unspecified venue still routes");
-        assert_eq!(route.2, "KRX");
+        .is_err());
+        let absent = crate::test_temp::TestTempDir::new("cm02-eval-kis-absent");
+        assert!(super::resolve_kis_domestic_route_live(
+            absent.path().to_str().unwrap(),
+            ts("2026-10-06T10:00:00+09:00"),
+            true,
+            None,
+        )
+        .is_err());
+        // D2: Suneung boundary_overrides (regular 10:00~16:30) at 15:50 None limit -> ("00", false, "KRX").
+        assert_eq!(
+            super::resolve_kis_domestic_route_live(root_str, ts("2026-11-19T15:50:00+09:00"), true, None),
+            Ok(("00".to_string(), false, "KRX".to_string()))
+        );
     }
 
     #[test]
@@ -4686,15 +4666,15 @@ mod tests {
     }
 
     #[test]
-    fn swp4f1_legacy_protective_stop_cancel_is_confirmed_krx() {
-        let req = broker_stop_cancel_request("fixture", "01", "123", "org");
-        let body = kis_rest::cancel_body(&req).unwrap();
-        assert_eq!(body["EXCG_ID_DVSN_CD"], "KRX");
-        assert_eq!(body["ORGN_ODNO"], "123");
-        assert_eq!(body["RVSE_CNCL_DVSN_CD"], "02");
-        assert_eq!(body["ORD_DVSN"], "22");
-        assert_eq!(body["QTY_ALL_ORD_YN"], "Y");
-        assert_eq!(body["ORD_QTY"], "0");
+    fn swp4f1_broker_response_carries_original_venue_and_division() {
+        let payload = serde_json::json!({"data": {"excg_id": "NXT", "ord_dvsn": "00"}});
+        assert_eq!(extract_broker_venue(&payload).as_deref(), Some("NXT"));
+        assert_eq!(extract_broker_ord_dvsn(&payload).as_deref(), Some("00"));
+        assert_eq!(
+            extract_broker_venue(&serde_json::json!({"data": {"excg_id": "BOGUS"}})),
+            None
+        );
+        assert_eq!(extract_broker_ord_dvsn(&serde_json::json!({"data": {}})), None);
     }
 
     #[test]

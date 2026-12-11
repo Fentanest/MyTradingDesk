@@ -22,30 +22,21 @@ import {
 } from "react";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 import { useAuth, useExecutionBroker } from "@/hooks";
-import { getBuyableAmount } from "@/lib/api/account";
 import {
   cancelOrder,
   clearAccountCache,
   executeOrder,
+  getOrderBuyable,
   modifyOrder,
   type MutationRequestOptions,
 } from "@/lib/api/orders";
 import {
   getOverseasBrokerCapabilities,
-  getOverseasBuyableInfo,
   getOverseasHolidayCalendar,
   getOverseasSearchInfo,
   type OverseasBrokerCapabilities,
   type OverseasBrokerSessionPolicy,
 } from "@/lib/api/overseas-market";
-import {
-  postDaytimeOrder,
-  postDaytimeOrderRvsecncl,
-  postOrder,
-  postOrderResv,
-  postOrderRvsecncl,
-} from "@/lib/api/generated/overseasStockOrder";
-import type { GeneratedApiEnvelope } from "@/lib/api/generated/base";
 import { ApiError, normalizeApiErrorPayload, screenText } from "@/lib/api/client";
 import { isWebSessionUnsentAbort } from "@/lib/api/web-session";
 import type { DeskOrderCheckResult } from "./live/types";
@@ -76,7 +67,17 @@ import { canSkipOrderConfirmation, rememberOrderConfirmation, resetOrderConfirma
 import { DsConfirmSheet } from "@/components/ui/DsConfirmSheet";
 import { DeskOrderNumberInput, normalizeOrderInput, parseOrderPrice } from "./DeskOrderNumberInput";
 
+import { MODIFY_PARTIAL_FILL_MESSAGE, cancelBlockReason, deskOrderRowKey, isOrderProvenUnfilled, modifyQuantityBlockReason, orderAmendCancelContract } from "./orderQtyContract";
 import { ORDER_RESULT_LOCK_MESSAGE, orderResultLockKey, readOrderResultLock, subscribeOrderResultLock, lockOrderResult, clearOrderResultLock } from "./order-result-lock";
+import {
+  reconcileBlocksSend,
+  reconcileHalt,
+  reconcileNotices,
+  reconcileQueryNote,
+  reconcileSymbolLock,
+  type DeskReconcileView,
+} from "./order-reconcile-view";
+import { DeskReconcileNotices } from "./order-reconcile-ui";
 
 type Side = "BUY" | "SELL";
 type PriceType = "limit" | "market";
@@ -230,6 +231,8 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
   const blocked: Record<string, string> = {
     venue_unavailable_for_symbol: "이 종목은 선택한 거래소에서 주문할 수 없습니다.",
     session_unavailable: "현재 거래 시간에는 주문할 수 없습니다.",
+    order_session_unavailable: "현재 거래 시간에는 주문할 수 없습니다.",
+    order_session_ended: "거래 시간이 종료되어 주문을 전송하지 않았습니다.",
     n18_policy_unavailable: "지금은 주문할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     upstream_rejected: "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요.",
   };
@@ -289,12 +292,6 @@ export function overseasOrderExchangeForRoute(
   // 거래소를 알 수 없으면 빈 값 — 주문은 "거래소 확인 필요"로 이미 막혀 있고, 빈 값은 서버가 거절한다.
   const known = normalizeOverseasExchangeCode(exchange);
   return known ? orderExchangeForOverseasMarket(known) : "";
-}
-
-function isDryRunEnvelope(value: unknown): boolean {
-  return Boolean(
-    value && typeof value === "object" && (value as { dry_run?: boolean }).dry_run,
-  );
 }
 
 function usRouteAt(
@@ -380,6 +377,8 @@ export type DeskOrderController = {
   resultLocked: boolean;
   checkingOrders: boolean;
   checkOrders: () => Promise<void>;
+  /** D1·D2 서버 대사 상태 — 잠금 배너·주문 차단의 표시 원천. */
+  reconcile?: DeskReconcileView;
   resultUnlockPending: boolean;
   confirmResultUnlock: (accepted: boolean) => void;
   submit: () => Promise<void>;
@@ -405,6 +404,7 @@ export function useDeskOrderController({
   orderUnsupported = false,
   onRefresh,
   onCheckOrders,
+  reconcile,
 }: {
   market: MarketId;
   code: string;
@@ -423,6 +423,7 @@ export function useDeskOrderController({
   orderUnsupported?: boolean;
   onRefresh: () => void;
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
+  reconcile?: DeskReconcileView;
 }): DeskOrderController {
   const code = market === "kr" ? normalizeDomesticStockCode(selectedCode) : selectedCode;
   // 조회 전용 상품은 주문 관련 조회/키보드/제출을 전면 차단한다(취소·정정은 별도 경로).
@@ -445,6 +446,9 @@ export function useDeskOrderController({
   const [unlockCheck, setUnlockCheck] = useReducer((_old: { key: string; version: number } | null, next: { key: string; version: number } | null) => next, null);
   const currentLockKey = useRef(lockKey);
   currentLockKey.current = lockKey;
+  // 확인 모달을 기다리는 동안 서버 대사 잠금이 도착할 수 있다 — 최신값을 ref 로 유지한다.
+  const reconcileRef = useRef(reconcile);
+  reconcileRef.current = reconcile;
   useEffect(() => { setUnlockCheck(null); }, [lockKey]);
   const executionKey = JSON.stringify([provider, profile, selectionRevision, hydrated, authenticated, mode]);
   const orderCapabilityKey = JSON.stringify([executionKey, market, code, scopedState.side, effectiveEnabled]);
@@ -695,29 +699,23 @@ export function useDeskOrderController({
     dispatch({ type: "patch", patch: { buyableKey, buyable: null, buyableLoading: true,
       buyableErrorKey: buyableDisplayKey,
       buyableError: state.buyableErrorKey === buyableDisplayKey ? state.buyableError : null } });
-    const request =
-      market === "kr"
-        ? getBuyableAmount(code, deferredPrice)
-            .then((response) => {
-              if (response.status !== "success" || !response.data) {
-                throw new Error(screenText(response.message, "매수 가능 수량 조회 실패"));
-              }
-              return {
-                amount: response.data.amount, quantity: response.data.quantity_state === "unavailable" ? null : response.data.quantity,
-                estimated: response.data.quantity_state === "estimated",
-                ...(response.stale ? { staleReason: response.stale_reason || "이전 조회 자료" } : {}),
-              };
-            })
-        : getOverseasBuyableInfo(
-            code,
-            overseasOrderExchangeForRoute(exchange, "order"),
-            deferredPrice,
-            mode,
-            capabilitySession ?? undefined,
-          ).then((value) => {
-            if (!value) throw new Error("해외 매수 가능 수량 조회 실패");
-            return { amount: value.orderableAmount, quantity: value.maxOrderQty };
-          });
+    const request = getOrderBuyable({
+      market,
+      stockCode: code,
+      price: deferredPrice,
+      ...(market === "us"
+        ? { exchange: overseasOrderExchangeForRoute(exchange, "order"), session: capabilitySession ?? undefined }
+        : {}),
+    }).then((response) => {
+      if ((response.status !== "success" && !response.stale) || !response.data) {
+        throw new Error(screenText(response.message, "매수 가능 수량 조회 실패"));
+      }
+      return {
+        amount: response.data.amount, quantity: response.data.quantity_state === "unavailable" ? null : response.data.quantity,
+        estimated: response.data.quantity_state === "estimated",
+        ...(response.stale ? { staleReason: response.stale_reason || "이전 조회 자료" } : {}),
+      };
+    });
     void request
       .then((buyable: Buyable) => {
         if (!cancelled) {
@@ -814,11 +812,6 @@ export function useDeskOrderController({
   const orderTypeInvalid = !supportedOrderTypes.includes(state.priceType);
   const venueTypeInvalid = !!(venue && state.orderCapability?.venue_order_types?.[venue] && !state.orderCapability.venue_order_types[venue].includes(state.priceType));
   useEffect(() => { if (venueTypeInvalid && !state.dryRun) resetOrderConfirmation(market); }, [market, state.dryRun, venueTypeInvalid]);
-  const accountDigits = account?.accountNo?.replace(/\D/g, "") ?? "";
-  const cano = accountDigits.slice(0, 8);
-  const productCode = (account?.productCode ?? accountDigits.slice(8, 10))
-    .replace(/\D/g, "")
-    .slice(0, 2);
   const disabledReason = !enabled
     ? "주문을 사용할 수 없습니다"
     : market === "us" && !normalizeOverseasExchangeCode(exchange)
@@ -839,11 +832,9 @@ export function useDeskOrderController({
         ? brokerCapabilities?.requires_account_auth
           ? "한국투자증권 인증 후 주문할 수 있습니다"
           : `${providerLabel} 실행 계좌를 확인해 주세요`
-        : market === "us" && brokerCapabilities?.requires_account_auth && (!cano || !productCode)
-          ? "해외 주문 계좌번호 또는 상품코드를 확인하지 못했습니다"
-          : market === "us" && !usRoute.route
-            ? usRoute.label
-            : null;
+        : market === "us" && !usRoute.route
+          ? usRoute.label
+          : null;
 
   const mutationOptions = useMemo<MutationRequestOptions>(
     () => ({
@@ -868,6 +859,9 @@ export function useDeskOrderController({
       if (currentLockKey.current !== lockKey) return;
       if (success === "history_unsupported") {
         if (readOrderResultLock(lockKey) === checkedVersion) setUnlockCheck({ key: lockKey, version: checkedVersion });
+      } else if (success === "server_locked") {
+        // D1 — 서버 대사/잠금이 남아 있으면 주문 GET 성공만으로 해제하지 않는다.
+        dispatch({ type: "patch", patch: { error: null, message: "증권사 잠금이 남아 있습니다 · 관리자 확인이 필요합니다" } });
       } else if (success === true) {
         clearOrderResultLock(lockKey, checkedVersion);
         dispatch({ type: "patch", patch: { error: null, message: "주문 내역을 확인했습니다" } });
@@ -893,6 +887,9 @@ export function useDeskOrderController({
     if (market === "kr" && !code) return "종목코드를 확인해 주세요";
     if (!state.dryRun && !liveOrders.enabled) return liveOrders.message;
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
+    if (reconcileBlocksSend(reconcile?.status, code)) {
+      return "대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 주문할 수 없습니다";
+    }
     if (!hydrated) return "실행 계좌 설정 복원 중";
     if (orderTypeInvalid) return "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요";
     if (venueTypeInvalid) return "선택 거래소에서 현재 주문유형을 사용할 수 없습니다";
@@ -917,11 +914,11 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, reconcile, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
-    if (market === "kr") await clearAccountCache();
+    await clearAccountCache();
     await new Promise((resolve) => window.setTimeout(resolve, 1_200));
     onRefresh();
   }, [market, onRefresh]);
@@ -1013,73 +1010,35 @@ export function useDeskOrderController({
       if (!resolution) return;
       if (symbolUnconfirmedRef.current) { setError(WATCHLIST_SYMBOL_UNCONFIRMED); return; }
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
-      let dryRun = state.dryRun;
-      if (market === "kr") {
-        const request: OrderRequest = {
-          stock_code: code,
-          stock_name: name,
-          action: state.side,
-          order_type: state.priceType,
-          price: state.priceType === "limit" ? Math.round(effectivePrice) : undefined,
-          quantity,
-          capability_revision: resolution.capability_revision,
-          signal_reason: "신 데스크 수동 주문",
-          venue,
-        };
-        sent = true;
-        const response = await executeOrder(request, mutationOptions);
-        if (response.status !== "success") {
-          throw response;
-        }
-        dryRun = Boolean(response.dry_run);
-      } else {
-        const route = usRoute.route!;
-        const orderExchange = overseasOrderExchangeForRoute(exchange, route);
-        const common = {
-          CANO: cano,
-          ACNT_PRDT_CD: productCode,
-          OVRS_EXCG_CD: orderExchange,
-          PDNO: code,
-          ORD_QTY: String(quantity),
-          OVRS_ORD_UNPR: resolution.normalized_price.toFixed(2),
-          ORD_DVSN: resolution.resolved_order_type_code,
-          ORD_SVR_DVSN_CD: "0",
-          ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
-          ...(state.dryRun ? { dry_run: true } : {}),
-        };
-        sent = true;
-        let response: GeneratedApiEnvelope;
-        if (route === "daytime-order") {
-          response = await postDaytimeOrder(
-            { ...common, CTAC_TLNO: "", MGCO_APTM_ODNO: "", order_dv: state.side === "BUY" ? "buy" : "sell" },
-            mutationOptions,
-          );
-        } else if (route === "order-resv") {
-          response = await postOrderResv(
-            {
-              CANO: cano,
-              ACNT_PRDT_CD: productCode,
-              PDNO: code,
-              OVRS_EXCG_CD: orderExchange,
-              FT_ORD_QTY: String(quantity),
-              FT_ORD_UNPR3: resolution.normalized_price.toFixed(2),
-              ORD_DVSN: resolution.resolved_order_type_code,
-              ORD_SVR_DVSN_CD: "0",
-              ord_dv: state.side === "BUY" ? "usBuy" : "usSell",
-              ...(state.dryRun ? { dry_run: true } : {}),
-              ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
-            },
-            mutationOptions,
-          );
-        } else {
-          response = await postOrder(
-            { ...common, ord_dv: state.side === "BUY" ? "buy" : "sell", CTAC_TLNO: "", MGCO_APTM_ODNO: "", SLL_TYPE: state.side === "SELL" ? "00" : "" },
-            mutationOptions,
-          );
-        }
-        if (response.status !== "success") throw response;
-        dryRun = isDryRunEnvelope(response);
+      // 확인 모달 대기 중 도착한 서버 대사 잠금 — 전송 0회로 막는다.
+      if (reconcileBlocksSend(reconcileRef.current?.status, snapshot.stock_code)) {
+        setError("대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 주문할 수 없습니다");
+        return;
       }
+      const request: OrderRequest = {
+        market,
+        stock_code: code,
+        stock_name: name,
+        action: state.side,
+        order_type: state.priceType,
+        price: state.priceType === "limit" ? (market === "kr" ? Math.round(effectivePrice) : resolution.normalized_price) : undefined,
+        quantity,
+        capability_revision: resolution.capability_revision,
+        signal_reason: "신 데스크 수동 주문",
+        venue: market === "kr" ? venue : snapshot.requested_venue,
+        ...(market === "us"
+          ? {
+              route_kind: usRoute.route!,
+              ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
+            }
+          : {}),
+      };
+      sent = true;
+      const response = await executeOrder(request, mutationOptions);
+      if (response.status !== "success") {
+        throw response;
+      }
+      const dryRun = Boolean(response.dry_run);
       dispatch({
         type: "patch",
         patch: {
@@ -1098,7 +1057,7 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { submitting: false } });
     }
-  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, productCode, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, orderUnsupported, validate, venue]);
+  }, [provider, profile, resolveAndConfirm, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, orderUnsupported, validate, venue]);
 
   const requireMutationSafety = useCallback((label: string): boolean => {
     if (!state.dryRun && !liveOrders.enabled) { setError(liveOrders.message); return false; }
@@ -1121,44 +1080,35 @@ export function useDeskOrderController({
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
     }
+    const contract = orderAmendCancelContract(market, provider);
+    const blocked = cancelBlockReason(order, contract);
+    if (blocked) { setError(blocked); return; }
     if (market === "us" && provider !== "toss" && !usOrderExchange) {
       setError("원주문 거래소 확인 실패"); return;
     }
-    dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    dispatch({ type: "patch", patch: { actionBusy: deskOrderRowKey(order), error: null, message: null } });
     try {
-      let dryRun = state.dryRun;
-      if (market === "kr") {
-        const response = await cancelOrder(
-          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0 },
-          mutationOptions,
-        );
-        if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
-        dryRun = Boolean(response.dry_run);
-      } else {
-        if (usRoute.route !== "daytime-order" && usRoute.route !== "order") {
-          throw new Error("현재 세션에서는 미체결 취소 주문을 접수할 수 없습니다");
-        }
-        const body = {
-          CANO: cano,
-          ACNT_PRDT_CD: productCode,
-          OVRS_EXCG_CD: usOrderExchange,
-          PDNO: orderCode,
-          ORGN_ODNO: order.orderNo,
-          RVSE_CNCL_DVSN_CD: "02",
-          // An unknown remaining quantity still allows the cancel; the broker validates it.
-          ORD_QTY: String(order.openQty != null ? Math.max(1, order.openQty) : order.qty ?? 0),
-          OVRS_ORD_UNPR: "0",
-          MGCO_APTM_ODNO: "",
-          ORD_SVR_DVSN_CD: "0",
-          ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
-          ...(state.dryRun ? { dry_run: true } : {}),
-        };
-        const response = usRoute.route === "daytime-order"
-          ? await postDaytimeOrderRvsecncl({ ...body, CTAC_TLNO: "" }, mutationOptions)
-          : await postOrderRvsecncl(body, mutationOptions);
-        if (response.status !== "success") throw new Error(formatMutationErrorMessage(response, "주문 요청 실행 실패"));
-        dryRun = isDryRunEnvelope(response);
+      if (market === "us" && usRoute.route !== "daytime-order" && usRoute.route !== "order") {
+        throw new Error("현재 세션에서는 미체결 취소 주문을 접수할 수 없습니다");
       }
+      const response = await cancelOrder(
+        market === "kr"
+          ? { market, order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0, ...(provider === "kis" ? { qty_all_ord_yn: "Y" as const } : {}) }
+          : {
+              market,
+              order_no: order.orderNo,
+              org_no: order.orgNo ?? "",
+              stock_code: orderCode,
+              venue: usOrderExchange,
+              // 확인된 미체결 잔량만 보낸다. 잔량 미확인이면 0 이나 원주문량으로 대신하지 않는다.
+              qty: order.openQty ?? undefined,
+              route_kind: usRoute.route as "order" | "daytime-order",
+              ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
+            },
+        mutationOptions,
+      );
+      if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
+      const dryRun = Boolean(response.dry_run);
       dispatch({ type: "patch", patch: { message: dryRun ? "주문 점검 완료: 취소는 실제 전송되지 않았습니다" : "미체결 주문 취소가 접수되었습니다" } });
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
@@ -1167,12 +1117,16 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [cano, capabilitySession, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
+  }, [capabilitySession, market, mutationOptions, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
 
   const modify = useCallback(async (order: DeskOrder, nextQuantity: number, nextPrice: number) => {
     const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : (order.code ?? "").trim().toUpperCase();
     if (!orderCode) { setError("원주문 종목코드 확인 실패"); return; }
     if (readOrderResultLock(orderResultLockKey(provider, profile, market, orderCode))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
+    if (reconcileHalt(reconcile?.status) || reconcileSymbolLock(reconcile?.status, orderCode)) {
+      setError("대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 정정할 수 없습니다");
+      return;
+    }
     if (!order.orderNo || !requireMutationSafety("정정")) return;
     const usOrderExchange = market === "us" ? overseasOrderExchangeForRoute(order.orderVenue, usRoute.route ?? "order") : "";
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
@@ -1185,47 +1139,39 @@ export function useDeskOrderController({
       setError("정정 수량과 가격을 확인해 주세요");
       return;
     }
-    dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    const contract = orderAmendCancelContract(market, provider);
+    const quantityBlocked = modifyQuantityBlockReason(order, nextQuantity, contract);
+    if (quantityBlocked) { setError(quantityBlocked); return; }
+    if (!contract.modifyOnPartialFill && !isOrderProvenUnfilled(order)) { setError(MODIFY_PARTIAL_FILL_MESSAGE); return; }
+    dispatch({ type: "patch", patch: { actionBusy: deskOrderRowKey(order), error: null, message: null } });
     let sent = false;
     try {
       const snapshot: OrderResolutionRequest = { operation: "modify", market, stock_code: orderCode, action: order.side === "매수" ? "BUY" : "SELL", quantity: nextQuantity, price: market === "kr" ? Math.round(nextPrice) : Number(nextPrice.toFixed(2)), order_type: "limit", order_no: order.orderNo, org_no: order.orgNo ?? "" };
       const resolution = await resolveAndConfirm(snapshot, "주문 정정 확인", market === "us" ? (usOrderExchange || undefined) : order.orderVenue);
       if (!resolution) return;
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
-      let dryRun = state.dryRun;
-      if (market === "kr") {
-        sent = true;
-        const response = await modifyOrder(
-          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision },
-          mutationOptions,
-        );
-        if (!response.success) throw response;
-        dryRun = Boolean(response.dry_run);
-      } else {
-        if (usRoute.route !== "daytime-order" && usRoute.route !== "order") {
-          throw new Error("현재 세션에서는 미체결 정정 주문을 접수할 수 없습니다");
-        }
-        const body = {
-          CANO: cano,
-          ACNT_PRDT_CD: productCode,
-          OVRS_EXCG_CD: usOrderExchange,
-          PDNO: orderCode,
-          ORGN_ODNO: order.orderNo,
-          RVSE_CNCL_DVSN_CD: "01",
-          ORD_QTY: String(nextQuantity),
-          OVRS_ORD_UNPR: nextPrice.toFixed(2),
-          MGCO_APTM_ODNO: "",
-          ORD_SVR_DVSN_CD: "0",
-          ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
-          ...(state.dryRun ? { dry_run: true } : {}),
-        };
-        sent = true;
-        const response = usRoute.route === "daytime-order"
-          ? await postDaytimeOrderRvsecncl({ ...body, CTAC_TLNO: "" }, mutationOptions)
-          : await postOrderRvsecncl(body, mutationOptions);
-        if (response.status !== "success") throw response;
-        dryRun = isDryRunEnvelope(response);
+      // 확인 모달 대기 중 도착한 서버 대사 잠금 — 정정 전송 0회.
+      if (reconcileBlocksSend(reconcileRef.current?.status, snapshot.stock_code)) {
+        setError("대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 정정할 수 없습니다");
+        return;
       }
+      if (market === "us" && usRoute.route !== "daytime-order" && usRoute.route !== "order") {
+        throw new Error("현재 세션에서는 미체결 정정 주문을 접수할 수 없습니다");
+      }
+      sent = true;
+      const response = await modifyOrder(
+        { market, order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: market === "kr" ? order.orderVenue : usOrderExchange, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision,
+          ...(market === "kr" && provider === "kis" ? { qty_all_ord_yn: order.openQty != null && snapshot.quantity === order.openQty ? "Y" as const : "N" as const } : {}),
+          ...(market === "us"
+            ? {
+                route_kind: usRoute.route as "order" | "daytime-order",
+                ...(brokerCapabilities?.overseas_session_field && capabilitySession ? { session: capabilitySession } : {}),
+              }
+            : {}) },
+        mutationOptions,
+      );
+      if (!response.success) throw response;
+      const dryRun = Boolean(response.dry_run);
       dispatch({ type: "patch", patch: { message: dryRun ? "주문 점검 완료: 정정은 실제 전송되지 않았습니다" : "미체결 주문 정정이 접수되었습니다" } });
       sent = false; // A successful response already established the outcome.
       if (!dryRun) await refreshAfterMutation();
@@ -1235,7 +1181,7 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
+  }, [provider, profile, resolveAndConfirm, capabilitySession, market, mutationOptions, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route, reconcile]);
 
   return {
     state: { ...state, buyable: currentBuyable, buyableLoading,
@@ -1270,6 +1216,7 @@ export function useDeskOrderController({
     estimatedAmount: effectivePrice > 0 && quantity > 0 ? effectivePrice * quantity : 0,
     resultLocked: !!lockVersion,
     checkingOrders,
+    reconcile,
     resultUnlockPending: unlockCheck?.key === lockKey && unlockCheck.version === lockVersion,
     confirmResultUnlock,
     checkOrders,
@@ -1360,6 +1307,10 @@ export function DeskTradePanel({
         </span>
       </div>
       <div className="ds-stack" style={{ padding: "6px var(--ds-space-md)", gap: 6, minHeight: 0, overflow: "auto" }}>
+        <DeskReconcileNotices
+          notices={reconcileNotices(controller.reconcile?.status, controller.code)}
+          queryNote={reconcileQueryNote(controller.reconcile?.status)}
+        />
         {controller.transmissionVenue ? <div className="ds-row" data-testid="order-venue"><span>전송 거래소</span><strong>{({ NAS: "나스닥", NASD: "나스닥", NYS: "뉴욕증권거래소", NYSE: "뉴욕증권거래소", AMS: "아멕스", AMEX: "아멕스" } as Record<string, string>)[controller.transmissionVenue] ?? controller.transmissionVenue}</strong></div> : <div className="ds-row" data-testid="order-exchange-unresolved">거래소 확인 필요</div>}
         {controller.transmissionVenue === "거래소 확인 실패" ? <p className="ds-hint" style={{ margin: 0 }}>주문 시 다시 확인합니다.</p> : null}
         {state.orderCapability?.basis === "rule_projected" ? <small data-testid="order-calendar-basis">거래일·세션: 규정 기준</small> : null}

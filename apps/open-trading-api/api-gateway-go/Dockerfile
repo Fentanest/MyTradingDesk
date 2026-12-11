@@ -49,6 +49,7 @@ COPY contracts/intraday-evidence-v1.schema.json contracts/generated/intraday-evi
 COPY contracts/index-observation-v1.schema.json /app/contracts/
 COPY contracts/order-reconcile-v1.json /app/contracts/
 COPY contracts/broker-stop-contract.json /app/contracts/
+COPY contracts/order-session-routing-contract.json /app/contracts/
 COPY docker/runtime-entrypoint.sh /usr/local/bin/runtime-entrypoint.sh
 COPY backtester/templates /opt/mytradingdesk/default-templates
 

@@ -49,7 +49,9 @@ GROUPS = {
         "api-gateway-go/ls/n18_supervised.go", "api-gateway-go/toss/client.go",
         "api-gateway-go/toss/n18_identity.go", "api-gateway-go/toss/n18_supervised.go",
         "order-guard-go/wire.go", "order-guard-go/prepared.go", "order-guard-go/draft.go",
-        "order-guard-go/supervised.go", "order-guard-go/evidence.go",
+        "order-guard-go/supervised.go", "order-guard-go/evidence.go", "order-guard-go/locks.go",
+        "api-gateway-go/handlers/order_reconcile_wiring.go",
+        "api-gateway-go/handlers/order_reconcile_source.go",  # L2-16: read-only reconcile page reader (GET /api/v1/orders and conditional-orders list reads); no order create/modify/cancel.
     ]),
     "runtime_order_response": ("Codx: core order response", "Order response classification and reconciliation evidence", [
         "core-engine-rust/src/order_response.rs",
@@ -61,14 +63,14 @@ GROUPS = {
     "test_fixture": ("Codx: focused regression owners", "Loopback or synthetic command fixtures, not production bypasses", [
         "core-engine-rust/src/n18_order_guard_tests.rs", "core-engine-rust/src/n18_kis_transport_tests.rs",
         "core-engine-rust/src/n18_supervised_tests.rs", "order-guard-go/n18_test.go",
-        "order-guard-go/egress_test.go", "order-guard-go/interim_regression_test.go",
+        "order-guard-go/egress_test.go", "order-guard-go/interim_regression_test.go", "order-guard-go/d2_d1_test.go",
         "ls-coordinator/n18_test.go", "ls-coordinator/n18_supervised_test.go",
         "api-gateway-go/ls/client_v2_test.go", "api-gateway-go/ls/n18_supervised_test.go",
         "api-gateway-go/kiwoom/client_test.go", "api-gateway-go/kiwoom/n18_test.go",
         "api-gateway-go/kiwoom/n18_supervised_test.go", "api-gateway-go/kis/client_test.go",
         "api-gateway-go/kis/halt_status_test.go", "api-gateway-go/kis/history_cache_test.go",
         "api-gateway-go/kis/restore_r57_w1_test.go",
-        "api-gateway-go/handlers/order_trid_test.go", "api-gateway-go/handlers/toss_domestic_test.go",
+        "api-gateway-go/handlers/order_trid_test.go", "api-gateway-go/handlers/unified_orders_test.go", "api-gateway-go/handlers/toss_domestic_test.go",
         "api-gateway-go/handlers/n18_orders_test.go", "api-gateway-go/handlers/n18_supervised_test.go",
         "api-gateway-go/handlers/overseas_broker_test.go", "api-gateway-go/handlers/broker_products_test.go",
         "api-gateway-go/toss/n18_test.go",
@@ -95,6 +97,8 @@ GROUPS = {
         # SW-INT2 F2 review A §5: fake Toss server fails the test on any non-GET ("read-only fixture");
         # overseas order-history paging read only.
         "api-gateway-go/handlers/overseas_broker_orders_test.go",
+        # L2-16: httptest fake Toss/KIS/LS read-only reconcile readers; every mock serves list GETs only.
+        "api-gateway-go/handlers/order_reconcile_source_test.go",
         # L1 order-response contracts: loopback httptest servers / synthetic vectors only; no real order send path.
         "api-gateway-go/toss/order_token_test.go", "ls-coordinator/egress_test.go",
         "order-guard-go/ls_response_test.go", "order-guard-go/order_response_test.go",
