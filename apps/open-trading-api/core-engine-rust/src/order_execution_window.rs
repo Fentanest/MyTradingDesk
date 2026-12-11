@@ -698,6 +698,40 @@ pub(crate) fn for_gateway(
                     &serde_json::json!({"ORD_DVSN":division,"EXCG_ID_DVSN_CD":venue}), now)?
                     .context("stock session window missing")
             };
+            if provider == "kis" {
+                // 브로커 잔류 스톱은 정규 KRX 스톱지정가 후보 하나만 쓴다.
+                if order["stop_price"].as_u64().unwrap_or(0) > 0
+                    || order["use_broker_stop"].as_bool() == Some(true)
+                {
+                    return active("22", "KRX");
+                }
+                let regular = active("00", venue);
+                if !matches!(venue, "KRX" | "SOR") {
+                    return regular;
+                }
+                // 일반 국내 주문은 Go OrderAuthority 와 코어 order_api 가 실제
+                // ORD_DVSN+EXCG_ID 로 다시 좁히므로, 지금 활성인 후보 중 가장
+                // 늦게 끝나는 세션만 상한으로 돌려준다.
+                let mut best: Option<ExecutionWindow> = None;
+                let mut last_error = None;
+                for candidate in [
+                    regular,
+                    active("05", "KRX"),
+                    active("06", "KRX"),
+                    active("41", "KRX"),
+                ] {
+                    match candidate {
+                        Ok(window) => {
+                            best = Some(match best {
+                                Some(previous) if previous.end_utc >= window.end_utc => previous,
+                                _ => window,
+                            });
+                        }
+                        Err(error) => last_error = Some(error),
+                    }
+                }
+                return best.ok_or_else(|| last_error.unwrap_or_else(guard::invalid));
+            }
             let regular = active("00", venue);
             if matches!(provider, "kiwoom" | "ls") && matches!(venue, "KRX" | "SOR") {
                 // Go still selects the actual venue, order code and window.

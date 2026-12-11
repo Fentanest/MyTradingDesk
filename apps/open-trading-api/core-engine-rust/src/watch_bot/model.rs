@@ -1126,6 +1126,10 @@ pub struct WatchBotFill {
     pub order_type: Option<String>,
     #[serde(default)]
     pub venue: Option<String>,
+    /// 원주문 응답의 `ord_dvsn`(예: "00" 지정가, "22" 스톱지정가). 구 저장본에는
+    /// 없으므로 default 로 읽고, 취소 시 원주문 구분 확인에 쓴다.
+    #[serde(default)]
+    pub broker_ord_dvsn: Option<String>,
     #[serde(default)]
     pub broker_org_no: Option<String>,
     #[serde(default)]

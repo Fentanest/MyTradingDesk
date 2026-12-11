@@ -9,6 +9,11 @@ use std::future::Future;
 pub(super) const LS_LANE: &str = "background-repair/backfill";
 pub(super) const MAX_CALLS: usize = 128;
 
+tokio::task_local! {
+    pub(super) static LS_CALL_LANE: Option<&'static str>;
+    pub(super) static MAX_PAGES: Option<usize>;
+}
+
 // The primary cache read may extend a KIS stock minute request to validate
 // saved overlap. The prefix outside the requested range needs only its anchors.
 tokio::task_local! {
@@ -972,7 +977,7 @@ impl BrokerProvider {
             let send = async {
                 coordinator.execute(ExecuteInput {
                 tr,
-                lane: LS_LANE,
+                lane: LS_CALL_LANE.try_with(|l| *l).ok().flatten().unwrap_or(LS_LANE),
                 cursor: &cts_date,
                 work_unit: &work,
                 body: &body,
@@ -1028,7 +1033,7 @@ impl BrokerProvider {
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
             // LS's documented no-data result is an empty completed query,
             // not a transport failure. It never establishes verified no-trade.
-            if !r.key.index() && payload["rsp_cd"] == "IGW40011" {
+            if payload["rsp_cd"] == "IGW40011" {
                 if payload[format!("{tr}OutBlock1")].as_array().is_some_and(|rows| !rows.is_empty()) {
                     return Err(Failure::invalid());
                 }
@@ -1211,6 +1216,13 @@ impl BrokerProvider {
             // Range coverage is a valid stopping boundary; no walk of irrelevant history.
             if date(&cts_date)? < source_start {
                 if let Some(observation) = batch.observation.as_mut() { observation.reached_floor = true; }
+                break;
+            }
+            // Caller-capped first screen: only when more pages are really needed
+            // (the requested range is not yet covered) keep what was received and
+            // report the unread rest.
+            if MAX_PAGES.try_with(|m| *m).ok().flatten().is_some_and(|m| *calls - initial_calls >= m) {
+                batch.pending_before = Some(end_of_received(r, &batch));
                 break;
             }
         }

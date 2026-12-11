@@ -451,6 +451,7 @@ pub fn legacy_session_token(raw: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 pub fn session_storage_axis(session: &str, daily_or_longer: bool) -> Result<&'static str, String> {
     let session = normalize_session_token(session)
         .ok_or_else(|| format!("unknown market_session: {session}"))?;

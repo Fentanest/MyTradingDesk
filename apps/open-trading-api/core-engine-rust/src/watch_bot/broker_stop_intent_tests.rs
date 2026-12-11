@@ -153,6 +153,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
             &parent_id,
             "7654321",
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -392,6 +394,8 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
                 revision,
                 &parent_id,
                 "7654321",
+                None,
+                None,
                 None,
             )
             .await

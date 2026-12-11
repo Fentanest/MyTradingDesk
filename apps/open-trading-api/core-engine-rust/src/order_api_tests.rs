@@ -107,7 +107,7 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
                         state,
                         req,
                         || fixed,
-                        move |_, _, order| {
+                        move |_, _, order, _| {
                             sends.fetch_add(1, Ordering::SeqCst);
                             assert_eq!(order.code, "0005D0");
                             assert_eq!(order.excg_id, venue);
@@ -524,4 +524,190 @@ fn suppressed_boundary_window_does_not_open_live_order_session() {
     session.nxt = NxtPhase::Closed;
     apply_boundary_windows(&mut session, "nxt", &unsuppressed, 17 * 3600).unwrap();
     assert_eq!(session.nxt, NxtPhase::After, "control window must open NXT");
+}
+
+fn cancel_for(venue: &str, ord_dvsn: &str) -> kis_rest::CancelRequest {
+    kis_rest::CancelRequest {
+        _mode: "prod".into(),
+        account: "12345678".into(),
+        product_code: "01".into(),
+        krx_fwdg_ord_orgno: "00950".into(),
+        orgn_odno: "0000000017".into(),
+        excg_id: venue.into(),
+        ord_dvsn: ord_dvsn.into(),
+        rvse_cncl_dvsn_cd: "02".into(),
+        qty_all_ord_yn: "Y".into(),
+        qty: 0,
+        price: 0,
+    }
+}
+
+/// P0: 지정가 시간 초과 취소는 원주문의 거래소·주문구분을 그대로 보낸다.
+#[test]
+fn timeout_cancel_sends_original_venue_and_division_never_stop_defaults() {
+    for venue in ["NXT", "KRX"] {
+        // 워치봇 자동 취소는 ord_dvsn 을 빈 값으로 보내고 원주문 확인값(00)을 쓴다.
+        let dvsn = resolve_cancel_ord_dvsn(Some(""), Some("00".into())).unwrap();
+        let body = kis_rest::cancel_body(&cancel_for(venue, &dvsn)).unwrap();
+        assert_eq!(body["EXCG_ID_DVSN_CD"], venue);
+        assert_eq!(body["ORD_DVSN"], "00");
+    }
+}
+
+#[test]
+fn timeout_cancel_fails_closed_when_original_division_unknown_or_conflicting() {
+    assert_eq!(
+        resolve_cancel_ord_dvsn(Some(""), None).unwrap_err(),
+        "원주문 주문구분 확인 실패"
+    );
+    assert_eq!(
+        resolve_cancel_ord_dvsn(Some("22"), Some("00".into())).unwrap_err(),
+        "원주문 주문구분 불일치"
+    );
+    // 수동 UI 하위 호환: 명시값 + 구 pending(구분 없음), 생략 + 구분 없음.
+    assert_eq!(resolve_cancel_ord_dvsn(Some("00"), None).unwrap(), "00");
+    assert_eq!(resolve_cancel_ord_dvsn(None, None).unwrap(), "00");
+    assert_eq!(resolve_cancel_ord_dvsn(None, Some("05".into())).unwrap(), "05");
+    // 거래소 미확인이면 취소 본문 자체가 만들어지지 않는다.
+    assert!(kis_rest::cancel_body(&cancel_for("", "00")).is_err());
+}
+
+/// P0 end to end through the real `order_cancel` handler: JSON parsing, original
+/// lookup (loopback gateway), division resolution, cancel body and session window
+/// are real; only the physical KIS send and the clock are injected.
+#[tokio::test]
+async fn order_cancel_handler_sends_original_venue_and_division_or_nothing() {
+    use base64::Engine;
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("kis-cancel-handler");
+    let root = test_temp.path().to_path_buf();
+    std::fs::create_dir_all(root.join("shared")).unwrap();
+    std::fs::write(
+        root.join("shared/wts-calendar.json"),
+        include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+    )
+    .unwrap();
+    let key = root.join("key");
+    std::fs::write(&key, vec![b'k'; 64]).unwrap();
+    struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+    let _restore = Restore(vec![
+        ("FILL_STREAM_SECRET_FILE", std::env::var_os("FILL_STREAM_SECRET_FILE")),
+        ("WTS_LIVE_ORDERS_ENABLED", std::env::var_os("WTS_LIVE_ORDERS_ENABLED")),
+    ]);
+    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+    std::env::set_var("WTS_LIVE_ORDERS_ENABLED", "true");
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00+09:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    for (case, pending, requested_venue, requested, want_send) in [
+        ("nxt-timeout-cancel", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "", "", Some(("NXT", "00"))),
+        ("nxt-forged-krx-rejected", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "KRX", "", None),
+        ("krx-timeout-cancel", json!({"venue":"KRX","ord_dvsn_cd":"00"}), "", "", Some(("KRX", "00"))),
+        ("unknown-venue", json!({"venue":"","ord_dvsn_cd":"00"}), "", "", None),
+        ("unknown-division", json!({"venue":"NXT","ord_dvsn_cd":""}), "", "", None),
+        ("conflicting-division", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "", "22", None),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut row = json!({"order_no":"0000000017","org_no":"00950","stock_code":"005930","unfilled_qty":1});
+        row.as_object_mut().unwrap().extend(pending.as_object().unwrap().clone());
+        let gateway = axum::Router::new().fallback(move || {
+            let row = row.clone();
+            async move { Json(json!({"data":{"orders":[row]}})) }
+        });
+        let gateway_task = tokio::spawn(async move { axum::serve(listener, gateway).await.unwrap() });
+        let mut state = crate::series_fetch::tests::n7f_test_state(&root, &base);
+        state.auth = Some(AuthManager::new_with_cache_dir(
+            KisConfig {
+                my_app: "fixture".into(),
+                my_sec: "fixture".into(),
+                my_acct_stock: "12345678".into(),
+                my_prod: "01".into(),
+                ..Default::default()
+            },
+            state.http.clone(),
+            root.join("tokens"),
+        ));
+        let state = Arc::new(state);
+        let sent: Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+        let sink = sent.clone();
+        let body = json!({"mode":"prod","access_token":"fixture","order_no":"0000000017",
+            "org_no":"00950","stock_code":"005930","ord_dvsn":requested,"venue":requested_venue});
+        let Json(response) = order_cancel_with(
+            state,
+            Default::default(),
+            serde_json::to_vec(&body).unwrap().into(),
+            move || at,
+            move |_mode, _creds, body, _window| async move {
+                sink.lock().unwrap().push(body);
+                Ok(json!({"rt_cd":"0"}))
+            },
+        )
+        .await;
+        gateway_task.abort();
+        let sent = sent.lock().unwrap();
+        match want_send {
+            Some((venue, dvsn)) => {
+                assert_eq!(sent.len(), 1, "{case}: {response}");
+                assert_eq!(sent[0]["EXCG_ID_DVSN_CD"], venue, "{case}");
+                assert_eq!(sent[0]["ORD_DVSN"], dvsn, "{case}");
+            }
+            None => {
+                assert!(sent.is_empty(), "{case}: sent despite unconfirmed original");
+                assert_eq!(response["sent"], json!(false), "{case}: {response}");
+            }
+        }
+    }
+
+    // A signed dependent stop cancel with an unknown send failure stays unknown.
+    let state = {
+        let mut state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
+        state.auth = Some(AuthManager::new_with_cache_dir(
+            KisConfig {
+                my_app: "fixture".into(),
+                my_sec: "fixture".into(),
+                my_acct_stock: "12345678".into(),
+                my_prod: "01".into(),
+                ..Default::default()
+            },
+            state.http.clone(),
+            root.join("tokens"),
+        ));
+        Arc::new(state)
+    };
+    let raw = serde_json::to_vec(&json!({
+        "schema_version":1,"request_id":"cancel-1","operation_id":"op-1",
+        "issued_at_utc":at.timestamp(),"end_utc":0,"input_valid_until_utc":at.timestamp()+600,
+        "input_validity_reason":"dependent_stop_cancel","market":"kr","provider":"kis",
+        "profile":"prod","user_id":"fixture",
+        "order":{"order_no":"0000000017","org_no":"00950","venue":"KRX","ord_dvsn":"22",
+            "rvse_cncl_dvsn_cd":"02"}
+    }))
+    .unwrap();
+    let signature = crate::order_execution_window::sign_gateway_order_input(&raw).unwrap();
+    let body = json!({"mode":"prod","access_token":"fixture","order_no":"0000000017",
+        "org_no":"00950","stock_code":"005930","ord_dvsn":"22",
+        "_watch_bot_order_input":{"raw_base64":base64::engine::general_purpose::STANDARD.encode(raw),"signature":signature}});
+    let Json(response) = order_cancel_with(
+        state,
+        Default::default(),
+        serde_json::to_vec(&body).unwrap().into(),
+        move || at,
+        |_mode, _creds, _body, _window| async move { anyhow::bail!("fixture uncertain failure") },
+    )
+    .await;
+    assert_eq!(response["sent"], Value::Null, "{response}");
+    assert_eq!(response["outcome"], "outcome_unknown");
+    assert_eq!(response["error_code"], "result_indeterminate");
 }

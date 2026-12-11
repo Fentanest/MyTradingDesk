@@ -1198,7 +1198,7 @@ async function confirmedMutation(operation: "submit" | "modify", send: (request:
   h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
   await h.r.settle(); h.r.render().setConfirmLive(true); await h.r.settle();
-  const run = operation === "submit" ? h.r.render().submit() : h.r.render().modify({ orderNo: "F5", code: "005930", side: "매수", openQty: 1, orderVenue: "KRX" }, 1, 100);
+  const run = operation === "submit" ? h.r.render().submit() : h.r.render().modify({ orderNo: "F5", code: "005930", side: "매수", qty: 1, openQty: 1, status: "접수", orderVenue: "KRX" }, 1, 100);
   h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
   const resolution = { capability_revision: "fixture", normalized_price: 100, resolved_venue: "KRX", capability: {} };
   h.calls.preview.at(-1).resolve(resolution); await h.r.settle();
@@ -1988,7 +1988,7 @@ test("L2 (1): US cancel binds original orderVenue and code across regular and da
 test("L2 (2): US modify binds original orderVenue and code across regular and daytime routes", async () => {
   const regularMs = Date.parse("2026-12-08T15:00:00Z"); // Tue 10:00 ET -> route "order"
   const daytimeMs = Date.parse("2026-12-08T02:00:00Z"); // Tue 11:00 KST -> route "daytime-order"
-  const order = { orderNo: "1001", code: "IBM", orderVenue: "NYSE", openQty: 3, side: "매수" };
+  const order = { orderNo: "1001", code: "IBM", orderVenue: "NYSE", qty: 3, openQty: 3, side: "매수" };
 
   for (const [clockMs, expectedRoute, expectedEndpoint] of [
     [regularMs, "order", "order-rvsecncl"],
