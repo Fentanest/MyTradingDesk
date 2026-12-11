@@ -41,6 +41,7 @@ type OperatorCredentialValidator func(ctx context.Context, credentialID string) 
 
 func RegisterSystemOps(g fiber.Router, d *Deps) {
 	RegisterN18Supervised(g, d)
+	RegisterOrderReconcileAdmin(g, d)
 	g.Post("/challenges", issueOperatorChallenge(d))
 	g.Post("/credentials/:credential_id/validate", validateCredentialManually(d))
 	g.Post("/official-calendar/collect", collectOfficialCalendarManually(d))

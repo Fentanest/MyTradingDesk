@@ -73,6 +73,13 @@ type Deps struct {
 	MarketCalendar *MarketCalendarService
 	WTSCalendar    *WTSCalendar // shared publisher and operator collection control
 	OrderAuthority *OrderAuthority
+	// OrderReconcile is the shared persistent intent/reconcile ledger. It is
+	// always injected in main; unit tests may leave it nil to keep their
+	// in-memory Deps behavior unchanged.
+	OrderReconcile *OrderReconcileService
+	// OrderAccountRef supplies the non-secret account scope when a broker
+	// configuration exposes a stable account identifier.
+	OrderAccountRef func(provider, profile string) string
 	// FillStream 은 내부 체결통보 SSE(/internal/fills/stream)의 공유 비밀·주입점.
 	// FillBus 가 nil 이면 MarketData 를 쓴다(테스트는 가짜를 넣는다).
 	FillStream *FillStreamControl

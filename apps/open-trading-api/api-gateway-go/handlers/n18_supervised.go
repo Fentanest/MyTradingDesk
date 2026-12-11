@@ -356,7 +356,10 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			c.bindings.Halt()
 			result.Outcome = "outcome_unknown"
 		}
-		if result.Outcome == "outcome_unknown" {
+		if result.Outcome == "outcome_unknown" && !result.EvidencePersisted {
+			// D2: only an unknown with complete, hash-verified evidence is a
+			// symbol-scoped lock (held by the evidence store). Anything else is
+			// damaged/absent evidence and halts the whole connection.
 			c.issuer.Halt()
 			c.bindings.Halt()
 		}

@@ -29,6 +29,11 @@ type EvidenceStore struct {
 	boot   string
 	clock  Clock
 	halted bool
+	// D2: per-symbol locks never halt the connection. D1 restore is explicit,
+	// generation-guarded and never automatic.
+	locks          map[string]*SymbolLock
+	lockGeneration int64
+	haltGeneration int64
 }
 type EvidenceAttempt struct {
 	store           *EvidenceStore
@@ -40,20 +45,23 @@ type EvidenceAttempt struct {
 	deadline        time.Duration
 }
 type Result struct {
-	Decision    *ResponseDecision `json:"order_response,omitempty"`
-	Phase       string            `json:"phase,omitempty"`
-	Code        string            `json:"code,omitempty"`
-	Message     string            `json:"message,omitempty"`
-	Session     *ResponseTiming   `json:"session,omitempty"`
-	Raw         []byte            `json:"-"`
-	ID          string            `json:"request_id"`
-	Sent        bool              `json:"sent"`
-	Outcome     string            `json:"outcome"`
-	Status      int               `json:"http_status"`
-	RequestSHA  string            `json:"request_sha256"`
-	ResponseSHA string            `json:"response_sha256"`
-	SentAt      string            `json:"sent_at"`
-	CompletedAt string            `json:"completed_at"`
+	Decision *ResponseDecision `json:"order_response,omitempty"`
+	Phase    string            `json:"phase,omitempty"`
+	Code     string            `json:"code,omitempty"`
+	Message  string            `json:"message,omitempty"`
+	Session  *ResponseTiming   `json:"session,omitempty"`
+	Raw      []byte            `json:"-"`
+	ID       string            `json:"request_id"`
+	Sent     bool              `json:"sent"`
+	// EvidencePersisted marks a complete, hash-verified private record. Senders
+	// use it to tell a D2 symbol-only unknown apart from damaged evidence.
+	EvidencePersisted bool   `json:"evidence_persisted,omitempty"`
+	Outcome           string `json:"outcome"`
+	Status            int    `json:"http_status"`
+	RequestSHA        string `json:"request_sha256"`
+	ResponseSHA       string `json:"response_sha256"`
+	SentAt            string `json:"sent_at"`
+	CompletedAt       string `json:"completed_at"`
 }
 
 // A failed RPC has no evidence that a physical send did or did not happen.
@@ -88,9 +96,20 @@ func NewEvidenceStore(root string, clock Clock) (*EvidenceStore, error) {
 	if clock == nil {
 		clock = NewClock()
 	}
-	s := &EvidenceStore{root: root, boot: boot, clock: clock}
+	s := &EvidenceStore{root: root, boot: boot, clock: clock, locks: map[string]*SymbolLock{}}
 	if e = privateDir(root); e != nil {
 		return nil, e
+	}
+	if e = privateDir(locksDir(root)); e != nil {
+		return nil, e
+	}
+	if raw, err := privateRead(filepath.Join(root, "halt.state.json"), MaxCommandBytes); err == nil {
+		var state struct {
+			Generation int64 `json:"generation"`
+		}
+		if StrictDecode(raw, &state) == nil && state.Generation > 0 {
+			s.haltGeneration = state.Generation
+		}
 	}
 	entries, e := os.ReadDir(root)
 	if e != nil {
@@ -100,8 +119,8 @@ func NewEvidenceStore(root string, clock Clock) (*EvidenceStore, error) {
 		if entry.Name() == "HALTED" {
 			s.halted = true
 		}
-		if !entry.IsDir() {
-			if entry.Name() != "HALTED" {
+		if entry.Name() == "locks" || !entry.IsDir() {
+			if entry.Name() != "HALTED" && entry.Name() != "locks" && !entry.IsDir() {
 				s.halted = true
 			}
 			continue
@@ -111,12 +130,23 @@ func NewEvidenceStore(root string, clock Clock) (*EvidenceStore, error) {
 		// artifact, including an orphan result, requires the complete proof.
 		for _, name := range []string{"attempt.json", "result.json", "response.private.bin"} {
 			if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-				if !completeEvidence(dir) {
+				unknown, valid := resolveEvidence(dir)
+				if !valid {
 					s.halted = true
+				} else if unknown {
+					// D2: a complete outcome_unknown record protects only its
+					// symbol scope; it does not block the whole connection.
+					if e := s.lockFileLocked(dir); e != nil {
+						s.halted = true
+					}
 				}
 				break
 			}
 		}
+	}
+	s.loadLocksLocked()
+	if s.halted && s.haltGeneration == 0 {
+		s.haltGeneration = 1
 	}
 	return s, nil
 }
@@ -151,57 +181,6 @@ func privateRead(path string, limit int64) ([]byte, error) {
 		return nil, errors.New("n18_evidence_invalid")
 	}
 	return raw, nil
-}
-func completeEvidence(dir string) bool {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return false
-	}
-	files := make(map[string][]byte)
-	for _, name := range []string{"command.private.json", "request.private.json", "binding.private.json", "attempt.json", "response.private.bin", "result.json"} {
-		limit := int64(MaxCommandBytes)
-		if name == "response.private.bin" {
-			limit = MaxResponseBytes
-		}
-		raw, err := privateRead(filepath.Join(dir, name), limit)
-		if err != nil {
-			return false
-		}
-		files[name] = raw
-	}
-	var c Command
-	var marker attemptMarker
-	var result Result
-	if StrictDecode(files["command.private.json"], &c) != nil || StrictDecode(files["attempt.json"], &marker) != nil || StrictDecode(files["result.json"], &result) != nil {
-		return false
-	}
-	if result.Outcome == "not_sent" {
-		completed, e := time.Parse(time.RFC3339Nano, result.CompletedAt)
-		return e == nil && marker.Phase == "pre_send" && result.Phase == "pre_send_rejected" && !result.Sent && result.SentAt == "" && result.Status == 0 && (result.Code == "order_session_ended" || result.Code == "order_input_expired") &&
-			len(c.ID) == 64 && strings.Trim(c.ID, "0123456789abcdef") == "" && c.ID == filepath.Base(dir) && c.IssuerBoot != "" && c.EgressBoot != "" && c.PolicyRevision != "" && marker.ID == c.ID && marker.Digest == c.Digest() && marker.IssuerBoot == c.IssuerBoot && marker.EgressBoot == c.EgressBoot && !marker.AttemptAt.IsZero() && !completed.Before(marker.AttemptAt) &&
-			c.ExecutionWindow != nil && c.ExecutionWindow.StartUTC > 0 && c.ExecutionWindow.EndUTC > c.ExecutionWindow.StartUTC && c.ExecutionWindow.ExpiredDenial(completed) != nil && c.ExecutionWindow.ExpiredDenial(completed).Code == result.Code && result.ID == c.ID && result.RequestSHA == c.BodyDigest && len(files["response.private.bin"]) == 0 && result.ResponseSHA == Digest(nil) && VerifyWire(c, files["request.private.json"], files["binding.private.json"]) == nil
-	}
-	sent, e1 := time.Parse(time.RFC3339Nano, result.SentAt)
-	completed, e2 := time.Parse(time.RFC3339Nano, result.CompletedAt)
-	if len(c.ID) != 64 || strings.Trim(c.ID, "0123456789abcdef") != "" || c.ID != filepath.Base(dir) || c.IssuerBoot == "" || c.EgressBoot == "" || c.PolicyRevision == "" ||
-		marker.ID != c.ID || marker.Digest != c.Digest() || marker.IssuerBoot != c.IssuerBoot || marker.EgressBoot != c.EgressBoot ||
-		marker.AttemptAt.IsZero() || e1 != nil || e2 != nil || sent.Before(marker.AttemptAt) || completed.Before(sent) || !sent.Before(c.ExpiresAt) || c.ExpiresAt.Sub(marker.AttemptAt) > 60*time.Second ||
-		result.ID != c.ID || !result.Sent || (result.Outcome != "observed" && result.Outcome != "rejected") || result.Status < 100 || result.Status > 599 ||
-		result.RequestSHA != c.BodyDigest || result.ResponseSHA != Digest(files["response.private.bin"]) {
-		return false
-	}
-	decision := ClassifyOrderResponse(c.Provider, c.Path, c.TR, result.Status, files["response.private.bin"], true)
-	if decision.Outcome == ResponseUnknown || (result.Outcome == "rejected" && decision.Outcome != ResponseRejected) {
-		return false
-	}
-	if result.Decision != nil {
-		saved, _ := json.Marshal(result.Decision)
-		expected, _ := json.Marshal(decision)
-		if !bytes.Equal(saved, expected) {
-			return false
-		}
-	}
-	return VerifyWire(c, files["request.private.json"], files["binding.private.json"]) == nil
 }
 func (s *EvidenceStore) Boot() string    { return s.boot }
 func (s *EvidenceStore) Available() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.halted }
@@ -245,7 +224,10 @@ func (s *EvidenceStore) halt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.halted = true
+	s.haltGeneration++
 	_ = exclusiveFile(filepath.Join(s.root, "HALTED"), []byte("response evidence incomplete; reconcile before further supervised orders\n"))
+	raw, _ := json.Marshal(map[string]int64{"generation": s.haltGeneration})
+	_ = atomicPrivateFile(filepath.Join(s.root, "halt.state.json"), raw)
 }
 
 // A sender's mandatory journal may fail after raw evidence was captured. Keep
@@ -266,6 +248,9 @@ func (s *EvidenceStore) Prepare(c Command, raw []byte, credentials []byte) (*Evi
 	defer s.mu.Unlock()
 	if s.halted {
 		return nil, errors.New("n18_supervised_halted")
+	}
+	if c.Operation != Cancel && s.symbolLockedLocked(c) {
+		return nil, errors.New("n18_symbol_reconcile_locked")
 	}
 	if len(c.ID) != 64 || strings.Trim(c.ID, "0123456789abcdef") != "" {
 		return nil, Invalid()
@@ -305,6 +290,9 @@ func (a *EvidenceAttempt) checkAtLocked(now time.Time) error {
 	}
 	if a.store.halted {
 		return errors.New("n18_supervised_halted")
+	}
+	if a.command.Operation != Cancel && a.store.symbolLockedLocked(a.command) {
+		return errors.New("n18_symbol_reconcile_locked")
 	}
 	if !now.Before(a.command.ExpiresAt) || a.store.clock.Mono() >= a.deadline {
 		return errors.New("n18_grant_expired")
@@ -386,8 +374,13 @@ func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, trans
 		a.store.halt()
 		return result, errors.New("n18_result_evidence_failed")
 	}
+	result.EvidencePersisted = true
 	if result.Outcome == "outcome_unknown" {
-		a.store.halt()
+		// D2: the six evidence files are durable and hash-consistent, so this
+		// order's symbol scope alone is locked. The connection stays open.
+		if e := a.store.LockSymbol(a.command, "주문 결과 미확인"); e != nil {
+			a.store.halt()
+		}
 	}
 	return result, nil
 }
