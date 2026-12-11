@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -459,6 +460,26 @@ func (kisBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPri
 	}
 	storeMarketCache(cacheKey, trID, out, buyableCacheTTL, buyableCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
+}
+
+func (kisBroker) overseasBuyableRaw(c *fiber.Ctx, d *Deps, mode, code, exchange string, price float64) ([]byte, error) {
+	if d == nil || d.KIS == nil || d.Auth == nil {
+		return nil, fmt.Errorf("kis client not configured")
+	}
+	cfg := d.Auth.Config()
+	if cfg == nil {
+		return nil, fmt.Errorf("config not loaded")
+	}
+	acct, prod := acctNumbers(cfg, mode)
+	if err := validateConfiguredAccount(mode, acct, prod); err != nil {
+		return nil, err
+	}
+	trID := "TTTS3007R"
+	if mode != "prod" {
+		trID = "VTTS3007R"
+	}
+	return d.KIS.Call(executionKISContext(c), user(c), mode, fiber.MethodGet, "/uapi/overseas-stock/v1/trading/inquire-psamount", trID,
+		map[string]string{"CANO": acct, "ACNT_PRDT_CD": prod, "OVRS_EXCG_CD": exchange, "OVRS_ORD_UNPR": fmt.Sprintf("%.4f", price), "ITEM_CD": code}, nil)
 }
 
 // applyKisBrokerStop injects stop_price into the core-engine order body for a B2
