@@ -250,7 +250,7 @@ type kisApprovalEntry struct {
 func newKISApprovals(baseURL string) *kisApprovals {
 	return &kisApprovals{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		client:  &http.Client{Timeout: 15 * time.Second},
+		client:  &http.Client{Timeout: 15 * time.Second, Transport: ipv4Transport()},
 		cache:   map[string]kisApprovalEntry{},
 	}
 }

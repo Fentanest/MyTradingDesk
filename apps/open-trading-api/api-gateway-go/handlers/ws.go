@@ -13,6 +13,7 @@ import (
 	fhws "github.com/fasthttp/websocket"
 	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 // RegisterWS wires /api/realtime/:tr_id/:tr_key to the Rust core-engine WS.
@@ -99,7 +100,7 @@ func bridge(client *websocket.Conn, d *Deps, upstreamPath string) {
 	dialer := *fhws.DefaultDialer
 	var stopDialClose func() bool
 	dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(dialCtx, network, addr)
+		conn, err := netdial.DialContext(dialCtx, network, addr)
 		if err == nil {
 			stopDialClose = context.AfterFunc(ctx, func() { _ = conn.Close() })
 		}

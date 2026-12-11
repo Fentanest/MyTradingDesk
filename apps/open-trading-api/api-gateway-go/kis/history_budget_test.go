@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +19,22 @@ import (
 
 const mk4KR = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 const historyIndex = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
+
+// holdForTest seizes the single lease as an in-flight business request would.
+// releaseForTest returns it through the same handoff path as production.
+func (p *historyBudget) holdForTest() {
+	p.mu.Lock()
+	p.leased = true
+	p.mu.Unlock()
+}
+
+func (p *historyBudget) releaseForTest() { p.release() }
+
+func (p *historyBudget) queuedForTest() (foreground, background int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.foreground), len(p.background)
+}
 
 func TestMK4PhysicalCredentialsExactTuplesAndOneAttempt(t *testing.T) {
 	t.Setenv("KIS_COLLECTION_RPS", "20")
@@ -196,5 +214,198 @@ func TestWTSCollectionPoolHasOneProdMember(t *testing.T) {
 	pool := newHistoryBudget(owner)
 	if pool.err != nil || pool.owner != owner {
 		t.Fatal("single-key WTS configuration must retain one PROD REST member")
+	}
+}
+
+func waitHistoryQueue(t *testing.T, p *historyBudget, foreground, background int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		gotForeground, gotBackground := p.queuedForTest()
+		if gotForeground == foreground && gotBackground == background {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queue=(fg %d, bg %d), want (fg %d, bg %d)", gotForeground, gotBackground, foreground, background)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestHistoryBudgetForegroundBeatsQueuedBackground(t *testing.T) {
+	p := newHistoryBudget(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture"}))
+	if p.err != nil {
+		t.Fatal(p.err)
+	}
+	p.holdForTest()
+
+	granted := make(chan string, 4)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	start := func(label string, ctx context.Context) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.acquire(ctx); err != nil {
+				granted <- label + ":error"
+				return
+			}
+			granted <- label
+			<-release
+			p.release()
+		}()
+	}
+	for index := 0; index < 3; index++ {
+		start("background", WithHistoryBackground(context.Background()))
+	}
+	waitHistoryQueue(t, p, 0, 3)
+	start("foreground", context.Background())
+	waitHistoryQueue(t, p, 1, 3)
+
+	p.releaseForTest()
+	if first := <-granted; first != "foreground" {
+		t.Fatalf("first released grant = %q, want foreground", first)
+	}
+	close(release)
+	wg.Wait()
+}
+
+func TestHistoryBudgetMixedPriorityKeepsOneSendAndInterval(t *testing.T) {
+	t.Setenv("KIS_COLLECTION_RPS", "10")
+	t.Setenv("KIS_PROD_COLLECTION_PERCENT", "50")
+	var mu sync.Mutex
+	var inFlight, maxInFlight int
+	var sends []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, time.Now().In(time.FixedZone("KST", 9*3600)).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
+			return
+		}
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		sends = append(sends, time.Now())
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"rt_cd":"0"}`))
+	}))
+	defer server.Close()
+	client := NewClient(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture", ProdUrl: server.URL}))
+
+	var wg sync.WaitGroup
+	for index := 0; index < 4; index++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			ctx := auth.WithKISOrigin(context.Background(), "history_cache")
+			if index%2 == 1 {
+				ctx = WithHistoryBackground(ctx)
+			}
+			if _, _, err := client.CallWithHeadersLimitBeforeSend(ctx, "", "prod", "GET", mk4KR, "FHKST03010100",
+				map[string]string{"FID_PERIOD_DIV_CODE": "D"}, nil, nil, 1, nil); err != nil {
+				t.Error(err)
+			}
+		}(index)
+	}
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sends) != 4 {
+		t.Fatalf("physical sends=%d, want 4", len(sends))
+	}
+	if maxInFlight != 1 {
+		t.Fatalf("max in-flight=%d, want 1", maxInFlight)
+	}
+	for index := 1; index < len(sends); index++ {
+		if gap := sends[index].Sub(sends[index-1]); gap < 190*time.Millisecond {
+			t.Fatalf("collection interval weakened: send %d followed after %v", index, gap)
+		}
+	}
+}
+
+func TestHistoryBudgetCancelledWaiterDoesNotStarveFollower(t *testing.T) {
+	p := newHistoryBudget(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture"}))
+	if p.err != nil {
+		t.Fatal(p.err)
+	}
+	p.holdForTest()
+
+	cancelledContext, cancel := context.WithCancel(WithHistoryBackground(context.Background()))
+	cancelledResult := make(chan error, 1)
+	go func() {
+		_, err := p.acquire(cancelledContext)
+		cancelledResult <- err
+	}()
+	waitHistoryQueue(t, p, 0, 1)
+
+	foregroundGranted := make(chan struct{}, 1)
+	go func() {
+		if _, err := p.acquire(context.Background()); err == nil {
+			foregroundGranted <- struct{}{}
+		}
+	}()
+	waitHistoryQueue(t, p, 1, 1)
+
+	cancel()
+	if err := <-cancelledResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter error = %v", err)
+	}
+	waitHistoryQueue(t, p, 1, 0)
+
+	p.releaseForTest()
+	select {
+	case <-foregroundGranted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("foreground follower starved after cancelled background waiter")
+	}
+	p.release()
+}
+
+func TestNewClientKeepsTransportContracts(t *testing.T) {
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "prod", MySec: "sec"}))
+	api, ok := c.http.Transport.(*http.Transport)
+	if !ok || c.http.Timeout != 15*time.Second || api.DialContext == nil {
+		t.Fatalf("api transport contract lost: %T %v", c.http.Transport, c.http.Timeout)
+	}
+	calendar, ok := c.calendarHTTP.Transport.(*http.Transport)
+	if !ok || c.calendarHTTP.Timeout != 15*time.Second || c.calendarHTTP.CheckRedirect == nil ||
+		!calendar.DisableKeepAlives || calendar.ForceAttemptHTTP2 || calendar.DialContext == nil {
+		t.Fatalf("calendar transport contract lost: %+v", calendar)
+	}
+}
+
+type roundTripFunc struct {
+	roundTrip func(*http.Request) (*http.Response, error)
+}
+
+func (f *roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f.roundTrip(request)
+}
+
+func TestCollectionHTTPPreservesMockTransportAndHardensRealTransport(t *testing.T) {
+	mock := &roundTripFunc{roundTrip: func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	}}
+	original := &http.Client{Transport: mock}
+	hardened := collectionHTTP(original)
+	if hardened == original || hardened.Transport != mock || hardened.CheckRedirect == nil {
+		t.Fatal("mock RoundTripper contract not preserved")
+	}
+
+	base := &http.Transport{ForceAttemptHTTP2: true}
+	real := collectionHTTP(&http.Client{Transport: base})
+	transport, ok := real.Transport.(*http.Transport)
+	if !ok || !transport.DisableKeepAlives || transport.ForceAttemptHTTP2 ||
+		transport.TLSNextProto == nil || transport.DialContext == nil {
+		t.Fatalf("real transport was not hardened for IPv4 single-send: %+v", transport)
+	}
+	if base.DisableKeepAlives {
+		t.Fatal("original transport was mutated")
 	}
 }

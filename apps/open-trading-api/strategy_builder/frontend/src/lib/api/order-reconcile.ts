@@ -96,8 +96,6 @@ export type AdminReconcileOperation = ReconcileOperationDTO & {
   market?: ReconcileMarket | string;
   evidence_ref?: string;
   evidence_sha256?: string;
-  reconcile_input?: string;
-  reconcile_decision?: string;
   closures?: AdminReconcileClosure[];
   v1_reservation_release?: AdminReconcileReservationRelease | null;
 };

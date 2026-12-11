@@ -177,3 +177,65 @@ func TestFetchStoreMinuteKeepsCorePeriodBarsAndDisplay(t *testing.T) {
 		})
 	}
 }
+
+// A background-class page must not jump ahead of foreground chart pages that
+// queued after it. The header is the only difference between the two requests.
+func TestHistoryCacheKISBackgroundHeaderYieldsToForeground(t *testing.T) {
+	arrivals := make(chan string, 8)
+	releaseFirst := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, time.Now().In(time.FixedZone("KST", 9*3600)).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
+			return
+		}
+		symbol := r.URL.Query().Get("FID_INPUT_ISCD")
+		arrivals <- symbol
+		if symbol == "035420" {
+			<-releaseFirst
+		}
+		fmt.Fprint(w, `{"rt_cd":"0","output2":[]}`)
+	}))
+	defer server.Close()
+
+	app := fiber.New()
+	owner := auth.NewManagerWithTokenCache(&config.Config{MyApp: "priority-fixture", MySec: "fixture", ProdUrl: server.URL}, t.TempDir()+"/tokens")
+	RegisterWTSHistory(app.Group("/internal/candle-ingestion"), &Deps{KIS: kis.NewClient(owner)})
+
+	results := make(chan int, 3)
+	fetch := func(symbol, class string) {
+		uri := fmt.Sprintf("/internal/candle-ingestion/history-cache/%s?axis=J&period=D&adjusted=false&from=20261002&to=20261002", symbol)
+		request := httptest.NewRequest(http.MethodGet, uri, nil)
+		if class != "" {
+			request.Header.Set("X-MTD-History-Class", class)
+		}
+		response, err := app.Test(request, testWaitLimitMS(t))
+		if err != nil {
+			results <- 0
+			return
+		}
+		defer response.Body.Close()
+		results <- response.StatusCode
+	}
+
+	go fetch("035420", "") // foreground holder blocks the single lease
+	if first := <-arrivals; first != "035420" {
+		t.Fatalf("first physical request = %s", first)
+	}
+	go fetch("005930", "background") // queued first, but background
+	time.Sleep(100 * time.Millisecond)
+	go fetch("000660", "") // queued later, foreground
+	time.Sleep(100 * time.Millisecond)
+	close(releaseFirst)
+
+	if next := <-arrivals; next != "000660" {
+		t.Fatalf("next physical request = %s, want foreground 000660", next)
+	}
+	if next := <-arrivals; next != "005930" {
+		t.Fatalf("last physical request = %s, want background 005930", next)
+	}
+	for index := 0; index < 3; index++ {
+		if status := <-results; status != http.StatusOK {
+			t.Fatalf("request %d status = %d", index, status)
+		}
+	}
+}
