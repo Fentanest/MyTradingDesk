@@ -222,7 +222,7 @@ func officialRateTable() map[string]time.Duration {
 		"g3203": 1, "g3204": 1,
 		"o3103": 1, "o3108": 1, "o3117": 1, "o3139": 10,
 		"o3101": 1, "o3105": 2, "o3106": 1,
-		"CSPAQ12200": 1, "CSPAT00601": 10, "CSPAT00701": 3, "CSPAT00801": 3,
+		"CSPAQ12200": 1, "CSPAQ13700": 1, "CSPAT00601": 10, "CSPAT00701": 3, "CSPAT00801": 3,
 		"COSAQ00102": 1, "COSAT00301": 10, "COSAT00311": 10,
 		"COSOQ00201": 1, "COSOQ02701": 1,
 	}

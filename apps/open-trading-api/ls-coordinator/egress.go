@@ -46,7 +46,7 @@ func officialTRContracts() map[string]trContract {
 		"g3102": "/overseas-stock/market-data", "t8454": "/stock/market-data",
 		"t9945": "/stock/market-data", "t1926": "/stock/etc", "t1927": "/stock/etc", "t1941": "/stock/etc", "t8430": "/stock/etc", "t8436": "/stock/etc",
 		"t1901": "/stock/etf", "t1904": "/stock/etf", "t1950": "/stock/elw", "t1971": "/stock/elw",
-		"CSPAQ12200": "/stock/accno", "t0424": "/stock/accno", "t0425": "/stock/accno", "CSPAT00601": "/stock/order", "CSPAT00701": "/stock/order", "CSPAT00801": "/stock/order",
+		"CSPAQ12200": "/stock/accno", "CSPAQ13700": "/stock/accno", "t0424": "/stock/accno", "t0425": "/stock/accno", "CSPAT00601": "/stock/order", "CSPAT00701": "/stock/order", "CSPAT00801": "/stock/order",
 		"t1702": "/stock/frgr-itt", "t1514": "/indtp/market-data", "t8424": "/indtp/market-data", "t1511": "/indtp/market-data",
 		"t2541":      "/futureoption/investor",
 		"COSAT00301": "/overseas-stock/order", "COSAT00311": "/overseas-stock/order", "t8429": "/indtp/chart",
