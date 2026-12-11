@@ -497,8 +497,7 @@ impl Cycle<'_> {
                         "operation_id": state.cancel_operation_id, "user_id": self.gateway.user_id,
                         "job_id": self.gateway.job_id, "provider": self.gateway.provider,
                         "profile": self.gateway.profile,
-                        "account_ref": super::super::gateway_reconcile::account_ref(
-                            self.gateway.provider, self.gateway.profile, self.gateway.account),
+                        "account_ref": "",
                         "market": "kr", "symbol": row.code, "trading_date": state.trading_date,
                         "original_order_no": state.stop.order_no, "c1_outcome": outcome,
                         "broker_order_no": state.stop.order_no, "evidence_ref": state.evidence_ref,

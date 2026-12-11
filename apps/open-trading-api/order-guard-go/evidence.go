@@ -23,12 +23,13 @@ import (
 )
 
 type EvidenceStore struct {
-	mu     sync.Mutex
-	sendMu sync.Mutex
-	root   string
-	boot   string
-	clock  Clock
-	halted bool
+	mu       sync.Mutex
+	sendMu   sync.Mutex
+	root     string
+	boot     string
+	clock    Clock
+	halted   bool
+	scopeKey []byte
 	// D2: per-symbol locks never halt the connection. D1 restore is explicit,
 	// generation-guarded and never automatic.
 	locks          map[string]*SymbolLock
@@ -162,6 +163,11 @@ func NewEvidenceStore(root string, clock Clock) (*EvidenceStore, error) {
 				break
 			}
 		}
+	}
+	if key, err := LoadOrCreateAccountScopeKey(filepath.Join(locksDir(root), accountScopeKeyFile)); err != nil {
+		s.halted = true
+	} else {
+		s.scopeKey = key
 	}
 	s.loadLocksLocked()
 	if s.halted && s.haltGeneration == 0 {

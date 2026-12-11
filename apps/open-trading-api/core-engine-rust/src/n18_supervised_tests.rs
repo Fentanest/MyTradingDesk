@@ -170,6 +170,7 @@ async fn supervised_case(scenario: &'static str) {
     );
     let supervisor = Arc::new(Supervisor {
         key,
+        scope_key: vec![7u8; 32],
         boot: if scenario == "wrong_boot" {
             "other-boot".into()
         } else {
@@ -293,7 +294,7 @@ async fn supervised_case(scenario: &'static str) {
         // symbol only — never the whole provider connection.
         assert!(!*supervisor.halted.lock().unwrap());
         assert!(!evidence_halted(&root).unwrap());
-        let scope = command_scope(&command);
+        let scope = command_scope(&[7u8; 32], &command);
         assert!(supervisor.symbol_locked(&command));
         let mut other = command.clone();
         other.symbol = "000660".into();
@@ -309,7 +310,7 @@ async fn supervised_case(scenario: &'static str) {
         // Restart restores the symbol lock from complete evidence even if the
         // process died before the lock write.
         fs::remove_file(&lock_file).unwrap();
-        let restored = restore_symbol_locks(&root).unwrap();
+        let restored = restore_symbol_locks(&root, &[7u8; 32]).unwrap();
         assert!(restored.contains(&scope), "restart restores complete unknown lock");
         assert!(lock_path(&root, &scope).exists());
         server.abort();
@@ -575,6 +576,43 @@ fn d2_transport_timeout_unknown_survives_restart_as_symbol_lock() {
     };
     exclusive(&dir.join("result.json"), &serde_json::to_vec(&obs).unwrap()).unwrap();
     assert!(!evidence_halted(&root).unwrap(), "complete timeout unknown must not HALT connection");
-    let locks = restore_symbol_locks(&root).unwrap();
-    assert!(locks.contains(&command_scope(&cmd)), "timeout unknown must restore D2 symbol lock");
+    let locks = restore_symbol_locks(&root, &[7u8; 32]).unwrap();
+    assert!(locks.contains(&command_scope(&[7u8; 32], &cmd)), "timeout unknown must restore D2 symbol lock");
+}
+
+const GOLDEN_ACCOUNT_REF: &str = "640a436c43759cc0";
+
+#[test]
+fn n18_account_ref_is_keyed_and_matches_go_golden_vector() {
+    let key = [0x42u8; 32];
+    assert_eq!(account_ref_with_key(&key, "kis", "prod", "11112222|01"), GOLDEN_ACCOUNT_REF);
+    let other = [0x43u8; 32];
+    let a = account_ref_with_key(&key, "kis", "prod", "11112222|01");
+    let b = account_ref_with_key(&other, "kis", "prod", "11112222|01");
+    assert_ne!(a, b, "different keys must give different refs");
+    let unkeyed = digest(b"kis\0prod\x0011112222|01")[..16].to_string();
+    assert_ne!(a, unkeyed);
+    assert_ne!(b, unkeyed);
+    assert_eq!(account_ref_with_key(&key[..31], "kis", "prod", "x"), "");
+}
+
+#[test]
+fn n18_account_scope_key_created_0600_reused_and_bad_perm_halts() {
+    let root = std::env::temp_dir().join(format!("n18-rust-scope-key-{}", random_id().unwrap()));
+    private_dir(&root).unwrap();
+    let _cleanup = Cleanup(root.clone());
+    let path = root.join("locks").join(ACCOUNT_SCOPE_KEY_FILE);
+    let first = load_or_create_account_scope_key(&path).unwrap();
+    assert_eq!(first.len(), 32);
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(load_or_create_account_scope_key(&path).unwrap(), first);
+    assert!(!evidence_halted(&root).unwrap());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(load_or_create_account_scope_key(&path).is_err());
+    assert!(evidence_halted(&root).unwrap(), "0644 key must HALT");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!evidence_halted(&root).unwrap());
+    fs::write(&path, b"short").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(evidence_halted(&root).unwrap(), "short key must HALT");
 }

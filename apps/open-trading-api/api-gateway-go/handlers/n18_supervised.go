@@ -112,8 +112,11 @@ type n18SubmitBody struct {
 	ChallengeID    string `json:"challenge_id"`
 }
 
-func n18Preview(command orderguard.Command) map[string]any {
+func n18Preview(book *orderguard.PreparedBook, command orderguard.Command) map[string]any {
 	preview := command.Preview()
+	if book != nil {
+		preview["account_ref"] = book.AccountRef(command)
+	}
 	preview["original_order"] = command.OriginalOrder
 	return preview
 }
@@ -159,7 +162,7 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 		}
 		for _, r := range c.records {
 			if r.idempotency == input.IdempotencyKey {
-				preview := n18Preview(r.command)
+				preview := n18Preview(c.book, r.command)
 				c.mu.Unlock()
 				return ctx.JSON(preview)
 			}
@@ -206,14 +209,14 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 		if err != nil {
 			return n18Error(ctx, err)
 		}
-		preview, _ := json.Marshal(n18Preview(command))
+		preview, _ := json.Marshal(n18Preview(c.book, command))
 		if err = c.bindings.Bind(input.IdempotencyKey, orderguard.Binding{DraftDigest: orderguard.Digest(draftBytes), PreparedID: command.ID, Preview: preview}); err != nil {
 			return n18Error(ctx, err)
 		}
 		c.mu.Lock()
 		c.records[command.ID] = &n18PreparedRecord{prepared: p, command: command, idempotency: input.IdempotencyKey}
 		c.mu.Unlock()
-		return ctx.Status(201).JSON(n18Preview(command))
+		return ctx.Status(201).JSON(n18Preview(c.book, command))
 	})
 	g.Post("/n18/orders/challenge", func(ctx *fiber.Ctx) error {
 		c := d.N18

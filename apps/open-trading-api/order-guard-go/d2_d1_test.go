@@ -5,7 +5,10 @@ package orderguard
 // generation-guarded.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -133,7 +136,7 @@ func TestD1ResumeIsExplicitAndGenerationGuarded(t *testing.T) {
 	if err := store.LockSymbol(command, "주문 결과 미확인"); err != nil {
 		t.Fatal(err)
 	}
-	scope := commandScope(command).ScopeKey
+	scope := store.commandScope(command).ScopeKey
 	status := store.Status()
 	if len(status.SymbolLocks) != 1 || status.SymbolLocks[0].Locked != true {
 		t.Fatalf("status=%+v", status)
@@ -230,4 +233,66 @@ func firstJSONLine(raw []byte) []byte {
 		}
 	}
 	return raw
+}
+
+const goldenAccountRef = "640a436c43759cc0"
+
+func TestAccountRefKeyedGoldenAndKeyDependence(t *testing.T) {
+	k1 := bytes.Repeat([]byte{0x42}, 32)
+	k2 := bytes.Repeat([]byte{0x43}, 32)
+	got := AccountRefWithKey(k1, "kis", "prod", "11112222|01")
+	if got != goldenAccountRef {
+		t.Fatalf("golden vector mismatch: %s", got)
+	}
+	other := AccountRefWithKey(k2, "kis", "prod", "11112222|01")
+	h := sha256.Sum256([]byte("kis\x00prod\x0011112222|01"))
+	unkeyed := hex.EncodeToString(h[:])[:16]
+	if got == other || got == unkeyed || other == unkeyed {
+		t.Fatalf("keyed refs must differ from each other and from unkeyed: %s %s %s", got, other, unkeyed)
+	}
+	if AccountRefWithKey(k1[:31], "kis", "prod", "x") != "" {
+		t.Fatal("short key must yield empty ref")
+	}
+}
+
+func TestAccountScopeKeyCreatedReusedAndPermissionAnomaly(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "evidence")
+	store, err := NewEvidenceStore(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(locksDir(root), "account-scope.key")
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode().Perm() != 0600 || info.Size() != 32 {
+		t.Fatalf("key file: %v %v", info, err)
+	}
+	command, _, _ := craftCommand(t, store, store.clock, "005930", New)
+	ref := store.AccountRef(command)
+	again, err := NewEvidenceStore(root, nil)
+	if err != nil || again.AccountRef(command) != ref || ref == "" || !again.Available() {
+		t.Fatalf("restart must reuse the key: %v", err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := NewEvidenceStore(root, nil)
+	if err != nil || bad.Available() {
+		t.Fatalf("0644 key must HALT: err=%v available=%v", err, bad != nil && bad.Available())
+	}
+	if _, err := LoadOrCreateAccountScopeKey(path); err == nil {
+		t.Fatal("0644 key must be rejected")
+	}
+	_ = os.Chmod(path, 0600)
+	link := filepath.Join(t.TempDir(), "k")
+	if os.Symlink(path, link) == nil {
+		if _, err := LoadOrCreateAccountScopeKey(link); err == nil {
+			t.Fatal("symlink key must be rejected")
+		}
+	}
+	short := filepath.Join(t.TempDir(), "locks", "account-scope.key")
+	_ = os.MkdirAll(filepath.Dir(short), 0700)
+	_ = os.WriteFile(short, []byte("short"), 0600)
+	if _, err := LoadOrCreateAccountScopeKey(short); err == nil {
+		t.Fatal("short key must be rejected")
+	}
 }

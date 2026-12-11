@@ -560,11 +560,20 @@ func TestConnectionHaltStillSendsIndependentCancelKRandUS(t *testing.T) {
 	}
 	usNew := map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "1", "OVRS_ORD_UNPR": "100", "ord_dv": "buy", "session": "regular"}
 
-	for _, mode := range []string{"halt", "ledger_unwritable"} {
+	for _, mode := range []string{"halt", "ledger_unwritable", "key_permission"} {
 		t.Run(mode, func(t *testing.T) {
 			breakLedger := func(d *Deps) {
 				if mode == "halt" {
 					haltReconcileConnection(d.OrderReconcile, "toss", "prod")
+				} else if mode == "key_permission" {
+					keyPath := filepath.Join(d.DataRoot, "order-reconcile-ops", "account-scope.key")
+					if err := os.Chmod(keyPath, 0644); err != nil {
+						t.Fatal(err)
+					}
+					d.OrderReconcile = NewOrderReconcileService(d.DataRoot)
+					if d.OrderReconcile.Writable() {
+						t.Fatal("0644 account scope key must make the ledger unwritable")
+					}
 				} else {
 					d.OrderReconcile.writable = false
 				}
@@ -578,7 +587,7 @@ func TestConnectionHaltStillSendsIndependentCancelKRandUS(t *testing.T) {
 					path = "/kr/cancel"
 				}
 				status, body := n6Request(t, app, path, "toss", tc)
-				if status != 409 && !(mode == "ledger_unwritable" && status == 503) || sends.Load() != 0 {
+				if status != 409 && !(mode != "halt" && status == 503) || sends.Load() != 0 {
 					t.Fatalf("kr %s %s: status=%d sends=%d body=%s", mode, name, status, sends.Load(), body)
 				}
 			}
@@ -597,7 +606,7 @@ func TestConnectionHaltStillSendsIndependentCancelKRandUS(t *testing.T) {
 				body map[string]any
 			}{"new": {"/us/order", usNew}, "modify": {"/us/order-rvsecncl", usBase("01")}} {
 				status, body := n6Request(t, app, tc.path, "toss", tc.body)
-				if status != 409 && !(mode == "ledger_unwritable" && status == 503) || sends.Load() != 0 {
+				if status != 409 && !(mode != "halt" && status == 503) || sends.Load() != 0 {
 					t.Fatalf("us %s %s: status=%d sends=%d body=%s", mode, name, status, sends.Load(), body)
 				}
 			}

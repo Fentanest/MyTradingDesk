@@ -203,6 +203,9 @@ type OrderReconcileService struct {
 	runner   *OrderReconcileRunner
 	clock    func() time.Time
 	dataRoot string
+	// accountScopeKey is the owner-only HMAC key for account_ref, separate from
+	// the portfolio HMAC key. Missing/damaged key => not writable.
+	accountScopeKey []byte
 }
 
 func NewOrderReconcileService(dataRoot string) *OrderReconcileService {
@@ -222,9 +225,22 @@ func NewOrderReconcileService(dataRoot string) *OrderReconcileService {
 		s.writable = false
 		return s
 	}
+	if key, err := orderguard.LoadOrCreateAccountScopeKey(filepath.Join(s.root, "account-scope.key")); err != nil {
+		s.writable = false
+	} else {
+		s.accountScopeKey = key
+	}
 	s.load()
 	s.runner = NewOrderReconcileRunner(s)
 	return s
+}
+
+// AccountRef is the keyed non-secret account scope; "" when no key is loaded.
+func (s *OrderReconcileService) AccountRef(provider, profile, account string) string {
+	if s == nil || len(s.accountScopeKey) < 32 {
+		return ""
+	}
+	return orderguard.AccountRefWithKey(s.accountScopeKey, provider, profile, account)
 }
 
 func (s *OrderReconcileService) Writable() bool { return s != nil && s.writable }

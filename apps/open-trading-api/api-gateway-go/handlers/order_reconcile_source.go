@@ -46,8 +46,8 @@ func (b *brokerReconcileSource) Fetch(ctx context.Context, provider, profile, ac
 			product = "01"
 		}
 	}
-	if account == "" || (accountRef != orderguard.AccountRef(provider, profile, account+"|"+product) &&
-		accountRef != orderguard.AccountRef(provider, profile, account) &&
+	if account == "" || (accountRef != b.svc.AccountRef(provider, profile, account+"|"+product) &&
+		accountRef != b.svc.AccountRef(provider, profile, account) &&
 		accountRef != b.d.reconcileAccountRef(provider, profile)) {
 		return ReconcileFetchResult{ErrorLabel: "계좌 확인 실패"}, errors.New("reconcile account mismatch")
 	}

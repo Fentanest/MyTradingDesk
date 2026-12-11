@@ -8,6 +8,8 @@ package orderguard
 // auto-releases a lock.
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,15 +20,54 @@ import (
 	"time"
 )
 
-// AccountRef is the non-secret account scope used in every persistent key.
-func AccountRef(provider, profile, account string) string {
-	h := sha256.Sum256([]byte(provider + "\x00" + profile + "\x00" + account))
-	return hex.EncodeToString(h[:])[:16]
+const accountRefDomain = "mytradingdesk:order-reconcile:account-ref:v1\x00"
+
+// accountScopeKeyFile is the owner-only HMAC key (32 random bytes) for
+// account_ref. It is separate from the portfolio HMAC key.
+const accountScopeKeyFile = "account-scope.key"
+
+// AccountRefWithKey is the non-secret keyed account scope used in every
+// persistent key. A short key yields "" and never falls back to an unkeyed hash.
+func AccountRefWithKey(key []byte, provider, profile, account string) string {
+	if len(key) < 32 {
+		return ""
+	}
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(accountRefDomain + provider + "\x00" + profile + "\x00" + account))
+	return hex.EncodeToString(m.Sum(nil))[:16]
 }
 
-// ScopeKey is the wire-stable symbol scope from PLAN.md §3.1.
-func ScopeKey(provider, profile, account, market, symbol string) string {
-	return provider + "|" + profile + "|" + AccountRef(provider, profile, account) + "|" + market + "|" + strings.ToUpper(symbol)
+// ScopeKeyWithKey is the wire-stable symbol scope from PLAN.md §3.1.
+func ScopeKeyWithKey(key []byte, provider, profile, account, market, symbol string) string {
+	return provider + "|" + profile + "|" + AccountRefWithKey(key, provider, profile, account) + "|" + market + "|" + strings.ToUpper(symbol)
+}
+
+// LoadOrCreateAccountScopeKey loads the 32-byte owner-only key, creating it
+// atomically (O_EXCL, 0600) when absent. Any permission or length anomaly is
+// an error.
+func LoadOrCreateAccountScopeKey(path string) ([]byte, error) {
+	if err := privateDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		if err := exclusiveFile(path, key); err != nil && !os.IsExist(err) {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	raw, err := privateRead(path, 32)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != 32 {
+		return nil, errors.New("n18_account_scope_key_invalid")
+	}
+	return raw, nil
 }
 
 type SymbolLock struct {
@@ -58,13 +99,13 @@ func lockPath(root, scopeKey string) string {
 
 // commandScope derives the symbol scope for a sender command. Account is the
 // raw broker account identifier and never leaves this package in a public form.
-func commandScope(c Command) SymbolLock {
+func (s *EvidenceStore) commandScope(c Command) SymbolLock {
 	market := string(c.Market)
 	return SymbolLock{
-		ScopeKey:   ScopeKey(c.Provider, c.Profile, c.Account, market, c.Symbol),
+		ScopeKey:   ScopeKeyWithKey(s.scopeKey, c.Provider, c.Profile, c.Account, market, c.Symbol),
 		Provider:   c.Provider,
 		Profile:    c.Profile,
-		AccountRef: AccountRef(c.Provider, c.Profile, c.Account),
+		AccountRef: AccountRefWithKey(s.scopeKey, c.Provider, c.Profile, c.Account),
 		Market:     market,
 		Symbol:     strings.ToUpper(c.Symbol),
 	}
@@ -145,7 +186,7 @@ func (s *EvidenceStore) persistLockLocked(l *SymbolLock) error {
 // lockSymbolLocked records a symbol lock but never a global halt. A failure to
 // persist the lock is itself evidence damage, so the caller halts instead.
 func (s *EvidenceStore) lockSymbolLocked(c Command, reason string) error {
-	scope := commandScope(c)
+	scope := s.commandScope(c)
 	if existing, ok := s.locks[scope.ScopeKey]; ok && existing.Locked {
 		return nil
 	}
@@ -174,7 +215,7 @@ func (s *EvidenceStore) LockSymbol(c Command, reason string) error {
 }
 
 func (s *EvidenceStore) symbolLockedLocked(c Command) bool {
-	l, ok := s.locks[commandScope(c).ScopeKey]
+	l, ok := s.locks[s.commandScope(c).ScopeKey]
 	return ok && l.Locked
 }
 
@@ -183,6 +224,12 @@ func (s *EvidenceStore) SymbolLocked(c Command) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.symbolLockedLocked(c)
+}
+
+// AccountRef returns the keyed account scope for the command ("" when the key
+// is unavailable).
+func (s *EvidenceStore) AccountRef(c Command) string {
+	return AccountRefWithKey(s.scopeKey, c.Provider, c.Profile, c.Account)
 }
 
 // Status returns a copy of the halt state and symbol locks.
@@ -244,7 +291,13 @@ func (s *EvidenceStore) ResumeSystemHalt(generation int64) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == "HALTED" || name == "locks" {
+		if name == "HALTED" {
+			continue
+		}
+		if name == "locks" {
+			if raw, err := privateRead(filepath.Join(s.root, "locks", accountScopeKeyFile), 32); err != nil || len(raw) != 32 {
+				return errors.New("n18_evidence_integrity_failed")
+			}
 			continue
 		}
 		full := filepath.Join(s.root, name)

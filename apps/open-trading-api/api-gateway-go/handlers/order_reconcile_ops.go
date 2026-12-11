@@ -104,6 +104,9 @@ func RegisterOrderReconcileInternal(app *fiber.App, d *Deps) {
 		if orderguard.StrictDecode(raw, &in) != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"recorded": false, "code": "invalid_reconcile_register"})
 		}
+		if strings.TrimSpace(in.AccountRef) == "" {
+			in.AccountRef = d.reconcileAccountRef(in.Provider, in.Profile)
+		}
 		if err := svc.RegisterUnregisteredCancel(in); err != nil {
 			return reconcileErrorResponse(c, err)
 		}
@@ -257,7 +260,7 @@ func (d *Deps) reconcileAccountRef(provider, profile string) string {
 			return v
 		}
 	}
-	return orderguard.AccountRef(provider, profile, "")
+	return d.OrderReconcile.AccountRef(provider, profile, "")
 }
 
 // DefaultOrderAccountRef derives the non-secret account scope (16-hex hash)
@@ -278,25 +281,25 @@ func DefaultOrderAccountRef(d *Deps) func(provider, profile string) string {
 				return ""
 			}
 			if acct, prod := acctNumbers(cfg, profile); acct != "" {
-				return orderguard.AccountRef("kis", profile, acct+"|"+prod)
+				return d.OrderReconcile.AccountRef("kis", profile, acct+"|"+prod)
 			}
 		case "kiwoom":
 			if cfg == nil {
 				return ""
 			}
 			if acct, prod, err := cfg.KiwoomAccountFor(profile); err == nil && acct != "" {
-				return orderguard.AccountRef("kiwoom", profile, acct+"|"+prod)
+				return d.OrderReconcile.AccountRef("kiwoom", profile, acct+"|"+prod)
 			}
 		case "ls":
 			if cfg == nil {
 				return ""
 			}
 			if acct, _, err := cfg.LSAccountFor(profile); err == nil && acct != "" {
-				return orderguard.AccountRef("ls", profile, acct)
+				return d.OrderReconcile.AccountRef("ls", profile, acct)
 			}
 		case "toss":
 			if d.Toss != nil {
-				return d.Toss.CachedAccountRef(profile)
+				return d.Toss.CachedAccountRef(profile, func(raw string) string { return d.OrderReconcile.AccountRef("toss", profile, raw) })
 			}
 		}
 		return ""

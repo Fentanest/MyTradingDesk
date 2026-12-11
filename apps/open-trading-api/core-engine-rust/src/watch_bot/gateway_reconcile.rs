@@ -309,14 +309,6 @@ impl ReconcileClient<'_> {
     }
 }
 
-/// `sha256(provider \0 profile \0 raw_account)[:16]` — the wire account scope
-/// key; the raw account number never leaves the core.
-pub(super) fn account_ref(provider: &str, profile: &str, account: &str) -> String {
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(format!("{provider}\0{profile}\0{account}").as_bytes());
-    hex::encode(digest)[..16].to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

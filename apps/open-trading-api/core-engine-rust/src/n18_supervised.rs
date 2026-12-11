@@ -112,6 +112,7 @@ struct Wire {
 }
 struct Supervisor {
     key: Vec<u8>,
+    scope_key: Vec<u8>,
     boot: String,
     root: PathBuf,
     client: reqwest::Client,
@@ -243,6 +244,15 @@ fn evidence_halted(root: &Path) -> Result<bool> {
             || !fs::symlink_metadata(&path)?.is_dir()
         {
             halted = true;
+            continue;
+        }
+        if path.file_name().is_some_and(|name| name == "locks") {
+            let key = path.join(ACCOUNT_SCOPE_KEY_FILE);
+            if fs::symlink_metadata(&key).is_ok()
+                && private_read(&key, 32).map_or(true, |raw| raw.len() != 32)
+            {
+                halted = true;
+            }
             continue;
         }
         // An orphan response/result also implies an unresolved transmission.
@@ -391,31 +401,62 @@ fn complete_evidence(dir: &Path) -> Result<()> {
 // D2 — symbol scope and durable lock helpers. `account_ref` is the shared
 // non-secret account identifier from the wire contract; the raw account never
 // leaves this module.
-fn account_ref(provider: &str, profile: &str, account: &str) -> String {
-    digest(format!("{provider}\0{profile}\0{account}").as_bytes())[..16].to_string()
+const ACCOUNT_REF_DOMAIN: &str = "mytradingdesk:order-reconcile:account-ref:v1\0";
+const ACCOUNT_SCOPE_KEY_FILE: &str = "account-scope.key";
+/// Keyed (HMAC-SHA256) account scope; byte-identical to the Go order-guard.
+/// A short key yields "" and never falls back to an unkeyed hash.
+pub(crate) fn account_ref_with_key(key: &[u8], provider: &str, profile: &str, account: &str) -> String {
+    if key.len() < 32 {
+        return String::new();
+    }
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac key");
+    mac.update(format!("{ACCOUNT_REF_DOMAIN}{provider}\0{profile}\0{account}").as_bytes());
+    hex::encode(mac.finalize().into_bytes())[..16].to_string()
 }
-fn symbol_scope_key(provider: &str, profile: &str, account: &str, market: &str, symbol: &str) -> String {
+/// Loads (or atomically creates, 0600, 32 random bytes) the account scope key.
+fn load_or_create_account_scope_key(path: &Path) -> Result<Vec<u8>> {
+    private_dir(path.parent().context("scope key parent")?)?;
+    if let Err(e) = fs::symlink_metadata(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
+        let mut bytes = [0u8; 32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        if let Err(e) = exclusive(path, &bytes) {
+            let raced = e
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists);
+            if !raced {
+                return Err(e);
+            }
+        }
+    }
+    let raw = private_read(path, 32)?;
+    anyhow::ensure!(raw.len() == 32, "n18 account scope key invalid");
+    Ok(raw)
+}
+fn symbol_scope_key(scope_key: &[u8], provider: &str, profile: &str, account: &str, market: &str, symbol: &str) -> String {
     format!(
         "{provider}|{profile}|{}|{market}|{}",
-        account_ref(provider, profile, account),
+        account_ref_with_key(scope_key, provider, profile, account),
         symbol.trim().to_ascii_uppercase()
     )
 }
-fn command_scope(c: &Command) -> String {
-    symbol_scope_key(&c.provider, &c.profile, &c.account, &c.market, &c.symbol)
+fn command_scope(scope_key: &[u8], c: &Command) -> String {
+    symbol_scope_key(scope_key, &c.provider, &c.profile, &c.account, &c.market, &c.symbol)
 }
 fn lock_path(root: &Path, scope: &str) -> PathBuf {
     root.join("locks")
         .join(format!("{}.json", digest(scope.as_bytes())))
 }
-fn write_symbol_lock(root: &Path, scope: &str, c: &Command) -> Result<()> {
+fn write_symbol_lock(root: &Path, scope_key: &[u8], scope: &str, c: &Command) -> Result<()> {
     let dir = root.join("locks");
     private_dir(&dir)?;
     let record = SymbolLock {
         scope_key: scope.into(),
         provider: c.provider.clone(),
         profile: c.profile.clone(),
-        account_ref: account_ref(&c.provider, &c.profile, &c.account),
+        account_ref: account_ref_with_key(scope_key, &c.provider, &c.profile, &c.account),
         market: c.market.clone(),
         symbol: c.symbol.trim().to_ascii_uppercase(),
         order_id: c.id.clone(),
@@ -444,6 +485,9 @@ fn load_symbol_locks(root: &Path) -> Result<HashSet<String>> {
     );
     for entry in fs::read_dir(&dir)? {
         let path = entry?.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
         let raw = private_read(&path, MAX_BODY)?;
         let lock: SymbolLock = serde_json::from_slice(&raw)?;
         let expected = format!(
@@ -467,7 +511,7 @@ fn load_symbol_locks(root: &Path) -> Result<HashSet<String>> {
 /// Restart restores locks from `locks/*.json` and, if a crash happened between
 /// the fsync of complete `outcome_unknown` evidence and the lock write, from
 /// that complete evidence. Damaged evidence never becomes a symbol-only lock.
-fn restore_symbol_locks(root: &Path) -> Result<HashSet<String>> {
+fn restore_symbol_locks(root: &Path, scope_key: &[u8]) -> Result<HashSet<String>> {
     let mut set = load_symbol_locks(root)?;
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
@@ -485,8 +529,8 @@ fn restore_symbol_locks(root: &Path) -> Result<HashSet<String>> {
             continue;
         }
         let command: Command = evidence_json(&path.join("command.private.json"))?;
-        let scope = command_scope(&command);
-        write_symbol_lock(root, &scope, &command)?;
+        let scope = command_scope(scope_key, &command);
+        write_symbol_lock(root, scope_key, &scope, &command)?;
         set.insert(scope);
     }
     Ok(set)
@@ -503,10 +547,17 @@ impl Supervisor {
         let root = PathBuf::from(std::env::var("DATA_ROOT").unwrap_or_else(|_| "/app/data".into()))
             .join("n18-supervised-evidence");
         private_dir(&root)?;
-        let halted = evidence_halted(&root)?;
-        let locks = restore_symbol_locks(&root)?;
+        // A missing/damaged scope key fails closed: HALT, no restored locks.
+        let (scope_key, key_ok) =
+            match load_or_create_account_scope_key(&root.join("locks").join(ACCOUNT_SCOPE_KEY_FILE)) {
+                Ok(k) => (k, true),
+                Err(_) => (Vec::new(), false),
+            };
+        let halted = evidence_halted(&root)? || !key_ok;
+        let locks = if key_ok { restore_symbol_locks(&root, &scope_key)? } else { HashSet::new() };
         Ok(Self {
             key,
+            scope_key,
             boot: random_id()?,
             root,
             client: crate::net_egress::ipv4_client_builder()
@@ -530,13 +581,13 @@ impl Supervisor {
     /// D2: a complete outcome-unknown only freezes the exact symbol scope.
     /// Independent cancels and other symbols stay allowed.
     fn symbol_locked(&self, c: &Command) -> bool {
-        c.operation != "cancel" && self.locks.lock().expect("lock mutex").contains(&command_scope(c))
+        c.operation != "cancel" && self.locks.lock().expect("lock mutex").contains(&command_scope(&self.scope_key, c))
     }
     fn scope_locked(&self, provider: &str, profile: &str, account: &str, market: &str, symbol: &str) -> bool {
         self.locks
             .lock()
             .expect("lock mutex")
-            .contains(&symbol_scope_key(provider, profile, account, market, symbol))
+            .contains(&symbol_scope_key(&self.scope_key, provider, profile, account, market, symbol))
     }
     fn check_deadline(&self, c: &Command, deadline: Instant) -> Result<()> {
         guard::check_window(Utc::now(), guard::Operation::New, c.execution_window)?;
@@ -818,7 +869,7 @@ impl Supervisor {
         }
         let decision=crate::order_response::classify(&c.provider,&c.path,&c.tr,status,&raw,!unknown);
         unknown=decision.outcome==crate::order_response::UNKNOWN;
-        let scope = command_scope(&c);
+        let scope = command_scope(&self.scope_key, &c);
         let lock_command = c.clone();
         let mut result = Observed {
             order_response:Some(decision.clone()),
@@ -864,7 +915,7 @@ impl Supervisor {
         if unknown {
             // D2: complete evidence freezes only this exact symbol scope. A
             // failure to persist the lock is store damage and still HALTs.
-            if let Err(error) = write_symbol_lock(&self.root, &scope, &lock_command) {
+            if let Err(error) = write_symbol_lock(&self.root, &self.scope_key, &scope, &lock_command) {
                 self.halt();
                 return Err(error);
             }
