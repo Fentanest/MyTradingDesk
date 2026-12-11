@@ -430,15 +430,25 @@ impl Cycle<'_> {
         let (signal_key, valid_until) = decision_input;
         let date = self.date();
         let scope = self.gateway.scope(&row.code, &date);
+        let mut preflight_req = serde_json::json!({
+            "scope": scope, "symbol": row.code, "trading_date": date,
+            "order_no": row.broker_stop_order_no, "organization_no": row.broker_stop_org_no,
+        });
+        if self.gateway.market == "us" {
+            // Kiwoom ust21050 only reports the exchange group ("미국"); send the
+            // confirmed listing exchange (NAS/NYS/AMS) so preflight can bind it.
+            let stock = job
+                .config
+                .stocks
+                .iter()
+                .find(|s| s.code.eq_ignore_ascii_case(&row.code))
+                .ok_or_else(|| "보호 주문 종목 거래소 미확인".to_string())?;
+            let venue = super::super::evaluation::us_stop_venue(stock)?;
+            preflight_req["venue"] = serde_json::json!(venue);
+        }
         let pre: Preflight = self
             .gateway
-            .read(
-                "preflight",
-                serde_json::json!({
-                    "scope": scope, "symbol": row.code, "trading_date": date,
-                    "order_no": row.broker_stop_order_no, "organization_no": row.broker_stop_org_no,
-                }),
-            )
+            .read("preflight", preflight_req)
             .await?;
         if !pre.proves(&scope, row, self.gateway.provider, self.gateway.market) || pre.trading_date != date {
             return Err("보호 주문의 거래소·유형·귀속 미확인".into());

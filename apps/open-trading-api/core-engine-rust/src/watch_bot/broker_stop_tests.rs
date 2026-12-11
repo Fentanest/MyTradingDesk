@@ -1346,3 +1346,80 @@ fn kiwoom_us_stop_uses_the_us_contract_scope_and_usd_fixed_point() {
         assert_eq!(candidate.proves("scope", &row, "kiwoom", market), expected, "{label} {venue} {market}");
     }
 }
+
+#[tokio::test]
+async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("kiwoom-us-preflight-venue");
+    let key = test_temp.path().join("key");
+    std::fs::write(&key, vec![b'k'; 64]).unwrap();
+    struct RestoreKey(Option<std::ffi::OsString>);
+    impl Drop for RestoreKey {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("FILL_STREAM_SECRET_FILE", v),
+                None => std::env::remove_var("FILL_STREAM_SECRET_FILE"),
+            }
+        }
+    }
+    let _restore = RestoreKey(std::env::var_os("FILL_STREAM_SECRET_FILE"));
+    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    let app = Router::new().route("/internal/watch-bot/stop/preflight", post(move |Json(body): Json<Value>| {
+        let sink = sink.clone();
+        async move {
+            sink.lock().unwrap().push(body);
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"code":"stop_preflight_unverified"})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), &base);
+    let manager = WatchBotManager::default();
+    let costs = super::super::cost_schedule::OrderCostContext::default();
+    let cycle = Cycle {
+        gateway: StopGateway {
+            state: &engine, user_id: "u", mode: "prod", provider: "kiwoom",
+            profile: "prod", account: "1234567890", job_id: "job", market: "us",
+        },
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        money: WatchBotMoney::USD,
+        costs: &costs,
+    };
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00-04:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+
+    // Unconfirmed exchange fails closed with 0 HTTP requests.
+    let mut bad_job: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","stocks":[{"code":"AAPL","exchange":""}]}
+    })).unwrap();
+    let mut row = WatchBotStockRuntime { code: "AAPL".into(), broker_stop_order_no: Some("000000283".into()), ..Default::default() };
+    let mut rev = 1;
+    let err = super::super::history::TEST_CANDLE_NOW
+        .scope(at, cycle.cancel(&manager, &mut bad_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
+        .await
+        .unwrap_err();
+    assert!(!err.is_empty());
+    assert!(seen.lock().unwrap().is_empty(), "unknown US exchange must not send preflight");
+
+    // Confirmed NASDAQ exchange sends venue="NAS" and 8-element US scope.
+    let mut good_job: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","stocks":[{"code":"AAPL","exchange":"NASD"}]}
+    })).unwrap();
+    let _ = super::super::history::TEST_CANDLE_NOW
+        .scope(at, cycle.cancel(&manager, &mut good_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
+        .await;
+    server.abort();
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["venue"], "NAS");
+    let scope: Value = serde_json::from_str(requests[0]["scope"].as_str().unwrap()).unwrap();
+    assert_eq!(scope[7], "us");
+}

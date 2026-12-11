@@ -3716,7 +3716,7 @@ impl WatchBotManager {
                             && row.broker_stop_order_no.is_none()
                             && us_venue.is_ok()
                         {
-                            if let Some(stop) = broker_stop_price {
+                            if let Some(stop) = broker_stop_price.filter(|p| p.is_finite() && *p > 0.0) {
                                 let stop_quantity = quantity;
                                 // KR: 정수 원, US: USD 10_000 고정소수점(money.to_ledger).
                                 let stop_limit = if money.is_us() {
@@ -3724,6 +3724,9 @@ impl WatchBotManager {
                                 } else {
                                     stop.round().max(1.0) as u64
                                 };
+                                if stop_limit == 0 {
+                                    continue;
+                                }
                                 let stop_venue = if money.is_us() {
                                     us_venue.unwrap_or("")
                                 } else if execution_provider == "kis" {
@@ -4246,7 +4249,7 @@ fn n18_block_candidate(
 /// + 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
 /// 종목의 확인된 미국 거래소를 증권사 손절 계약 거래소(NAS/NYS/AMS)로 옮긴다. 추측 금지.
-fn us_stop_venue(stock: &WatchBotStock) -> Result<&'static str, String> {
+pub(super) fn us_stop_venue(stock: &WatchBotStock) -> Result<&'static str, String> {
     match overseas_order_exchange(stock)? {
         "NASD" => Ok("NAS"),
         "NYSE" => Ok("NYS"),
