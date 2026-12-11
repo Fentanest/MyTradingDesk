@@ -40,6 +40,11 @@ export function DeskMobileShell({
 }) {
   const symbolScreen = useSheetHistory("desk-symbol");
   const [activeTab, setActiveTab] = useState<DeskMobileTabId>("orderbook");
+  // URL 직접 진입 후 product-info 로 조회 전용이 확정되면 주식 탭에 머물지 않고 정보 탭으로 맞춘다.
+  // 반드시 아래 탭 매핑 effect 보다 앞에 둔다(mobile-tab.test.tsx 가 마지막 effect 를 추출해 실행).
+  useEffect(() => {
+    if (controller.readOnlyProduct && activeTab !== "info" && activeTab !== "account") setActiveTab("info");
+  }, [controller.readOnlyProduct, activeTab]);
   useEffect(() => {
     const idleTab = controller.readOnlyProduct ? "info" : "chart";
     controller.setEntryVisible(symbolScreen.open);

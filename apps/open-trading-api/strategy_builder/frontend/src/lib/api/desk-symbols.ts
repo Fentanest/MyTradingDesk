@@ -7,7 +7,7 @@ import { createOverseasWatchlistEntry, type OverseasWatchlistEntry } from '@/lib
 import type { MarketId } from '@/components/markets/shared/desk/types';
 
 /** 데스크 통합 검색 상품군 필터 — 국장·미장 공용. */
-export type DeskSearchProductFilter = 'all' | 'stock' | 'etf_etn' | 'domestic_bond' | 'domestic_fo';
+export type DeskSearchProductFilter = 'all' | 'stock' | 'etf_etn' | 'domestic_bond' | 'domestic_fo' | 'elw';
 
 /** API 매핑: `etf_etn` → `etf,etn`. 생략(undefined)이면 쿼리를 붙이지 않는다. */
 const PRODUCT_FILTER_QUERY: Record<DeskSearchProductFilter, string> = {
@@ -16,6 +16,7 @@ const PRODUCT_FILTER_QUERY: Record<DeskSearchProductFilter, string> = {
   etf_etn: 'etf,etn',
   domestic_bond: 'domestic_bond',
   domestic_fo: 'domestic_fo',
+  elw: 'elw',
 };
 
 const DESK_PRODUCT_TYPES: ReadonlySet<string> = new Set([
