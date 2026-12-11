@@ -16,7 +16,7 @@ import { domesticWatchlistRevision, normalizeTrendEntries } from "@/lib/api/tren
 import { ApiError } from "@/lib/api/client";
 import { SessionAuthorityLifetime, receiveDisplaySessionAuthority, sessionAuthorityRefreshDue, type SessionAuthority } from "@/lib/api/session-authority";
 import { deskOrderEventPrice, sessionAuthorityGatesPrice } from "./live/order-event-price";
-import { executeOrder, modifyOrder } from "@/lib/api/orders";
+import { executeOrder, getOrderBuyable, modifyOrder } from "@/lib/api/orders";
 import { checkWebSession, endWebSession } from "@/lib/api/web-session";
 import { normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
@@ -136,7 +136,7 @@ function orderHarness(market = "kr", preview = false, mutation?: (request: Value
   const r = runtime();
   const broker = { provider: "ls", profile: "prod", selectionRevision: 0, hydrated: true, providerLabel: "합성", setProvider() {} };
   const auth = { authenticated: true, mode: "prod" };
-  const calls: Record<string, Value[]> = { capability: [], buyable: [], reference: [], calendar: [], preview: [] };
+  const calls: Record<string, Value[]> = { capability: [], buyable: [], reference: [], calendar: [], preview: [], clear: [] as Value[] };
   const read = (kind: string) => (...args: Value[]) => {
     const response = deferred(); calls[kind].push({ args, ...response }); return response.promise;
   };
@@ -146,11 +146,9 @@ function orderHarness(market = "kr", preview = false, mutation?: (request: Value
     "@/hooks/useLiveOrders": { useLiveOrders: () => ({ enabled: true, message: null }) },
     "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
     "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: preview ? read("preview") : forbidden },
-    "@/lib/api/orders": { cancelOrder: mutation ?? forbidden, executeOrder: mutation ?? forbidden, modifyOrder: mutation ?? forbidden, clearAccountCache: forbidden },
-    "@/lib/api/generated/overseasStockOrder": new Proxy({}, { get: () => forbidden }),
-    "@/lib/api/account": { getBuyableAmount: read("buyable") },
+    "@/lib/api/orders": { cancelOrder: mutation ?? forbidden, executeOrder: mutation ?? forbidden, modifyOrder: mutation ?? forbidden, getOrderBuyable: read("buyable"), clearAccountCache: async () => { calls.clear.push(true); return { status: "success" }; } },
     "@/lib/api/overseas-market": {
-      getOverseasBuyableInfo: read("buyable"), getOverseasSearchInfo: read("reference"), getOverseasHolidayCalendar: read("calendar"),
+      getOverseasSearchInfo: read("reference"), getOverseasHolidayCalendar: read("calendar"),
       getOverseasBrokerCapabilities: async () => ({ overseas: true, reservation: true, policy: { enabled: true } }),
     },
     "@/lib/order-confirmation": { resetOrderConfirmation() {}, orderConfirmationRevision: () => 0, canSkipOrderConfirmation: () => false },
@@ -169,7 +167,7 @@ async function readyOrder(market = "kr") {
   await h.r.settle();
   h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
   await h.r.settle();
-  h.calls.buyable.at(-1).resolve(market === "kr" ? { status: "success", data: { amount: 1000, quantity: 10 } } : { orderableAmount: 1000, maxOrderQty: 10 });
+  h.calls.buyable.at(-1).resolve(market === "kr" ? { status: "success", data: { amount: 1000, quantity: 10 } } : { status: "success", data: { amount: 1000, quantity: 10 } });
   await h.r.settle();
   return h;
 }
@@ -197,10 +195,10 @@ test("FLICKER: KR/US price refresh keeps display only; account switch and late r
     h.props.account = {...h.props.account, accountNo: "fixture-account-b"};
     assert.equal(h.r.render().displayBuyable, null);
     await h.r.settle();
-    old.resolve(market === "kr" ? {status:"success",data:{amount:9000,quantity:99}} : {orderableAmount:9000,maxOrderQty:99});
+    old.resolve(market === "kr" ? {status:"success",data:{amount:9000,quantity:99}} : {status:"success",data:{amount:9000,quantity:99}});
     c = await h.r.settle();
     assert.equal(c.displayBuyable, null);
-    h.calls.buyable.at(-1).resolve(market === "kr" ? {status:"success",data:{amount:200,quantity:2,quantity_state:"estimated"}} : {orderableAmount:200,maxOrderQty:2});
+    h.calls.buyable.at(-1).resolve(market === "kr" ? {status:"success",data:{amount:200,quantity:2,quantity_state:"estimated"}} : {status:"success",data:{amount:200,quantity:2,quantity_state:"estimated"}});
     c = await h.r.settle();
     assert.equal(c.displayBuyable.quantity, 2);
     assert.equal(c.maxQuantity, 2);
@@ -270,7 +268,7 @@ test("L43: 종목·세션 전환 첫 프레임은 이전 가격을 입력칸·�
   await h.r.settle();
   let current = await settleCapability();
   assert.equal(current.state.price, "1190000");
-  assert.ok(h.calls.buyable.some(call => call.args[0] === "000660" && call.args[1] === 1190000));
+  assert.ok(h.calls.buyable.some(call => call.args[0].stockCode === "000660" && call.args[0].price === 1190000));
 
   // (a) 009150 은 시세 미수신 — 전환 첫 렌더 프레임부터 빈칸이어야 한다.
   h.props.code = "009150"; h.props.lastPrice = null;
@@ -278,13 +276,13 @@ test("L43: 종목·세션 전환 첫 프레임은 이전 가격을 입력칸·�
   assert.equal(firstFrame.state.price, "");
   h.r.flush();
   assert.deepEqual(
-    h.calls.buyable.filter(call => call.args[0] === "009150" && call.args[1] === 1190000),
+    h.calls.buyable.filter(call => call.args[0].stockCode === "009150" && call.args[0].price === 1190000),
     [],
     "전환 첫 프레임에 이전 종목 가격으로 매수 가능을 조회하지 않는다",
   );
   current = await settleCapability();
   assert.equal(current.state.price, "");
-  assert.equal(h.calls.buyable.filter(call => call.args[0] === "009150").length, 0, "시세 미수신 종목은 가격이 없어 조회하지 않는다");
+  assert.equal(h.calls.buyable.filter(call => call.args[0].stockCode === "009150").length, 0, "시세 미수신 종목은 가격이 없어 조회하지 않는다");
 
   // (b) 000660 통합(UN)에서 수동 입력한 가격은 정규장(J) 전환에 남지 않는다.
   h.props.code = "000660"; h.props.session = "UN"; h.props.lastPrice = 1_190_000;
@@ -294,20 +292,20 @@ test("L43: 종목·세션 전환 첫 프레임은 이전 가격을 입력칸·�
   h.r.render().setPrice("1180000");
   current = await h.r.settle();
   assert.equal(current.state.price, "1180000");
-  assert.ok(h.calls.buyable.some(call => call.args[0] === "000660" && call.args[1] === 1180000), "수동 입력 가격으로 조회한 사실을 먼저 확인");
+  assert.ok(h.calls.buyable.some(call => call.args[0].stockCode === "000660" && call.args[0].price === 1180000), "수동 입력 가격으로 조회한 사실을 먼저 확인");
   const marked = h.calls.buyable.length;
   h.props.session = "J"; h.props.lastPrice = null;
   const firstSessionFrame = h.r.render();
   assert.equal(firstSessionFrame.state.price, "");
   h.r.flush();
   assert.deepEqual(
-    h.calls.buyable.slice(marked).filter(call => call.args[1] === 1180000),
+    h.calls.buyable.slice(marked).filter(call => call.args[0].price === 1180000),
     [],
     "세션 전환 첫 프레임에 이전 세션 가격으로 매수 가능을 조회하지 않는다",
   );
   current = await settleCapability();
   assert.equal(current.state.price, "");
-  assert.equal(h.calls.buyable.slice(marked).filter(call => call.args[0] === "000660").length, 0);
+  assert.equal(h.calls.buyable.slice(marked).filter(call => call.args[0].stockCode === "000660").length, 0);
 });
 
 test("7: US reference notes are scoped to exchange and execution account, including late replies", async () => {
@@ -876,7 +874,7 @@ test("F2 C: KR market quote ticks reuse price-zero buyable and shortcuts; limit 
   const h = await readyOrder();
   h.r.render().setDryRun(true); h.r.render().setPriceType("market");
   await h.r.settle();
-  assert.equal(h.calls.buyable.at(-1).args[1], 0);
+  assert.equal(h.calls.buyable.at(-1).args[0].price, 0);
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 300, quantity: 3 } });
   await h.r.settle();
   const count = h.calls.buyable.length;
@@ -891,7 +889,7 @@ test("F2 C: KR market quote ticks reuse price-zero buyable and shortcuts; limit 
   current = h.r.render();
   assert.equal(current.maxQuantity, 0); assert.equal(current.submitDisabledReason, "매수 가능 수량 확인 중");
   await h.r.settle();
-  assert.equal(h.calls.buyable.length, count + 1); assert.equal(h.calls.buyable.at(-1).args[1], 120);
+  assert.equal(h.calls.buyable.length, count + 1); assert.equal(h.calls.buyable.at(-1).args[0].price, 120);
 });
 
 test("SW-P1 D01: same-input retry recovers, late previous-input success is ignored", async () => {
@@ -913,7 +911,7 @@ test("SW-P1 D01: same-input retry recovers, late previous-input success is ignor
 
 test("SW-P1 D02: market uncalculable is not zero; explicit zero still blocks", async () => {
   const h = await readyOrder(); h.r.render().setPriceType("market"); await h.r.settle();
-  assert.equal(h.calls.buyable.at(-1).args[1], 0);
+  assert.equal(h.calls.buyable.at(-1).args[0].price, 0);
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: null, quantity_state: "unavailable" } });
   let c = await h.r.settle(); c.setConfirmLive(true); c = await h.r.settle();
   assert.equal(c.submitDisabledReason, null);
@@ -989,7 +987,7 @@ test("SW-P1-F1 N3: failed or unsupported calendar blocks; same-input retry recov
     broker_capabilities: { overseas_reference: true, requires_account_auth: false },
   }));
   await h.r.settle();
-  h.calls.buyable.at(-1).resolve({ orderableAmount: 1000, maxOrderQty: 10 });
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
   h.r.render().setConfirmLive(true);
   h.calls.reference.at(-1).resolve({ info: {} });
   h.calls.calendar.at(-1).reject(new Error("fixture calendar failure"));
@@ -1221,8 +1219,8 @@ test("W#35 신규·정정은 미전송 세션 거절만 잠금 없이 처리한�
   });
 
   const operations = [
-    ["submit", executeOrder, "/api/domestic-stock/order/execute"],
-    ["modify", modifyOrder, "/api/domestic-stock/order/cancel"],
+    ["submit", executeOrder, "/api/orders/execute"],
+    ["modify", modifyOrder, "/api/orders/modify"],
   ] as const;
   for (const [operation, send, expectedPath] of operations) {
     response = deferred();
@@ -1830,9 +1828,13 @@ test("C1 거절의 증권사 코드와 사유는 국장·미장 공용 화면에
 async function usRvsecnclHarness({
   provider,
   clockMs,
+  buyable,
+  dry = true,
 }: {
   provider: "kis" | "ls" | "kiwoom" | "toss";
   clockMs: number;
+  buyable?: () => Promise<Value>;
+  dry?: boolean;
 }) {
   const realNow = Date.now;
   const realFetch = globalThis.fetch;
@@ -1847,7 +1849,7 @@ async function usRvsecnclHarness({
     const r = runtime();
     const broker = { provider, profile: "prod", selectionRevision: 0, hydrated: true, providerLabel: "합성", setProvider() {} };
     const auth = { authenticated: true, mode: "prod" };
-    const calls: Record<string, Value[]> = { capability: [], preview: [], sent: [] };
+    const calls: Record<string, Value[]> = { capability: [], preview: [], sent: [], clear: [] };
     const forbidden = () => { throw new Error("unexpected order API call"); };
     const props: Value = {
       market: "us",
@@ -1896,23 +1898,23 @@ async function usRvsecnclHarness({
           };
         },
       },
-      "@/lib/api/orders": { cancelOrder: forbidden, executeOrder: forbidden, modifyOrder: forbidden, clearAccountCache: forbidden },
-      "@/lib/api/generated/overseasStockOrder": {
-        postOrder: forbidden,
-        postDaytimeOrder: forbidden,
-        postOrderResv: forbidden,
-        postOrderRvsecncl: async (body: Value, opts: Value) => {
-          calls.sent.push({ endpoint: "order-rvsecncl", body, opts });
-          return { status: "success", dry_run: true };
+      "@/lib/api/orders": {
+        executeOrder: async (request: Value, opts: Value) => {
+          calls.sent.push({ op: "execute", request, opts });
+          return { status: "success", dry_run: dry };
         },
-        postDaytimeOrderRvsecncl: async (body: Value, opts: Value) => {
-          calls.sent.push({ endpoint: "daytime-order-rvsecncl", body, opts });
-          return { status: "success", dry_run: true };
+        getOrderBuyable: buyable ?? (async () => ({ status: "success", data: { amount: 1000, quantity: 10 } })),
+        cancelOrder: async (request: Value, opts: Value) => {
+          calls.sent.push({ op: "cancel", request, opts });
+          return { status: "success", success: true, dry_run: dry };
         },
+        modifyOrder: async (request: Value, opts: Value) => {
+          calls.sent.push({ op: "modify", request, opts });
+          return { status: "success", success: true, dry_run: dry };
+        },
+        clearAccountCache: async () => { calls.clear.push(true); return { status: "success" }; },
       },
-      "@/lib/api/account": { getBuyableAmount: forbidden },
       "@/lib/api/overseas-market": {
-        getOverseasBuyableInfo: async () => ({ orderableAmount: 1000, maxOrderQty: 10 }),
         getOverseasSearchInfo: async () => ({ info: { daytimeTradingSupported: true } }),
         getOverseasHolidayCalendar: async () => ({ supported: true, markets: [{ productTypeCode: "512" }] }),
         getOverseasBrokerCapabilities: async () => ({ overseas: true, reservation: true, policy: { enabled: true } }),
@@ -1927,6 +1929,17 @@ async function usRvsecnclHarness({
     const setupCapabilityCount = calls.capability.length;
     assert.equal(r.render().disabledReason, null, `${provider}: unexpected disabledReason`);
 
+    // refreshAfterMutation 의 1.2초 대기 타이머를 즉시 만료시킨다.
+    const tick = async () => {
+      for (const [id, fn] of [...r.timers]) if (r.timerDelays.get(id) === 1_200) { r.timers.delete(id); fn(); }
+      await r.settle();
+    };
+    const runCancel = async (order: Value) => {
+      const pending = r.render().cancel(order);
+      await r.settle();
+      await tick();
+      await pending;
+    };
     const runModify = async (order: Value, qty: number, price: number) => {
       const pending = r.render().modify(order, qty, price);
       await r.settle();
@@ -1935,8 +1948,20 @@ async function usRvsecnclHarness({
         r.render().confirmOrder(true);
         await r.settle();
       }
+      await tick();
       await pending;
       return confirmation;
+    };
+
+    const runSubmit = async () => {
+      const pending = r.render().submit();
+      await r.settle();
+      if (r.render().state.confirmation) {
+        r.render().confirmOrder(true);
+        await r.settle();
+      }
+      await tick();
+      await pending;
     };
 
     const cleanup = () => {
@@ -1950,6 +1975,8 @@ async function usRvsecnclHarness({
       setupCapabilityCount,
       getFetchCalls: () => fetchCalls,
       runModify,
+      runSubmit,
+      runCancel,
       cleanup,
     };
   } catch (error) {
@@ -1965,8 +1992,8 @@ test("L2 (1): US cancel binds original orderVenue and code across regular and da
   const order = { orderNo: "1001", code: "IBM", orderVenue: "NYSE", openQty: 3, side: "매수" };
 
   for (const [clockMs, expectedRoute, expectedEndpoint] of [
-    [regularMs, "order", "order-rvsecncl"],
-    [daytimeMs, "daytime-order", "daytime-order-rvsecncl"],
+    [regularMs, "order", "order"],
+    [daytimeMs, "daytime-order", "daytime-order"],
   ] as const) {
     const h = await usRvsecnclHarness({ provider: "kis", clockMs });
     try {
@@ -1974,11 +2001,12 @@ test("L2 (1): US cancel binds original orderVenue and code across regular and da
       await h.r.render().cancel(order);
       assert.equal(h.r.render().state.error, null);
       assert.equal(h.calls.sent.length, 1);
-      assert.equal(h.calls.sent[0].endpoint, expectedEndpoint);
-      assert.equal(h.calls.sent[0].body.OVRS_EXCG_CD, "NYSE");
-      assert.equal(h.calls.sent[0].body.PDNO, "IBM");
-      assert.equal(h.calls.sent[0].body.ORGN_ODNO, "1001");
-      assert.equal(h.calls.sent[0].body.RVSE_CNCL_DVSN_CD, "02");
+      assert.equal(h.calls.sent[0].request.route_kind, expectedEndpoint);
+      assert.equal(h.calls.sent[0].request.venue, "NYSE");
+      assert.equal(h.calls.sent[0].request.stock_code, "IBM");
+      assert.equal(h.calls.sent[0].request.order_no, "1001");
+      assert.equal(h.calls.sent[0].request.market, "us");
+      assert.equal(h.calls.sent[0].request.qty, 3);
     } finally {
       h.cleanup();
     }
@@ -1991,8 +2019,8 @@ test("L2 (2): US modify binds original orderVenue and code across regular and da
   const order = { orderNo: "1001", code: "IBM", orderVenue: "NYSE", qty: 3, openQty: 3, side: "매수" };
 
   for (const [clockMs, expectedRoute, expectedEndpoint] of [
-    [regularMs, "order", "order-rvsecncl"],
-    [daytimeMs, "daytime-order", "daytime-order-rvsecncl"],
+    [regularMs, "order", "order"],
+    [daytimeMs, "daytime-order", "daytime-order"],
   ] as const) {
     const h = await usRvsecnclHarness({ provider: "kis", clockMs });
     try {
@@ -2008,11 +2036,12 @@ test("L2 (2): US modify binds original orderVenue and code across regular and da
         assert.equal(call.snapshot.requested_venue, undefined);
       }
       assert.equal(h.calls.sent.length, 1);
-      assert.equal(h.calls.sent[0].endpoint, expectedEndpoint);
-      assert.equal(h.calls.sent[0].body.OVRS_EXCG_CD, "NYSE");
-      assert.equal(h.calls.sent[0].body.PDNO, "IBM");
-      assert.equal(h.calls.sent[0].body.ORGN_ODNO, "1001");
-      assert.equal(h.calls.sent[0].body.RVSE_CNCL_DVSN_CD, "01");
+      assert.equal(h.calls.sent[0].request.route_kind, expectedEndpoint);
+      assert.equal(h.calls.sent[0].request.venue, "NYSE");
+      assert.equal(h.calls.sent[0].request.stock_code, "IBM");
+      assert.equal(h.calls.sent[0].request.order_no, "1001");
+      assert.equal(h.calls.sent[0].request.market, "us");
+      assert.equal(h.calls.sent[0].request.capability_revision, "fixture-us-rev");
     } finally {
       h.cleanup();
     }
@@ -2071,16 +2100,124 @@ test("L2 (5): Toss US cancel/modify keeps empty orderVenue allowed while binding
     await h.r.render().cancel(order);
     assert.equal(h.r.render().state.error, null);
     assert.equal(h.calls.sent.length, 1);
-    assert.equal(h.calls.sent[0].body.PDNO, "IBM");
-    assert.equal(h.calls.sent[0].body.OVRS_EXCG_CD, "");
+    assert.equal(h.calls.sent[0].request.stock_code, "IBM");
+    assert.equal(h.calls.sent[0].request.venue, "");
 
     await h.runModify({ ...order, orderVenue: undefined }, 2, 190.25);
     assert.equal(h.r.render().state.error, null);
     assert.equal(h.calls.sent.length, 2);
-    assert.equal(h.calls.sent[1].body.PDNO, "IBM");
-    assert.equal(h.calls.sent[1].body.OVRS_EXCG_CD, "");
+    assert.equal(h.calls.sent[1].request.stock_code, "IBM");
+    assert.equal(h.calls.sent[1].request.venue, "");
     assert.equal(h.calls.preview.at(-1).snapshot.stock_code, "IBM");
   } finally {
     h.cleanup();
   }
+});
+
+const DESK_SRC = path.resolve("src/components/markets/shared/desk/DeskTradePanel.tsx");
+
+test("CM-01 조각 2: DeskTradePanel 은 미장 전용 생성 클라이언트·KIS 원시 필드를 쓰지 않는다", () => {
+  const source = readFileSync(DESK_SRC, "utf8");
+  for (const needle of ["overseasStockOrder", "getOverseasBuyableInfo", "CANO", "ACNT_PRDT_CD", "OVRS_EXCG_CD", "ORD_DVSN", "RVSE_CNCL_DVSN_CD", "FT_ORD_QTY", "FT_ORD_UNPR3", "ORD_SVR_DVSN_CD", "CTAC_TLNO", "MGCO_APTM_ODNO"]) {
+    assert.equal(source.includes(needle), false, needle);
+  }
+});
+
+test("CM-01 조각 2: 미장 신규·취소·정정은 공용 API 로 market/venue/route_kind/capability_revision 을 보내고 비점검 성공 시 계좌 캐시를 지운다", async () => {
+  for (const [clockMs, route] of [[Date.parse("2026-12-08T15:00:00Z"), "order"], [Date.parse("2026-12-08T02:00:00Z"), "daytime-order"]] as const) {
+    const h = await usRvsecnclHarness({ provider: "kis", clockMs, dry: false });
+    try {
+      await h.runSubmit();
+      assert.equal(h.r.render().state.error, null);
+      const [sent] = h.calls.sent;
+      assert.equal(sent.op, "execute");
+      assert.equal(sent.request.market, "us");
+      assert.equal(sent.request.venue, "NASD");
+      assert.equal(sent.request.route_kind, route);
+      assert.equal(sent.request.capability_revision, "fixture-us-rev");
+      assert.equal(h.calls.clear.length, 1);
+
+      const order = { orderNo: "2001", code: "IBM", orderVenue: "NYSE", qty: 3, openQty: 3, side: "매수" };
+      await h.runCancel(order);
+      assert.equal(h.calls.sent[1].op, "cancel");
+      assert.equal(h.calls.sent[1].request.market, "us");
+      assert.equal(h.calls.sent[1].request.route_kind, route);
+      assert.equal(h.calls.clear.length, 2);
+      await h.runModify(order, 2, 185.5);
+      const modify = h.calls.sent[2];
+      assert.equal(modify.op, "modify");
+      assert.equal(modify.request.market, "us");
+      assert.equal(modify.request.venue, "NYSE");
+      assert.equal(modify.request.route_kind, route);
+      assert.equal(modify.request.capability_revision, "fixture-us-rev");
+      assert.equal(h.calls.clear.length, 3);
+    } finally { h.cleanup(); }
+  }
+});
+
+test("CM-01 조각 2: 점검(dry-run) 성공은 계좌 캐시를 지우지 않는다", async () => {
+  const h = await usRvsecnclHarness({ provider: "kis", clockMs: Date.parse("2026-12-08T15:00:00Z"), dry: true });
+  try {
+    await h.runSubmit();
+    assert.equal(h.calls.sent.length, 1);
+    assert.equal(h.calls.clear.length, 0);
+  } finally { h.cleanup(); }
+});
+
+test("CM-01 조각 2 #48: 미장 키움·토스 취소는 미상 잔량을 0 이나 원주문량으로 채우지 않는다", async () => {
+  for (const provider of ["kiwoom", "toss"] as const) {
+    const h = await usRvsecnclHarness({ provider, clockMs: Date.parse("2026-12-08T15:00:00Z") });
+    try {
+      await h.r.render().cancel({ orderNo: "3001", code: "IBM", orderVenue: provider === "toss" ? "" : "NYSE", qty: 5, side: "매수" });
+      const cancel = h.calls.sent.find((call: Value) => call.op === "cancel");
+      assert.ok(cancel, `${provider}: cancel must be sent`);
+      assert.equal(cancel.request.qty, undefined, provider);
+    } finally { h.cleanup(); }
+  }
+});
+
+async function usBuyableCase(response: Value) {
+  const h = await usRvsecnclHarness({ provider: "kis", clockMs: Date.parse("2026-12-08T15:00:00Z"), buyable: async () => response });
+  h.r.render().setConfirmLive(true);
+  await h.r.settle();
+  return h;
+}
+
+test("CM-01 조각 2 Q5: 미장 매수가능도 estimated·unavailable·stale 계약을 국장과 같이 따른다", async () => {
+  let h = await usBuyableCase({ status: "success", data: { amount: 100, quantity: 2, quantity_state: "estimated" } });
+  try {
+    const c = h.r.render();
+    assert.equal(c.state.buyable.estimated, true);
+    assert.equal(c.state.buyable.quantity, 2);
+  } finally { h.cleanup(); }
+
+  h = await usBuyableCase({ status: "success", data: { amount: null, quantity: null, quantity_state: "unavailable" } });
+  try {
+    const c = h.r.render();
+    assert.equal(c.state.buyable.quantity, null);
+    assert.equal(c.quantityPending, true);
+    // 국장 3aaae531 계약과 같다: 계산 불가는 0 으로 확정하지 않고 상한 없이 증권사 판정에 맡긴다.
+    assert.equal(c.submitDisabledReason, null);
+  } finally { h.cleanup(); }
+
+  h = await usBuyableCase({ status: "error", stale: true, stale_reason: "upstream", data: { amount: 500, quantity: 7 } });
+  try {
+    const c = h.r.render();
+    assert.equal(c.state.buyable.staleReason, "upstream");
+    assert.equal(c.quantityPending, true);
+    assert.equal(c.maxQuantity, 7);
+  } finally { h.cleanup(); }
+});
+
+test("CM-01 조각 2: getOrderBuyable 은 502 stale+data 만 돌려주고 stale 아닌 502 는 던진다", async (t) => {
+  t.after(() => endWebSession("logout"));
+  const reply = (payload: Value) => t.mock.method(globalThis, "fetch", async (input: string) => input === "/auth/status" ? Response.json({ configured: true, authenticated: true }) : new Response(JSON.stringify(payload), { status: 502, headers: { "content-type": "application/json" } }));
+  reply({ status: "error", stale: true, stale_reason: "late", data: { stock_code: "AAPL", price: 1, amount: 5, quantity: 3 } });
+  await checkWebSession();
+  const stale = await getOrderBuyable({ market: "us", stockCode: "AAPL", price: 1, exchange: "NASD" });
+  assert.equal(stale.stale, true);
+  assert.equal(stale.data?.quantity, 3);
+  (globalThis.fetch as Value).mock.restore();
+  reply({ status: "error", message: "boom" });
+  await assert.rejects(getOrderBuyable({ market: "kr", stockCode: "005930" }), ApiError);
 });

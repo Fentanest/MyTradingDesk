@@ -18,7 +18,10 @@ export interface OrderRequest {
   execution_provider?: string;
   execution_profile?: string;
   /** 국장 주문 거래소. 토스는 주문 단위 venue가 없어 이 필드를 보내지 않는다. */
-  venue?: "KRX" | "NXT" | "SOR";
+  venue?: string;
+  market?: "kr" | "us";
+  session?: "daytime" | "pre" | "regular" | "after";
+  route_kind?: "order" | "daytime-order" | "order-resv";
 }
 
 export interface OrderResult {
