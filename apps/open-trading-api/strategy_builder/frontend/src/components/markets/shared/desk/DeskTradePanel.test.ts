@@ -102,3 +102,36 @@ test("조회 전용 상품은 주문 입력 대신 잠금 카드만 그린다", 
   assert.match(html, /이 상품군은 데스크 주문을 지원하지 않습니다/);
   assert.doesNotMatch(html, /주문 전송|주문 점검|매수가능|주문 가능/);
 });
+
+test("미장 상품 기본정보(CTPF1702R) 502 실패 시 오류 문구와 다시 조회 버튼을 숨기지 않고 표시한다", () => {
+  const controller = {
+    orderUnsupported: false,
+    symbolUnconfirmed: false,
+    market: "us",
+    provider: "kis",
+    providerLabel: "한국투자증권",
+    supportedOrderTypes: ["limit"],
+    estimatedAmount: 0,
+    effectivePrice: 0,
+    displayBuyable: null,
+    maxQuantity: 0,
+    state: {
+      side: "BUY",
+      priceType: "limit",
+      quantity: "1",
+      price: "100",
+      dryRun: true,
+      usReference: {
+        key: "k",
+        daytimeSupported: null,
+        holiday: false,
+        note: "해외 상품 기본정보 조회 실패",
+      },
+    },
+    retryReference: () => {},
+  } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"];
+  const html = renderToStaticMarkup(createElement(DeskTradePanel, { presentation: US_PRESENTATION, controller }));
+  assert.match(html, /data-testid="us-reference-info-error"/);
+  assert.match(html, /해외 상품 기본정보 조회 실패/);
+  assert.match(html, />다시 조회<\/button>/);
+});

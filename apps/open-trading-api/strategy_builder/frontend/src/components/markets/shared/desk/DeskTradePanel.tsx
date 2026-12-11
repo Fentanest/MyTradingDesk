@@ -318,6 +318,9 @@ function usRouteAt(
     if (reference?.daytimeSupported === false) {
       return { route: null, label: "이 종목은 한국투자증권 주간거래 미지원" };
     }
+    if (referenceRequired && reference?.daytimeSupported === null && reference.note) {
+      return { route: null, label: "주간거래 지원 여부 확인 실패" };
+    }
     return { route: "daytime-order", label: "미국 주간주문" };
   }
   if (capabilities.general) {
@@ -1370,7 +1373,17 @@ export function DeskTradePanel({
           </div>
         ) : null}
         {controller.selectSuggestedProvider ? <button className="ds-btn ds-btn--sm ds-btn--utility" type="button" onClick={controller.selectSuggestedProvider}>한국투자증권으로 전환</button> : null}
-        {controller.market === "us" && state.usReference?.holiday === null ? <div className="ds-row"><span className="ds-ob-note">장 달력 확인 실패</span><button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={controller.retryReference}>장 달력 다시 조회</button></div> : null}
+        {controller.market === "us" && state.usReference?.holiday === null ? (
+          <div className="ds-row">
+            <span className="ds-ob-note">장 달력 확인 실패</span>
+            <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={controller.retryReference}>장 달력 다시 조회</button>
+          </div>
+        ) : controller.market === "us" && state.usReference && state.usReference.daytimeSupported === null && state.usReference.note ? (
+          <div className="ds-row" data-testid="us-reference-info-error">
+            <span className="ds-ob-note">{state.usReference.note}</span>
+            <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={controller.retryReference}>다시 조회</button>
+          </div>
+        ) : null}
         {state.side === "BUY" && displayBuyable?.estimated ? <div className="ds-ob-note">계산한 수량 · 주문 가능 여부는 증권사에서 확인</div> : null}
         <div className="ds-ob-note" data-testid="desk-submit-reason" style={{ minHeight: "2.8em" }}>
           {consentReason ? <span data-testid="desk-live-consent">{consentReason}</span> : null}

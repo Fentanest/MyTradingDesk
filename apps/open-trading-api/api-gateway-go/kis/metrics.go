@@ -223,7 +223,7 @@ func inferCategory(path string) string {
 	switch {
 	case strings.Contains(path, "domestic-stock"):
 		return "domestic_stock"
-	case strings.Contains(path, "overseas-stock"):
+	case strings.Contains(path, "overseas-stock"), strings.Contains(path, "overseas-price"):
 		return "overseas_stock"
 	case strings.Contains(path, "domestic-futureoption"):
 		return "domestic_futureoption"

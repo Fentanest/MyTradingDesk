@@ -568,3 +568,87 @@ func TestWTS106ReadGetExhaustsLedgerRateLimitEGW00215(t *testing.T) {
 		t.Fatalf("physical_calls=%d, want 3", physicalCalls)
 	}
 }
+
+func TestReadGetRecoversFromSingleTransient500AndPostNeverRetries(t *testing.T) {
+	expiresAt := time.Now().In(time.FixedZone("KST", 9*3600)).Add(time.Hour).Format("2006-01-02 15:04:05")
+
+	// 1) Idempotent GET CTPF1702R recovers from a single transient upstream HTTP 500.
+	var getCalls int
+	getSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+			return
+		}
+		getCalls++
+		if getCalls == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `upstream gateway error`)
+			return
+		}
+		fmt.Fprint(w, `{"rt_cd":"0","output":{"prdt_name":"NVIDIA"}}`)
+	}))
+	defer getSrv.Close()
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "obs-ctpf1702r-recover", MySec: "fixture", ProdUrl: getSrv.URL}))
+	raw, _, err := c.CallWithHeaders(
+		auth.WithKISOrigin(context.Background(), "manual"),
+		"alice", "prod", http.MethodGet,
+		"/uapi/overseas-price/v1/quotations/search-info", "CTPF1702R",
+		map[string]string{"PRDT_TYPE_CD": "512", "PDNO": "NVDA"}, nil, nil,
+	)
+	if err != nil || !strings.Contains(string(raw), `"NVIDIA"`) {
+		t.Fatalf("raw=%s err=%v", raw, err)
+	}
+	if getCalls != 2 {
+		t.Fatalf("getCalls=%d, want 2 (1 bounded retry)", getCalls)
+	}
+
+	// 2) Persistent 500 stops after 2 calls (1 retry max) and returns *StatusError.
+	var persistentCalls int
+	persistSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+			return
+		}
+		persistentCalls++
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `upstream gateway error`)
+	}))
+	defer persistSrv.Close()
+	cPersist := NewClient(auth.NewManager(&config.Config{MyApp: "obs-ctpf1702r-persist", MySec: "fixture", ProdUrl: persistSrv.URL}))
+	_, _, err = cPersist.CallWithHeaders(
+		auth.WithKISOrigin(context.Background(), "manual"),
+		"alice", "prod", http.MethodGet,
+		"/uapi/overseas-price/v1/quotations/search-info", "CTPF1702R",
+		nil, nil, nil,
+	)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("err=%v, want *StatusError 500", err)
+	}
+	if persistentCalls != 2 {
+		t.Fatalf("persistentCalls=%d, want 2", persistentCalls)
+	}
+
+	// 3) POST must NEVER retry on HTTP 500.
+	var postCalls int
+	postSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, expiresAt)
+			return
+		}
+		postCalls++
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `upstream gateway error`)
+	}))
+	defer postSrv.Close()
+	cPost := NewClient(auth.NewManager(&config.Config{MyApp: "obs-post-no-retry", MySec: "fixture", ProdUrl: postSrv.URL}))
+	_, _, err = cPost.CallWithHeaders(
+		auth.WithKISOrigin(context.Background(), "manual"),
+		"alice", "prod", http.MethodPost,
+		"/uapi/domestic-stock/v1/quotations/test-post", "TESTPOST",
+		nil, map[string]string{"x": "1"}, nil,
+	)
+	if err == nil || postCalls != 1 {
+		t.Fatalf("postCalls=%d err=%v, want 1 call and error", postCalls, err)
+	}
+}
