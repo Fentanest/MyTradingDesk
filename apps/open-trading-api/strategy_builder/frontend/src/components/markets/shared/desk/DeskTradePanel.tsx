@@ -294,7 +294,7 @@ export function overseasOrderExchangeForRoute(
   return known ? orderExchangeForOverseasMarket(known) : "";
 }
 
-function usRouteAt(
+export function usRouteAt(
   clockMs: number,
   reference: OrderState["usReference"],
   referenceRequired: boolean,

@@ -316,3 +316,26 @@ func TestSymbolsSearchUSWithProductTypeMergesLSAndCatalogAndUncollected(t *testi
 		t.Fatalf("AAPL LS priority/dedup=%#v", aaplDoc)
 	}
 }
+
+func TestSymbolsSearchUSPreservesRetryWhenPrimaryLSMasterStillLoading(t *testing.T) {
+	// Neither LS disk cache nor us/symbols.json exists -> primary LS master is still loading.
+	// partial_reason must NOT be set to catalog_uncollected so searchWithPartialRetry still retries.
+	root := t.TempDir()
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+
+	resp, err := app.Test(httptest.NewRequest("GET", "/api/symbols/search?market=us&q=구글&product_type=all", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&doc)
+	resp.Body.Close()
+
+	if doc["partial"] != true {
+		t.Fatalf("expected partial=true while LS master loading, got=%#v", doc)
+	}
+	if _, hasReason := doc["partial_reason"]; hasReason {
+		t.Fatalf("partial_reason must be omitted while primary LS master is loading: %#v", doc)
+	}
+}

@@ -1768,11 +1768,14 @@ func searchUSWithProductType(
 		}
 	}
 	if !usCatalogCollected {
-		alreadyPartial, _ := response["partial"].(bool)
 		response["partial"] = true
-		if !alreadyPartial {
-			response["partial_reason"] = "catalog_uncollected"
-			response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+		if res.hasMaster {
+			if !(res.probeIncomplete && !res.probeFound) {
+				response["partial_reason"] = "catalog_uncollected"
+			}
+			if response["warning"] == nil {
+				response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+			}
 		}
 	}
 	return c.JSON(response)

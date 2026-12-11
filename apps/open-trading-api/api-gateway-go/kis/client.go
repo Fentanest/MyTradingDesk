@@ -447,8 +447,7 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		}
 		c.observeCredential(owner.CredentialLabel(), "business", resultClass)
 
-		if attempt < maxAttempts && (shouldRetryRateLimit(method, attempt, resp.StatusCode, respBody) ||
-			shouldRetryTransientServerError(method, attempt, resp.StatusCode, respBody)) {
+		if attempt < maxAttempts && shouldRetryRateLimit(method, attempt, resp.StatusCode, respBody) {
 			select {
 			case <-ctx.Done():
 				return nil, nil, ctx.Err()
@@ -657,20 +656,6 @@ func shouldRetryRateLimit(method string, attempt, statusCode int, body []byte) b
 		return false
 	}
 	return statusCode >= 200
-}
-
-// shouldRetryTransientServerError permits a single bounded retry on pure upstream
-// HTTP 5xx failures (without a broker business rt_cd) for idempotent GET reads.
-// Mutating POST/PUT/DELETE requests, orderResponse calls, and maxAttempts==1
-// budgeted paths (CTCA0903R calendar / history_cache) are never retried.
-func shouldRetryTransientServerError(method string, attempt, statusCode int, body []byte) bool {
-	if strings.ToUpper(method) != http.MethodGet || attempt != 1 {
-		return false
-	}
-	if statusCode < http.StatusInternalServerError {
-		return false
-	}
-	return extractRTCD(body) == ""
 }
 
 func shouldRetryExpiredToken(attempt int, body []byte) bool {

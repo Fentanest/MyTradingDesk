@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   domesticVenueFor,
   overseasOrderExchangeForRoute,
+  usRouteAt,
 } from "./DeskTradePanel";
 
 test("국장 주문 거래소는 세션과 브로커 능력으로 결정한다", () => {
@@ -134,4 +135,25 @@ test("미장 상품 기본정보(CTPF1702R) 502 실패 시 오류 문구와 다�
   assert.match(html, /data-testid="us-reference-info-error"/);
   assert.match(html, /해외 상품 기본정보 조회 실패/);
   assert.match(html, />다시 조회<\/button>/);
+});
+
+test("주간거래 시간대에 CTPF1702R 조회가 실패하면 주간주문 경로를 차단한다", () => {
+  // 2026-12-11 12:00 KST (금요일 미국 주간거래 창)
+  const daytimeMs = Date.parse("2026-12-11T03:00:00Z");
+  const blocked = usRouteAt(
+    daytimeMs,
+    { key: "k", daytimeSupported: null, holiday: false, note: "해외 상품 기본정보 조회 실패" },
+    true,
+    "kis",
+  );
+  assert.equal(blocked.route, null);
+  assert.equal(blocked.label, "주간거래 지원 여부 확인 실패");
+
+  const allowed = usRouteAt(
+    daytimeMs,
+    { key: "k", daytimeSupported: true, holiday: false, note: null },
+    true,
+    "kis",
+  );
+  assert.equal(allowed.route, "daytime-order");
 });
