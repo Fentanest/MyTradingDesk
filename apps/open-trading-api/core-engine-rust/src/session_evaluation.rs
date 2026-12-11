@@ -562,6 +562,13 @@ impl SessionEvaluationContext {
         }
     }
 
+    /// Multi-minute strategies complete their first bar of a session later than
+    /// 1m; the grace never drops below the recorded 1m contract.
+    pub fn with_grace_seconds(mut self, grace_seconds: i64) -> Self {
+        self.grace_seconds = grace_seconds.max(BOUNDARY_EVIDENCE_GRACE_SECONDS);
+        self
+    }
+
     pub fn scoped(mut self, job_id: impl Into<String>, symbol: impl Into<String>) -> Self {
         self.job_id = job_id.into();
         self.symbol = symbol.into();
@@ -710,6 +717,47 @@ impl SessionEvaluationContext {
         } else {
             self.entry_allowed()
         }
+    }
+
+    /// Whether `evaluation_at` lies inside a static contract activity window of
+    /// the selected session. The calendar never participates: holiday and
+    /// early-close blocking belong to the live order-safety gate only.
+    pub fn is_within_selected_session_window(&self) -> Result<bool, String> {
+        let midnight = self
+            .trading_date
+            .and_hms_opt(0, 0, 0)
+            .ok_or_else(|| "invalid trading date".to_string())?;
+        let epoch = |relative: i64| -> Result<i64, String> {
+            let wall = midnight
+                .checked_add_signed(Duration::seconds(relative))
+                .ok_or_else(|| "session window overflow".to_string())?;
+            self.definition
+                .timezone
+                .from_local_datetime(&wall)
+                .earliest()
+                .map(|value| value.timestamp())
+                .ok_or_else(|| "nonexistent session window".to_string())
+        };
+        for (start, end) in &self.definition.activity_windows {
+            if epoch(*start)? <= self.evaluation_at && self.evaluation_at <= epoch(*end)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Minute-bar entries must also fall inside the selected session window.
+    /// Daily-or-longer strategies evaluate after settlement and keep
+    /// `entry_allowed_for_evaluation`.
+    pub fn entry_allowed_for_intraday_evaluation(&self, dry_run: bool) -> Result<(), String> {
+        self.entry_allowed_for_evaluation(dry_run)?;
+        if !self.is_within_selected_session_window()? {
+            return Err(format!(
+                "outside_selected_session_window:{}",
+                self.definition.code
+            ));
+        }
+        Ok(())
     }
 
     pub fn entry_allowed(&self) -> Result<(), String> {
@@ -1057,5 +1105,113 @@ mod tests {
         assert_eq!(session_storage_axis("daytime", true).unwrap(), "us");
         assert_eq!(session_storage_axis("daytime", false).unwrap(), "daytime");
         assert_eq!(session_storage_axis("UN", true).unwrap(), "unified");
+    }
+
+    fn intraday_ctx(code: &str, date: (i32, u32, u32), at: &str, state: SessionCalendarState) -> SessionEvaluationContext {
+        let row = contracts().session(code).unwrap().clone();
+        let at = ts(at);
+        SessionEvaluationContext::injected(
+            row,
+            NaiveDate::from_ymd_opt(date.0, date.1, date.2).unwrap(),
+            state,
+            at,
+            at - 3600,
+            None,
+        )
+    }
+
+    fn open_state() -> SessionCalendarState {
+        SessionCalendarState::KnownOpen { axes: vec![] }
+    }
+
+    #[test]
+    fn multi_minute_grace_fires_first_bar_but_one_minute_stays_180s() {
+        let row = contracts().session("J").unwrap().clone();
+        let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
+        let open = row.boundary_epoch(date, BoundaryKind::Open).unwrap();
+        let ctx = |mins: i64| {
+            SessionEvaluationContext::injected(
+                row.clone(),
+                date,
+                open_state(),
+                open + mins * 60,
+                open - 1,
+                Some(BoundaryEvidence {
+                    axis: "krx".into(),
+                    completed_at: open + mins * 60,
+                    available_at: open + mins * 60,
+                    source: "fixture".into(),
+                }),
+            )
+            .with_grace_seconds(mins * 60)
+        };
+        for mins in [5, 15] {
+            assert!(ctx(mins).boundary_due(BoundaryKind::Open, None).unwrap());
+        }
+        assert!(ctx(1).boundary_due(BoundaryKind::Open, None).unwrap());
+        // 1m grace stays 180s: a bar completed 4 minutes late is not fired.
+        let mut late = ctx(1);
+        late.evaluation_at = open + 240;
+        late.evidence.as_mut().unwrap().available_at = open + 240;
+        assert!(!late.boundary_due(BoundaryKind::Open, None).unwrap());
+    }
+
+    #[test]
+    fn domestic_selected_window_separates_krx_and_nxt() {
+        let at = "2026-09-04T08:30:00+09:00";
+        let j = intraday_ctx("J", (2026, 9, 4), at, open_state());
+        assert_eq!(
+            j.entry_allowed_for_intraday_evaluation(false),
+            Err("outside_selected_session_window:J".to_string())
+        );
+        let nx = intraday_ctx("NX", (2026, 9, 4), at, open_state());
+        assert_eq!(nx.entry_allowed_for_intraday_evaluation(false), Ok(()));
+    }
+
+    #[test]
+    fn us_selected_window_follows_est_and_edt() {
+        for (date, regular, pre, after) in [
+            ((2026, 12, 7), "2026-12-07T10:00:00-05:00", "2026-12-07T08:00:00-05:00", "2026-12-07T17:00:00-05:00"),
+            ((2026, 7, 7), "2026-07-07T10:00:00-04:00", "2026-07-07T08:00:00-04:00", "2026-07-07T17:00:00-04:00"),
+        ] {
+            assert_eq!(
+                intraday_ctx("regular", date, regular, open_state()).entry_allowed_for_intraday_evaluation(false),
+                Ok(())
+            );
+            for at in [pre, after] {
+                assert_eq!(
+                    intraday_ctx("regular", date, at, open_state()).entry_allowed_for_intraday_evaluation(false),
+                    Err("outside_selected_session_window:regular".to_string())
+                );
+            }
+            assert_eq!(
+                intraday_ctx("premarket", date, pre, open_state()).entry_allowed_for_intraday_evaluation(false),
+                Ok(())
+            );
+            assert_eq!(
+                intraday_ctx("after", date, after, open_state()).entry_allowed_for_intraday_evaluation(false),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn closed_day_and_unknown_dry_run_use_static_windows() {
+        assert_eq!(
+            intraday_ctx("regular", (2026, 11, 26), "2026-11-26T10:00:00-05:00", SessionCalendarState::KnownClosed)
+                .entry_allowed_for_intraday_evaluation(false),
+            Err("calendar_known_closed".to_string())
+        );
+        let unknown = || SessionCalendarState::Unknown { reason: "calendar_unverified".into() };
+        assert_eq!(
+            intraday_ctx("regular", (2026, 12, 7), "2026-12-07T10:00:00-05:00", unknown())
+                .entry_allowed_for_intraday_evaluation(true),
+            Ok(())
+        );
+        assert_eq!(
+            intraday_ctx("regular", (2026, 12, 7), "2026-12-07T17:00:00-05:00", unknown())
+                .entry_allowed_for_intraday_evaluation(true),
+            Err("outside_selected_session_window:regular".to_string())
+        );
     }
 }

@@ -605,6 +605,37 @@ pub(super) fn overseas_live_order_gate(
     Ok(session)
 }
 
+fn overseas_live_session_matches(active_session: &str, selected_session: &str) -> bool {
+    let selected = match selected_session {
+        "pre" => "premarket",
+        other => other,
+    };
+    let active = match active_session {
+        "pre" => "premarket",
+        other => other,
+    };
+    active == selected
+}
+
+/// 분봉 신규 매수는 잡이 고른 미국 세션이 현재 활성 세션과 같을 때만 통과한다.
+/// `selected_session = None`(청산·보호 매도·일봉)은 기존 게이트와 같다.
+pub(super) fn overseas_live_order_gate_for_session(
+    data_root: &str,
+    provider: &str,
+    at: DateTime<Utc>,
+    selected_session: Option<&str>,
+) -> Result<&'static str, String> {
+    let active = overseas_live_order_gate(data_root, provider, at)?;
+    if let Some(selected) = selected_session.filter(|value| !value.trim().is_empty()) {
+        if !overseas_live_session_matches(active, selected) {
+            return Err(format!(
+                "선택한 미국 시장 세션({selected})이 현재 활성 세션({active})과 다릅니다"
+            ));
+        }
+    }
+    Ok(active)
+}
+
 fn unique_overseas_exchanges(stocks: &[WatchBotStock], provider: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for stock in stocks {
@@ -3514,6 +3545,27 @@ mod kis_stop_wire_tests {
         assert!(
             super::overseas_live_order_gate(root, "kiwoom", at("2026-12-07T20:30:00-05:00"))
                 .is_ok()
+        );
+    }
+
+    /// 분봉 신규 매수는 선택 세션이 현재 활성 세션과 다르면 막고, 청산·일봉(None)은 통과한다.
+    #[test]
+    fn overseas_live_order_gate_for_session_matches_selected_session() {
+        let temp = crate::test_temp::TestTempDir::new("us-live-gate-selected");
+        hotfix_a_us_calendar(temp.path(), &[]);
+        let root = temp.path().to_str().unwrap();
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-07T05:30:00-05:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(super::overseas_live_order_gate(root, "kis", at).unwrap(), "pre");
+        assert!(super::overseas_live_order_gate_for_session(root, "kis", at, Some("regular")).is_err());
+        assert_eq!(
+            super::overseas_live_order_gate_for_session(root, "kis", at, Some("premarket")).unwrap(),
+            "pre"
+        );
+        assert_eq!(
+            super::overseas_live_order_gate_for_session(root, "kis", at, None).unwrap(),
+            "pre"
         );
     }
 }
