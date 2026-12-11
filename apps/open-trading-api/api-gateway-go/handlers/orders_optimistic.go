@@ -121,7 +121,7 @@ func mergeOptimisticPending(userID, tradeMode string, payload fiber.Map, rc ...r
 }
 
 func mergeReconcileLedgerRows(rc reconcileMergeContext, userID string, rows []fiber.Map, seen map[string]struct{}) []fiber.Map {
-	operations := rc.d.OrderReconcile.Pending(userID, "", rc.provider, rc.profile, rc.market)
+	operations := rc.d.OrderReconcile.Unresolved(userID, "", rc.provider, rc.profile, rc.market)
 	byOrderNo := map[string]int{}
 	for index, row := range rows {
 		if orderNo := asString(row["order_no"]); orderNo != "" {

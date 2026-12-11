@@ -105,6 +105,7 @@ func main() {
 	deps.OrderAuthority = &handlers.OrderAuthority{Calendar: wtsCalendar, Membership: &handlers.NxtOrderMembership{}}
 	deps.OrderAuthority.Membership.Start(deps)
 	deps.OrderReconcile = handlers.NewOrderReconcileService(deps.DataRoot)
+	deps.OrderReconcile.SetPageSource(handlers.NewBrokerReconcileSource(deps, deps.OrderReconcile))
 
 	// Optional LS realtime market-data bus (Redis). Nil when REDIS_URL is unset so
 	// the gateway keeps working KIS-only.

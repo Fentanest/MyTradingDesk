@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -153,6 +154,9 @@ type ReconcileOperation struct {
 	Closures             []ReconcileClosure           `json:"closures"`
 	V1ReservationRelease *ReconcileReservationRelease `json:"v1_reservation_release,omitempty"`
 	OwnerAck             *ReconcileOwnerAck           `json:"owner_ack,omitempty"`
+	DecisionRevision     int64                        `json:"decision_revision,omitempty"`
+	FilledQty            *uint64                      `json:"filled_qty,omitempty"`
+	CumulativeAmount     *uint64                      `json:"cumulative_amount,omitempty"`
 	CreatedAt            string                       `json:"created_at"`
 	UpdatedAt            string                       `json:"updated_at"`
 }
@@ -518,6 +522,13 @@ func (s *OrderReconcileService) lockSymbolLocked(op *ReconcileOperation, reason,
 	scope := op.ScopeKey()
 	l := s.locks[scope]
 	if l != nil && l.Locked {
+		// A new unknown or contradiction during a pending resume must not be
+		// resumable and must invalidate the generation the operator saw.
+		if l.Resumable {
+			l.Resumable = false
+			l.Generation++
+			return s.writeObject("symbol-locks", scope, l)
+		}
 		return nil
 	}
 	generation := int64(1)
@@ -576,25 +587,13 @@ func (s *OrderReconcileService) Operation(id string) (*ReconcileOperation, bool)
 	return cloneOperation(op), op != nil
 }
 
-// Pending returns unresolved operations for the watch-bot pull contract.
-func (s *OrderReconcileService) Pending(userID, jobID, provider, profile, market string) []ReconcileOperation {
+// Unresolved returns operations still lacking a decision (desk projections).
+func (s *OrderReconcileService) Unresolved(userID, jobID, provider, profile, market string) []ReconcileOperation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := []ReconcileOperation{}
 	for _, op := range s.ops {
-		if userID != "" && op.UserID != userID {
-			continue
-		}
-		if jobID != "" && op.JobID != jobID {
-			continue
-		}
-		if provider != "" && op.Provider != provider {
-			continue
-		}
-		if profile != "" && op.Profile != profile {
-			continue
-		}
-		if market != "" && op.Market != market {
+		if !pendingFilter(op, userID, jobID, provider, profile, market) {
 			continue
 		}
 		if op.ReconcileStatus() == reconcileStatusUnresolved {
@@ -603,6 +602,93 @@ func (s *OrderReconcileService) Pending(userID, jobID, provider, profile, market
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
 	return out
+}
+
+func pendingFilter(op *ReconcileOperation, userID, jobID, provider, profile, market string) bool {
+	return (userID == "" || op.UserID == userID) && (jobID == "" || op.JobID == jobID) &&
+		(provider == "" || op.Provider == provider) && (profile == "" || op.Profile == profile) &&
+		(market == "" || op.Market == market)
+}
+
+// ReconcilePendingDTO is the watch-bot pull contract (Rust PendingOperation).
+type ReconcilePendingDTO struct {
+	OperationID             string             `json:"operation_id"`
+	Symbol                  string             `json:"symbol"`
+	Market                  string             `json:"market"`
+	TradingDate             string             `json:"trading_date"`
+	DecisionRevision        int64              `json:"decision_revision"`
+	OwnerAccountingRevision int64              `json:"owner_accounting_revision"`
+	OrderNo                 string             `json:"order_no"`
+	Input                   reconcile.Input    `json:"input"`
+	Decision                reconcile.Decision `json:"decision"`
+	FilledQty               *uint64            `json:"filled_qty"`
+	CumulativeAmount        *uint64            `json:"cumulative_amount"`
+}
+
+func ownerAckPending(op *ReconcileOperation) bool {
+	return op.OwnerAck == nil || op.OwnerAck.DecisionRevision < op.DecisionRevision
+}
+
+// Pending returns decided operations whose owner has not ACKed the current
+// decision revision, in the shape the core engine re-verifies and applies.
+func (s *OrderReconcileService) Pending(userID, jobID, provider, profile, market string) []ReconcilePendingDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []ReconcilePendingDTO{}
+	for _, op := range s.ops {
+		if !pendingFilter(op, userID, jobID, provider, profile, market) || op.ReconcileDecision == nil || op.ReconcileInput == nil || !ownerAckPending(op) {
+			continue
+		}
+		orderNo := op.BrokerOrderNo
+		if r := op.ReconcileInput.Resolution; r != nil && strings.TrimSpace(r.OrderNo) != "" {
+			orderNo = r.OrderNo
+		}
+		var ownerRev int64
+		if op.OwnerAck != nil {
+			ownerRev = op.OwnerAck.OwnerAccountingRevision
+		}
+		out = append(out, ReconcilePendingDTO{
+			OperationID: op.OperationID, Symbol: op.Symbol, Market: op.Market, TradingDate: op.TradingDate,
+			DecisionRevision: op.DecisionRevision, OwnerAccountingRevision: ownerRev, OrderNo: orderNo,
+			Input: *op.ReconcileInput, Decision: *op.ReconcileDecision, FilledQty: op.FilledQty, CumulativeAmount: op.CumulativeAmount,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].OperationID < out[j].OperationID })
+	return out
+}
+
+// pendingOwnerAckInScope counts watch-bot decisions that change the owner
+// ledger and are not yet ACKed. Resume is refused while any exist.
+func (s *OrderReconcileService) pendingOwnerAckInScope(scopeKey string) int {
+	n := 0
+	for _, op := range s.ops {
+		if op.ScopeKey() != scopeKey || op.Actor != "watch_bot" || op.ReconcileDecision == nil {
+			continue
+		}
+		switch op.ReconcileDecision.LedgerEffect {
+		case "none", "reopen", "close_keep_reservation":
+			continue
+		}
+		if ownerAckPending(op) {
+			n++
+		}
+	}
+	return n
+}
+
+// refreshResumableLocked is the single D1 rule: a lock becomes resumable only
+// when nothing is unresolved, no owner ACK is pending and evidence verifies.
+func (s *OrderReconcileService) refreshResumableLocked(scopeKey string) error {
+	l := s.locks[scopeKey]
+	if l == nil || !l.Locked {
+		return nil
+	}
+	want := s.unresolvedInScope(scopeKey) == 0 && s.pendingOwnerAckInScope(scopeKey) == 0 && s.verifyEvidenceLocked(scopeKey) == nil
+	if l.Resumable == want {
+		return nil
+	}
+	l.Resumable = want
+	return s.writeObject("symbol-locks", scopeKey, l)
 }
 
 func (o *ReconcileOperation) ReconcileStatus() string {
@@ -630,7 +716,10 @@ func (s *OrderReconcileService) Ack(in ReconcileOwnerAck, operationID string) er
 		op.OwnerAck = &in
 		op.Revision++
 		op.UpdatedAt = in.AppliedAt
-		return s.writeObject("operations", op.OperationID, op)
+		if err := s.writeObject("operations", op.OperationID, op); err != nil {
+			return err
+		}
+		return s.refreshResumableLocked(op.ScopeKey())
 	})
 }
 
@@ -648,8 +737,12 @@ func (s *OrderReconcileService) ApplyDecision(operationID string, input reconcil
 		op.ReconcileInput = &input
 		op.ReconcileDecision = &decision
 		op.Revision++
+		op.DecisionRevision = op.Revision
 		op.UpdatedAt = now
 		op.LastQueryAt = now
+		if q, ok := parseReconcileQty(input.Filled); ok && (decision.Status == reconcileStatusConfirmed || decision.Status == reconcileStatusContradiction) {
+			op.FilledQty = &q
+		}
 		op.QueryStatus = queryStatus
 		if queryStatus == reconcileQueryIdle {
 			op.LastSuccessAt = now
@@ -667,14 +760,14 @@ func (s *OrderReconcileService) ApplyDecision(operationID string, input reconcil
 			if op.State != reconcileStateApplied {
 				op.State = reconcileStateObserved
 			}
-			if l := s.locks[op.ScopeKey()]; l != nil && l.Locked {
-				l.Resumable = true
-				if err := s.writeObject("symbol-locks", l.ScopeKey, l); err != nil {
-					return ErrReconcileUnavailable
-				}
-			}
 		}
-		return s.writeObject("operations", op.OperationID, op)
+		if err := s.writeObject("operations", op.OperationID, op); err != nil {
+			return ErrReconcileUnavailable
+		}
+		if err := s.refreshResumableLocked(op.ScopeKey()); err != nil {
+			return ErrReconcileUnavailable
+		}
+		return nil
 	})
 }
 
@@ -713,7 +806,10 @@ func (s *OrderReconcileService) operationsInScope(provider, profile, accountRef,
 func (s *OrderReconcileService) unresolvedInScope(scopeKey string) int {
 	n := 0
 	for _, op := range s.ops {
-		if op.ScopeKey() == scopeKey && op.ReconcileStatus() == reconcileStatusUnresolved {
+		if op.ScopeKey() != scopeKey {
+			continue
+		}
+		if st := op.ReconcileStatus(); st == reconcileStatusUnresolved || st == reconcileStatusContradiction {
 			n++
 		}
 	}
@@ -878,19 +974,29 @@ func evidenceSupports(raw []byte, assertion, orderNo, quantity, filled string) (
 		if evidenceOrder == "" || orderNo == "" || strings.TrimLeft(evidenceOrder, "0") != strings.TrimLeft(orderNo, "0") {
 			return false, "operator_values_invalid"
 		}
-		if assertion == "order_found_with_number" {
-			if quantity == "" {
+		// The evidence must itself carry the asserted quantities; a matching
+		// order number alone never supports a quantity claim.
+		same := func(want string, keys ...string) bool {
+			w, wok := parseReconcileQty(want)
+			g, gok := parseReconcileQty(field(keys...))
+			return wok && gok && w == g
+		}
+		orderedKeys := []string{"ordered_qty", "ord_qty", "qty", "quantity"}
+		cancelledKeys := []string{"cancelled_qty", "cncl_cfrm_qty", "cncl_qty"}
+		filledKeys := []string{"filled_qty", "tot_ccld_qty", "ccld_qty", "cntr_qty"}
+		switch assertion {
+		case "order_found_with_number":
+			if quantity == "" || !same(quantity, orderedKeys...) {
+				return false, "operator_values_invalid"
+			}
+			return true, ""
+		case "cancel_confirmed":
+			if quantity == "" || filled == "" || !same(quantity, cancelledKeys...) || !same(filled, filledKeys...) {
 				return false, "operator_values_invalid"
 			}
 			return true, ""
 		}
-		if assertion == "cancel_confirmed" {
-			if quantity == "" || filled == "" {
-				return false, "operator_values_invalid"
-			}
-			return true, ""
-		}
-		if quantity == "" {
+		if quantity == "" || !same(quantity, filledKeys...) {
 			return false, "operator_values_invalid"
 		}
 		return true, ""
@@ -954,6 +1060,29 @@ func (s *OrderReconcileService) CloseOperation(d *Deps, operationID string, in R
 				conflicting = true
 			}
 		}
+		// F-3: the asserted quantities must not exceed the original order nor
+		// fall below what the owner ledger already applied.
+		if ordered, ok := parseReconcileQty(op.Quantity); ok {
+			for _, v := range []string{in.Quantity, in.Filled} {
+				if q, qok := parseReconcileQty(v); qok && q > ordered {
+					conflicting = true
+				}
+			}
+		}
+		assertedFilled := in.Filled
+		if in.Assertion == "filled_qty_confirmed" {
+			assertedFilled = in.Quantity
+		}
+		if filled, fok := parseReconcileQty(assertedFilled); fok {
+			if op.OwnerAck != nil {
+				if cursor, ok := parseReconcileQty(op.OwnerAck.CumulativeCursor); ok && filled < cursor {
+					conflicting = true
+				}
+			}
+			if op.FilledQty != nil && filled < *op.FilledQty {
+				conflicting = true
+			}
+		}
 		now := s.now()
 		scope := op.ScopeKey()
 		input := reconcile.Input{
@@ -973,7 +1102,15 @@ func (s *OrderReconcileService) CloseOperation(d *Deps, operationID string, in R
 		op.ReconcileInput = &input
 		op.ReconcileDecision = &decision
 		op.Revision++
+		op.DecisionRevision = op.Revision
 		op.UpdatedAt = now
+		filledValue := in.Filled
+		if in.Assertion == "filled_qty_confirmed" {
+			filledValue = in.Quantity
+		}
+		if q, ok := parseReconcileQty(filledValue); ok && decision.Status == reconcileStatusOperatorClosed {
+			op.FilledQty = &q
+		}
 		op.Closures = append(op.Closures, ReconcileClosure{
 			Assertion: in.Assertion, EvidenceRef: in.EvidenceRef, EvidenceSHA: in.EvidenceSHA256,
 			Reason: in.Reason, OrderNo: in.OrderNo, Quantity: in.Quantity, Filled: in.Filled,
@@ -1004,17 +1141,13 @@ func (s *OrderReconcileService) CloseOperation(d *Deps, operationID string, in R
 					Reason: "세션 종료·완주 일별 후보 0건 근거가 별도로 확인되지 않았습니다", At: now,
 				}
 			}
-			if l := s.locks[scope]; l != nil && l.Locked {
-				// D1: closure only marks the lock resumable.
-				l.Resumable = true
-				if err := s.writeObject("symbol-locks", scope, l); err != nil {
-					return ErrReconcileUnavailable
-				}
-			}
 		default:
 			return &ReconcileError{Code: decision.Reason, Message: "관리자 종결이 거부되었습니다"}
 		}
 		if err := s.writeObject("operations", op.OperationID, op); err != nil {
+			return ErrReconcileUnavailable
+		}
+		if err := s.refreshResumableLocked(scope); err != nil {
 			return ErrReconcileUnavailable
 		}
 		if err := s.appendRecovery(map[string]any{"event": "operation_close", "operation_id": op.OperationID, "assertion": in.Assertion, "status": decision.Status, "evidence_ref": in.EvidenceRef}); err != nil {
@@ -1055,6 +1188,9 @@ func (s *OrderReconcileService) Resume(in ReconcileResumeInput) error {
 			}
 			if n := s.unresolvedInScope(in.ScopeKey); n > 0 {
 				return &ReconcileError{Code: "symbol_lock_unresolved", Message: "미해소 동작이 남아 있어 재개할 수 없습니다"}
+			}
+			if s.pendingOwnerAckInScope(in.ScopeKey) > 0 {
+				return &ReconcileError{Code: "owner_ack_pending", Message: "워치봇 장부 반영 확인이 끝나지 않아 재개할 수 없습니다"}
 			}
 			if err := s.verifyEvidenceLocked(in.ScopeKey); err != nil {
 				return err
@@ -1397,4 +1533,14 @@ func (s *OrderReconcileService) EnforceEvidenceStatus(provider, profile, account
 		}
 		return nil
 	})
+}
+
+// parseReconcileQty accepts only bounded non-negative whole numbers.
+func parseReconcileQty(v string) (uint64, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > 18 || strings.Trim(v, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	return n, err == nil
 }

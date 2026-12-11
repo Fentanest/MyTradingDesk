@@ -205,15 +205,25 @@ func (d *Deps) recordReconcileNoSend(operationID, code string) {
 	})
 }
 
-// recordReconcileTransportFailure records a send that could not be verified.
-// There is no broker evidence in this path, so the connection halts (D2).
+// recordReconcileTransportFailure records a single send whose result could not
+// be observed (timeout, connection error). D2: a local transport-error evidence
+// file is preserved and only this account/symbol is locked. Only a real
+// evidence/ledger write failure sets RawEvidenceError, which halts the
+// whole connection.
 func (d *Deps) recordReconcileTransportFailure(operationID string) {
 	if d == nil || d.OrderReconcile == nil || operationID == "" {
 		return
 	}
-	_, _ = d.OrderReconcile.RecordResult(ReconcileResultInput{
-		OperationID: operationID, SendState: "unknown", C1Outcome: "unknown", RawEvidenceError: "transport_unknown",
-	})
+	raw, _ := json.Marshal(map[string]string{"kind": "local_transport_error", "operation_id": operationID, "send_state": "unknown"})
+	ref, sha, err := d.preserveReconcileEvidence(operationID, raw)
+	in := ReconcileResultInput{OperationID: operationID, SendState: "unknown", C1Outcome: "unknown", C1Code: "transport_unknown", EvidenceRef: ref, EvidenceSHA256: sha}
+	if err != nil {
+		in.EvidenceRef, in.EvidenceSHA256, in.RawEvidenceError = "", "", "evidence_write_failed"
+	}
+	op, recErr := d.OrderReconcile.RecordResult(in)
+	if recErr == nil && op != nil && err == nil && d.OrderReconcile.runner != nil {
+		d.OrderReconcile.runner.TriggerAsync(op.Provider, op.Profile, op.AccountRef, op.Market)
+	}
 }
 
 // preRegisterProxyOrder registers a KIS order sent through the generated order

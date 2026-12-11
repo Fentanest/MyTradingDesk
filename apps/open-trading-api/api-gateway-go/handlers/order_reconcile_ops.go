@@ -15,9 +15,6 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-const orderReconcilePurpose = "watchbot-order-reconcile:v1"
-const orderReconcileSignature = "X-Order-Input-Signature"
-
 func reconcileErrorResponse(c *fiber.Ctx, err error) error {
 	var blocked *ReconcileBlocked
 	var reconcileErr *ReconcileError
@@ -52,8 +49,8 @@ func RegisterOrderReconcileInternal(app *fiber.App, d *Deps) {
 		if d == nil || d.FillStream == nil || len(d.FillStream.key) < 32 {
 			return false
 		}
-		signature := strings.Clone(c.Get(orderReconcileSignature))
-		return orderguard.Verify(d.FillStream.key, orderReconcilePurpose, raw, signature)
+		signature := strings.Clone(c.Get(orderInputSignature))
+		return orderguard.Verify(d.FillStream.key, orderInputPurpose, raw, signature)
 	}
 	app.Post("/internal/watch-bot/order-reconcile/register", func(c *fiber.Ctx) error {
 		raw := append([]byte(nil), c.Body()...)
@@ -102,7 +99,7 @@ func RegisterOrderReconcileInternal(app *fiber.App, d *Deps) {
 		if svc == nil || !svc.Writable() {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"recorded": false, "code": "reconcile_unavailable"})
 		}
-		var in ReconcileRegisterInput
+		var in ReconcileUnregisteredCancelInput
 		if orderguard.StrictDecode(raw, &in) != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"recorded": false, "code": "invalid_reconcile_register"})
 		}

@@ -151,11 +151,22 @@ func (r *OrderReconcileRunner) run(ctx context.Context, provider, profile, accou
 		return err
 	}
 	for _, op := range ops {
-		if op.ReconcileStatus() != reconcileStatusUnresolved && op.QueryStatus != reconcileQueryFailed {
+		status := op.ReconcileStatus()
+		if status != reconcileStatusUnresolved && status != reconcileStatusOperatorClosed {
 			continue
 		}
 		input := buildReconcileInput(contract, op, result)
 		input.OperationID = op.OperationID
+		if status == reconcileStatusOperatorClosed {
+			// F-3: a later broker observation that contradicts the operator's
+			// closure reopens the operation; otherwise the closure stands.
+			if !closureContradicted(op, input) || op.ReconcileInput == nil {
+				continue
+			}
+			base := *op.ReconcileInput
+			base.Conflicting = true
+			input = base
+		}
 		decision := reconcile.Decide(contract, input)
 		queryStatus := reconcileQueryIdle
 		if err := r.svc.ApplyDecision(op.OperationID, input, decision, queryStatus); err != nil {
@@ -163,6 +174,50 @@ func (r *OrderReconcileRunner) run(ctx context.Context, provider, profile, accou
 		}
 	}
 	return nil
+}
+
+// closureContradicted compares a complete later observation with the latest
+// operator closure assertion.
+func closureContradicted(op *ReconcileOperation, observed reconcile.Input) bool {
+	if len(op.Closures) == 0 {
+		return false
+	}
+	closure := op.Closures[len(op.Closures)-1]
+	exact := observed.Identity == "order_number" && observed.Candidates == 1
+	if closure.Assertion == "no_such_order_confirmed" {
+		return observed.Candidates > 0 && observed.Identity == "order_number" || observed.Candidates > 1
+	}
+	if !exact {
+		return false
+	}
+	if normalizedOrderNo(observed.OrderNo) != normalizedOrderNo(closure.OrderNo) {
+		return true
+	}
+	num := func(v string) (uint64, bool) { return parseReconcileQty(v) }
+	switch closure.Assertion {
+	case "order_found_with_number":
+		if want, ok := num(closure.Quantity); ok {
+			if got, gok := num(observed.Ordered); gok && got != want {
+				return true
+			}
+		}
+	case "filled_qty_confirmed":
+		if want, ok := num(closure.Quantity); ok {
+			if got, gok := num(observed.Filled); gok && got != want {
+				return true
+			}
+		}
+	case "cancel_confirmed":
+		if observed.State == "live" || observed.State == "filled" {
+			return true
+		}
+		if want, ok := num(closure.Filled); ok {
+			if got, gok := num(observed.Filled); gok && got != want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *OrderReconcileService) markQuery(operationID, status, label string) error {
@@ -262,10 +317,10 @@ func buildReconcileInput(contract reconcile.Contract, op *ReconcileOperation, re
 		if origNo != "" && input.OriginalOrderNo == "" {
 			input.OriginalOrderNo = origNo
 		}
-		if state := rawFact(row, "state", "mutation_kind_name"); state != "" {
+		// F-5: a mutation-kind name/code alone (e.g. LS MrcTpNm, KIS 01/02) never
+		// proves a replacement; only the order state text is mapped.
+		if state := rawFact(row, "state"); state != "" {
 			input.State = normalizeReconcileState(state)
-		} else if mutation := rawFact(row, "mutation_kind"); mutation != "" {
-			input.State = normalizeReconcileState(mutation)
 		}
 		if v := rawFact(row, "ordered_qty"); v != "" {
 			input.Ordered = v
@@ -281,15 +336,13 @@ func buildReconcileInput(contract reconcile.Contract, op *ReconcileOperation, re
 		}
 		if op.Operation == reconcileOperationReplace {
 			input.ReplacementOrderNo = orderNo
-			if state := rawFact(row, "mutation_kind"); state != "" && input.State == "replaced" {
-				input.MutationConfirmed = true
-			}
 			if input.ReplacementOrderNo != "" && normalizedOrderNo(input.OriginalOrderNo) == normalizedOrderNo(op.BrokerOrderNo) && input.State == "replaced" {
 				input.MutationConfirmed = true
 			}
 		}
 		if op.Operation == reconcileOperationStopNew {
-			if rawFact(row, "stop_price") != "" && rawFact(row, "order_type") != "" {
+			if stop, ok := parseReconcileQty(rawFact(row, "stop_price")); ok && stop > 0 &&
+				brokerStopSpecFor(op.Provider, op.Market).matchesOpenOrderType(rawFact(row, "order_type")) {
 				input.StopVerified = true
 			}
 		}
@@ -299,6 +352,9 @@ func buildReconcileInput(contract reconcile.Contract, op *ReconcileOperation, re
 	}
 	if result.Scope == "" {
 		input.ObservedScope = ""
+	} else if result.Scope == op.Provider+"|"+op.Profile+"|"+op.AccountRef+"|"+op.Market {
+		// The account-level read covers this operation's symbol scope.
+		input.ObservedScope = op.ScopeKey()
 	}
 	return input
 }
@@ -308,7 +364,7 @@ func normalizeReconcileState(raw string) string {
 	switch {
 	case strings.Contains(lower, "취소") && !strings.Contains(lower, "정정"):
 		return "cancelled"
-	case strings.Contains(lower, "정정"), strings.Contains(lower, "replace"), lower == "01", lower == "02":
+	case strings.Contains(lower, "정정"), strings.Contains(lower, "replace"):
 		return "replaced"
 	case strings.Contains(lower, "완료"), strings.Contains(lower, "filled"), strings.Contains(lower, "체결"):
 		if strings.Contains(lower, "부분") || strings.Contains(lower, "partial") {
@@ -321,15 +377,38 @@ func normalizeReconcileState(raw string) string {
 	return raw
 }
 
+// ReconcileUnregisteredCancelInput is the post-send evidence of an independent
+// cancel (PLAN.md §3.2 item 3).
+type ReconcileUnregisteredCancelInput struct {
+	OperationID     string `json:"operation_id"`
+	UserID          string `json:"user_id"`
+	JobID           string `json:"job_id"`
+	Provider        string `json:"provider"`
+	Profile         string `json:"profile"`
+	AccountRef      string `json:"account_ref"`
+	Market          string `json:"market"`
+	Symbol          string `json:"symbol"`
+	TradingDate     string `json:"trading_date"`
+	OriginalOrderNo string `json:"original_order_no"`
+	C1Outcome       string `json:"c1_outcome"`
+	BrokerOrderNo   string `json:"broker_order_no"`
+	EvidenceRef     string `json:"evidence_ref"`
+	EvidenceSHA256  string `json:"evidence_sha256"`
+}
+
 // RegisterUnregisteredCancel records an independent cancel that was sent even
 // though pre-registration failed, so the runner can recover its original order.
-func (s *OrderReconcileService) RegisterUnregisteredCancel(in ReconcileRegisterInput) error {
-	in.Actor = "manual"
-	if in.Operation == "" {
-		in.Operation = reconcileOperationOrphanCancel
+func (s *OrderReconcileService) RegisterUnregisteredCancel(in ReconcileUnregisteredCancelInput) error {
+	actor := "manual"
+	if in.JobID != "" {
+		actor = "watch_bot"
 	}
-	if in.OperationID == "" || !validReconcileOperation(in.Operation) || in.Provider == "" || in.Profile == "" || in.AccountRef == "" || in.Symbol == "" {
+	if in.OperationID == "" || in.Provider == "" || in.Profile == "" || in.AccountRef == "" || in.Symbol == "" || (in.Market != "kr" && in.Market != "us") || in.OriginalOrderNo == "" {
 		return &ReconcileError{Code: "invalid_reconcile_register", Message: "미등록 취소 증거가 올바르지 않습니다"}
+	}
+	outcome := in.C1Outcome
+	if outcome != "accepted" && outcome != "rejected" {
+		outcome = "unknown"
 	}
 	return s.lockedChange(func() error {
 		s.mu.Lock()
@@ -339,14 +418,17 @@ func (s *OrderReconcileService) RegisterUnregisteredCancel(in ReconcileRegisterI
 		}
 		now := s.now()
 		op := &ReconcileOperation{
-			OperationID: in.OperationID, Operation: in.Operation, Actor: in.Actor, UserID: in.UserID, JobID: in.JobID,
+			OperationID: in.OperationID, RootID: in.OperationID, Operation: reconcileOperationOrphanCancel, Actor: actor, UserID: in.UserID, JobID: in.JobID,
 			Provider: in.Provider, Profile: in.Profile, AccountRef: in.AccountRef, Market: in.Market, Symbol: strings.ToUpper(in.Symbol),
-			OriginalOrderNo: in.OriginalOrderNo, TradingDate: in.TradingDate, State: reconcileStatePrepared,
-			SendState: "unknown", C1Outcome: "unknown", QueryStatus: reconcileQueryIdle, Revision: 1, CreatedAt: now, UpdatedAt: now,
+			OriginalOrderNo: in.OriginalOrderNo, TradingDate: in.TradingDate, State: reconcileStateResponseRecorded,
+			SendState: "true", C1Outcome: outcome, BrokerOrderNo: in.BrokerOrderNo, EvidenceRef: in.EvidenceRef, EvidenceSHA256: in.EvidenceSHA256,
+			QueryStatus: reconcileQueryIdle, Revision: 1, CreatedAt: now, UpdatedAt: now,
 			Observations: []ReconcileObservation{}, Closures: []ReconcileClosure{},
 		}
-		if err := s.lockSymbolLocked(op, "주문 결과 미확인", now); err != nil {
-			return ErrReconcileUnavailable
+		if outcome == "unknown" {
+			if err := s.lockSymbolLocked(op, "주문 결과 미확인", now); err != nil {
+				return ErrReconcileUnavailable
+			}
 		}
 		if err := s.writeObject("operations", op.OperationID, op); err != nil {
 			return ErrReconcileUnavailable
@@ -354,4 +436,11 @@ func (s *OrderReconcileService) RegisterUnregisteredCancel(in ReconcileRegisterI
 		s.ops[op.OperationID] = op
 		return nil
 	})
+}
+
+// SetPageSource wires the broker read adapter used by every reconcile round.
+func (s *OrderReconcileService) SetPageSource(source ReconcilePageSource) {
+	if s != nil && s.runner != nil {
+		s.runner.SetSource(source)
+	}
 }
