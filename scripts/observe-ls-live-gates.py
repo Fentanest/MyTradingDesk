@@ -9,7 +9,7 @@ The preserved LS observer is available only through the explicit
 ``nqes-diagnostic`` mode; its proxy remains behind the coordinator.
 
 P1 Track B conclusions: Nasdaq events follow the checked-in ``kind="trade"``
-contract and the five-symbol manifest intersection; the old ``trade_tick`` plus
+contract and the main/shadow listing-routing index; the old ``trade_tick`` plus
 IEX/BRK.B category gate is rejected. o3101 keeps the reserved empty ``gubun``
 because the LS field spec publishes no enumerated value, and records response
 shape plus non-secret credential identity on the next scheduled call.
@@ -139,9 +139,19 @@ def redis_mget_json(keys: list[str]) -> tuple[dict[str, dict[str, Any]], str | N
     return decoded, None
 
 
-def subscribe(channels: list[str], duration_seconds: int):
+def subscribe(
+    channels: list[str], duration_seconds: int, patterns: list[str] | None = None
+):
+    patterns = patterns or []
+    if not channels and not patterns:
+        return
     with socket.create_connection(("127.0.0.1", 6379), timeout=5) as conn:
-        conn.sendall(resp_command(["SUBSCRIBE", *channels]))
+        commands = b""
+        if channels:
+            commands += resp_command(["SUBSCRIBE", *channels])
+        if patterns:
+            commands += resp_command(["PSUBSCRIBE", *patterns])
+        conn.sendall(commands)
         conn.setblocking(False)
         deadline = time.monotonic() + duration_seconds
         buffer = b""
@@ -160,12 +170,14 @@ def subscribe(channels: list[str], duration_seconds: int):
                     break
                 value, used = parsed
                 buffer = buffer[used:]
-                if (
-                    isinstance(value, list)
-                    and len(value) == 3
-                    and value[0] == "message"
-                ):
+                if isinstance(value, list) and len(value) == 3 and value[0] == "message":
                     yield str(value[1]), str(value[2])
+                elif (
+                    isinstance(value, list)
+                    and len(value) == 4
+                    and value[0] == "pmessage"
+                ):
+                    yield str(value[2]), str(value[3])
 
 
 def retired_investor_timer(_args: argparse.Namespace) -> int:
@@ -324,29 +336,116 @@ def retired_nqes_timer(_args: argparse.Namespace) -> int:
     return 75
 
 
-def manifest_symbols(payload: Any) -> set[str]:
+BROKER_MARKET_TO_REDIS = {
+    "NAS": "us-nasdaq",
+    "NYS": "us-nyse",
+    "AMS": "us-amex",
+}
+
+
+def manifest_rows(payload: Any) -> dict[str, dict[str, Any]]:
     rows = payload.get("symbols", []) if isinstance(payload, dict) else payload
     if not isinstance(rows, list):
-        return set()
-    return {
-        str(row.get("symbol") or row.get("shcode") or "").strip().upper()
-        for row in rows
-        if isinstance(row, dict)
-        and str(row.get("symbol") or row.get("shcode") or "").strip()
-    }
+        return {}
+    indexed: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        symbol = str(row.get("symbol") or row.get("shcode") or "").strip().upper()
+        if symbol:
+            indexed[symbol] = row
+    return indexed
 
 
-def nasdaq_targets(
-    contract: dict[str, Any], main_manifest: Any, shadow_manifest: Any
-) -> tuple[list[str], list[str]]:
-    configured = [
-        str(symbol).strip().upper()
-        for symbol in contract["nasdaq_observer"]["expected_symbols"]
-    ]
-    intersection = manifest_symbols(main_manifest) & manifest_symbols(shadow_manifest)
-    targets = [symbol for symbol in configured if symbol in intersection]
-    missing = [symbol for symbol in configured if symbol not in intersection]
-    return targets, missing
+def nasdaq_manifest_index(
+    main_manifest: Any, shadow_manifest: Any
+) -> dict[str, dict[str, Any]]:
+    """Index symbols whose official listing and broker routing agree.
+
+    Only symbols inside both manifests, with a non-empty official
+    ``listing_exchange`` and matching ``main.exchange``/``main.exchcd`` route,
+    are eligible. The official listing exchange is kept separate from the
+    Redis ``market`` the broker route is expected to publish.
+    """
+
+    main_rows = manifest_rows(main_manifest)
+    shadow_rows = manifest_rows(shadow_manifest)
+    index: dict[str, dict[str, Any]] = {}
+    for symbol in sorted(main_rows.keys() & shadow_rows.keys()):
+        main = main_rows[symbol]
+        shadow = shadow_rows[symbol]
+        listing_exchange = (
+            str(shadow.get("listing_exchange", "")).strip().upper()
+        )
+        broker_market = str(shadow.get("broker_market", "")).strip().upper()
+        ls_exchcd = str(shadow.get("ls_exchcd", "")).strip()
+        expected_market = BROKER_MARKET_TO_REDIS.get(broker_market)
+        if not listing_exchange or expected_market is None:
+            continue
+        if str(main.get("exchange", "")).strip().upper() != broker_market:
+            continue
+        if str(main.get("exchcd", "")).strip() != ls_exchcd:
+            continue
+        index[symbol] = {
+            "listing_exchange": listing_exchange,
+            "broker_market": broker_market,
+            "ls_exchcd": ls_exchcd,
+            "expected_redis_market": expected_market,
+        }
+    return index
+
+
+def validated_previous_captures(
+    previous: Any, index: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Reuse prior captures only when they still pass the listing index."""
+
+    if not isinstance(previous, dict) or previous.get("schema_version") not in (2, 3):
+        return {}
+    raw = previous.get("captured")
+    if not isinstance(raw, dict):
+        return {}
+    captures: dict[str, dict[str, Any]] = {}
+    for symbol, capture in raw.items():
+        routing = index.get(symbol)
+        if routing is None or not isinstance(capture, dict):
+            continue
+        if capture.get("market") != routing["expected_redis_market"]:
+            continue
+        captures[symbol] = {
+            **capture,
+            **routing,
+            "market": routing["expected_redis_market"],
+        }
+    return captures
+
+
+def nasdaq_listing_coverage(
+    required: list[str],
+    index: dict[str, dict[str, Any]],
+    captured: dict[str, Any],
+) -> tuple[str, list[str], list[str]]:
+    """Require at least one route-validated capture per official listing exchange.
+
+    A capture only counts when its symbol is in the listing index and its Redis
+    ``market`` matches the broker route. An explicit reject never satisfies a
+    listing exchange.
+    """
+
+    satisfied: set[str] = set()
+    for symbol, capture in captured.items():
+        routing = index.get(symbol)
+        if routing is None or not isinstance(capture, dict):
+            continue
+        if capture.get("market") != routing["expected_redis_market"]:
+            continue
+        listing_exchange = routing["listing_exchange"]
+        if listing_exchange in required:
+            satisfied.add(listing_exchange)
+    satisfied_list = [exchange for exchange in required if exchange in satisfied]
+    pending = [exchange for exchange in required if exchange not in satisfied]
+    status = "complete" if required and not pending else "retry_next_us_session"
+    return status, satisfied_list, pending
 
 
 def subscription_event_for_symbol(
@@ -389,13 +488,14 @@ def observe_nasdaq(args: argparse.Namespace) -> int:
     if not isinstance(observer_contract, dict) or not isinstance(events, dict):
         print("checked-in LS market event contract is unavailable")
         return 75
-    configured = [
-        str(symbol).strip().upper() for symbol in observer_contract["expected_symbols"]
+    required = [
+        str(exchange).strip().upper()
+        for exchange in observer_contract.get("required_listing_exchanges", [])
     ]
     if (
-        previous.get("schema_version") == 2
+        previous.get("schema_version") == 3
         and previous.get("contract_version") == contract.get("version")
-        and previous.get("expected_symbols") == configured
+        and previous.get("required_listing_exchanges") == required
         and previous.get("status") == "complete"
         and not args.force
     ):
@@ -405,8 +505,8 @@ def observe_nasdaq(args: argparse.Namespace) -> int:
     shadow_path = ROOT / observer_contract["shadow_manifest"]
     main_manifest = read_json(main_path, [])
     shadow_manifest = read_json(shadow_path, {})
-    targets, manifest_missing = nasdaq_targets(contract, main_manifest, shadow_manifest)
-    target_set = set(targets)
+    index = nasdaq_manifest_index(main_manifest, shadow_manifest)
+    indexed_symbols = set(index)
     trade_tr = str(observer_contract["trade_tr"])
     trade_kind = str(events["trade"]["kind"])
     symbol_field = str(events["trade"]["symbol_field"])
@@ -414,89 +514,64 @@ def observe_nasdaq(args: argparse.Namespace) -> int:
     reject_kind = str(events["subscription_reject"]["kind"])
     status_kinds = {ack_kind, reject_kind}
 
-    reusable_previous = (
-        previous.get("schema_version") == 2
-        and previous.get("contract_version") == contract.get("version")
-        and previous.get("expected_symbols") == configured
-    )
-    previous_captured = previous.get("captured") if reusable_previous else {}
-    captured: dict[str, Any] = {
-        symbol: value
-        for symbol, value in dict(previous_captured or {}).items()
-        if symbol in target_set and isinstance(value, dict)
-    }
+    captured = validated_previous_captures(previous, index)
     status_key_pattern = str(contract["redis"]["subscription_status_key_pattern"])
     status_keys = {
         symbol: status_key_pattern.format(tr_cd=trade_tr, symbol=symbol)
-        for symbol in targets
+        for symbol in index
     }
     persisted, redis_status_error = redis_mget_json(list(status_keys.values()))
     subscriptions: dict[str, dict[str, Any]] = {}
     for symbol, key in status_keys.items():
         parsed = subscription_event_for_symbol(
-            persisted.get(key), target_set, trade_tr, status_kinds
+            persisted.get(key), indexed_symbols, trade_tr, status_kinds
         )
         if parsed is not None:
             subscriptions[parsed[0]] = parsed[1]
 
-    def terminal(symbol: str) -> bool:
-        return symbol in captured or explicit_reject(
-            subscriptions.get(symbol), reject_kind
-        )
-
-    channels = [
-        str(contract["redis"]["trade_channel_pattern"]).format(symbol=symbol)
-        for symbol in targets
-        if symbol not in captured
-    ]
-    channels.append(str(contract["redis"]["subscription_status_channel"]))
-    if target_set and not all(terminal(symbol) for symbol in targets):
-        for channel, payload in subscribe(channels, args.duration):
+    status, satisfied, pending = nasdaq_listing_coverage(required, index, captured)
+    trade_pattern = str(contract["redis"]["trade_channel_pattern"]).format(symbol="*")
+    status_channel = str(contract["redis"]["subscription_status_channel"])
+    if index and pending:
+        for channel, payload in subscribe(
+            [status_channel], args.duration, patterns=[trade_pattern]
+        ):
             try:
                 event = json.loads(payload)
             except json.JSONDecodeError:
                 continue
-            if channel == contract["redis"]["subscription_status_channel"]:
+            if channel == status_channel:
                 parsed = subscription_event_for_symbol(
-                    event, target_set, trade_tr, status_kinds
+                    event, indexed_symbols, trade_tr, status_kinds
                 )
                 if parsed is not None:
                     subscriptions[parsed[0]] = parsed[1]
-            else:
-                symbol = channel.rsplit(":", 1)[-1]
-                if (
-                    event.get("kind") != trade_kind
-                    or str(event.get(symbol_field, "")).upper() != symbol
-                ):
-                    continue
-                captured[symbol] = {
-                    "observed_at": datetime.now(UTC).isoformat(),
-                    "market": event.get("market"),
-                    "exchange": event.get("exchange"),
-                    "price": event.get("price"),
-                    "session_code": event.get("session_code"),
-                }
-            if all(terminal(symbol) for symbol in targets):
+                continue
+            if not isinstance(event, dict):
+                continue
+            symbol = str(event.get(symbol_field, "")).strip().upper()
+            routing = index.get(symbol)
+            if (
+                event.get("kind") != trade_kind
+                or routing is None
+                or event.get("market") != routing["expected_redis_market"]
+            ):
+                continue
+            captured[symbol] = {
+                "observed_at": datetime.now(UTC).isoformat(),
+                "listing_exchange": routing["listing_exchange"],
+                "broker_market": routing["broker_market"],
+                "ls_exchcd": routing["ls_exchcd"],
+                "market": routing["expected_redis_market"],
+                "price": event.get("price"),
+                "session_code": event.get("session_code"),
+            }
+            status, satisfied, pending = nasdaq_listing_coverage(
+                required, index, captured
+            )
+            if not pending:
                 break
 
-    main_symbols = manifest_symbols(main_manifest)
-    shadow_symbols = manifest_symbols(shadow_manifest)
-    symbol_diagnostics: dict[str, Any] = {}
-    for symbol in configured:
-        subscription = subscriptions.get(symbol)
-        capture = captured.get(symbol)
-        disposition = "pending"
-        if capture is not None:
-            disposition = "captured"
-        elif explicit_reject(subscription, reject_kind):
-            disposition = "explicit_reject"
-        symbol_diagnostics[symbol] = {
-            "in_main_manifest": symbol in main_symbols,
-            "in_shadow_manifest": symbol in shadow_symbols,
-            "subscription": subscription,
-            "capture": capture,
-            "disposition": disposition,
-        }
     acknowledged = sorted(
         symbol
         for symbol, event in subscriptions.items()
@@ -508,42 +583,37 @@ def observe_nasdaq(args: argparse.Namespace) -> int:
         if explicit_reject(event, reject_kind)
     )
     captured_symbols = sorted(captured)
-    pending = sorted(
-        symbol
-        for symbol in configured
-        if symbol in manifest_missing
-        or symbol_diagnostics[symbol]["disposition"] == "pending"
-    )
-    complete = not manifest_missing and bool(targets) and not pending
+    status, satisfied, pending = nasdaq_listing_coverage(required, index, captured)
+    complete = status == "complete"
     result = {
-        "schema_version": 2,
+        "schema_version": 3,
         "gate": "EXT-NASDAQ-1/live_tick_shadow",
         "contract_version": contract.get("version"),
         "observed_at": datetime.now(UTC).isoformat(),
         "extra_ls_subscriptions": 0,
         "external_requests": 0,
-        "expected_symbols": configured,
-        "manifest_intersection": targets,
-        "manifest_missing_symbols": manifest_missing,
+        "required_listing_exchanges": required,
+        "satisfied_listing_exchanges": satisfied,
+        "pending_listing_exchanges": pending,
+        "manifest_intersection": sorted(index),
         "acknowledged_symbols": acknowledged,
         "rejected_symbols": rejected,
         "captured_symbols": captured_symbols,
-        "pending_symbols": pending,
         "subscription_status_read_error": redis_status_error,
-        "symbols": symbol_diagnostics,
         "captured": captured,
-        "status": "complete" if complete else "retry_next_us_session",
+        "status": status,
     }
     atomic_json(output, result)
     print(
         json.dumps(
             {
-                "status": result["status"],
-                "expected_symbols": configured,
+                "status": status,
+                "required_listing_exchanges": required,
+                "satisfied_listing_exchanges": satisfied,
+                "pending_listing_exchanges": pending,
                 "acknowledged_symbols": acknowledged,
                 "rejected_symbols": rejected,
                 "captured_symbols": captured_symbols,
-                "pending_symbols": pending,
             },
             ensure_ascii=False,
         )
