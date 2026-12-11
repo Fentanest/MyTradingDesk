@@ -1835,7 +1835,7 @@ func fillLSOverseasFutureProductInfo(ctx context.Context, d *Deps, info *DeskPro
 		addDeskFact(info, "low", "저가", s.Low, "")
 	}
 	addDeskFact(info, "volume", "누적거래량", snapshotVolume(s), "")
-	addDeskFact(info, "tick_size", "호가단위", firstNonEmptyString(c.TickSize, foMaster.TickSize), "")
+	addDeskFact(info, "tick_size", "호가단위(틱사이즈)", firstNonEmptyString(c.TickSize, foMaster.TickSize), "")
 	addDeskFact(info, "tick_value", "틱가치", firstNonEmptyString(c.TickValue, foMaster.TickValue), "")
 	addDeskFact(info, "multiplier", "계약당금액", firstNonEmptyString(c.Multiplier, foMaster.Multiplier), "")
 	addDeskFact(info, "initial_margin", "개시증거금", firstNonEmptyString(c.InitialMargin, foMaster.InitialMargin), "")

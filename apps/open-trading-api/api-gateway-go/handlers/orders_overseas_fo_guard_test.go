@@ -62,3 +62,32 @@ func TestOverseasStockPlainCancelNotBlockedForOverseasFOCode(t *testing.T) {
 		t.Fatalf("unified cancel was blocked: %s", raw)
 	}
 }
+
+// Mixed symbol keys must never let a stock code hide a futures code (map order is random).
+func TestOverseasStockOrderGuardChecksEverySymbolKeyAndDaytimeRevise(t *testing.T) {
+	e := newOverseasFOGuardEnv(t)
+	writeOverseasFOMaster(t, e.d.DataRoot, []OverseasFOMaster{{Symbol: "NQZ26"}})
+	for i := 0; i < 20; i++ {
+		for _, provider := range []string{"kis", "kiwoom", "ls", "toss"} {
+			body := map[string]any{"PDNO": "NQZ26", "symbol": "AAPL", "stock_code": "MSFT", "OVRS_EXCG_CD": "NASD", "ORD_QTY": "1", "OVRS_ORD_UNPR": "10", "ORD_DVSN": "00", "ord_dv": "buy"}
+			status, _, raw := uoDo(t, e.app, "POST", "/api/overseas-stock/order/order", provider, body)
+			if status != 422 || !strings.Contains(string(raw), overseasFOGuardMessage) {
+				t.Fatalf("%s mixed keys: status=%d body=%s", provider, status, raw)
+			}
+		}
+	}
+	for _, provider := range []string{"kis", "kiwoom", "ls", "toss"} {
+		modify := map[string]any{"PDNO": "NQZ26", "OVRS_EXCG_CD": "NASD", "ORGN_ODNO": "0001", "RVSE_CNCL_DVSN_CD": "01", "ORD_QTY": "1", "OVRS_ORD_UNPR": "10"}
+		status, _, raw := uoDo(t, e.app, "POST", "/api/overseas-stock/order/daytime-order-rvsecncl", provider, modify)
+		if status != 422 || !strings.Contains(string(raw), overseasFOGuardMessage) {
+			t.Fatalf("%s daytime revise: status=%d body=%s", provider, status, raw)
+		}
+	}
+	if e.proxyCalls.Load() != 0 || e.kiwoomCalls.Load() != 0 || e.tossCalls.Load() != 0 {
+		t.Fatalf("order was transmitted: core=%d kiwoom=%d toss=%d", e.proxyCalls.Load(), e.kiwoomCalls.Load(), e.tossCalls.Load())
+	}
+	cancel := map[string]any{"PDNO": "NQZ26", "OVRS_EXCG_CD": "NASD", "ORGN_ODNO": "0001", "RVSE_CNCL_DVSN_CD": "02", "ORD_QTY": "1", "OVRS_ORD_UNPR": "0"}
+	if status, _, raw := uoDo(t, e.app, "POST", "/api/overseas-stock/order/daytime-order-rvsecncl", "kis", cancel); status == 422 && strings.Contains(string(raw), overseasFOGuardMessage) {
+		t.Fatalf("daytime cancel was blocked: %s", raw)
+	}
+}

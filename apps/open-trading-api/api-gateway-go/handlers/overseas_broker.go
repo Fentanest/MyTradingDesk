@@ -194,7 +194,7 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
 	if prepared.Mutation != orderguard.Cancel {
-		if err := rejectUnsupportedOrderProduct(d, "us", mapString(raw, "PDNO", "pdno", "stock_code", "symbol")); err != nil {
+		if err := rejectOverseasFOSymbols(d, raw); err != nil {
 			return mutateErrJSON(c, err)
 		}
 	}
