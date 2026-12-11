@@ -162,6 +162,7 @@ func main() {
 	handlers.RegisterPortfolioPublic(api.Group("/portfolio"), deps)
 	handlers.RegisterPortfolio(api.Group("/portfolio", deps.Operator.RequireOperator), deps)
 	handlers.RegisterAuth(api.Group("/auth"), deps)
+	handlers.RegisterUnifiedOrders(api.Group("/orders", handlers.RequireExecutionProvider(deps)), deps)
 	domesticStock := api.Group("/domestic-stock")
 	handlers.RegisterMarket(domesticStock.Group("/quote"), deps)
 	domesticOrder := domesticStock.Group("/order", handlers.RequireExecutionProvider(deps))
