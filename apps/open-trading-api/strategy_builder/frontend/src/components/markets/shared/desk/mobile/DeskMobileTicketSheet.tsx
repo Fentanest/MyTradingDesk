@@ -49,7 +49,7 @@ export function DeskMobileTicketSheet({
           </button>
         </header>
         <div className="ds-mobile-ticket-scroll">
-          {controller.orderController.orderUnsupported ? null : (
+          {controller.orderController.orderUnsupported || controller.orderController.orderProductPending ? null : (
             <>
               <div className="ds-mobile-best-prices">
                 {bestAsk != null ? <button type="button" className="ds-btn ds-btn--secondary" onClick={() => selectPrice(bestAsk)}>최우선 매도 {P.price(bestAsk)}</button> : null}

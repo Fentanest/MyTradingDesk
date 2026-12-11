@@ -88,3 +88,54 @@ func TestKRFOStoreReadOnlyMtimeReloadAndStandardCodeLookup(t *testing.T) {
 		t.Fatalf("standard code lookup=%v %#v", ok, row)
 	}
 }
+
+func TestKRELWStoreReadOnlyMtimeReloadAndStandardCodeLookup(t *testing.T) {
+	root := t.TempDir()
+	store := newKRELWStore(root)
+
+	if rows, collected := store.load(); collected || len(rows) != 0 {
+		t.Fatalf("missing elw.json must report uncollected: collected=%v rows=%#v", collected, rows)
+	}
+	if _, ok := store.find("57JBHH"); ok {
+		t.Fatal("find on uncollected catalog must miss")
+	}
+
+	path := filepath.Join(root, "shared", "catalog", "kr", "elw.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write := func(rows []DomesticELWMaster) {
+		raw, _ := json.Marshal(rows)
+		if err := os.WriteFile(path, raw, 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write([]DomesticELWMaster{
+		{Code: "57jbhh", StandardCode: "kra57jbhh000", Name: " 한국투자 삼성전자 콜 ", OptionClassCode: "2", KOBarrier: "70000.00", UnderlyingCodes: []string{"005930"}, IssuerName: "한국투자증권", RightType: "c"},
+		{Code: "58J297", StandardCode: "KRA58J297000", Name: "바스켓 풋", IsBasket: true, UnderlyingCodes: []string{"005930", "000660"}, RightType: "P"},
+		{Code: "", Name: "코드 없음"},
+	})
+	rows, collected := store.load()
+	if !collected || len(rows) != 2 {
+		t.Fatalf("load=%v %#v", collected, rows)
+	}
+	if row, ok := store.find("57JBHH"); !ok || row.Code != "57JBHH" || row.Name != "한국투자 삼성전자 콜" || row.RightType != "C" || row.OptionClassCode != "2" {
+		t.Fatalf("short code lookup=%v %#v", ok, row)
+	}
+	if row, ok := store.find("KRA57JBHH000"); !ok || row.Code != "57JBHH" {
+		t.Fatalf("standard code lookup=%v %#v", ok, row)
+	}
+
+	// mtime change reloads the catalog.
+	write([]DomesticELWMaster{{Code: "58J297", Name: "바스켓 풋"}})
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if rows, collected := store.load(); !collected || len(rows) != 1 {
+		t.Fatalf("reloaded=%v %#v", collected, rows)
+	}
+	if _, ok := store.find("57JBHH"); ok {
+		t.Fatal("removed row must disappear after reload")
+	}
+}

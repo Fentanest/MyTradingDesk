@@ -155,3 +155,25 @@ func TestInferCategoryClassifiesOverseasPriceAsOverseasStock(t *testing.T) {
 		t.Fatalf("CTPF1702R must not be labeled category=unknown:\n%s", rendered)
 	}
 }
+
+func TestInferCategoryClassifiesELWTuplesAsELW(t *testing.T) {
+	t.Parallel()
+	collector := newMetricsCollector()
+	for _, call := range []struct{ path, trID string }{
+		{"/uapi/domestic-stock/v1/quotations/inquire-elw-price", "FHKEW15010000"},
+		{"/uapi/elw/v1/quotations/lp-trade-trend", "FHPEW03760000"},
+		{"/uapi/elw/v1/quotations/sensitivity-trend-daily", "FHPEW02830200"},
+	} {
+		collector.observeCall("market_data", "prod", "GET", call.path, call.trID, 200, "0", 10*time.Millisecond)
+	}
+	rendered := collector.render()
+	for _, trID := range []string{"FHKEW15010000", "FHPEW03760000", "FHPEW02830200"} {
+		want := `open_trading_api_kis_requests_total{origin="market_data",mode="prod",method="GET",category="elw",tr_id="` + trID + `",status_code="200",rt_cd="0"} 1`
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("expected %q in metrics:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, `category="unknown"`) || strings.Contains(rendered, `category="domestic_stock"`) {
+		t.Fatalf("ELW TRs must be category=elw only:\n%s", rendered)
+	}
+}

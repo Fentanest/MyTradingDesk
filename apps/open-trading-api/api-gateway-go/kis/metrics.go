@@ -221,6 +221,8 @@ func (m *metricsCollector) render() string {
 func inferCategory(path string) string {
 	path = strings.ToLower(path)
 	switch {
+	case strings.Contains(path, "/elw/"), strings.Contains(path, "inquire-elw-price"):
+		return "elw"
 	case strings.Contains(path, "domestic-stock"):
 		return "domestic_stock"
 	case strings.Contains(path, "overseas-stock"), strings.Contains(path, "overseas-price"):
@@ -231,8 +233,6 @@ func inferCategory(path string) string {
 		return "overseas_futureoption"
 	case strings.Contains(path, "domestic-bond"):
 		return "domestic_bond"
-	case strings.Contains(path, "/elw/"):
-		return "elw"
 	case strings.Contains(path, "/etfetn/"):
 		return "etfetn"
 	case strings.Contains(path, "/oauth2/"):

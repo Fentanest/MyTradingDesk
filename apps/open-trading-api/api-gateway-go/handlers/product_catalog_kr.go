@@ -232,3 +232,126 @@ func krFOProductLabel(row DomesticFOMaster) string {
 	}
 	return "선물"
 }
+
+// DomesticELWMaster mirrors core-engine-rust DomesticELWMasterRecord
+// (elw.json, ST_ELW_CODE fixed-offset parse).
+type DomesticELWMaster struct {
+	Code            string   `json:"code"`
+	StandardCode    string   `json:"standard_code"`
+	Name            string   `json:"name"`
+	OptionClassCode string   `json:"option_class_code"`
+	KOBarrier       string   `json:"ko_barrier"`
+	IsBasket        bool     `json:"is_basket"`
+	UnderlyingCodes []string `json:"underlying_codes"`
+	IssuerName      string   `json:"issuer_name"`
+	IssuerCode      string   `json:"issuer_code"`
+	StrikePrice     string   `json:"strike_price"`
+	LastTradeDate   string   `json:"last_trade_date"`
+	DaysRemaining   string   `json:"days_remaining"`
+	RightType       string   `json:"right_type"`
+	PaymentDate     string   `json:"payment_date"`
+}
+
+type krELWStore struct {
+	root        string
+	mu          sync.RWMutex
+	cache       []DomesticELWMaster
+	byCode      map[string]DomesticELWMaster
+	byStdCode   map[string]DomesticELWMaster
+	cachedMtime int64
+}
+
+func newKRELWStore(root string) *krELWStore {
+	return &krELWStore{root: root}
+}
+
+func (s *krELWStore) path() string {
+	root := s.root
+	if root == "" {
+		root = "/app/data"
+	}
+	return filepath.Join(root, "shared", "catalog", "kr", "elw.json")
+}
+
+// load returns cached ELW rows and whether elw.json is collected/non-empty.
+// Read-only: no external HTTP and no file writes.
+func (s *krELWStore) load() ([]DomesticELWMaster, bool) {
+	path := s.path()
+	info, statErr := os.Stat(path)
+
+	s.mu.RLock()
+	cachedMtime := s.cachedMtime
+	cached := s.cache
+	s.mu.RUnlock()
+
+	if statErr == nil && info.ModTime().UnixNano() == cachedMtime && len(cached) > 0 {
+		return cached, true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			s.cache = nil
+			s.byCode = nil
+			s.byStdCode = nil
+			s.cachedMtime = 0
+			return nil, false
+		}
+		return s.cache, len(s.cache) > 0
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return s.cache, len(s.cache) > 0
+	}
+	var list []DomesticELWMaster
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return s.cache, len(s.cache) > 0
+	}
+	out := make([]DomesticELWMaster, 0, len(list))
+	byCode := make(map[string]DomesticELWMaster, len(list))
+	byStdCode := make(map[string]DomesticELWMaster, len(list))
+	for _, row := range list {
+		code := strings.ToUpper(strings.TrimSpace(row.Code))
+		if code == "" {
+			continue
+		}
+		row.Code = code
+		row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
+		row.Name = strings.TrimSpace(row.Name)
+		row.IssuerName = strings.TrimSpace(row.IssuerName)
+		row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
+		row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
+		out = append(out, row)
+		if _, exists := byCode[code]; !exists {
+			byCode[code] = row
+		}
+		if row.StandardCode != "" {
+			if _, exists := byStdCode[row.StandardCode]; !exists {
+				byStdCode[row.StandardCode] = row
+			}
+		}
+	}
+	s.cache = out
+	s.byCode = byCode
+	s.byStdCode = byStdCode
+	s.cachedMtime = info.ModTime().UnixNano()
+	return out, len(out) > 0
+}
+
+func (s *krELWStore) find(code string) (DomesticELWMaster, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	if upper == "" {
+		return DomesticELWMaster{}, false
+	}
+	if _, ok := s.load(); !ok {
+		return DomesticELWMaster{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if row, found := s.byCode[upper]; found {
+		return row, true
+	}
+	row, found := s.byStdCode[upper]
+	return row, found
+}

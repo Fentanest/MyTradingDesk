@@ -109,6 +109,9 @@ func handleDomesticOrderExecute(c *fiber.Ctx, d *Deps) error {
 		return errJSON(c, fiber.StatusBadRequest, "invalid json body")
 	}
 	provider := executionProvider(c, d)
+	if err := rejectUnsupportedDomesticOrderProduct(d, req.StockCode); err != nil {
+		return mutateErrJSON(c, err)
+	}
 	if !validDomesticOrderCode(provider, req.StockCode) {
 		return errJSON(c, fiber.StatusBadRequest, "invalid_order_snapshot")
 	}
@@ -260,6 +263,11 @@ func handleDomesticOrderCancel(c *fiber.Ctx, d *Deps) error {
 	rawRequest["execution_profile"] = profile
 	requestSnapshot := mutationAuditRequestSnapshot(rawRequest)
 	cancelReq := brokerOrderCancelRequest{OrderNo: req.OrderNo, StockCode: asString(rawRequest["stock_code"]), Qty: int(kiwoomLooseInt(rawRequest["qty"])), Price: int(kiwoomLooseInt(rawRequest["price"])), IsModify: asString(rawRequest["rvse_cncl_dvsn_cd"]) == "01"}
+	if cancelReq.IsModify && cancelReq.StockCode != "" {
+		if err := rejectUnsupportedDomesticOrderProduct(d, cancelReq.StockCode); err != nil {
+			return mutateErrJSON(c, err)
+		}
+	}
 	if cancelReq.StockCode != "" && !validDomesticOrderCode(provider, cancelReq.StockCode) {
 		return errJSON(c, fiber.StatusBadRequest, "invalid_order_snapshot")
 	}

@@ -206,12 +206,12 @@ export function DeskMobileSymbol({
   }, [fullscreen.open]);
 
   const openTicket = (side: "BUY" | "SELL") => {
-    if (controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported) return;
+    if (controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported || controller.orderController.orderProductPending) return;
     controller.orderController.setSide(side);
     ticket.openSheet();
   };
   const openTicketAtPrice = (price: number) => {
-    if (controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported) return;
+    if (controller.orderController.symbolUnconfirmed || controller.orderController.orderUnsupported || controller.orderController.orderProductPending) return;
     controller.requestPrefill(price);
     ticket.openSheet();
   };
@@ -283,11 +283,18 @@ export function DeskMobileSymbol({
           <p className="ds-ob-note" role="status" data-testid="order-ticket-unsupported" style={{ margin: 0, gridColumn: "1 / -1", textAlign: "center" }}>
             이 상품군은 데스크 주문을 지원하지 않습니다
           </p>
+        ) : controller.orderController.orderProductPending && controller.orderController.orderProductError ? (
+          <div data-testid="order-ticket-product-error" role="alert" style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+            <p className="ds-ob-note" style={{ margin: 0 }}>상품군 확인 실패</p>
+            {controller.orderController.onRetryProductCheck ? (
+              <button type="button" className="ds-btn ds-btn--secondary" onClick={controller.orderController.onRetryProductCheck}>다시 확인</button>
+            ) : null}
+          </div>
         ) : (
           <>
-            <span className="ds-mobile-position-chip">{positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
-            <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("SELL")}>매도</button>
-            <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("BUY")}>매수</button>
+            <span className="ds-mobile-position-chip">{controller.orderController.orderProductPending ? "상품군 확인 중" : positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
+            <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed || controller.orderController.orderProductPending} onClick={() => openTicket("SELL")}>매도</button>
+            <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed || controller.orderController.orderProductPending} onClick={() => openTicket("BUY")}>매수</button>
           </>
         )}
       </div>

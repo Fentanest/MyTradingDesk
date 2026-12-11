@@ -757,7 +757,7 @@ export default function DeskPage({
               provider={orderController.provider}
             />
           </DeskResizable>
-          {P.hasFlow && <DeskResizable storageKey="rail-peers" storagePrefix={storagePrefix} initial={240} min={120}>
+          {!readOnlyProduct && P.hasFlow && <DeskResizable storageKey="rail-peers" storagePrefix={storagePrefix} initial={240} min={120}>
             <DeskPeerPanel presentation={P} rows={merged.peers} status={slot("flow")} />
           </DeskResizable>}
         </>

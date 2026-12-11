@@ -183,13 +183,40 @@ test("chart cache desk binding protects the selected direct US period", () => {
   const start = hook.indexOf("  const [chartProtection]");
   const effect = hook.slice(start, hook.indexOf("  const makeCtx", start));
   const bind = new Function("useState", "useEffect", "DeskChartProtection", "chartCacheKey",
-    "market", "code", "exchange", "session", "timeframe", "enabled", "entryVisible", "webSession", effect);
+    "market", "code", "exchange", "session", "timeframe", "enabled", "entryVisible", "readOnlyProduct", "productPending", "webSession", effect);
   const selected: unknown[] = [];
   bind(() => [{ open: (keys: unknown) => selected.push(keys) }], (fn: () => void) => fn(),
-    DeskChartProtection, chartCacheKey, "us", "AAPL", "NYS", "after", "5m", true, true,
+    DeskChartProtection, chartCacheKey, "us", "AAPL", "NYS", "after", "5m", true, true, false, false,
     { state: "authenticated" });
   const key = { market: "us", symbol: "AAPL", axis: "NYS", session: "all", timeframe: "5m", adjusted: false };
   assert.deepEqual(selected, [[key]]);
+});
+
+test("chart cache desk binding never opens a view for a read-only ELW six-character code", () => {
+  const start = hook.indexOf("  const [chartProtection]");
+  const effect = hook.slice(start, hook.indexOf("  const makeCtx", start));
+  const bind = new Function("useState", "useEffect", "DeskChartProtection", "chartCacheKey",
+    "market", "code", "exchange", "session", "timeframe", "enabled", "entryVisible", "readOnlyProduct", "productPending", "webSession", effect);
+  const selected: unknown[] = [];
+  bind(() => [{ open: (keys: unknown) => selected.push(keys) }], (fn: () => void) => fn(),
+    DeskChartProtection, chartCacheKey, "kr", "57JBHH", undefined, "all", "1d", true, true, true, false,
+    { state: "authenticated" });
+  assert.deepEqual(selected, []);
+});
+
+test("chart cache desk binding opens no view for a 57JBHH direct URL while the product class is pending", () => {
+  const start = hook.indexOf("  const [chartProtection]");
+  const effect = hook.slice(start, hook.indexOf("  const makeCtx", start));
+  const bind = new Function("useState", "useEffect", "DeskChartProtection", "chartCacheKey",
+    "market", "code", "exchange", "session", "timeframe", "enabled", "entryVisible", "readOnlyProduct", "productPending", "webSession", effect);
+  const opened: unknown[] = [];
+  const run = (productPending: boolean) => bind(() => [{ open: (keys: unknown) => opened.push(keys) }], (fn: () => void) => fn(),
+    DeskChartProtection, chartCacheKey, "kr", "57JBHH", undefined, "J", "D", true, true, false, productPending,
+    { state: "authenticated" });
+  run(true);
+  assert.equal(opened.length, 0);
+  run(false);
+  assert.equal(opened.length, 1);
 });
 
 test("chart cache settings load and save through the session challenge and show Korean usage states", async t => {

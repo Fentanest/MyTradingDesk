@@ -9,6 +9,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -260,8 +261,15 @@ func classifyDeskProduct(market, symbol, dataRoot string) (string, string) {
 		if fo, ok := stores.krFO.find(symbol); ok {
 			return "domestic_fo", fo.Name
 		}
+		if elw, ok := stores.krELW.find(symbol); ok {
+			return "elw", elw.Name
+		}
 		if validBondSecuritySymbol(symbol) && strings.HasPrefix(symbol, "KR") {
 			return "domestic_bond", ""
+		}
+		// ELW-shaped code absent from every master (stale elw.json or none): never "stock".
+		if isLikelyKRELWCode(strings.ToUpper(strings.TrimSpace(symbol))) {
+			return "elw", ""
 		}
 		return "stock", ""
 	case "us":
@@ -287,7 +295,7 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		UnsupportedFields: []DeskProductUnsupportedField{},
 	}
 	switch explicit {
-	case "elw", "overseas_fo":
+	case "overseas_fo":
 		info.ProductType = explicit
 		info.ProductLabel = deskProductLabel(explicit)
 		info.OrderSupported = deskProductOrderSupported(explicit)
@@ -315,11 +323,14 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		info.SourceLabel = "종목 마스터"
 		return info, true
 	case market == "us":
-		if productType == "domestic_bond" || productType == "domestic_fo" {
+		if productType == "domestic_bond" || productType == "domestic_fo" || productType == "elw" {
 			info.SupportStatus = "unsupported"
 			info.SnapshotNature = "none"
 			info.SourceLabel = "종목 마스터"
 			info.Notice = info.ProductLabel + "은 국내 시장에서만 조회할 수 있습니다"
+			if productType == "elw" {
+				info.Notice = "ELW는 국내 시장에서만 조회할 수 있습니다"
+			}
 			return info, true
 		}
 		info.SupportStatus = "partial"
@@ -345,6 +356,9 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 	case "domestic_fo":
 		cacheable := fillKISDomesticFOProductInfo(ctx, d, &info)
 		return info, cacheable
+	case "elw":
+		cacheable := fillKISELWProductInfo(ctx, d, &info)
+		return info, cacheable
 	}
 
 	info.SourceLabel = "한국투자증권 조회"
@@ -367,6 +381,74 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		info.Notice = "상품 정보를 조회하지 못했습니다"
 		return info, false
 	}
+}
+
+const (
+	productGuardELW         = "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardBond        = "국내 채권 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardFO          = "국내 선물·옵션 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardELWBlind    = "ELW 마스터가 확인되지 않아 ELW 형식 종목의 주문을 차단했습니다"
+	productGuardELWUnlisted = "ELW 형식 종목이 상장 주식 마스터에서 확인되지 않아 주문을 차단했습니다"
+)
+
+// isLikelyKRELWCode matches the KRX ELW short code shape: 6 chars, leading 5-8,
+// remaining [0-9A-Z], at least one letter (e.g. 57JBHH, 58J297, 52K577).
+func isLikelyKRELWCode(code string) bool {
+	if len(code) != 6 || code[0] < '5' || code[0] > '8' {
+		return false
+	}
+	letter := false
+	for i := 1; i < len(code); i++ {
+		c := code[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			letter = true
+		case c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return letter
+}
+
+// rejectUnsupportedDomesticOrderProduct stops ELW / bond / futures-options codes
+// before any ledger registration or broker transmission on the domestic stock
+// order paths. Without the ELW master, ELW-shaped codes not confirmed as listed
+// stock/ETF/ETN fail closed.
+func rejectUnsupportedDomesticOrderProduct(d *Deps, rawCode string) error {
+	lookup := strings.ToUpper(strings.TrimSpace(rawCode))
+	if lookup == "" {
+		return nil
+	}
+	if len(lookup) == 7 && lookup[0] == 'A' && validELWSymbol(lookup[1:]) {
+		lookup = lookup[1:]
+	}
+	stores := sharedCatalogStores(dataRootOf(d))
+	if _, ok := stores.krELW.find(lookup); ok {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELW)
+	}
+	if _, ok := stores.krBonds.find(lookup); ok || (validBondSecuritySymbol(lookup) && strings.HasPrefix(lookup, "KR")) {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardBond)
+	}
+	if _, ok := stores.krFO.find(lookup); ok {
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardFO)
+	}
+	if isLikelyKRELWCode(lookup) {
+		if list, err := stores.kr.loadCurrent(); err == nil {
+			for _, row := range list {
+				if strings.EqualFold(strings.TrimSpace(row.Code), lookup) {
+					return nil
+				}
+			}
+		}
+		// ELW-shaped but not a listed stock/ETF/ETN: block whether the ELW master
+		// is missing or merely stale (newly listed ELW not yet collected).
+		if _, collected := stores.krELW.load(); !collected {
+			return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELWBlind)
+		}
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELWUnlisted)
+	}
+	return nil
 }
 
 func dataRootOf(d *Deps) string {
@@ -1273,4 +1355,320 @@ func derivativeRho(dm *NormalizedDerivativeMetrics) string {
 		return ""
 	}
 	return dm.Rho
+}
+
+// deskProductNow is the clock for ELW remaining-day math; tests replace it.
+var deskProductNow = time.Now
+
+var deskELWKST = time.FixedZone("Asia/Seoul", 9*60*60)
+
+func elwRightTypeLabel(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "C":
+		return "콜"
+	case "P":
+		return "풋"
+	case "E":
+		return "기타"
+	default:
+		return ""
+	}
+}
+
+func elwOptionClassLabel(code string) string {
+	switch strings.TrimSpace(code) {
+	case "0":
+		return "표준"
+	case "1":
+		return "디지털"
+	case "2":
+		return "조기종료(KOBA)"
+	default:
+		return ""
+	}
+}
+
+// elwDaysRemainingLabel counts calendar days from today (Asia/Seoul) to the last
+// trade date. The 4-byte master snapshot is only a fallback when no date exists.
+func elwDaysRemainingLabel(lastTrade, masterDays string, now time.Time) string {
+	if date, err := time.ParseInLocation("20060102", strings.TrimSpace(lastTrade), deskELWKST); err == nil {
+		kst := now.In(deskELWKST)
+		today := time.Date(kst.Year(), kst.Month(), kst.Day(), 0, 0, 0, 0, deskELWKST)
+		days := int(date.Sub(today).Hours() / 24)
+		switch {
+		case days > 0:
+			return strconv.Itoa(days) + "일"
+		case days == 0:
+			return "당일 만기"
+		default:
+			return "만기 경과"
+		}
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(masterDays)); err == nil && n > 0 {
+		return strconv.Itoa(n) + "일"
+	}
+	return ""
+}
+
+func addDeskFactNote(info *DeskProductInfoResponse, key, label, value, unit, note string) {
+	addDeskFact(info, key, label, value, unit)
+	if note != "" && strings.TrimSpace(value) != "" {
+		info.Facts[len(info.Facts)-1].Note = note
+	}
+}
+
+func deskObservedDateNote(date string) string {
+	if formatted := formatDeskDate(date); formatted != "" && formatted != strings.TrimSpace(date) {
+		return formatted + " 기준"
+	}
+	return ""
+}
+
+func elwKOBarrierValue(master DomesticELWMaster, hasMaster bool, lp *NormalizedDerivativeMetrics) (string, bool) {
+	value := nonZeroDecimalString(derivativeKOBarrier(lp))
+	if value == "" && hasMaster {
+		value = nonZeroDecimalString(master.KOBarrier)
+	}
+	isKOBA := hasMaster && strings.TrimSpace(master.OptionClassCode) == "2"
+	return value, isKOBA || value != ""
+}
+
+func fillELWMasterFacts(info *DeskProductInfoResponse, master DomesticELWMaster, now time.Time) {
+	addDeskFact(info, "right_type", "권리유형", elwRightTypeLabel(master.RightType), "")
+	addDeskFact(info, "option_class", "옵션유형", elwOptionClassLabel(master.OptionClassCode), "")
+	addDeskFact(info, "underlying", "기초자산", strings.Join(master.UnderlyingCodes, ", "), "")
+	addDeskFact(info, "strike_price", "행사가", nonZeroDecimalString(master.StrikePrice), "")
+	addDeskFact(info, "last_trade_date", "최종거래일", formatDeskDate(master.LastTradeDate), "")
+	addDeskFact(info, "payment_date", "만기지급일", formatDeskDate(master.PaymentDate), "")
+	addDeskFact(info, "days_remaining", "잔존일수", elwDaysRemainingLabel(master.LastTradeDate, master.DaysRemaining, now), "")
+	if value, show := elwKOBarrierValue(master, true, nil); show {
+		addDeskFact(info, "ko_barrier", "조기종료 기준가", value, "")
+	}
+	addDeskFact(info, "issuer", "발행사", master.IssuerName, "")
+}
+
+func fillKISELWProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse) bool {
+	info.Components = DeskProductComponents{Status: "unsupported", Items: []DeskProductComponent{}, Note: "ELW는 구성종목이 없습니다"}
+	master, hasMaster := sharedCatalogStores(dataRootOf(d)).krELW.find(info.Symbol)
+	now := deskProductNow()
+
+	// The master may match by 12-char standard code; KIS selectors take the 6-char short code.
+	querySymbol := info.Symbol
+	if hasMaster && master.Code != "" {
+		querySymbol = master.Code
+		if info.Name == "" {
+			info.Name = master.Name
+		}
+	}
+	info.UnsupportedFields = append(info.UnsupportedFields,
+		DeskProductUnsupportedField{Key: "lp_spread_obligation", Label: "LP 호가 의무 스프레드", Reason: "KIS 단건 조회 원천 미제공"})
+
+	fillMasterOnly := func(notice string) {
+		if hasMaster {
+			info.SupportStatus = "partial"
+			info.SnapshotNature = "catalog_only"
+			info.SourceLabel = "종목 마스터"
+			fillELWMasterFacts(info, master, now)
+		} else {
+			info.SupportStatus = "unsupported"
+			info.SnapshotNature = "none"
+			info.SourceLabel = "한국투자증권 조회"
+		}
+		info.Notice = notice
+	}
+
+	if !validELWSymbol(querySymbol) {
+		fillMasterOnly("ELW 종목코드를 확인해 주세요")
+		return false
+	}
+	if d == nil || d.ProductMarketData == nil {
+		fillMasterOnly("한국투자증권 연결 후 조회할 수 있습니다")
+		return false
+	}
+
+	ks := marketDataKISContext(ctx)
+	req := func(operation string) ProductMarketDataRequest {
+		return ProductMarketDataRequest{
+			Broker: "kis", Product: "elw", Operation: operation, Symbol: querySymbol,
+			Profile: "prod", UserID: "default",
+		}
+	}
+
+	waitInvestorFlowCallSlot()
+	snapshot, snapshotErr := d.ProductMarketData.Fetch(ks, req("snapshot"))
+	if snapshotErr != nil {
+		notice := "ELW 시세를 조회하지 못했습니다"
+		if errors.Is(snapshotErr, errProductMarketDataUnavailable) {
+			notice = "한국투자증권 연결 후 조회할 수 있습니다"
+		}
+		fillMasterOnly(notice)
+		return false
+	}
+	var failed []string
+	waitInvestorFlowCallSlot()
+	lpEnv, lpErr := d.ProductMarketData.Fetch(ks, req("lp_metrics"))
+	if lpErr != nil {
+		failed = append(failed, "전환비율·LP 보유비율")
+	}
+	waitInvestorFlowCallSlot()
+	sensEnv, sensErr := d.ProductMarketData.Fetch(ks, req("derivative_metrics"))
+	if sensErr != nil {
+		failed = append(failed, "민감도(Greeks)")
+	}
+	var detailEnv ProductMarketDataEnvelope
+	if !hasMaster {
+		waitInvestorFlowCallSlot()
+		var detailErr error
+		detailEnv, detailErr = d.ProductMarketData.Fetch(ks, req("instrument_detail"))
+		if detailErr != nil {
+			failed = append(failed, "발행·상품 정보")
+			detailEnv = ProductMarketDataEnvelope{}
+		}
+	}
+
+	s := snapshot.Payload.Snapshot
+	sd := snapshot.Payload.Derivative
+	lp := lpEnv.Payload.Derivative
+	sens := sensEnv.Payload.Derivative
+	detail := detailEnv.Payload.Instrument
+
+	info.SnapshotNature = "rest_snapshot"
+	info.SourceLabel = "한국투자증권 조회"
+	info.SupportStatus = "supported"
+	if len(failed) > 0 {
+		info.SupportStatus = "partial"
+		info.Notice = "일부 항목을 조회하지 못했습니다: " + strings.Join(failed, ", ")
+	}
+	info.Name = firstNonEmptyString(snapshotName(s), master.Name, instrumentName(detail), info.Name)
+
+	if hasMaster {
+		addDeskFact(info, "right_type", "권리유형", elwRightTypeLabel(master.RightType), "")
+		addDeskFact(info, "option_class", "옵션유형", elwOptionClassLabel(master.OptionClassCode), "")
+	} else {
+		info.UnsupportedFields = append(info.UnsupportedFields,
+			DeskProductUnsupportedField{Key: "right_type", Label: "권리유형(콜/풋)", Reason: "ELW 마스터 미수집"})
+	}
+
+	underlying := firstNonEmptyString(derivativeUnderlying(sd), strings.Join(master.UnderlyingCodes, ", "))
+	var underlyingNotes []string
+	if master.IsBasket && len(master.UnderlyingCodes) > 0 {
+		underlyingNotes = append(underlyingNotes, "바스켓: "+strings.Join(master.UnderlyingCodes, ", "))
+	} else if price := derivativeUnderlyingPrice(sd); price != "" {
+		note := "현재가 " + price
+		if rate := derivativeUnderlyingChangeRate(sd); rate != "" {
+			note += " · " + rate + "%"
+		}
+		underlyingNotes = append(underlyingNotes, note)
+	}
+	addDeskFactNote(info, "underlying", "기초자산", underlying, "", strings.Join(underlyingNotes, " · "))
+
+	addDeskFact(info, "last_price", "현재가", snapshotLastPrice(s), "")
+	addDeskFact(info, "change", "전일 대비", snapshotChange(s), "")
+	addDeskFact(info, "change_rate", "등락률", snapshotChangeRate(s), "%")
+	addDeskFact(info, "prev_close", "기준가", snapshotPrevClose(s), "")
+	addDeskFact(info, "volume", "거래량", snapshotVolume(s), "")
+	addDeskFact(info, "strike_price", "행사가", firstNonEmptyString(nonZeroDecimalString(derivativeStrike(sd)), nonZeroDecimalString(derivativeStrike(lp)), nonZeroDecimalString(master.StrikePrice)), "")
+	addDeskFact(info, "conversion_rate", "전환비율", derivativeConversionRate(lp), "")
+
+	if hasMaster {
+		addDeskFact(info, "last_trade_date", "최종거래일", formatDeskDate(master.LastTradeDate), "")
+		addDeskFact(info, "payment_date", "만기지급일", formatDeskDate(master.PaymentDate), "")
+	}
+	addDeskFact(info, "days_remaining", "잔존일수", elwDaysRemainingLabel(master.LastTradeDate, master.DaysRemaining, now), "")
+	if value, show := elwKOBarrierValue(master, hasMaster, lp); show {
+		addDeskFact(info, "ko_barrier", "조기종료 기준가", value, "")
+	}
+
+	addDeskFact(info, "theoretical_price", "이론가", firstNonEmptyString(derivativeTheoreticalPrice(sd), derivativeTheoreticalPrice(sens)), "")
+	addDeskFact(info, "disparity", "괴리율", derivativeDisparity(sd), "%")
+	addDeskFact(info, "atm_class", "ATM 구분", derivativeATMClass(sd), "")
+	addDeskFact(info, "implied_volatility", "내재변동성(IV)", derivativeIV(sd), "%")
+	addDeskFact(info, "parity", "패리티", derivativeParity(lp), "")
+	addDeskFact(info, "leverage", "레버리지", derivativeLeverage(lp), "")
+	addDeskFact(info, "gearing", "기어링", derivativeGearing(lp), "")
+	addDeskFact(info, "approach_rate", "접근도", derivativeApproachRate(sd), "%")
+	addDeskFact(info, "breakeven_rate", "손익분기비율", derivativeBreakevenRate(lp), "%")
+	addDeskFact(info, "capital_support_point", "자본지지점", derivativeCapitalSupport(lp), "")
+	addDeskFact(info, "intrinsic_value", "내재가치", derivativeIntrinsicValue(lp), "")
+	addDeskFact(info, "time_value", "시간가치", derivativeTimeValue(lp), "")
+	addDeskFact(info, "tick_conversion_price", "틱환산가", derivativeTickConversion(sd), "")
+	addDeskFactNote(info, "lp_holding_rate", "LP 보유비율", derivativeLPHoldingRate(lp), "%", deskObservedDateNote(derivativeObservedDate(lp)))
+
+	sensNote := deskObservedDateNote(derivativeObservedDate(sens))
+	addDeskFactNote(info, "delta", "델타", derivativeDelta(sens), "", sensNote)
+	addDeskFact(info, "gamma", "감마", derivativeGamma(sens), "")
+	addDeskFact(info, "theta", "세타", derivativeTheta(sens), "")
+	addDeskFact(info, "vega", "베가", derivativeVega(sens), "")
+	addDeskFact(info, "rho", "로", derivativeRho(sens), "")
+
+	addDeskFact(info, "issuer", "발행사", firstNonEmptyString(master.IssuerName, instrumentIssuer(detail)), "")
+	if warning := derivativeWarningNote(sd); warning != "" {
+		addDeskFact(info, "warning_note", "투자유의", warning, "")
+	}
+	return len(failed) == 0
+}
+
+func derivativeField(dm *NormalizedDerivativeMetrics, pick func(*NormalizedDerivativeMetrics) string) string {
+	if dm == nil {
+		return ""
+	}
+	return pick(dm)
+}
+
+func derivativeUnderlyingPrice(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.UnderlyingPrice })
+}
+func derivativeUnderlyingChangeRate(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.UnderlyingChangeRate })
+}
+func derivativeStrike(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.StrikePrice })
+}
+func derivativeConversionRate(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.ConversionRate })
+}
+func derivativeDisparity(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.Disparity })
+}
+func derivativeATMClass(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.ATMClass })
+}
+func derivativeParity(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.Parity })
+}
+func derivativeLeverage(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.Leverage })
+}
+func derivativeGearing(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.Gearing })
+}
+func derivativeApproachRate(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.ApproachRate })
+}
+func derivativeBreakevenRate(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.BreakevenRate })
+}
+func derivativeCapitalSupport(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.CapitalSupportPoint })
+}
+func derivativeIntrinsicValue(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.IntrinsicValue })
+}
+func derivativeTimeValue(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.TimeValue })
+}
+func derivativeTickConversion(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.TickConversionPrice })
+}
+func derivativeWarningNote(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.WarningNote })
+}
+func derivativeKOBarrier(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.KOBarrier })
+}
+func derivativeLPHoldingRate(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.LPHoldingRate })
+}
+func derivativeObservedDate(dm *NormalizedDerivativeMetrics) string {
+	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.ObservedDate })
 }

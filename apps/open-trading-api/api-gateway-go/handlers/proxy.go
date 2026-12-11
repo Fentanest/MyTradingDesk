@@ -176,6 +176,15 @@ func checkOrderInputBounds(bounds trustedInputBounds, now time.Time) error {
 	}
 }
 
+func proxyPayloadString(payload map[string]any, key string) string {
+	for k, v := range payload {
+		if strings.EqualFold(k, key) {
+			return strings.TrimSpace(asString(v))
+		}
+	}
+	return ""
+}
+
 func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if rejectDisabledLiveOrder(c, liveOrderDryRun(c, false)) {
@@ -194,6 +203,13 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 			}
 			if err != nil {
 				return n18Error(c, err)
+			}
+			if cl.Operation != orderguard.Cancel {
+				if pdno := proxyPayloadString(preparedPayload, "PDNO"); pdno != "" {
+					if err := rejectUnsupportedDomesticOrderProduct(d, pdno); err != nil {
+						return mutateErrJSON(c, err)
+					}
+				}
 			}
 		}
 		requestPayload := map[string]any{}

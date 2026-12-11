@@ -483,13 +483,82 @@ function controllerHarness(market = "us", watchlist = [{ code: "AAPL", exchange:
         refresh(exchange: string) { const response = deferred(); requests.push({ exchange, ...response }); return response.promise.then(next => this.current = next); }
       }, sessionAuthorityRefreshDue: () => false,
     },
-    "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: () => data },
+    // The live feed answers the product-info probe for whatever code is selected (a listed stock),
+    // so the order panel is not held in the 「상품군 확인 중」 lock these watchlist scenarios do not test.
+    "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: ({ code }: { code: string }) => {
+      const cached = (data.overlay as Value).stockInfo?.productInfo;
+      if (!cached || cached.symbol !== code) (data.overlay as Value).stockInfo = { facts: [], financials: [], filings: [], reports: [], productInfo: { market, symbol: code, productType: "stock" } };
+      return data;
+    } },
     "./DeskTradePanel": { useDeskOrderController: (props: Value) => props },
   }).useDeskController;
   r.mount(() => hook(market, { initialCode }));
   const result = (exchange: string) => ({ state: "available", expiresMono: 999, authority: { exchange, state: "open", active_session: "regular", as_of: 1, authority_generation: exchange } });
   return { r, requests, result, data };
 }
+
+// 보완-1: useDeskController 의 상품군 잠금 배선(orderUnsupported·orderProductPending·orderProductError)을 지킨다.
+function lockHarness(initialCode: string) {
+  const r = runtime();
+  const data: Value = {
+    overlay: { watchlist: [{ code: initialCode }] },
+    entry: { quote: "pending" },
+    status: buildEmptyDeskLiveStatus(), live: { byCode: {}, sparkByCode: {}, sparkTimesByCode: {} },
+    productProbeError: null, retryProductInfo() {},
+  };
+  const retry = () => {};
+  data.retryProductInfo = retry;
+  const hook = load("useDeskController.ts", r, {
+    "./live/registry": { deskLiveAdapterFor: () => ({ rules: KR_RULES, intervals: { candles: US_CHART_CHECK_DEFAULT_MS } }) },
+    "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: () => data },
+    "./DeskTradePanel": { useDeskOrderController: (props: Value) => props },
+  }).useDeskController;
+  r.mount(() => hook("kr", { initialCode }));
+  const answer = (productInfo: Value) => { data.overlay.stockInfo = { facts: [], financials: [], filings: [], reports: [], productInfo }; };
+  return { r, data, retry, answer };
+}
+
+test("보완-1: 상품군 판정 전·ELW 응답·주식 응답·다른 종목 응답·실패 노출이 컨트롤러 잠금 배선을 지난다", async () => {
+  const h = lockHarness("57JBHH");
+  const frames: Value[] = [];
+  const snap = () => { const o = h.r.render().orderController; frames.push({ u: o.orderUnsupported, p: o.orderProductPending }); return o; };
+
+  // (a) 응답 전 첫 렌더: 잠금(확인 중), 조회 전용 아님.
+  let o = snap();
+  assert.equal(o.orderProductPending, true);
+  assert.equal(o.orderUnsupported, false);
+
+  // (d) 다른 종목 응답은 현재 종목 잠금을 풀지 못한다.
+  h.answer({ market: "kr", symbol: "005930", productType: "stock", orderSupported: true });
+  o = snap();
+  assert.equal(o.orderProductPending, true);
+  assert.equal(o.orderUnsupported, false);
+
+  // (e) 프로브 실패: 잠금 유지 + 오류·재시도 전달.
+  h.data.productProbeError = "상품군 확인 실패";
+  o = snap();
+  assert.equal(o.orderProductPending, true);
+  assert.equal(o.orderProductError, "상품군 확인 실패");
+  assert.equal(o.onRetryProductCheck, h.retry);
+
+  // (b) 일치하는 ELW 응답: 같은 프레임에서 조회 전용으로 바뀌고 pending 은 해제, 오류는 null.
+  h.answer({ market: "kr", symbol: "57JBHH", productType: "elw", orderSupported: false });
+  o = snap();
+  assert.equal(o.orderUnsupported, true);
+  assert.equal(o.orderProductPending, false);
+  assert.equal(o.orderProductError, null);
+  // 둘 다 false 인 중간 프레임이 한 번도 없었다.
+  assert.equal(frames.filter(f => !f.u && !f.p).length, 0);
+});
+
+test("보완-1 (c): 일치하는 주식 응답이면 조회 전용도 확인 중도 아니다", async () => {
+  const h = lockHarness("005930");
+  assert.equal(h.r.render().orderController.orderProductPending, true);
+  h.answer({ market: "kr", symbol: "005930", productType: "stock", orderSupported: true });
+  const o = h.r.render().orderController;
+  assert.equal(o.orderUnsupported, false);
+  assert.equal(o.orderProductPending, false);
+});
 
 test("W83: controller consumers get the authoritative session on the first render", async () => {
   const h = controllerHarness();

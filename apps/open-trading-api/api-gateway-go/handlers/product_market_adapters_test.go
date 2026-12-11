@@ -96,6 +96,11 @@ func TestEverySupportedCellUsesMeasuredProductionSelectorWithOfflineReplay(t *te
 			if cell.Broker == "kis" && isOverseasDerivativeProduct(cell.Product) && kisReplay.query["SRS_CD"] != request.Symbol {
 				t.Fatalf("KIS overseas selector omitted exact SRS_CD: %#v", kisReplay.query)
 			}
+			if cell.Broker == "kis" && cell.Product == "elw" && cell.Operation != "instrument_detail" {
+				if kisReplay.query["FID_COND_MRKT_DIV_CODE"] != "W" || kisReplay.query["FID_INPUT_ISCD"] != request.Symbol {
+					t.Fatalf("KIS ELW selector drifted: %#v", kisReplay.query)
+				}
+			}
 			if cell.Broker == "kis" && cell.Product == "bond_security" {
 				if cell.Operation == "snapshot" || cell.Operation == "orderbook" {
 					if kisReplay.query["FID_COND_MRKT_DIV_CODE"] != "B" || kisReplay.query["FID_INPUT_ISCD"] != request.Symbol {
@@ -152,5 +157,55 @@ func TestBondProductValidatorsAreExact(t *testing.T) {
 	}
 	if !validBondYieldSymbol("KR_BOND_30Y") || validBondYieldSymbol("US_BOND_30Y") {
 		t.Fatal("bond yield allowlist contract changed")
+	}
+}
+
+func TestNormalizeKISELWMapsOfficialFieldsAndLeavesGapsEmpty(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", "..", "..", ".."))
+	load := func(name string) map[string]any {
+		raw, err := os.ReadFile(filepath.Join(root, "apps/open-trading-api/tests/fixtures/product-market-data/kis", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := decodeProductMarketDocument(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	req := func(op string) ProductMarketDataRequest {
+		return ProductMarketDataRequest{Broker: "kis", Product: "elw", Operation: op, Symbol: "57JBHH"}
+	}
+	snap, err := normalizeKISProductMarket(req("snapshot"), load("elw-snapshot.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Snapshot.LastPrice != "120" || snap.Snapshot.Change != "-5" || snap.Snapshot.PrevClose != "125" ||
+		snap.Derivative.UnderlyingCode != "005930" || snap.Derivative.Disparity != "1.35" || snap.Derivative.ImpliedVolatility != "31.25" ||
+		snap.Derivative.StrikePrice != "75000.00" || snap.Derivative.ATMClass != "OTM" {
+		t.Fatalf("snapshot normalization drifted: %#v %#v", snap.Snapshot, snap.Derivative)
+	}
+	lp, err := normalizeKISProductMarket(req("lp_metrics"), load("elw-lp-metrics.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The latest output2 row carries LP holding; "0.00" KO barrier stays a raw string.
+	if lp.Derivative.ConversionRate != "0.010000" || lp.Derivative.Parity != "95.20" || lp.Derivative.LPHoldingRate != "99.99" ||
+		lp.Derivative.ObservedDate != "20261210" || lp.Derivative.KOBarrier != "0.00" || lp.Derivative.TimeValue != "120.00" {
+		t.Fatalf("lp_metrics normalization drifted: %#v", lp.Derivative)
+	}
+	sens, err := normalizeKISProductMarket(req("derivative_metrics"), load("elw-sensitivity-daily.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sens.Derivative.Delta != "0.4034" || sens.Derivative.Theta != "-0.5843" || sens.Derivative.ObservedDate != "20261210" {
+		t.Fatalf("sensitivity normalization drifted: %#v", sens.Derivative)
+	}
+	empty, err := normalizeKISProductMarket(req("lp_metrics"), map[string]any{"rt_cd": "0"})
+	if err != nil || empty.Derivative == nil || empty.Derivative.Parity != "" || empty.Derivative.LPHoldingRate != "" {
+		t.Fatalf("missing fields must stay empty: %#v err=%v", empty.Derivative, err)
+	}
+	if !validELWSymbol("57JBHH") || validELWSymbol("57JBH") || validELWSymbol("KRA57JBHH000") || validELWSymbol("57jbhh") {
+		t.Fatal("ELW symbol validator drifted")
 	}
 }

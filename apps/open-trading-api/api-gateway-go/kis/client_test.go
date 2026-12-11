@@ -374,6 +374,41 @@ func TestAllowedAutomaticMarketDataBondTuples(t *testing.T) {
 	}
 }
 
+func TestAllowedAutomaticMarketDataELWTuples(t *testing.T) {
+	t.Parallel()
+	const (
+		pricePath = "/uapi/domestic-stock/v1/quotations/inquire-elw-price"
+		lpPath    = "/uapi/elw/v1/quotations/lp-trade-trend"
+		sensPath  = "/uapi/elw/v1/quotations/sensitivity-trend-daily"
+	)
+	tests := []struct {
+		name    string
+		method  string
+		path    string
+		trID    string
+		allowed bool
+	}{
+		{"elw price GET", http.MethodGet, pricePath, "FHKEW15010000", true},
+		{"elw lp trade trend GET", http.MethodGet, lpPath, "FHPEW03760000", true},
+		{"elw sensitivity daily GET", http.MethodGet, sensPath, "FHPEW02830200", true},
+		{"elw price POST denied", http.MethodPost, pricePath, "FHKEW15010000", false},
+		{"elw lp PUT denied", http.MethodPut, lpPath, "FHPEW03760000", false},
+		{"elw sensitivity POST denied", http.MethodPost, sensPath, "FHPEW02830200", false},
+		{"elw price wrong tr denied", http.MethodGet, pricePath, "FHPEW03760000", false},
+		{"elw lp wrong tr denied", http.MethodGet, lpPath, "FHPEW02830200", false},
+		{"elw sensitivity wrong tr denied", http.MethodGet, sensPath, "FHKEW15010000", false},
+		{"elw sibling path denied", http.MethodGet, "/uapi/elw/v1/quotations/sensitivity-trend-ccnl", "FHPEW02830100", false},
+		{"elw sibling tr on allowed path denied", http.MethodGet, sensPath, "FHPEW02830100", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allowedAutomaticMarketData(tc.method, tc.path, tc.trID); got != tc.allowed {
+				t.Fatalf("allowedAutomaticMarketData(%s, %s, %s) = %v, want %v", tc.method, tc.path, tc.trID, got, tc.allowed)
+			}
+		})
+	}
+}
+
 func TestPortfolioReadAllowlistIsExactFourGETTuples(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range []struct {

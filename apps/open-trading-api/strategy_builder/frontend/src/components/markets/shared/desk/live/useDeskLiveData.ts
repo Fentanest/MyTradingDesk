@@ -69,6 +69,7 @@ import { getWatchBotJob, listWatchBotJobs } from "@/lib/api/watch-bot";
 import { getServerWebSessionView, getWebSessionView, subscribeWebSession, webSessionChain, webSessionGeneration } from "@/lib/api/web-session";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { getDeskProductInfo, type DeskProductType } from "@/lib/api/product-info";
+import { resolveConfirmedDeskProductType } from "@/lib/desk-product";
 import { normalizeOverseasExchangeCode } from "@/lib/overseas-stocks";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
@@ -517,6 +518,7 @@ export function useDeskLiveData({
   minuteIntentAt,
   usAuthority,
   readOnlyProduct = false,
+  productPending = false,
   productType,
 }: {
   market: MarketId;
@@ -531,6 +533,8 @@ export function useDeskLiveData({
   usAuthority?: Readonly<SessionAuthority>;
   /** 조회 전용 상품군 — 종목별 주식 도메인·context-service 4패널을 전면 차단한다. */
   readOnlyProduct?: boolean;
+  /** 상품군 판정 전 — 판정이 끝나기 전에는 주식 전용 보호 호출(chart-cache views)도 열지 않는다. */
+  productPending?: boolean;
   /** 상품 정보 단독 조회에 쓸 상품군(URL 직접 진입 추론 포함). */
   productType?: DeskProductType;
 }): {
@@ -544,6 +548,10 @@ export function useDeskLiveData({
   reconcile: DeskReconcileView;
   /** 종목 정보(개요·공시·리포트) 조회를 처음부터 다시 한다. */
   retryStockInfo: () => void;
+  /** 상품군 판정 프로브가 실패했을 때의 오류 문구(성공·미실행이면 null). 잠금은 풀리지 않는다. */
+  productProbeError: string | null;
+  /** 상품군 판정 프로브를 다시 호출한다. */
+  retryProductInfo: () => void;
   retryCandles: () => void;
   selectIntradayHistoryDate: (date: string) => void;
 } {
@@ -772,11 +780,11 @@ export function useDeskLiveData({
   const minuteSource = useMemo(() => new DeskMinuteSource(market), [market]);
   const [chartProtection] = useState(() => new DeskChartProtection());
   useEffect(() => {
-    if (!enabled || !entryVisible || webSession.state !== "authenticated") return;
+    if (!enabled || !entryVisible || readOnlyProduct || productPending || webSession.state !== "authenticated") return;
     const key = chartCacheKey(market, code, exchange, session, timeframe);
     if (!key) return;
     return chartProtection.open([key]);
-  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, webSession.state]);
+  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, readOnlyProduct, productPending, webSession.state]);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
       return {
@@ -2291,9 +2299,24 @@ export function useDeskLiveData({
   // 콜드 빌드가 6~17초라 같은 effect 에 묶으면 재무 카드까지 그만큼 늦고, 실패도
   // 같이 번진다. 도메인이 갈려 있으니 폴 주기(15분)도 따로 잡힌다.
   const [stockInfoRetry, setStockInfoRetry] = useState(0);
+  // 상품 판정 프로브 실패는 잠금을 풀지 않고(fail-closed) 실패 문구와 재시도 경로만 노출한다.
+  // 종목 키를 함께 저장해 종목 전환 첫 프레임에 이전 종목의 확인 실패가 깜빡이지 않게 한다.
+  const productProbeKey = `${market}:${code}`;
+  const [productProbeErrorState, setProductProbeErrorState] = useState<{ key: string; message: string } | null>(null);
+  const productProbeError = productProbeErrorState?.key === productProbeKey ? productProbeErrorState.message : null;
+  const setProductProbeError = (message: string | null) => {
+    setProductProbeErrorState(message ? { key: productProbeKey, message } : null);
+  };
+  const [productProbeRetry, setProductProbeRetry] = useState(0);
+  const retryProductInfo = useCallback(() => {
+    setProductProbeErrorState(null);
+    setProductProbeRetry(n => n + 1);
+  }, []);
   const retryStockInfo = useCallback(() => {
     setStatus(prev => ({ ...prev, stockInfo: { origin: "sample", loading: true } }));
     setStockInfoRetry(n => n + 1);
+    setProductProbeErrorState(null);
+    setProductProbeRetry(n => n + 1);
   }, []);
   useEffect(() => {
     if (!ready) return;
@@ -2320,6 +2343,40 @@ export function useDeskLiveData({
     return () => controller.abort();
     // stockInfoRetry: 「다시 시도」 버튼이 같은 도메인을 새로 시작한다.
   }, [ready, readOnlyProduct, productType, code, market, adapter, runDomain, stockInfoRetry]);
+
+  // `product_type` 없는 직접 URL(`/markets?code=57JBHH`·`A01609`)·일반 종목은 느린 context-service
+  // 4패널(`fetchStockInfo`)을 기다리지 않고 상품 판정 1건을 즉시 조회해 조회 전용이면 바로 잠근다.
+  useEffect(() => {
+    if (!ready || readOnlyProduct || productType) {
+      setProductProbeError(null);
+      return;
+    }
+    const controller = new AbortController();
+    setProductProbeError(null);
+    getDeskProductInfo(market, code, { signal: controller.signal })
+      .then(productInfo => {
+        if (controller.signal.aborted) return;
+        // 주식·ETF 도 응답이 현재 (시장, 종목)과 일치하면 반영해 주문 패널 잠금을 풀고,
+        // 조회 전용 상품이면 같은 응답으로 즉시 조회 전용으로 전환한다.
+        // 일치하지 않는 응답은 잠금을 풀지 않고 확인 실패로 드러낸다(fail-closed).
+        if (resolveConfirmedDeskProductType(market, code, undefined, productInfo) === undefined) {
+          setProductProbeError("상품군을 확인하지 못했습니다");
+          return;
+        }
+        setProductProbeError(null);
+        setOverlay(prev => ({
+          ...prev,
+          stockInfo: prev.stockInfo
+            ? { ...prev.stockInfo, productInfo }
+            : { facts: [], financials: [], filings: [], reports: [], productInfo },
+        }));
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setProductProbeError(errorMessage(error, "상품군 확인 실패"));
+      });
+    return () => controller.abort();
+  }, [ready, readOnlyProduct, productType, market, code, productProbeRetry]);
 
   useEffect(() => {
     if (!equityReady) return;
@@ -2507,6 +2564,8 @@ export function useDeskLiveData({
     checkOrders,
     reconcile: reconcileView,
     retryStockInfo,
+    productProbeError,
+    retryProductInfo,
     retryCandles,
   };
 }

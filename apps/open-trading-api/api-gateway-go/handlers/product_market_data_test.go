@@ -128,7 +128,7 @@ func payloadContainsOperation(payload ProductMarketDataPayload, operation string
 		return payload.Fund != nil
 	case "components":
 		return len(payload.Components) > 0
-	case "derivative_metrics":
+	case "derivative_metrics", "lp_metrics":
 		return payload.Derivative != nil
 	case "investor_flow":
 		return payload.InvestorFlow != nil && len(payload.InvestorFlow.Rows) > 0
