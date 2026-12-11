@@ -5,7 +5,6 @@ use super::market::{WatchBotMarket, WatchBotMoney};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OrderAdapter {
-    KisDomestic,
     GatewayDomestic,
     GatewayOverseas,
     Unsupported,
@@ -49,8 +48,8 @@ pub(super) fn execution_capabilities(
     let (submit, cancel, market_order, limit_order, slicing, venues, prices) =
         match (money.market, provider) {
             (WatchBotMarket::Domestic, "kis") => (
-                KisDomestic,
-                KisDomestic,
+                GatewayDomestic,
+                GatewayDomestic,
                 MarketOrderExecution::Native,
                 true,
                 true,
@@ -215,6 +214,10 @@ pub(super) struct TimeoutCancellation {
     pub root_client_intent_id: String,
     pub order_id: String,
     pub broker_org_no: String,
+    /// 원주문 거래소·주문구분. 취소 요청은 이 값을 그대로 사용하거나, 미확인 시
+    /// 빈 주문구분(`""`)으로 보내 코어가 원주문 원문에서 확인하게 한다.
+    pub venue: Option<String>,
+    pub broker_ord_dvsn: Option<String>,
     pub stock_code: String,
     pub remaining_quantity: u64,
     pub next_replace_count: u32,
@@ -265,6 +268,11 @@ pub(super) fn timed_out_limit_orders(
                     .unwrap_or_else(|| fill.client_intent_id.clone().unwrap_or_default()),
                 order_id: order_id.to_string(),
                 broker_org_no: fill.broker_org_no.clone().unwrap_or_default(),
+                venue: fill.venue.clone().filter(|venue| !venue.trim().is_empty()),
+                broker_ord_dvsn: fill
+                    .broker_ord_dvsn
+                    .clone()
+                    .filter(|dvsn| !dvsn.trim().is_empty()),
                 stock_code: fill.stock_code.clone(),
                 remaining_quantity: remaining,
                 next_replace_count: fill.cancel_replace_count.saturating_add(1),
@@ -549,12 +557,16 @@ mod tests {
                 timestamp: "1970-01-01T00:00:00+00:00".into(),
                 order_id: Some("o".into()),
                 order_type: Some("limit".into()),
+                venue: Some("NXT".into()),
+                broker_ord_dvsn: Some("00".into()),
                 remaining_quantity: Some(5),
                 reconciliation_status: Some("submitted".into()),
                 ..Default::default()
             };
             assert!(timed_out_limit_orders(&[fill.clone()], &policy, 29).is_empty());
             let cancellation = timed_out_limit_orders(&[fill.clone()], &policy, 30).remove(0);
+            assert_eq!(cancellation.venue.as_deref(), Some("NXT"));
+            assert_eq!(cancellation.broker_ord_dvsn.as_deref(), Some("00"));
             let mut fills = vec![fill];
             let before = serde_json::to_value((&fills, &plans)).unwrap();
             assert!(complete_timeout_cancellation(

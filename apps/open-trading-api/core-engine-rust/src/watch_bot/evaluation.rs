@@ -475,7 +475,6 @@ impl WatchBotManager {
         let execution_profile = snapshot.config.execution_profile.clone();
         let execution_capabilities = super::execution_policy::execution_capabilities(&execution_provider, money);
         // 모의 프로필은 제거됐다 — 어떤 프로필이 와도 실전 모드다.
-        let execution_mode_enum = Mode::Prod;
         let execution_account =
             super::fill_runtime::live_execution_account_scope(&state, &execution_provider);
         // Scope diagnostics are persisted only by the workspace reducer. This
@@ -503,7 +502,6 @@ impl WatchBotManager {
         }
         // N18: blocked candidates do not acquire order credentials. Existing
         // timeout/orphan cancellations acquire credentials on their own paths.
-        let mut kis_creds = None;
         // B2 브래킷(opt-in, 기본 OFF): 브로커 잔류 스톱은 KIS 실주문에서만. 함수 스코프로
         // 미리 캡처해 per-stock 루프 안에서 config를 재차용하지 않는다(차용 충돌 회피).
         let broker_stop_use = snapshot.config.use_broker_stop;
@@ -515,15 +513,6 @@ impl WatchBotManager {
         let broker_stop_spec = core_engine_rust::broker_stop_contract::spec(&execution_provider, execution_market);
         let broker_stop_eligible = broker_stop_use && !snapshot.config.dry_run
             && core_engine_rust::broker_stop_contract::is_supported(&execution_provider, execution_market);
-        let kis_account: Option<(String, String)> = if execution_provider == "kis" && !money.is_us()
-        {
-            state
-                .auth
-                .as_ref()
-                .map(|a| a.config().account_for(execution_mode_enum))
-        } else {
-            None
-        };
         let strategy_runtime = resolve_job_runtime(&state, &snapshot.config)?;
         let wake_on_repair = super::quote_runtime::uses_minute_wakeups(&snapshot.config, &strategy_runtime);
         if !wake_on_repair && runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event)) {
@@ -905,45 +894,23 @@ impl WatchBotManager {
                     );
                 }
                 for cancellation in timeout_cancellations {
-                    let confirmed = if execution_capabilities.cancel == super::execution_policy::OrderAdapter::KisDomestic {
-                        n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
-                        let creds = kis_creds.as_ref().ok_or_else(|| {
-                            "한국투자증권 인증 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
-                        })?;
-                        let (account, product_code) = kis_account.as_ref().ok_or_else(|| {
-                            "한국투자증권 계좌 정보가 없어 시간 초과 주문을 취소하지 못했습니다".to_string()
-                        })?;
-                        if cancellation.broker_org_no.trim().is_empty() {
-                            return Err(format!(
-                                "주문 {}의 주문 조직번호가 없어 시간 초과 주문을 취소하지 못했습니다",
-                                cancellation.order_id
-                            ));
-                        }
-                        cancel_broker_stop(
-                            &state.data_root,
-                            execution_mode_enum,
-                            creds,
-                            account,
-                            product_code,
-                            &cancellation.order_id,
-                            &cancellation.broker_org_no,
-                        )
-                        .await
-                    } else {
-                        cancel_gateway_broker_stop(
-                            &state.data_root,
-                            &state.http,
-                            &state.gateway_internal_url,
-                            user_id,
-                            &execution_profile,
-                            &execution_provider,
-                            &cancellation.order_id,
-                            &cancellation.stock_code,
-                            cancellation.remaining_quantity,
-                            &cancellation.broker_org_no,
-                        )
-                        .await
-                    };
+                    // 모든 증권사가 같은 게이트웨이 취소 경로를 쓴다. KIS는 원주문
+                    // 주문구분이 확인되면 그 값을, 미확인이면 빈 값을 보내 코어가
+                    // 원주문 원문에서 확인하게 한다(거래소·구분 추측 금지).
+                    let confirmed = cancel_gateway_broker_stop(
+                        &state.data_root,
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &cancellation.order_id,
+                        &cancellation.stock_code,
+                        cancellation.remaining_quantity,
+                        &cancellation.broker_org_no,
+                        cancellation.broker_ord_dvsn.as_deref(),
+                    )
+                    .await;
                     super::execution_policy::complete_timeout_cancellation(
                         &mut updated.fills,
                         &mut updated.execution_plans,
@@ -3357,9 +3324,6 @@ impl WatchBotManager {
                 if n18_block_candidate(row, candidate.signal_label, !money.is_us(), Utc::now()) {
                     continue;
                 }
-                if execution_provider == "kis" && !money.is_us() {
-                    n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds).await?;
-                }
                 // B2 OCO: 우리가 SELL을 내기 전에 잔류 브로커 스톱을 먼저 취소해 수량을 푼다
                 // (안 그러면 같은 수량에 우리 매도 + 브로커 스톱이 겹쳐 중복매도/공매도 위험).
                 if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT")
@@ -3717,49 +3681,7 @@ impl WatchBotManager {
                     )
                     .await
                 } else {
-                    let auth = state
-                        .auth
-                        .as_ref()
-                        .ok_or_else(|| "한국투자증권 연결 설정이 없습니다".to_string())?;
-                    let creds = kis_creds
-                        .as_ref()
-                        .ok_or_else(|| "한국투자증권 인증 정보가 없습니다".to_string())?;
-                    let (ord_dvsn, zero_price, excg_id) = kis_domestic_route
-                        .as_ref()
-                        .ok_or_else(|| "한국투자증권 국내 주문 사전 확인 결과가 없습니다".to_string())?;
-                    // 시간외 종가(05/06)·시장가(01)는 가격 0, 그 외 지정가는 limit_price.
-                    let price = if *zero_price || ord_dvsn == "01" {
-                        0
-                    } else if order_is_limit {
-                        limit_price.round().max(1.0) as u64
-                    } else {
-                        0
-                    };
-                    let order = OrderRequest {
-                        _mode: if execution_profile.eq_ignore_ascii_case("paper") {
-                            "vps".to_string()
-                        } else {
-                            "prod".to_string()
-                        },
-                        account: auth.config().account_for(execution_mode_enum).0,
-                        product_code: auth.config().account_for(execution_mode_enum).1,
-                        code: candidate.stock_code.clone(),
-                        side: candidate.side,
-                        qty: quantity,
-                        price,
-                        ord_dvsn: ord_dvsn.clone(),
-                        // B2 broker-resident stops are placed via a separate bracket
-                        // path, not the signal order, so the signal order carries none.
-                        cndt_pric: None,
-                        excg_id: excg_id.clone(),
-                    };
-                    let root = std::path::Path::new(&state.data_root);
-                    let window = kis_rest::order_execution_window(
-                        &state.data_root, &order, super::order_candle_guard::now(),
-                    ).map_err(|error| super::order_outcome::from_anyhow(root, error))?
-                     .with_input_validity(input_until);
-                    super::order_outcome::native(root,
-                        kis_rest::submit_order_in_window(execution_mode_enum, creds, &order, window).await)
+                    Err("선택한 증권사 주문 방식을 지원하지 않습니다".to_string())
                 } }).await;
                 let live_order = match (&live_order, protected_scope) {
                     (Err(error), Some(scope))
@@ -3777,11 +3699,21 @@ impl WatchBotManager {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
                         "접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()
                     })?;
-                    Ok((order_id, extract_broker_org_no(&payload)))
+                    Ok((
+                        order_id,
+                        extract_broker_org_no(&payload),
+                        extract_broker_venue(&payload),
+                        extract_broker_ord_dvsn(&payload),
+                    ))
                 });
                 drop(_transport_stage);
                 match live_order_id {
-                    Ok((order_id, broker_org_no)) => {
+                    Ok((order_id, broker_org_no, broker_venue, broker_ord_dvsn)) => {
+                        let explicit_venue = explicit_domestic_venue
+                            .as_ref()
+                            .map(|choice| choice.0.as_str())
+                            .filter(|venue| matches!(*venue, "KRX" | "NXT" | "SOR"));
+                        let persisted_venue = broker_venue.as_deref().or(explicit_venue);
                         expected_revision = self
                             .bind_persisted_live_order_intent(
                                 &state.data_root,
@@ -3793,6 +3725,8 @@ impl WatchBotManager {
                                 &intent_id,
                                 &order_id,
                                 broker_org_no.as_deref(),
+                                persisted_venue,
+                                broker_ord_dvsn.as_deref(),
                             )
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
@@ -3807,6 +3741,12 @@ impl WatchBotManager {
                             .find(|fill| fill.client_intent_id.as_deref() == Some(&intent_id))
                         {
                             fill.broker_org_no = broker_org_no;
+                            if let Some(venue) = persisted_venue {
+                                fill.venue = Some(venue.to_string());
+                            }
+                            if let Some(dvsn) = broker_ord_dvsn {
+                                fill.broker_ord_dvsn = Some(dvsn);
+                            }
                         }
                         row.last_order_action = Some(candidate.signal_label.to_string());
                         row.last_order_status = Some("submitted".to_string());
@@ -4190,6 +4130,39 @@ pub(super) fn extract_broker_org_no(payload: &serde_json::Value) -> Option<Strin
     })
 }
 
+pub(super) fn extract_broker_ord_dvsn(payload: &serde_json::Value) -> Option<String> {
+    let paths = [
+        &["data", "ord_dvsn"][..],
+        &["kis", "output", "ORD_DVSN"][..],
+        &["kis", "output", "ord_dvsn"][..],
+    ];
+    paths.into_iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(payload, |value, key| value.get(*key))?;
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    })
+}
+
+pub(super) fn extract_broker_venue(payload: &serde_json::Value) -> Option<String> {
+    let paths = [
+        &["data", "excg_id"][..],
+        &["kis", "output", "EXCG_ID_DVSN_CD"][..],
+        &["kis", "output", "excg_id_dvsn_cd"][..],
+    ];
+    paths.into_iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(payload, |value, key| value.get(*key))?;
+        let venue = value.as_str()?.trim();
+        matches!(venue, "KRX" | "NXT" | "SOR").then(|| venue.to_string())
+    })
+}
+
 /// True when any node in the plan references a `fund.*` source (테마 E §1.5),
 /// so the per-symbol fundamentals fetch is only paid for value/quality screens.
 fn graph_plan_uses_fundamentals(plan: &crate::graph_runtime::model::RuntimeGraphPlan) -> bool {
@@ -4327,25 +4300,6 @@ fn n18_block_candidate(
     }
 }
 
-async fn n18_kis_credentials(
-    state: &EngineState,
-    mode: kis_rest::Mode,
-    cached: &mut Option<kis_rest::Credentials>,
-) -> Result<(), String> {
-    if cached.is_none() {
-        let auth = state
-            .auth
-            .as_ref()
-            .ok_or_else(|| "한국투자증권 연결 설정이 없습니다".to_string())?;
-        *cached = Some(
-            auth.credentials(mode, "execution")
-                .await
-                .map_err(|e| e.to_string())?,
-        );
-    }
-    Ok(())
-}
-
 /// 진입 후 브로커 잔류 보호 스톱(SELL 스탑지정가)을 발주한다. KIS `CNDT_PRIC`(트리거)
 /// + 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
@@ -4368,41 +4322,6 @@ pub(super) async fn send_registered_broker_stop(
         .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string())?;
     let organization = extract_broker_org_no(&response).unwrap_or_default();
     Ok((id, organization))
-}
-
-fn broker_stop_cancel_request(
-    account: &str, product_code: &str, order_no: &str, org_no: &str,
-) -> kis_rest::CancelRequest {
-    kis_rest::CancelRequest {
-        _mode: "prod".to_string(),
-        account: account.to_string(),
-        product_code: product_code.to_string(),
-        krx_fwdg_ord_orgno: org_no.to_string(),
-        orgn_odno: order_no.to_string(),
-        // This legacy stop is created by place_broker_stop with explicit KRX.
-        excg_id: "KRX".into(),
-        ord_dvsn: kis_rest::kis_stop_ord_dvsn(),
-        rvse_cncl_dvsn_cd: "02".to_string(), // 취소
-        qty_all_ord_yn: "Y".to_string(),
-        qty: 0,
-        price: 0,
-    }
-}
-
-/// 잔류 보호 스톱 취소 결과를 상위 SELL 게이트에 전달한다.
-async fn cancel_broker_stop(
-    data_root: &str,
-    mode: kis_rest::Mode,
-    creds: &kis_rest::Credentials,
-    account: &str,
-    product_code: &str,
-    order_no: &str,
-    org_no: &str,
-) -> Result<(), String> {
-    let _transport_stage = enter(Stage::OrderTransport);
-    let cancel = broker_stop_cancel_request(account, product_code, order_no, org_no);
-    super::order_outcome::native(std::path::Path::new(data_root),
-        kis_rest::submit_cancel(mode, creds, &cancel).await).map(|_| ())
 }
 
 /// Live account exposure inputs. One unknown holding evaluation makes the
@@ -4686,15 +4605,15 @@ mod tests {
     }
 
     #[test]
-    fn swp4f1_legacy_protective_stop_cancel_is_confirmed_krx() {
-        let req = broker_stop_cancel_request("fixture", "01", "123", "org");
-        let body = kis_rest::cancel_body(&req).unwrap();
-        assert_eq!(body["EXCG_ID_DVSN_CD"], "KRX");
-        assert_eq!(body["ORGN_ODNO"], "123");
-        assert_eq!(body["RVSE_CNCL_DVSN_CD"], "02");
-        assert_eq!(body["ORD_DVSN"], "22");
-        assert_eq!(body["QTY_ALL_ORD_YN"], "Y");
-        assert_eq!(body["ORD_QTY"], "0");
+    fn swp4f1_broker_response_carries_original_venue_and_division() {
+        let payload = serde_json::json!({"data": {"excg_id": "NXT", "ord_dvsn": "00"}});
+        assert_eq!(extract_broker_venue(&payload).as_deref(), Some("NXT"));
+        assert_eq!(extract_broker_ord_dvsn(&payload).as_deref(), Some("00"));
+        assert_eq!(
+            extract_broker_venue(&serde_json::json!({"data": {"excg_id": "BOGUS"}})),
+            None
+        );
+        assert_eq!(extract_broker_ord_dvsn(&serde_json::json!({"data": {}})), None);
     }
 
     #[test]

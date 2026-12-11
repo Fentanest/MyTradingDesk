@@ -1232,10 +1232,10 @@ pub(super) fn build_upserted_job(
 // domestic orders. Never search all dates by order number or accept a UI venue
 // as evidence of the original order.
 impl super::WatchBotManager {
-    pub(crate) async fn kis_cancel_venue(
+    pub(crate) async fn kis_cancel_original(
         &self, state: &crate::state::EngineState, user_id: &str,
         account: &str, order_no: &str, org_no: &str, stock_code: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<String>), String> {
         let today = chrono::Utc::now().with_timezone(&chrono_tz::Asia::Seoul).date_naive();
         let guard = self.inner.lock().await;
         let intents = guard.workspaces.iter()
@@ -1250,42 +1250,72 @@ impl super::WatchBotManager {
                 && (org_no.is_empty() || fill.broker_org_no.as_deref() == Some(org_no))
                 && chrono::DateTime::parse_from_rfc3339(&fill.timestamp).ok()
                     .is_some_and(|at| at.with_timezone(&chrono_tz::Asia::Seoul).date_naive() == today))
-            .map(|fill| fill.venue.clone()).collect::<Vec<_>>();
+            .map(|fill| (fill.venue.clone(), fill.broker_ord_dvsn.clone()))
+            .collect::<Vec<_>>();
         drop(guard);
-        if let Some(venue) = original_kis_cancel_venue(&intents, &[], order_no, org_no, stock_code)? {
-            return Ok(venue);
+        let original = original_kis_cancel_original(&intents, &[], order_no, org_no, stock_code)?;
+        match original {
+            Some((venue, Some(dvsn))) if !venue.trim().is_empty() && !dvsn.trim().is_empty() => {
+                Ok((venue, Some(dvsn)))
+            }
+            _ => {
+                let orders = super::fetch_gateway_pending(&state.http, &state.gateway_internal_url,
+                    user_id, "prod", "kis", "prod").await
+                    .map_err(|_| "원주문 거래소 확인 실패".to_string())?;
+                original_kis_cancel_original(&intents, &orders, order_no, org_no, stock_code)?
+                    .ok_or_else(|| "원주문 거래소 확인 실패".into())
+            }
         }
-        let orders = super::fetch_gateway_pending(&state.http, &state.gateway_internal_url,
-            user_id, "prod", "kis", "prod").await
-            .map_err(|_| "원주문 거래소 확인 실패".to_string())?;
-        original_kis_cancel_venue(&[], &orders, order_no, org_no, stock_code)?
-            .ok_or_else(|| "원주문 거래소 확인 실패".into())
     }
 }
 
-fn original_kis_cancel_venue(
-    intents: &[Option<String>], orders: &[super::GatewayPendingOrder],
+fn original_kis_cancel_original(
+    intents: &[(Option<String>, Option<String>)], orders: &[super::GatewayPendingOrder],
     order_no: &str, org_no: &str, stock_code: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, Option<String>)>, String> {
     let error = || "원주문 거래소 확인 실패".to_string();
     // Conflicting or duplicated intent identities are not evidence.
     if intents.len() > 1 { return Err(error()); }
-    if let Some(Some(venue)) = intents.first() {
-        if !venue.trim().is_empty() {
-            return crate::kis_rest::verified_cancel_venue(venue)
-                .map(|v| Some(v.to_string())).map_err(|_| error());
-        }
-    }
+    let fill = intents.first().and_then(|intent| {
+        intent.0.as_deref().map(str::trim).filter(|venue| !venue.is_empty())
+            .map(|venue| (venue, intent.1.clone()))
+    });
     let matches = orders.iter().filter(|row| !order_no.is_empty()
         && row.order_no == order_no && row.unfilled_qty > 0
         && (org_no.is_empty() || row.org_no == org_no)
         && (stock_code.is_empty() || row.stock_code == stock_code)).collect::<Vec<_>>();
-    match matches.as_slice() {
-        [] => Ok(None),
-        [row] => crate::kis_rest::verified_cancel_venue(&row.venue)
-            .map(|v| Some(v.to_string())).map_err(|_| error()),
-        _ => Err(error()),
+    let pending = match matches.as_slice() {
+        [] => None,
+        [row] => Some(row),
+        _ => return Err(error()),
+    };
+    // The original fill's venue keeps priority over the gateway row (a SOR
+    // order may be reported under its routed venue); only the row's venue is
+    // validated when no fill venue exists.
+    let fill_venue = fill
+        .as_ref()
+        .map(|(venue, _)| crate::kis_rest::verified_cancel_venue(venue).map_err(|_| error()))
+        .transpose()?;
+    let pending_venue = if fill_venue.is_some() {
+        None
+    } else {
+        pending
+            .map(|row| crate::kis_rest::verified_cancel_venue(&row.venue).map_err(|_| error()))
+            .transpose()?
+    };
+    let Some(venue) = fill_venue.or(pending_venue) else {
+        return Ok(None);
+    };
+    let fill_dvsn = fill.and_then(|(_, dvsn)| dvsn).filter(|dvsn| !dvsn.trim().is_empty());
+    let pending_dvsn = pending
+        .map(|row| row.ord_dvsn_cd.trim().to_string())
+        .filter(|dvsn| !dvsn.is_empty());
+    if let (Some(fill_dvsn), Some(pending_dvsn)) = (fill_dvsn.as_deref(), pending_dvsn.as_deref()) {
+        if fill_dvsn != pending_dvsn {
+            return Err("원주문 주문구분 확인 실패".to_string());
+        }
     }
+    Ok(Some((venue.to_string(), fill_dvsn.or(pending_dvsn))))
 }
 
 #[cfg(test)]
@@ -1319,17 +1349,34 @@ mod swp4f1_tests {
     fn swp4f1_original_venue_priority_and_unknown_pending() {
         let wire: super::super::GatewayPendingResponse = serde_json::from_value(serde_json::json!({
             "data":{"orders":[{"order_no":"123", "org_no":"org", "stock_code":"005930",
-                "unfilled_qty":1, "venue":"NXT"}]}
+                "unfilled_qty":1, "venue":"NXT", "ord_dvsn_cd":"00"}]}
         })).unwrap();
         let mut rows = wire.data.orders;
-        let pick = |intents: &[Option<String>], rows: &[super::super::GatewayPendingOrder]| {
-            original_kis_cancel_venue(intents, rows, "123", "org", "005930")
+        let pick = |intents: &[(Option<String>, Option<String>)], rows: &[super::super::GatewayPendingOrder]| {
+            original_kis_cancel_original(intents, rows, "123", "org", "005930")
         };
-        assert_eq!(pick(&[Some("SOR".into())], &rows).unwrap().as_deref(), Some("SOR"));
-        assert_eq!(pick(&[], &rows).unwrap().as_deref(), Some("NXT"));
+        assert_eq!(
+            pick(&[(Some("SOR".into()), Some("00".into()))], &rows).unwrap().unwrap(),
+            ("SOR".to_string(), Some("00".to_string()))
+        );
+        assert_eq!(
+            pick(&[], &rows).unwrap().unwrap(),
+            ("NXT".to_string(), Some("00".to_string()))
+        );
+        assert_eq!(
+            pick(&[(Some("NXT".into()), Some("22".into()))], &rows).unwrap_err(),
+            "원주문 주문구분 확인 실패"
+        );
+        assert_eq!(
+            pick(&[(Some("KRX".into()), None)], &rows).unwrap().unwrap(),
+            ("KRX".to_string(), Some("00".to_string()))
+        );
         rows[0].venue.clear();
         assert_eq!(pick(&[], &rows).unwrap_err(), "원주문 거래소 확인 실패");
-        assert_eq!(pick(&[Some("KRX".into())], &rows).unwrap().as_deref(), Some("KRX"));
+        assert_eq!(
+            pick(&[(Some("KRX".into()), None)], &rows).unwrap().unwrap(),
+            ("KRX".to_string(), Some("00".to_string()))
+        );
     }
 }
 

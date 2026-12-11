@@ -206,6 +206,7 @@ pub(super) fn apply_strategy_fill_to_row(
             root_client_intent_id: None,
             order_type: None,
             venue: None,
+            broker_ord_dvsn: None,
             broker_org_no: None,
             cancel_replace_count: 0,
             submitted_quantity: Some(filled_quantity),
