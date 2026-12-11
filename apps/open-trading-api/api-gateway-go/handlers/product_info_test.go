@@ -388,6 +388,29 @@ func TestDeskProductInfoKRStockAndOtherListedFamilies(t *testing.T) {
 	}
 }
 
+// A stale elw.json must not let an unlisted ELW-shaped code classify as "stock".
+func TestDeskProductInfoStaleELWMasterNeverClassifiesUnlistedELWAsStock(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	adapter := &deskProductTestAdapter{snapErr: map[string]error{}, compErr: map[string]error{}}
+	deps := deskProductTestDeps(t, "kr", adapter, false)
+	writeDeskMasters(t, deps.DataRoot, []Symbol{
+		{Code: "005930", Name: "삼성전자", Market: "KOSPI", ETFGubun: "0", SecurityGroup: "01"},
+		{Code: "58X001", Name: "오륙팔주식", Market: "KOSPI", ETFGubun: "0", SecurityGroup: "01"},
+	}, nil)
+	writeELWCatalog(t, deps.DataRoot, []DomesticELWMaster{{Code: "57JBHH", Name: "테스트ELW"}})
+
+	elw := getDeskProductInfo(t, deps, "market=kr&symbol=58J999")
+	if elw.ProductType != "elw" || elw.OrderSupported {
+		t.Fatalf("unlisted ELW-shaped code must be elw/unsupported: %#v", elw)
+	}
+	for _, symbol := range []string{"005930", "58X001"} {
+		info := getDeskProductInfo(t, deps, "market=kr&symbol="+symbol)
+		if info.ProductType != "stock" || !info.OrderSupported {
+			t.Fatalf("%s must stay stock/order-supported: %#v", symbol, info)
+		}
+	}
+}
+
 func TestDeskProductInfoExplicitUnsupportedFamilies(t *testing.T) {
 	deskProductInfoCacheStore = newDeskProductInfoCache()
 	adapter := &deskProductTestAdapter{snapErr: map[string]error{}, compErr: map[string]error{}}

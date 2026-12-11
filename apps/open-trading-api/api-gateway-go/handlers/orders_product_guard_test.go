@@ -102,6 +102,51 @@ func TestRejectUnsupportedDomesticOrderProductFailsClosedWithoutELWMaster(t *tes
 	}
 }
 
+// A stale elw.json (collected, but missing a newly listed ELW) must still block
+// ELW-shaped codes that the stock master does not list, on every order path.
+func TestDomesticOrderPathsRejectUnlistedELWWithStaleELWMaster(t *testing.T) {
+	e := newUOEnv(t)
+	e.d.OrderAuthority = fixedOrderTestAuthority()
+	root := e.d.DataRoot
+	writeProductGuardSymbols(t, root)
+	writeELWCatalog(t, root, []DomesticELWMaster{{Code: "57JBHH", Name: "테스트ELW"}})
+	const want = "ELW 형식 종목이 상장 주식 마스터에서 확인되지 않아"
+	code := "58J999"
+	requests := []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"legacy execute", "/api/domestic-stock/order/execute", map[string]any{"stock_code": code, "action": "BUY", "order_type": "limit", "price": 1000, "quantity": 1}},
+		{"unified execute", "/api/orders/execute", map[string]any{"market": "kr", "stock_code": code, "action": "BUY", "order_type": "limit", "price": 1000, "quantity": 1}},
+		{"legacy modify", "/api/domestic-stock/order/cancel", map[string]any{"order_no": "0001", "stock_code": code, "qty": 1, "price": 1000, "rvse_cncl_dvsn_cd": "01", "ord_dvsn": "00", "action": "BUY", "order_type": "limit"}},
+		{"unified modify", "/api/orders/modify", map[string]any{"market": "kr", "order_no": "0001", "stock_code": code, "qty": 1, "price": 1000, "ord_dvsn": "00", "action": "BUY", "order_type": "limit"}},
+		{"order-cash", "/api/domestic-stock/order/order-cash", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "PDNO": code, "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "1000", "ord_dv": "buy"}},
+	}
+	for _, rq := range requests {
+		status, _, raw := uoDo(t, e.app, "POST", rq.path, "kis", rq.body)
+		if status != 422 || !strings.Contains(string(raw), want) {
+			t.Fatalf("%s %s: status=%d body=%s", rq.name, code, status, raw)
+		}
+	}
+	if e.proxyCalls.Load() != 0 || e.kiwoomCalls.Load() != 0 || e.tossCalls.Load() != 0 {
+		t.Fatalf("order was transmitted: core=%d kiwoom=%d toss=%d", e.proxyCalls.Load(), e.kiwoomCalls.Load(), e.tossCalls.Load())
+	}
+	d := &Deps{DataRoot: root}
+	if err := rejectUnsupportedDomesticOrderProduct(d, code); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("%s: expected stale-master block, got %v", code, err)
+	}
+	for _, listed := range []string{"58X001", "005930"} {
+		if err := rejectUnsupportedDomesticOrderProduct(d, listed); err != nil {
+			t.Fatalf("%s: listed stock must pass with stale ELW master, got %v", listed, err)
+		}
+		status, _, raw := uoDo(t, e.app, "POST", "/api/domestic-stock/order/execute", "kis",
+			map[string]any{"stock_code": listed, "action": "BUY", "order_type": "limit", "price": 70000, "quantity": 1, "dry_run": true})
+		if status != 200 {
+			t.Fatalf("%s: listed stock blocked with stale ELW master: %d %s", listed, status, raw)
+		}
+	}
+}
+
 func TestDomesticExecuteDryRunStillPassesForListedStock(t *testing.T) {
 	e := newUOEnv(t)
 	e.d.OrderAuthority = fixedOrderTestAuthority()

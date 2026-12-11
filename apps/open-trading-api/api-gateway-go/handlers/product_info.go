@@ -267,6 +267,10 @@ func classifyDeskProduct(market, symbol, dataRoot string) (string, string) {
 		if validBondSecuritySymbol(symbol) && strings.HasPrefix(symbol, "KR") {
 			return "domestic_bond", ""
 		}
+		// ELW-shaped code absent from every master (stale elw.json or none): never "stock".
+		if isLikelyKRELWCode(strings.ToUpper(strings.TrimSpace(symbol))) {
+			return "elw", ""
+		}
 		return "stock", ""
 	case "us":
 		for _, row := range stores.us.loadCurrent() {
@@ -380,10 +384,11 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 }
 
 const (
-	productGuardELW      = "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다"
-	productGuardBond     = "국내 채권 상품은 국내 주식 주문으로 전송할 수 없습니다"
-	productGuardFO       = "국내 선물·옵션 상품은 국내 주식 주문으로 전송할 수 없습니다"
-	productGuardELWBlind = "ELW 마스터가 확인되지 않아 ELW 형식 종목의 주문을 차단했습니다"
+	productGuardELW         = "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardBond        = "국내 채권 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardFO          = "국내 선물·옵션 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardELWBlind    = "ELW 마스터가 확인되지 않아 ELW 형식 종목의 주문을 차단했습니다"
+	productGuardELWUnlisted = "ELW 형식 종목이 상장 주식 마스터에서 확인되지 않아 주문을 차단했습니다"
 )
 
 // isLikelyKRELWCode matches the KRX ELW short code shape: 6 chars, leading 5-8,
@@ -428,7 +433,7 @@ func rejectUnsupportedDomesticOrderProduct(d *Deps, rawCode string) error {
 	if _, ok := stores.krFO.find(lookup); ok {
 		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardFO)
 	}
-	if _, collected := stores.krELW.load(); !collected && isLikelyKRELWCode(lookup) {
+	if isLikelyKRELWCode(lookup) {
 		if list, err := stores.kr.loadCurrent(); err == nil {
 			for _, row := range list {
 				if strings.EqualFold(strings.TrimSpace(row.Code), lookup) {
@@ -436,7 +441,12 @@ func rejectUnsupportedDomesticOrderProduct(d *Deps, rawCode string) error {
 				}
 			}
 		}
-		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELWBlind)
+		// ELW-shaped but not a listed stock/ETF/ETN: block whether the ELW master
+		// is missing or merely stale (newly listed ELW not yet collected).
+		if _, collected := stores.krELW.load(); !collected {
+			return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELWBlind)
+		}
+		return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardELWUnlisted)
 	}
 	return nil
 }

@@ -548,6 +548,10 @@ export function useDeskLiveData({
   reconcile: DeskReconcileView;
   /** 종목 정보(개요·공시·리포트) 조회를 처음부터 다시 한다. */
   retryStockInfo: () => void;
+  /** 상품군 판정 프로브가 실패했을 때의 오류 문구(성공·미실행이면 null). 잠금은 풀리지 않는다. */
+  productProbeError: string | null;
+  /** 상품군 판정 프로브를 다시 호출한다. */
+  retryProductInfo: () => void;
   retryCandles: () => void;
   selectIntradayHistoryDate: (date: string) => void;
 } {
@@ -2295,9 +2299,18 @@ export function useDeskLiveData({
   // 콜드 빌드가 6~17초라 같은 effect 에 묶으면 재무 카드까지 그만큼 늦고, 실패도
   // 같이 번진다. 도메인이 갈려 있으니 폴 주기(15분)도 따로 잡힌다.
   const [stockInfoRetry, setStockInfoRetry] = useState(0);
+  // 상품 판정 프로브 실패는 잠금을 풀지 않고(fail-closed) 실패 문구와 재시도 경로만 노출한다.
+  const [productProbeError, setProductProbeError] = useState<string | null>(null);
+  const [productProbeRetry, setProductProbeRetry] = useState(0);
+  const retryProductInfo = useCallback(() => {
+    setProductProbeError(null);
+    setProductProbeRetry(n => n + 1);
+  }, []);
   const retryStockInfo = useCallback(() => {
     setStatus(prev => ({ ...prev, stockInfo: { origin: "sample", loading: true } }));
     setStockInfoRetry(n => n + 1);
+    setProductProbeError(null);
+    setProductProbeRetry(n => n + 1);
   }, []);
   useEffect(() => {
     if (!ready) return;
@@ -2328,14 +2341,23 @@ export function useDeskLiveData({
   // `product_type` 없는 직접 URL(`/markets?code=57JBHH`·`A01609`)·일반 종목은 느린 context-service
   // 4패널(`fetchStockInfo`)을 기다리지 않고 상품 판정 1건을 즉시 조회해 조회 전용이면 바로 잠근다.
   useEffect(() => {
-    if (!ready || readOnlyProduct || productType) return;
+    if (!ready || readOnlyProduct || productType) {
+      setProductProbeError(null);
+      return;
+    }
     const controller = new AbortController();
+    setProductProbeError(null);
     getDeskProductInfo(market, code, { signal: controller.signal })
       .then(productInfo => {
         if (controller.signal.aborted) return;
         // 주식·ETF 도 응답이 현재 (시장, 종목)과 일치하면 반영해 주문 패널 잠금을 풀고,
         // 조회 전용 상품이면 같은 응답으로 즉시 조회 전용으로 전환한다.
-        if (resolveConfirmedDeskProductType(market, code, undefined, productInfo) === undefined) return;
+        // 일치하지 않는 응답은 잠금을 풀지 않고 확인 실패로 드러낸다(fail-closed).
+        if (resolveConfirmedDeskProductType(market, code, undefined, productInfo) === undefined) {
+          setProductProbeError("상품군을 확인하지 못했습니다");
+          return;
+        }
+        setProductProbeError(null);
         setOverlay(prev => ({
           ...prev,
           stockInfo: prev.stockInfo
@@ -2343,9 +2365,12 @@ export function useDeskLiveData({
             : { facts: [], financials: [], filings: [], reports: [], productInfo },
         }));
       })
-      .catch(() => { /* 판정 보조 프로브 실패는 기존 stockInfo 도메인 경로에 맡긴다. */ });
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setProductProbeError(errorMessage(error, "상품군 확인 실패"));
+      });
     return () => controller.abort();
-  }, [ready, readOnlyProduct, productType, market, code]);
+  }, [ready, readOnlyProduct, productType, market, code, productProbeRetry]);
 
   useEffect(() => {
     if (!equityReady) return;
@@ -2533,6 +2558,8 @@ export function useDeskLiveData({
     checkOrders,
     reconcile: reconcileView,
     retryStockInfo,
+    productProbeError,
+    retryProductInfo,
     retryCandles,
   };
 }

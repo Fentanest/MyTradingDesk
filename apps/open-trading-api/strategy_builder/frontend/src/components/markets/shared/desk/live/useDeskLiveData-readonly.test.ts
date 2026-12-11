@@ -141,14 +141,14 @@ test("모바일 셸은 조회 전용으로 확정되면 주식 탭을 정보 탭
 });
 
 test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 않고 ELW 판정을 즉시 반영한다", async () => {
-  const start = source.indexOf("  useEffect(() => {\n    if (!ready || readOnlyProduct || productType) return;");
-  const endMarker = "}, [ready, readOnlyProduct, productType, market, code]);";
+  const start = source.indexOf("  useEffect(() => {\n    if (!ready || readOnlyProduct || productType) {");
+  const endMarker = "}, [ready, readOnlyProduct, productType, market, code, productProbeRetry]);";
   const end = source.indexOf(endMarker, start) + endMarker.length;
   assert.ok(start >= 0 && end > start, "fast read-only discovery probe effect must be found");
   const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
   const create = new Function(
-    "useEffect", "ready", "readOnlyProduct", "productType", "market", "code",
-    "getDeskProductInfo", "resolveConfirmedDeskProductType", "setOverlay", js,
+    "useEffect", "ready", "readOnlyProduct", "productType", "market", "code", "productProbeRetry",
+    "getDeskProductInfo", "resolveConfirmedDeskProductType", "setOverlay", "setProductProbeError", "errorMessage", js,
   );
   const runProbe = async (
     opts: { readOnlyProduct: boolean; productType?: string; code: string },
@@ -156,15 +156,18 @@ test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 
   ) => {
     let calls = 0;
     let overlay: { stockInfo?: { productInfo?: unknown } } = {};
+    let probeError: string | null = null;
     create(
       (effect: () => (() => void) | void) => { effect(); },
-      true, opts.readOnlyProduct, opts.productType, "kr", opts.code,
+      true, opts.readOnlyProduct, opts.productType, "kr", opts.code, 0,
       async () => { calls += 1; return response; },
       resolveConfirmedDeskProductType,
       (updater: (prev: typeof overlay) => typeof overlay) => { overlay = updater(overlay); },
+      (next: string | null) => { probeError = next; },
+      (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback),
     );
     await flush();
-    return { calls, overlay };
+    return { calls, overlay, probeError };
   };
   const elw = { market: "kr", symbol: "57JBHH", productType: "elw", orderSupported: false };
   const discovered = await runProbe({ readOnlyProduct: false, code: "57JBHH" }, elw);
@@ -176,8 +179,45 @@ test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 
   assert.equal(stock.calls, 1);
   assert.deepEqual(stock.overlay.stockInfo?.productInfo, stockInfo);
   // 현재 종목과 다른 응답(늦게 도착한 이전 종목)은 반영하지 않는다.
+  // 잠금은 풀지 않고(overlay 미반영) 확인 실패로 드러낸다.
   const stale = await runProbe({ readOnlyProduct: false, code: "000660" }, stockInfo);
   assert.equal(stale.overlay.stockInfo, undefined);
+  assert.equal(stale.probeError, "상품군을 확인하지 못했습니다");
   const explicit = await runProbe({ readOnlyProduct: false, productType: "stock", code: "005930" }, elw);
   assert.equal(explicit.calls, 0);
+});
+
+test("상품 판정 프로브 실패는 잠금을 풀지 않고 productProbeError 로 드러내며 재시도 성공 시 초기화된다", async () => {
+  const start = source.indexOf("  useEffect(() => {\n    if (!ready || readOnlyProduct || productType) {");
+  const endMarker = "}, [ready, readOnlyProduct, productType, market, code, productProbeRetry]);";
+  const end = source.indexOf(endMarker, start) + endMarker.length;
+  assert.ok(start >= 0 && end > start, "product probe effect must be found");
+  const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+  const create = new Function(
+    "useEffect", "ready", "readOnlyProduct", "productType", "market", "code", "productProbeRetry",
+    "getDeskProductInfo", "resolveConfirmedDeskProductType", "setOverlay", "setProductProbeError", "errorMessage", js,
+  );
+  let overlay: { stockInfo?: { productInfo?: unknown } } = {};
+  let probeError: string | null = null;
+  let attempt = 0;
+  const stock = { market: "kr", symbol: "005930", productType: "stock", orderSupported: true };
+  const run = async (retry: number) => {
+    create(
+      (effect: () => (() => void) | void) => { effect(); },
+      true, false, undefined, "kr", "005930", retry,
+      async () => { attempt += 1; if (attempt === 1) throw new Error("gateway down"); return stock; },
+      resolveConfirmedDeskProductType,
+      (updater: (prev: typeof overlay) => typeof overlay) => { overlay = updater(overlay); },
+      (next: string | null) => { probeError = next; },
+      (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback),
+    );
+    await flush();
+  };
+  await run(0);
+  const read = () => ({ error: probeError as string | null, stockInfo: overlay.stockInfo as { productInfo?: unknown } | undefined });
+  assert.equal(read().error, "gateway down");
+  assert.equal(read().stockInfo, undefined, "실패해도 productInfo 를 만들어 잠금을 풀지 않는다");
+  await run(1);
+  assert.equal(read().error, null);
+  assert.deepEqual(read().stockInfo?.productInfo, stock);
 });

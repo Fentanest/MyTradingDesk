@@ -356,6 +356,10 @@ export type DeskOrderController = {
   orderUnsupported?: boolean;
   /** 상품군 판정 전 — 판정이 끝날 때까지 주문 입력·사전점검·제출을 전면 잠근다. */
   orderProductPending?: boolean;
+  /** 상품군 판정 조회가 실패했을 때의 오류 문구. 잠금은 유지하고 실패만 드러낸다. */
+  orderProductError?: string | null;
+  /** 상품군 판정을 다시 확인한다. */
+  onRetryProductCheck?: () => void;
   /** 현재 티켓 입력까지 포함한 제출 차단 사유. 정정·취소에는 적용하지 않는다. */
   submitDisabledReason: string | null;
   /** Display only: background read failures never dismiss the consent prompt. */
@@ -408,6 +412,8 @@ export function useDeskOrderController({
   keyboardShortcuts = true,
   orderUnsupported = false,
   orderProductPending = false,
+  orderProductError = null,
+  onRetryProductCheck,
   onRefresh,
   onCheckOrders,
   reconcile,
@@ -429,6 +435,8 @@ export function useDeskOrderController({
   orderUnsupported?: boolean;
   /** 상품군 판정 전 — 사전점검·매수가능·preview·단축키·제출을 전면 차단한다. */
   orderProductPending?: boolean;
+  orderProductError?: string | null;
+  onRetryProductCheck?: () => void;
   onRefresh: () => void;
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
   reconcile?: DeskReconcileView;
@@ -1215,6 +1223,8 @@ export function useDeskOrderController({
     symbolUnconfirmed,
     orderUnsupported,
     orderProductPending,
+    orderProductError,
+    onRetryProductCheck,
     submitDisabledReason,
     liveConsentRequired: mode === "prod" && !state.dryRun && !state.confirmLive,
     accountPending: !sellQuantityKnown || !!account.stale,
@@ -1285,6 +1295,18 @@ export function DeskTradePanel({
         <span className="ds-badge ds-badge--muted">조회 전용</span>
       </div>
       <p className="ds-ob-note" role="status">이 상품군은 데스크 주문을 지원하지 않습니다</p>
+    </div>;
+  }
+  if (controller.orderProductPending && controller.orderProductError) {
+    return <div className="ds-card ds-card--flush" data-testid="order-ticket-product-error">
+      <div className="ds-card-head">
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>주문</span>
+        <span className="ds-badge ds-direction-info ds-badge--down">확인 실패</span>
+      </div>
+      <p className="ds-ob-note" role="alert">상품군을 확인하지 못했습니다</p>
+      {controller.onRetryProductCheck ? (
+        <button type="button" className="ds-btn ds-btn--secondary" onClick={controller.onRetryProductCheck}>다시 확인</button>
+      ) : null}
     </div>;
   }
   if (controller.orderProductPending) {

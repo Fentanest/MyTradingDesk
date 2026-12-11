@@ -355,6 +355,8 @@ export function useDeskController(
     checkOrders,
     reconcile,
     retryStockInfo,
+    productProbeError,
+    retryProductInfo,
     retryCandles,
   } = useDeskLiveData({
     market: presentation.id,
@@ -381,6 +383,8 @@ export function useDeskController(
   const orderConfirmedType = resolveConfirmedDeskProductType(presentation.id, selected, selectedProductType, orderProductInfo);
   const orderReadOnly = isReadOnlyDeskProduct(orderConfirmedType) || Boolean(orderProductInfo && orderProductInfo.orderSupported === false);
   const orderProductPending = Boolean(selected) && !orderConfirmedType && !orderReadOnly;
+  // 잠금은 그대로 두고 판정 프로브 실패만 드러낸다. 다른 경로(fetchStockInfo 등)로 확정되면 즉시 null.
+  const orderProductError = orderProductPending ? productProbeError : null;
 
   // `product_type` 없는 직접 URL(`/markets?code=57JBHH`)도 서버 판정(product-info)으로
   // 조회 전용 상품군을 발견하면 즉시 전환한다 — 주식 폴링·SSE·주문 폼을 멈춘다.
@@ -615,6 +619,8 @@ export function useDeskController(
     keyboardShortcuts,
     orderUnsupported: orderReadOnly,
     orderProductPending,
+    orderProductError,
+    onRetryProductCheck: retryProductInfo,
     onRefresh: handleBrokerChange,
     onCheckOrders: checkOrders,
     reconcile,
