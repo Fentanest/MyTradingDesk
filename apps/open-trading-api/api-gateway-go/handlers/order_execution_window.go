@@ -303,7 +303,23 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 	}
 	switch provider {
 	case "kis":
-		return kind == "22" && axis == "krx" && phase == "regular"
+		switch kind {
+		case "22":
+			return axis == "krx" && phase == "regular"
+		case "00", "01":
+			if axis == "krx" {
+				return phase == "opening_auction" || phase == "regular" || phase == "closing_auction"
+			}
+			return axis == "nxt" && (phase == "pre" || phase == "main" || phase == "after_order_entry" || phase == "after_execution")
+		case "05":
+			return axis == "krx" && phase == "pre_offhours_close"
+		case "06":
+			return axis == "krx" && phase == "post_offhours_close"
+		case "41", "42", "43", "44", "45", "46", "47":
+			return axis == "krx" && phase == "krx_aftermarket"
+		default:
+			return false
+		}
 	case "kiwoom":
 		switch kind {
 		case "61":

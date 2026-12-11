@@ -93,7 +93,7 @@ func callJSONWithAuthMutate(
 	// receiver creates this Local; append after mutation/audit snapshots.
 	delete(payload, orderInputRPCField)
 	proof, hasProof := c.Locals(orderInputRoundtripKey{}).(orderInputRoundtrip)
-	if hasProof && path == "/api/orders/proxy" {
+	if hasProof && orderInputProofPath(path) {
 		payload[orderInputRPCField] = proof
 	}
 	body, err := json.Marshal(payload)
@@ -111,13 +111,18 @@ func callJSONWithAuthMutate(
 	}
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 
-	if hasProof && path == "/api/orders/proxy" {
+	if hasProof && orderInputProofPath(path) {
 		bounds, ok := c.Locals(orderInputKey{}).(trustedInputBounds)
 		if !ok {
 			return 0, nil, "", orderguard.InputUnavailable()
 		}
-		if err := bounds.checkDecision(n18Now(d)); err != nil {
+		if err := checkOrderInputBounds(bounds, n18Now(d)); err != nil {
 			return 0, nil, "", err
+		}
+		if persist := orderguard.SubmissionEvidence(c.UserContext()); persist != nil {
+			if err := persist(); err != nil {
+				return 0, nil, "", err
+			}
 		}
 		orderguard.MarkSubmissionDispatched(c.UserContext())
 	}
@@ -135,6 +140,36 @@ func callJSONWithAuthMutate(
 		return resp.StatusCode, respBody, ct, nil
 	}
 	return resp.StatusCode, respBody, "", nil
+}
+
+func orderInputProofPath(path string) bool {
+	return path == "/api/orders/proxy" || path == "/api/orders/execute" || path == "/api/orders/cancel"
+}
+
+// The signed receiver admits the operation; the physical sender re-checks only
+// the deadline that belongs to its reason. A missing or malformed bound blocks
+// before any broker RPC is entered.
+func checkOrderInputBounds(bounds trustedInputBounds, now time.Time) error {
+	switch bounds.Reason {
+	case orderguard.DecisionInput:
+		return bounds.checkDecision(now)
+	case orderguard.DependentStopCancel:
+		if bounds.InputEnd <= 0 {
+			return orderguard.InputUnavailable()
+		}
+		window := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: orderguard.DependentStopCancel}
+		return window.CheckInput(now)
+	case orderguard.StopRestore:
+		if bounds.SessionEnd <= 0 {
+			return orderguard.SessionUnavailable()
+		}
+		window := orderguard.ExecutionWindow{StartUTC: 1, EndUTC: bounds.SessionEnd}
+		return window.Check(now)
+	case "orphan_cancel":
+		return nil
+	default:
+		return orderguard.InputUnavailable()
+	}
 }
 
 func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
