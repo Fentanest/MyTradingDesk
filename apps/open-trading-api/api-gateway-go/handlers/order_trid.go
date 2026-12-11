@@ -73,28 +73,30 @@ func prepareOrderProxyPayload(
 		return nil, "", "", fmt.Errorf("this order API is not supported in vps mode")
 	}
 
-	if err := validateOverseasCancelQuantity(apiURL, payload); err != nil {
+	if err := validateOverseasReviseCancelQuantity(apiURL, payload); err != nil {
 		return nil, "", "", err
 	}
 
 	return payload, realTRID, paperTRID, nil
 }
 
-// KIS overseas-stock cancel (RVSE_CNCL_DVSN_CD=02) requires ORD_QTY (Y) and
-// documents no "0 = cancel all" semantics, so a missing/non-positive quantity
-// is rejected here instead of being forwarded upstream.
-func validateOverseasCancelQuantity(apiURL string, payload map[string]any) error {
+// KIS overseas-stock revise (RVSE_CNCL_DVSN_CD=01) and cancel (02) both require
+// ORD_QTY (Y) and document no "0 = all" semantics, so a missing/non-positive
+// quantity is rejected here instead of being forwarded upstream.
+func validateOverseasReviseCancelQuantity(apiURL string, payload map[string]any) error {
 	if apiURL != "/uapi/overseas-stock/v1/trading/order-rvsecncl" &&
 		apiURL != "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl" {
 		return nil
 	}
-	if payloadValue(payload, "RVSE_CNCL_DVSN_CD") != "02" {
+	switch payloadValue(payload, "RVSE_CNCL_DVSN_CD") {
+	case "01", "02":
+	default:
 		return nil
 	}
 	qty := payloadValue(payload, "ORD_QTY")
 	n, err := strconv.ParseUint(qty, 10, 63)
 	if qty == "" || err != nil || n == 0 {
-		return fmt.Errorf("ORD_QTY must be a positive integer for overseas cancel orders")
+		return fmt.Errorf("ORD_QTY must be a positive integer for overseas revise/cancel orders")
 	}
 	return nil
 }

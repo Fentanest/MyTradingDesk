@@ -14,6 +14,7 @@
  * 방향색은 `.ds-up`/`.ds-down` 이므로 `data-market` 스코프가 알아서 뒤집는다.
  */
 
+import { cancelBlockReason, deskOrderRowKey, modifyBlockReason, orderAmendCancelContract } from "./orderQtyContract";
 import { categoricalColor, type ThemeName } from "@/generated/frontend-shared/design/tokens";
 import { ExternalLink } from "@/generated/frontend-shared/ui/icons";
 import { memo, useState, type CSSProperties, type ReactNode } from "react";
@@ -474,6 +475,7 @@ function DeskOrderActivityPanelImpl({
   mutationDisabledReason,
   requestConfirmation,
   reconcileOperations,
+  provider,
 }: {
   presentation: MarketPresentation;
   /** 현재 선택된 종목 코드. '이 종목만' 공용 필터(D519)에 사용한다. */
@@ -498,6 +500,8 @@ function DeskOrderActivityPanelImpl({
   requestConfirmation?: (request: DeskOrderMutationConfirmation) => Promise<boolean>;
   /** D1·D3 영속 대사 동작 — 서버 DTO 표시 전용(수량 합계 미포함). */
   reconcileOperations?: ReconcileOperationDTO[];
+  /** 실행 증권사 — 주면 증권사별 정정·취소 수량 계약(orderQtyContract)으로 버튼을 막는다. */
+  provider?: string;
 }) {
   const [scope, setScope] = useState<"all" | "symbol">("all");
   const [editingOrderNo, setEditingOrderNo] = useState<string | null>(null);
@@ -552,10 +556,11 @@ function DeskOrderActivityPanelImpl({
   const pendingNote = orderReadUnsupported(pendingState?.reason) ? "모의 계좌 미지원" : "미체결 조회 지연 · 확인 중";
   const historyNote = orderReadUnsupported(historyState?.reason) ? "모의 계좌 미지원" : "주문 이력 조회 지연 · 확인 중";
 
+  const contract = orderAmendCancelContract(presentation.id, provider);
   const startModify = (order: DeskOrder) => {
     // 수량을 모르면 수량을 전제로 한 정정을 시작하지 않는다(취소는 가능).
     if (!order.orderNo || order.openQty == null) return;
-    setEditingOrderNo(order.orderNo);
+    setEditingOrderNo(deskOrderRowKey(order));
     setEditQuantity(String(Math.max(1, order.openQty)));
     setEditPrice(order.price != null ? String(order.price) : "");
   };
@@ -571,7 +576,8 @@ function DeskOrderActivityPanelImpl({
 
   const confirmModify = async (order: DeskOrder) => {
     if (!onModify || !order.orderNo) return;
-    const quantity = Number.parseInt(editQuantity, 10);
+    // 가격만 정정하는 증권사는 수량 입력이 없으므로 잔량 전부로 고정한다.
+    const quantity = contract.modifySupportsQuantity ? Number.parseInt(editQuantity, 10) : (order.openQty ?? 0);
     const price = Number(editPrice.replaceAll(",", ""));
     if (order.openQty == null || !(quantity > 0 && quantity <= order.openQty) || !(price > 0)) return;
     // N6: controller snapshots and previews before opening structured confirmation.
@@ -655,15 +661,18 @@ function DeskOrderActivityPanelImpl({
               </thead>
               <tbody>
                 {open.map((o, i) => {
-                const orderKey = o.orderNo ?? `open-${i}`;
-                const editing = Boolean(o.orderNo && editingOrderNo === o.orderNo);
-                const busy = Boolean(o.orderNo && mutationBusy === o.orderNo);
+                const rowKey = deskOrderRowKey(o);
+                const orderKey = o.orderNo ? rowKey : `open-${i}`;
+                const editing = Boolean(o.orderNo && editingOrderNo === rowKey);
+                const busy = Boolean(o.orderNo && mutationBusy === rowKey);
+                const cancelBlocked = provider ? cancelBlockReason(o, contract) : null;
+                const modifyBlocked = provider ? modifyBlockReason(o, contract) : (o.openQty == null ? "미체결 수량을 불러오지 못했습니다" : null);
                 const actionsDisabled = busy || Boolean(mutationDisabledReason) || Boolean(pendingUncertain || historyUncertain) || Boolean(o.fromNotice && !o.orderDate);
                 return (
                 <tr key={orderKey}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{o.time}</td>
                   <td className="ds-data-sm" style={{ fontWeight: 600 }}>{symbolText(o.code)}</td>
-                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}</span></td>
+                  <td><span className={`ds-badge ds-direction-info ${o.side === "매수" ? "ds-badge--up" : "ds-badge--down"}`}>{o.side} {o.orderVenue ? `· ${o.orderVenue}` : o.requestedVenue ? `· 요청 ${o.requestedVenue}` : ""}{o.splitVenues ? " · 분할" : ""}</span></td>
                   <td className="ds-t-right"><OrderPrice o={o} presentation={presentation} /></td>
                   <td className="ds-t-right">{qtyText(o.qty)}</td>
                   <td className="ds-t-right" style={{ fontWeight: 700, color: "var(--ds-warning)" }}>
@@ -680,12 +689,16 @@ function DeskOrderActivityPanelImpl({
                     ) : editing ? (
                       <div className="ds-stack" style={{ gap: 4, minWidth: 150 }}>
                         <div className="ds-row" style={{ gap: 4 }}>
-                          <DeskAmendNumberInput
-                            label="정정 수량"
-                            value={editQuantity}
-                            onValueChange={setEditQuantity}
-                            width={64}
-                          />
+                          {contract.modifySupportsQuantity ? (
+                            <DeskAmendNumberInput
+                              label="정정 수량"
+                              value={editQuantity}
+                              onValueChange={setEditQuantity}
+                              width={64}
+                            />
+                          ) : (
+                            <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>전량 · 가격만 정정</span>
+                          )}
                           <DeskAmendNumberInput
                             label="정정 가격"
                             decimals={presentation.id === "us"}
@@ -699,7 +712,7 @@ function DeskOrderActivityPanelImpl({
                           <button
                             type="button"
                             className="ds-btn ds-btn--sm ds-btn--primary"
-                            disabled={actionsDisabled || !(Number.parseInt(editQuantity, 10) > 0 && Number.parseInt(editQuantity, 10) <= (o.openQty ?? 0)) || !(Number(editPrice) > 0)}
+                            disabled={actionsDisabled || (contract.modifySupportsQuantity && !(Number.parseInt(editQuantity, 10) > 0 && Number.parseInt(editQuantity, 10) <= (o.openQty ?? 0))) || !(Number(editPrice) > 0)}
                             onClick={() => void confirmModify(o)}
                           >
                             {busy ? "처리 중" : "확인"}
@@ -719,8 +732,8 @@ function DeskOrderActivityPanelImpl({
                         <button
                           type="button"
                           className="ds-btn ds-btn--sm ds-btn--utility"
-                          disabled={!onModify || actionsDisabled || o.openQty == null}
-                          title={o.openQty == null ? "미체결 수량을 불러오지 못했습니다" : undefined}
+                          disabled={!onModify || actionsDisabled || modifyBlocked !== null}
+                          title={modifyBlocked ?? undefined}
                           onClick={() => startModify(o)}
                         >
                           정정
@@ -728,7 +741,8 @@ function DeskOrderActivityPanelImpl({
                         <button
                           type="button"
                           className="ds-btn ds-btn--sm ds-btn--utility"
-                          disabled={!onCancel || actionsDisabled}
+                          disabled={!onCancel || actionsDisabled || cancelBlocked !== null}
+                          title={cancelBlocked ?? undefined}
                           onClick={() => void confirmCancel(o)}
                         >
                           {busy ? "처리 중" : "취소"}
@@ -779,7 +793,7 @@ function DeskOrderActivityPanelImpl({
             <tbody>
               {scopedOrders.map((o, i) => (
                 // 주문번호가 있는 행은 그것이 identity — 병합/재정렬에도 행이 유지된다.
-                <tr key={o.orderNo ?? `i-${i}`}>
+                <tr key={o.orderNo ? deskOrderRowKey(o) : `i-${i}`}>
                   <td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                     {o.time}
                     {o.fromNotice && <span className="ds-badge ds-badge--muted" style={{ marginLeft: 4 }}>실시간</span>}

@@ -256,7 +256,12 @@ func TestOverseasCancelRequiresPositiveQuantity(t *testing.T) {
 			{`{"rvse_cncl_dvsn_cd":"02","ord_qty":"0"}`, false},
 			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"5"}`, true},
 			{`{"rvse_cncl_dvsn_cd":"02","ord_qty":"5"}`, true},
-			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":"0"}`, true},
+			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":"0"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":""}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":"-3"}`, false},
+			{`{"rvse_cncl_dvsn_cd":"01","ord_qty":"0"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":"5"}`, true},
+			{`{"rvse_cncl_dvsn_cd":"01","ord_qty":"5"}`, true},
 		} {
 			_, _, _, err := prepareOrderProxyPayload([]byte(tc.body), path, "prod", TRID{Real: "TTTT1004U"})
 			if (err == nil) != tc.ok {
