@@ -42,19 +42,19 @@ func TestStopQueryProvesLegacyExchangeFromNativePage(t *testing.T) {
 		"ord_dvsn_cd":"22","ord_qty":"10","psbl_qty":"7","ord_unpr":"92","stpm_cndt_pric":"93",
 		"ord_gno_brno":"06010","excg_dvsn_cd":"01","excg_id_dvsn_cd":"KRX","excg_id_dvsn_name":"한국거래소"}]}`)
 	evidence := stopEvidence{Scope: stopScopeFixture, Complete: true, Pages: []reconcile.Page{page}}
-	proof, err := proveStopPreflight(scope, evidence, "0000011", "")
+	proof, err := proveStopPreflight(scope, evidence, "0000011", "", "")
 	if err != nil || proof.Stop.Venue != "KRX" || proof.Stop.OrganizationNo != "06010" ||
 		proof.Stop.Ordered != 10 || proof.PossibleQty != 7 ||
 		proof.Stop.TriggerPrice != 93 || proof.Stop.LimitPrice != 92 {
 		t.Fatalf("legacy stop identity and prices: %+v %v", proof, err)
 	}
 	page.Rows[0]["exchange_division"] = json.RawMessage(`"55"`)
-	if _, err := proveStopPreflight(scope, evidence, "0000011", ""); err == nil {
+	if _, err := proveStopPreflight(scope, evidence, "0000011", "", ""); err == nil {
 		t.Fatal("US listing division accepted as a KRX order")
 	}
 	page.Rows[0]["exchange_division"] = json.RawMessage(`"01"`)
 	page.Rows[0]["exchange_name"] = json.RawMessage(`"NXT"`)
-	if _, err := proveStopPreflight(scope, evidence, "0000011", ""); err == nil {
+	if _, err := proveStopPreflight(scope, evidence, "0000011", "", ""); err == nil {
 		t.Fatal("contradictory native exchange fields authorized cancellation")
 	}
 }

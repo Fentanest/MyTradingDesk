@@ -109,7 +109,7 @@ func TestKISCorePathProofDeadlinePersistBeforeRPC(t *testing.T) {
 
 func TestKISStopOrderJSONForCancelCarriesVenueAndStopDivision(t *testing.T) {
 	cmd := stopCommand{Symbol: "005930", Stop: &stopOrder{OrderNo: "0000123", OrganizationNo: "06010", Venue: "NXT"}}
-	raw, err := cmd.orderJSONFor("kis")
+	raw, err := cmd.orderJSONFor("kis", "kr")
 	if err != nil {
 		t.Fatal(err)
 	}

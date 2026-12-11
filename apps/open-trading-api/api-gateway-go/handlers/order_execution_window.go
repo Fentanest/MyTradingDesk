@@ -29,7 +29,7 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 	bounds, bounded := c.Locals(orderInputKey{}).(trustedInputBounds)
 	if op == orderguard.Cancel {
 		if bounded && bounds.Reason == orderguard.DependentStopCancel {
-			if provider != "kiwoom" || market != "kr" || bounds.InputEnd <= 0 {
+			if provider != "kiwoom" || (market != "kr" && market != "us") || bounds.InputEnd <= 0 {
 				return nil, orderguard.InputUnavailable()
 			}
 			w := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: bounds.Reason}
@@ -57,7 +57,8 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 			w.EndUTC = bounds.SessionEnd
 		}
 		if bounds.Reason == orderguard.StopRestore {
-			if provider != "kiwoom" || market != "kr" || kind != "28" || bounds.InputEnd != 0 || op != orderguard.New {
+			if provider != "kiwoom" || brokerStopSpecFor(provider, market).OrderTypeCode != kind || !brokerStopSpecFor(provider, market).Supported ||
+				bounds.InputEnd != 0 || op != orderguard.New {
 				return nil, orderguard.InputUnavailable()
 			}
 			w.InputValidityReason = orderguard.StopRestore
@@ -275,6 +276,13 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 		// A3: 정규화된 세션 종류와 실제 활성 시장 창이 다르면 차단한다.
 		// kind가 비어 있거나 레거시 코드("00"/"LIMIT" 등)면 기존 정책 판정을 쓴다.
 		switch kind {
+		case "34":
+			// kiwoom ust20001 STOP LIMIT: the official spec (resp_data[299],
+			// notice seqid=70) never says it is accepted outside the regular
+			// session, so only the calendar `regular` window may open (fail-closed).
+			if provider != "kiwoom" || phase != "regular" {
+				return false
+			}
 		case "daytime":
 			if phase != "daytime" {
 				return false

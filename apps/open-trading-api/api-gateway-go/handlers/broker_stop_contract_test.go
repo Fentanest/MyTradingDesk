@@ -21,7 +21,6 @@ func TestBrokerStopContract(t *testing.T) {
 		{"kis", "us", "", "", "unsupported", false},
 		{"ls", "kr", "", "", "unsupported", false},
 		{"ls", "us", "", "", "unsupported", false},
-		{"kiwoom", "us", "", "", "deferred", false},
 		{"toss", "kr", "", "", "deferred", false},
 		{"toss", "us", "", "", "deferred", false},
 	} {
@@ -34,6 +33,15 @@ func TestBrokerStopContract(t *testing.T) {
 			!spec.RequiresLimit || spec.RequiresOrgNo != tc.org) {
 			t.Fatalf("%s/%s: unexpected stop wire spec %+v", tc.provider, tc.market, spec)
 		}
+	}
+	// kiwoom/us is activated (WTS #13-1): ust20001 trde_tp 34 STOP LIMIT on NAS/NYS/AMS
+	// with no default exchange (the confirmed listing is mandatory).
+	us := brokerStopSpecFor("kiwoom", "us")
+	if !us.Supported || us.OrderTypeCode != "34" || us.InitialDefaultVenue != "" || us.RequiresOrgNo ||
+		!us.RequiresTrigger || !us.RequiresLimit || !us.allowsVenue("NAS") || !us.allowsVenue("NYS") ||
+		!us.allowsVenue("AMS") || us.allowsVenue("KRX") || !us.matchesOpenOrderType("34") ||
+		!us.matchesOpenOrderType("STOP LIMIT") || us.matchesOpenOrderType("00") {
+		t.Fatalf("kiwoom/us stop wire spec drifted: %+v", us)
 	}
 	if !brokerStopSpecFor("kiwoom", "kr").matchesOpenOrderType("stop_limit") ||
 		brokerStopSpecFor("kiwoom", "kr").matchesOpenOrderType("28") {

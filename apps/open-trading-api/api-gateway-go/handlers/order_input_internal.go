@@ -421,10 +421,15 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		}
 		if envelope.Market == "us" {
 			target = "/api/overseas-stock/order/order"
-			var order map[string]any
-			_ = json.Unmarshal(envelope.Order, &order)
-			if order["session"] == "daytime" {
-				target = "/api/overseas-stock/order/daytime-order"
+			if envelope.Reason == orderguard.DependentStopCancel || envelope.Reason == "orphan_cancel" {
+				// A signed US stop cancellation is ust20003 via order-rvsecncl (operation revise-cancel).
+				target = stopCancelRoute("us")
+			} else {
+				var order map[string]any
+				_ = json.Unmarshal(envelope.Order, &order)
+				if order["session"] == "daytime" {
+					target = "/api/overseas-stock/order/daytime-order"
+				}
 			}
 		}
 		c.Path(target)

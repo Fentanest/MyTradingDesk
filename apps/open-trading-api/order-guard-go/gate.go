@@ -35,7 +35,9 @@ func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*
 	}
 	if c.Operation == Cancel {
 		if len(windows) == 1 && windows[0] != nil && windows[0].InputValidityReason == DependentStopCancel {
-			if provider != "kiwoom" || path != "/api/dostk/ordr" || tr != "kt10003" || windows[0].InputValidUntilUTC <= 0 {
+			kiwoomKRCancel := path == "/api/dostk/ordr" && tr == "kt10003"
+			kiwoomUSCancel := path == "/api/us/ordr" && tr == "ust20003"
+			if provider != "kiwoom" || !(kiwoomKRCancel || kiwoomUSCancel) || windows[0].InputValidUntilUTC <= 0 {
 				return InputUnavailable()
 			}
 			return windows[0].CheckInput(g.Now())
@@ -46,8 +48,9 @@ func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*
 		var stop struct {
 			Kind string `json:"trde_tp"`
 		}
-		if provider != "kiwoom" || path != "/api/dostk/ordr" || tr != "kt10001" ||
-			json.Unmarshal(body, &stop) != nil || stop.Kind != "28" {
+		if provider != "kiwoom" || json.Unmarshal(body, &stop) != nil ||
+			!((path == "/api/dostk/ordr" && tr == "kt10001" && stop.Kind == "28") ||
+				(path == "/api/us/ordr" && tr == "ust20001" && stop.Kind == "34")) {
 			return InputUnavailable()
 		}
 	}
