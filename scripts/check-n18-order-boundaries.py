@@ -51,6 +51,7 @@ GROUPS = {
         "order-guard-go/wire.go", "order-guard-go/prepared.go", "order-guard-go/draft.go",
         "order-guard-go/supervised.go", "order-guard-go/evidence.go", "order-guard-go/locks.go",
         "api-gateway-go/handlers/order_reconcile_wiring.go",
+        "api-gateway-go/handlers/order_reconcile_source.go",  # L2-16: read-only reconcile page reader (GET /api/v1/orders and conditional-orders list reads); no order create/modify/cancel.
     ]),
     "runtime_order_response": ("Codx: core order response", "Order response classification and reconciliation evidence", [
         "core-engine-rust/src/order_response.rs",
@@ -96,6 +97,8 @@ GROUPS = {
         # SW-INT2 F2 review A §5: fake Toss server fails the test on any non-GET ("read-only fixture");
         # overseas order-history paging read only.
         "api-gateway-go/handlers/overseas_broker_orders_test.go",
+        # L2-16: httptest fake Toss/KIS/LS read-only reconcile readers; every mock serves list GETs only.
+        "api-gateway-go/handlers/order_reconcile_source_test.go",
         # L1 order-response contracts: loopback httptest servers / synthetic vectors only; no real order send path.
         "api-gateway-go/toss/order_token_test.go", "ls-coordinator/egress_test.go",
         "order-guard-go/ls_response_test.go", "order-guard-go/order_response_test.go",
