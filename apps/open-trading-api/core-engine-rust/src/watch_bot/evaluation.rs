@@ -1654,6 +1654,10 @@ impl WatchBotManager {
                     process_started_at,
                     boundary_evidence,
                 )?
+                .with_grace_seconds(
+                    crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+                        .map_or(0, |mins| i64::from(mins) * 60),
+                )
                 .scoped(&updated.config.id, &stock_code);
                 row.name = if row.name.trim().is_empty() {
                     price_map
@@ -2030,7 +2034,16 @@ impl WatchBotManager {
                 let price_is_live = quote_still_fresh;
                 let signal = super::freshness::entry_signal(signal, &candle_health, price_is_live);
                 let signal = if matches!(signal.action, Action::Buy) {
-                    match session_context.entry_allowed_for_evaluation(updated.config.dry_run) {
+                    let entry_check = if crate::candle_time::minute_ncnt(
+                        &updated.config.signal_timeframe,
+                    )
+                    .is_some()
+                    {
+                        session_context.entry_allowed_for_intraday_evaluation(updated.config.dry_run)
+                    } else {
+                        session_context.entry_allowed_for_evaluation(updated.config.dry_run)
+                    };
+                    match entry_check {
                         Ok(()) => signal,
                         Err(reason) => strategy::SignalResult {
                             code: signal.code,
@@ -3367,10 +3380,15 @@ impl WatchBotManager {
                     // A4: 정적 us_session::at 은 조기 폐장을 모른다. 실주문
                     // 전송 직전에 달력 활성 세션과 브로커 주문창을 모두 확인한다
                     // (dry_run 은 위에서 이미 continue 하므로 영향 없음).
-                    if let Err(reason) = super::gateway::overseas_live_order_gate(
+                    let selected_session = (matches!(candidate.side, Side::Buy)
+                        && crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+                            .is_some())
+                    .then_some(candle_session);
+                    if let Err(reason) = super::gateway::overseas_live_order_gate_for_session(
                         &state.data_root,
                         &execution_provider,
                         Utc::now(),
+                        selected_session,
                     ) {
                         record_blocked_attempt(
                             row,
