@@ -98,12 +98,9 @@ use self::execution_types::{
     PositionSizingSnapshot,
 };
 use self::gateway::{
-    cancel_gateway_broker_stop, fetch_gateway_balance_summary, fetch_gateway_batch_prices,
-    fetch_gateway_benchmark_prices, fetch_gateway_entry_halts, fetch_gateway_holdings,
-    fetch_gateway_order_history, fetch_gateway_orderbook, fetch_gateway_overseas_account,
-    fetch_gateway_overseas_holdings, fetch_gateway_overseas_order_history, fetch_gateway_pending,
-    gateway_price_is_fresh, submit_gateway_live_order, submit_gateway_overseas_order,
-    watch_bot_history_start_date, watch_bot_orderbook_axis_at, GatewayEntryHaltSnapshot,
+    cancel_gateway_broker_stop, fetch_gateway_batch_prices, fetch_gateway_benchmark_prices,
+    fetch_gateway_entry_halts, fetch_gateway_orderbook, fetch_gateway_pending,
+    gateway_price_is_fresh, watch_bot_orderbook_axis_at, GatewayEntryHaltSnapshot,
 };
 use self::gateway_types::{
     GatewayActiveVIResponse, GatewayBalanceSummary, GatewayBalanceSummaryResponse,

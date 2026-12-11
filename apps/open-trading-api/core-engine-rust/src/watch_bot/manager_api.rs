@@ -460,29 +460,19 @@ impl WatchBotManager {
                         .to_string(),
                 )
             } else {
-                let holdings = if target.scope.currency == "USD" {
-                    fetch_gateway_overseas_holdings(
-                        &state.http,
-                        &state.gateway_internal_url,
+                let holdings = super::gateway::fetch_gateway_market_holdings(
+                    &super::gateway::GatewayMarketContext {
+                        client: &state.http,
+                        gateway_base: &state.gateway_internal_url,
                         user_id,
                         mode,
-                        &target.scope.provider,
-                        &target.scope.profile,
-                        &target.stocks,
-                        WatchBotMoney::USD,
-                    )
-                    .await
-                } else {
-                    fetch_gateway_holdings(
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        mode,
-                        &target.scope.provider,
-                        &target.scope.profile,
-                    )
-                    .await
-                };
+                        execution_provider: &target.scope.provider,
+                        execution_profile: &target.scope.profile,
+                        money: if target.scope.currency == "USD" { WatchBotMoney::USD } else { WatchBotMoney::KRW },
+                        stocks: &target.stocks,
+                    },
+                )
+                .await;
                 match holdings {
                     Ok(rows) => super::ownership::OwnershipObservationResult::Success(
                         rows.into_iter()

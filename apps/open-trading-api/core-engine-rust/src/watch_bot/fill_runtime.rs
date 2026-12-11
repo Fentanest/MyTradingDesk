@@ -1181,43 +1181,23 @@ async fn reconcile_once(
     if has_unresolved_live_order_intent(&snapshot.fills) {
         return Err("미결 주문 확인 전 · 체결 확인 대기".to_string());
     }
-    let end = if spec.money.is_us() {
-        chrono::NaiveDate::parse_from_str(
-            &crate::us_session::at(Utc::now().timestamp()).trading_date,
-            "%Y-%m-%d",
-        )
-        .unwrap_or_else(|_| Utc::now().date_naive())
-    } else {
-        crate::util::today_kst_date()
-    };
-    let start = end - chrono::Duration::days(7);
-    let history = if spec.money.is_us() {
-        fetch_gateway_overseas_order_history(
-            &state.http,
-            &state.gateway_internal_url,
+    let (start_date, end_date) =
+        super::gateway::watch_bot_history_date_window(None, spec.money, Utc::now());
+    let history = super::gateway::fetch_gateway_market_order_history(
+        &super::gateway::GatewayMarketContext {
+            client: &state.http,
+            gateway_base: &state.gateway_internal_url,
             user_id,
             mode,
-            &spec.provider,
-            &spec.profile,
-            &spec.stocks,
-            &start.format("%Y%m%d").to_string(),
-            &end.format("%Y%m%d").to_string(),
-            spec.money,
-        )
-        .await?
-    } else {
-        fetch_gateway_order_history(
-            &state.http,
-            &state.gateway_internal_url,
-            user_id,
-            mode,
-            &spec.provider,
-            &spec.profile,
-            &start.format("%Y%m%d").to_string(),
-            &end.format("%Y%m%d").to_string(),
-        )
-        .await?
-    };
+            execution_provider: &spec.provider,
+            execution_profile: &spec.profile,
+            money: spec.money,
+            stocks: &spec.stocks,
+        },
+        &start_date,
+        &end_date,
+    )
+    .await?;
     let events = rest_gap_events(&snapshot, spec, &history, Utc::now().timestamp_millis())?;
     let emitted = events.len();
     for event in events {
@@ -1681,6 +1661,7 @@ fn reconcile_source_name(provider: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use super::super::gateway::fetch_gateway_order_history;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

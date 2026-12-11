@@ -109,7 +109,7 @@ struct DemandTuple {
 impl DemandTuple {
     fn row(&self, axes: &RequiredAxes) -> serde_json::Value {
         let mut row = if self.market == "kr" {
-            json!({"market": "kr", "code": self.symbol})
+            json!({"market": "kr", "symbol": self.symbol, "code": self.symbol})
         } else {
             json!({"market": "us", "symbol": self.symbol, "exchange": self.exchange})
         };
@@ -302,7 +302,7 @@ fn merge_holding_demand(document: &mut serde_json::Value, holdings: &[HoldingDem
         let tier = Tier::NonRequiredHolding.name();
         if market == "kr" {
             // The feed's KRX master resolves the listing of a non-required row.
-            rows.push(json!({"market":"kr", "code":symbol, "live":false, "tier":tier}));
+            rows.push(json!({"market":"kr", "symbol":symbol, "code":symbol, "live":false, "tier":tier}));
         } else if let Some(listing) = us_listing(exchange) {
             rows.push(json!({"market":"us", "symbol":symbol, "exchange":exchange, "live":false,
                 "tier":tier, "confirmed_listing":listing}));
@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(
             document["symbols"],
             json!([
-                {"market":"kr","code":"005930","live":false,"tier":"non_required_holding"},
+                {"market":"kr","symbol":"005930","code":"005930","live":false,"tier":"non_required_holding"},
                 {"market":"us","symbol":"KO","exchange":"NYS","live":false,
                  "tier":"non_required_holding","confirmed_listing":"us-nyse"}
             ])
@@ -587,13 +587,22 @@ mod tests {
         assert_eq!(
             samsung,
             [
-                &json!({"market":"kr","code":"005930","live":true,"tier":"live_required",
+                &json!({"market":"kr","symbol":"005930","code":"005930","live":true,"tier":"live_required",
                         "confirmed_listing":"kospi","market_session":"nx",
                         "required_orderbook_axes":["nxt"]}),
-                &json!({"market":"kr","code":"005930","live":false,"tier":"dry_required",
+                &json!({"market":"kr","symbol":"005930","code":"005930","live":false,"tier":"dry_required",
                         "confirmed_listing":"kospi","market_session":"j"}),
             ]
         );
+        // Both markets expose the shared `symbol` key; KR keeps legacy `code` equal to it.
+        for row in rows {
+            assert!(row["symbol"].is_string(), "row without symbol: {row}");
+            if row["market"] == "kr" {
+                assert_eq!(row["symbol"], row["code"]);
+            } else {
+                assert!(row["exchange"].is_string() && row.get("code").is_none());
+            }
+        }
         assert!(rows.contains(&json!({"market":"us","symbol":"AAPL","exchange":"NAS","live":false,
             "tier":"dry_required","confirmed_listing":"us-nasdaq","market_session":"regular"})));
         assert!(rows.contains(&json!({"market":"us","symbol":"KO","exchange":"NYS","live":true,
