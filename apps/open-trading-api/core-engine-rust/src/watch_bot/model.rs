@@ -1044,6 +1044,9 @@ pub struct WatchBotBrokerStopIntent {
     pub quantity: u64,
     pub trigger_price: u64,
     pub limit_price: u64,
+    /// Venue used for the registered stop send. Empty on legacy checkpoints.
+    #[serde(default)]
+    pub venue: String,
     pub state: WatchBotBrokerStopState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_id: Option<String>,

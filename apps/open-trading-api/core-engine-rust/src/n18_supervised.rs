@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -118,6 +118,25 @@ struct Supervisor {
     issuer: String,
     wires: Mutex<HashMap<String, Wire>>,
     halted: Mutex<bool>,
+    /// D2: complete `outcome_unknown` evidence stops only this
+    /// `(provider, profile, account_ref, market, symbol)` scope. A damaged
+    /// evidence store still uses the global `halted` flag.
+    locks: Mutex<HashSet<String>>,
+}
+
+/// D2 symbol-lock record. One file per normalized scope key under `locks/`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymbolLock {
+    scope_key: String,
+    provider: String,
+    profile: String,
+    account_ref: String,
+    market: String,
+    symbol: String,
+    order_id: String,
+    locked_at: String,
+    reason: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -335,7 +354,7 @@ fn complete_evidence(dir: &Path) -> Result<()> {
         || expires.signed_duration_since(marker.attempt_at) > chrono::Duration::seconds(60)
         || observed.request_id != command.id
         || !observed.sent
-        || (observed.outcome != "observed" && observed.outcome != "rejected")
+        || (observed.outcome != "observed" && observed.outcome != "rejected" && observed.outcome != "outcome_unknown")
         || !(100..=599).contains(&observed.http_status)
         || observed.request_sha256 != command.body_digest
         || digest(&request) != command.body_digest
@@ -345,10 +364,121 @@ fn complete_evidence(dir: &Path) -> Result<()> {
         bail!("n18 evidence invalid")
     }
     let decision=crate::order_response::classify(&command.provider,&command.path,&command.tr,observed.http_status,&response,true);
+    // D2: a completely persisted `outcome_unknown` response is structurally
+    // valid evidence. It becomes a symbol lock, not a global HALT. A legacy
+    // row that claimed `observed` without an acceptance/rejection proof is a
+    // contradiction and still fails.
+    if observed.outcome == "outcome_unknown" {
+        return Ok(());
+    }
     anyhow::ensure!(decision.outcome!=crate::order_response::UNKNOWN,"n18 response unproven");
     if observed.outcome=="rejected" {anyhow::ensure!(decision.outcome==crate::order_response::REJECTED,"n18 response mismatch");}
     if let Some(saved)=observed.order_response {anyhow::ensure!(saved==decision,"n18 response decision mismatch");}
     Ok(())
+}
+
+// D2 — symbol scope and durable lock helpers. `account_ref` is the shared
+// non-secret account identifier from the wire contract; the raw account never
+// leaves this module.
+fn account_ref(provider: &str, profile: &str, account: &str) -> String {
+    digest(format!("{provider}\0{profile}\0{account}").as_bytes())[..16].to_string()
+}
+fn symbol_scope_key(provider: &str, profile: &str, account: &str, market: &str, symbol: &str) -> String {
+    format!(
+        "{provider}|{profile}|{}|{market}|{}",
+        account_ref(provider, profile, account),
+        symbol.trim().to_ascii_uppercase()
+    )
+}
+fn command_scope(c: &Command) -> String {
+    symbol_scope_key(&c.provider, &c.profile, &c.account, &c.market, &c.symbol)
+}
+fn lock_path(root: &Path, scope: &str) -> PathBuf {
+    root.join("locks")
+        .join(format!("{}.json", digest(scope.as_bytes())))
+}
+fn write_symbol_lock(root: &Path, scope: &str, c: &Command) -> Result<()> {
+    let dir = root.join("locks");
+    private_dir(&dir)?;
+    let record = SymbolLock {
+        scope_key: scope.into(),
+        provider: c.provider.clone(),
+        profile: c.profile.clone(),
+        account_ref: account_ref(&c.provider, &c.profile, &c.account),
+        market: c.market.clone(),
+        symbol: c.symbol.trim().to_ascii_uppercase(),
+        order_id: c.id.clone(),
+        locked_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        reason: "outcome_unknown".into(),
+    };
+    let path = lock_path(root, scope);
+    if path.exists() {
+        let raw = private_read(&path, MAX_BODY)?;
+        let existing: SymbolLock = serde_json::from_slice(&raw)?;
+        anyhow::ensure!(existing.scope_key == scope, "n18 symbol lock mismatch");
+        return Ok(());
+    }
+    exclusive(&path, &serde_json::to_vec(&record)?)
+}
+fn load_symbol_locks(root: &Path) -> Result<HashSet<String>> {
+    let dir = root.join("locks");
+    let mut set = HashSet::new();
+    if !dir.exists() {
+        return Ok(set);
+    }
+    let metadata = fs::symlink_metadata(&dir)?;
+    anyhow::ensure!(
+        metadata.is_dir() && metadata.permissions().mode() & 0o777 == 0o700,
+        "n18 symbol lock permissions"
+    );
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let raw = private_read(&path, MAX_BODY)?;
+        let lock: SymbolLock = serde_json::from_slice(&raw)?;
+        let expected = format!(
+            "{}|{}|{}|{}|{}",
+            lock.provider,
+            lock.profile,
+            lock.account_ref,
+            lock.market,
+            lock.symbol.to_ascii_uppercase()
+        );
+        anyhow::ensure!(
+            lock.scope_key == expected
+                && lock.account_ref.len() == 16
+                && lock.account_ref.bytes().all(|b| b.is_ascii_hexdigit()),
+            "n18 symbol lock invalid"
+        );
+        set.insert(lock.scope_key);
+    }
+    Ok(set)
+}
+/// Restart restores locks from `locks/*.json` and, if a crash happened between
+/// the fsync of complete `outcome_unknown` evidence and the lock write, from
+/// that complete evidence. Damaged evidence never becomes a symbol-only lock.
+fn restore_symbol_locks(root: &Path) -> Result<HashSet<String>> {
+    let mut set = load_symbol_locks(root)?;
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name == "HALTED" || name == "locks")
+        {
+            continue;
+        }
+        if !fs::symlink_metadata(&path)?.is_dir() || complete_evidence(&path).is_err() {
+            continue;
+        }
+        let observed: Observed = evidence_json(&path.join("result.json"))?;
+        if observed.outcome != "outcome_unknown" {
+            continue;
+        }
+        let command: Command = evidence_json(&path.join("command.private.json"))?;
+        let scope = command_scope(&command);
+        write_symbol_lock(root, &scope, &command)?;
+        set.insert(scope);
+    }
+    Ok(set)
 }
 impl Supervisor {
     fn load() -> Result<Self> {
@@ -363,6 +493,7 @@ impl Supervisor {
             .join("n18-supervised-evidence");
         private_dir(&root)?;
         let halted = evidence_halted(&root)?;
+        let locks = restore_symbol_locks(&root)?;
         Ok(Self {
             key,
             boot: random_id()?,
@@ -375,6 +506,7 @@ impl Supervisor {
                 .unwrap_or_else(|_| "http://api-gateway:2997".into()),
             wires: Mutex::new(HashMap::new()),
             halted: Mutex::new(halted),
+            locks: Mutex::new(locks),
         })
     }
     fn halt(&self) {
@@ -383,6 +515,17 @@ impl Supervisor {
             &self.root.join("HALTED"),
             b"reconcile incomplete supervised evidence\n",
         );
+    }
+    /// D2: a complete outcome-unknown only freezes the exact symbol scope.
+    /// Independent cancels and other symbols stay allowed.
+    fn symbol_locked(&self, c: &Command) -> bool {
+        c.operation != "cancel" && self.locks.lock().expect("lock mutex").contains(&command_scope(c))
+    }
+    fn scope_locked(&self, provider: &str, profile: &str, account: &str, market: &str, symbol: &str) -> bool {
+        self.locks
+            .lock()
+            .expect("lock mutex")
+            .contains(&symbol_scope_key(provider, profile, account, market, symbol))
     }
     fn check_deadline(&self, c: &Command, deadline: Instant) -> Result<()> {
         guard::check_window(Utc::now(), guard::Operation::New, c.execution_window)?;
@@ -428,6 +571,17 @@ impl Supervisor {
         let (account, product) = auth.config().account_for(mode);
         if account.is_empty() || product.is_empty() {
             bail!("KIS account unavailable")
+        }
+        if d.operation != "cancel"
+            && self.scope_locked(
+                &d.provider,
+                &d.profile,
+                &format!("{account}|{product}"),
+                "kr",
+                &d.symbol,
+            )
+        {
+            bail!("n18_symbol_reconcile_locked")
         }
         let side = if d.side == "BUY" {
             kis_rest::Side::Buy
@@ -590,6 +744,9 @@ impl Supervisor {
             return Err(guard::invalid());
         };
         self.check_deadline(&c, wire.deadline)?;
+        if self.symbol_locked(&c) {
+            bail!("n18_symbol_reconcile_locked")
+        }
         let raw = wire
             .request
             .body()
@@ -649,6 +806,8 @@ impl Supervisor {
         }
         let decision=crate::order_response::classify(&c.provider,&c.path,&c.tr,status,&raw,!unknown);
         unknown=decision.outcome==crate::order_response::UNKNOWN;
+        let scope = command_scope(&c);
+        let lock_command = c.clone();
         let mut result = Observed {
             order_response:Some(decision.clone()),
             phase: "send_entered".into(),
@@ -690,7 +849,16 @@ impl Supervisor {
             return Ok(result);
         };
         if unknown {
-            self.halt()
+            // D2: complete evidence freezes only this exact symbol scope. A
+            // failure to persist the lock is store damage and still HALTs.
+            if let Err(error) = write_symbol_lock(&self.root, &scope, &lock_command) {
+                self.halt();
+                return Err(error);
+            }
+            self.locks
+                .lock()
+                .expect("lock mutex")
+                .insert(scope);
         };
         Ok(result)
     }

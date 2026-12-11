@@ -475,6 +475,42 @@ impl Cycle<'_> {
         } else {
             let purpose = if orphan { "orphan_cancel" } else { "dependent_stop_cancel" };
             let result = self.gateway.dispatch(purpose, command).await;
+            if orphan && state.reason.as_deref() == Some("orphan_cancel_registration_failed") {
+                // The independent cancel was sent without pre-registration:
+                // record its egress so the reconciler can recover it by the
+                // original order number. A failed record stays visible.
+                let outcome = match &result {
+                    Ok(_) => "accepted",
+                    Err(error) => match order_outcome::error_outcome(error) {
+                        Outcome::Rejected(_) => "rejected",
+                        Outcome::NotSent => "not_sent",
+                        _ => "unknown",
+                    },
+                };
+                if outcome != "not_sent" {
+                    let client = super::super::gateway_reconcile::ReconcileClient {
+                        http: &self.gateway.state.http, base: &self.gateway.state.gateway_internal_url,
+                        user_id: self.gateway.user_id, mode: self.gateway.mode,
+                        provider: self.gateway.provider, profile: self.gateway.profile,
+                    };
+                    let recorded = client.unregistered_cancel(&serde_json::json!({
+                        "operation_id": state.cancel_operation_id, "user_id": self.gateway.user_id,
+                        "job_id": self.gateway.job_id, "provider": self.gateway.provider,
+                        "profile": self.gateway.profile,
+                        "account_ref": super::super::gateway_reconcile::account_ref(
+                            self.gateway.provider, self.gateway.profile, self.gateway.account),
+                        "market": "kr", "symbol": row.code, "trading_date": state.trading_date,
+                        "original_order_no": state.stop.order_no, "c1_outcome": outcome,
+                        "broker_order_no": state.stop.order_no, "evidence_ref": state.evidence_ref,
+                        "evidence_sha256": "",
+                    })).await;
+                    if let Err(error) = recorded {
+                        tracing::warn!(operation = %state.cancel_operation_id, %error, "unregistered cancel record failed");
+                        // `reason` already shows the registration failure; the
+                        // reconciler still recovers the cancel by original number.
+                    }
+                }
+            }
             state.phase = match result {
                 Ok(_) => Phase::CancelAccepted,
                 Err(ref error) => match order_outcome::error_outcome(error) {
@@ -724,6 +760,78 @@ impl Cycle<'_> {
             && self.date() == state.trading_date
         {
             self.restore(manager, job, revision, row, state, &observation).await?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::watch_bot) async fn resolve_unresolved_submission(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+    ) -> Result<(), String> {
+        let Some((parent, operation, created, venue)) = job.fills.iter().find_map(|fill| {
+            fill.broker_stop_intent
+                .as_ref()
+                .filter(|child| child.unresolved() && fill.stock_code.eq_ignore_ascii_case(&row.code))
+                .map(|child| {
+                    (
+                        fill.client_intent_id.clone().unwrap_or_default(),
+                        child.id.clone(),
+                        child.created_at.clone(),
+                        child.venue.clone(),
+                    )
+                })
+        }) else {
+            return Ok(());
+        };
+        if parent.is_empty() || operation.is_empty() {
+            return Ok(());
+        }
+        let date = chrono::DateTime::parse_from_rfc3339(&created)
+            .map(|at| {
+                at.with_timezone(&chrono_tz::Asia::Seoul)
+                    .format("%Y%m%d")
+                    .to_string()
+            })
+            .unwrap_or_else(|_| self.date());
+        let scope = self.gateway.scope(&row.code, &date);
+        // An unregistered legacy attempt or an unavailable query stays
+        // unresolved: no second stop is ever sent.
+        let raw: Value = match self
+            .gateway
+            .read(
+                "reconcile",
+                serde_json::json!({
+                    "operation_id": operation, "scope": scope, "symbol": row.code,
+                    "trading_date": date, "venue": venue,
+                }),
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(symbol = %row.code, %error, "broker stop submission reconcile unavailable");
+                return Ok(());
+            }
+        };
+        let observation = serde_json::from_value::<Observation>(raw).map_err(|err| err.to_string())?;
+        if observation.trading_date != date || observation.symbol != row.code {
+            return Ok(());
+        }
+        let changed = WatchBotManager::apply_submission_observation(
+            job,
+            row,
+            &parent,
+            &operation,
+            &scope,
+            &observation,
+            self.money,
+            self.costs,
+        )?;
+        if changed {
+            self.save(manager, job, revision, row).await?;
         }
         Ok(())
     }

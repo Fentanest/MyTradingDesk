@@ -180,6 +180,7 @@ async fn supervised_case(scenario: &'static str) {
         issuer: format!("http://{address}"),
         wires: Mutex::new(wires),
         halted: Mutex::new(false),
+        locks: Mutex::new(HashSet::new()),
     });
     let mut workers = vec![];
     for _ in 0..16 {
@@ -271,8 +272,14 @@ async fn supervised_case(scenario: &'static str) {
     }
     assert_eq!(sends.load(Ordering::SeqCst), 1);
     assert_eq!(consumes.load(Ordering::SeqCst), 1);
+    if scenario == "response_storage" {
+        // The response file could not be persisted: system evidence damage.
+        assert!(*supervisor.halted.lock().unwrap());
+        assert!(evidence_halted(&root).unwrap());
+        server.abort();
+        return;
+    }
     if [
-        "response_storage",
         "missing_rt",
         "numeric_rt",
         "server_other",
@@ -280,8 +287,29 @@ async fn supervised_case(scenario: &'static str) {
     ]
     .contains(&scenario)
     {
-        assert!(*supervisor.halted.lock().unwrap());
-        assert!(evidence_halted(&root).unwrap());
+        // D2: complete evidence with an unverifiable outcome freezes this
+        // symbol only — never the whole provider connection.
+        assert!(!*supervisor.halted.lock().unwrap());
+        assert!(!evidence_halted(&root).unwrap());
+        let scope = command_scope(&command);
+        assert!(supervisor.symbol_locked(&command));
+        let mut other = command.clone();
+        other.symbol = "000660".into();
+        assert!(!supervisor.symbol_locked(&other), "different symbol stays allowed");
+        let mut cancel = command.clone();
+        cancel.operation = "cancel".into();
+        assert!(!supervisor.symbol_locked(&cancel), "independent cancel stays allowed");
+        let lock_file = lock_path(&root, &scope);
+        assert_eq!(
+            fs::metadata(&lock_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // Restart restores the symbol lock from complete evidence even if the
+        // process died before the lock write.
+        fs::remove_file(&lock_file).unwrap();
+        let restored = restore_symbol_locks(&root).unwrap();
+        assert!(restored.contains(&scope), "restart restores complete unknown lock");
+        assert!(lock_path(&root, &scope).exists());
         server.abort();
         return;
     }
