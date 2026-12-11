@@ -61,6 +61,11 @@ impl WatchBotMoney {
             return None;
         }
         let whole: u64 = whole_str.parse().ok()?;
+        // Above 2^53 / 10_000 (~$900.7B/share), IEEE-754 f64 cannot represent
+        // $0.0001 increments without rounding, and u64/i64 scaling risks overflow.
+        if whole > (1u64 << 53) / Self::USD.scale {
+            return None;
+        }
         let mut frac: u64 = 0;
         for (i, byte) in frac_str.bytes().enumerate() {
             let digit = (byte - b'0') as u64;
