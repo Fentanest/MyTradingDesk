@@ -1615,7 +1615,7 @@ async fn b3_us_stop_reconcile_uses_broker_stop_trading_date_across_daytime_and_k
     })).unwrap();
     let mut row_resting = job_resting.stocks[0].clone();
     let mut rev = 1;
-    let _ = cycle.reconcile_resting(&manager, &mut job_resting, &mut rev, &mut row_resting, false).await;
+    let _ = cycle.reconcile_resting(&manager, &mut job_resting, &mut rev, &mut row_resting).await;
 
     // (b) US regular at 2026-12-10 11:00 EST = 2026-12-11 01:00 KST (trading_date=20261210, NOT KST 20261211).
     let mut job_unknown: WatchBotPersistedJob = serde_json::from_value(json!({
