@@ -126,7 +126,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile))
 	scope := executionScopeMode(executionTradeMode(c, d), "kiwoom", profile)
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
-		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
+		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}))
 	}
 	var orders []fiber.Map
 	raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
@@ -136,7 +136,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "ka10075", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
+			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -147,7 +147,7 @@ func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
 		"orders":      orders,
 		"total_count": len(orders),
 	})
-	out = mergeOptimisticPending(user(c), scope, out)
+	out = mergeOptimisticPending(user(c), scope, out, reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 	storeMarketCache(cacheKey, "ka10075", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
 }
@@ -611,9 +611,8 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 			return nil, err
 		}
 		filledQty, orderQty, unfilledQty, orderPrice := numbers[0], numbers[1], numbers[2], numbers[3]
-		if unfilledQty == 0 && orderQty > filledQty {
-			unfilledQty = orderQty - filledQty
-		}
+		// E08: a cancelled order legitimately has oso_qty=0. Do not resurrect it
+		// as an outstanding remainder; preserve the broker's actual quantity.
 		avgPrice, ok := mapFirstOptionalInt(item, "avg_pric", "avg_price").(int)
 		if !ok || avgPrice == 0 {
 			avgPrice, err = mapFirstRequiredInt(item, "ccld_pric", "filled_price", "order_price")
@@ -623,6 +622,7 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 		}
 		order := fiber.Map{
 			"order_no":            mapFirstString(item, "ord_no", "order_no"),
+			"original_order_no":   mapFirstString(item, "ori_ord", "orig_ord_no", "original_order_no"),
 			"stock_code":          normalizeDomesticStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":          mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":          firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),

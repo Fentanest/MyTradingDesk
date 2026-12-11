@@ -149,6 +149,17 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		// B2: stop_price>0(또는 use_broker_stop)이면 브로커 잔류 스톱으로 발주(KIS CNDT_PRIC /
 		// 키움 trde_tp=28+cond_uv). LS·토스는 미지원이라 해당 어댑터가 명확한 에러 반환.
 
+		opID, regErr := d.preRegisterReconcile(reconcileOperationNew, provider, profile, "kr", req.StockCode, req.Action, req.Quantity, req.Price, "", traceID, req.StopPrice > 0 || req.UseBrokerStop)
+		if regErr != nil {
+			recordWriteAudit(d, writeAuditEvent{
+				TraceID: traceID, Category: "order", Operation: "execute",
+				UserID: user(c), Mode: requestMode, Route: c.Path(),
+				Outcome: "error", StatusCode: fiber.StatusServiceUnavailable,
+				Message: regErr.Error(), Request: requestSnapshot,
+			})
+			return reconcileBlockedResponse(c, regErr)
+		}
+		c.Locals(reconcileOpKey{}, opID)
 		res, err := brokerFor(provider).PlaceOrder(c, d, profile, orderReq)
 		return finishOrderExecute(c, d, traceID, requestMode, scopeMode, requestSnapshot, orderReq, res, err)
 	}
@@ -268,6 +279,25 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		}
 		// 통일 브로커 디스패치 — KIS는 원문 바디를 코어엔진으로 포워딩(아래 필드는 비-KIS용).
 
+		cancelOperation := reconcileOperationCancel
+		if cancelReq.IsModify {
+			cancelOperation = reconcileOperationReplace
+		}
+		opID := ""
+		if cancelReq.StockCode != "" {
+			var regErr error
+			opID, regErr = d.preRegisterReconcile(cancelOperation, provider, profile, "kr", cancelReq.StockCode, asString(rawRequest["action"]), cancelReq.Qty, cancelReq.Price, req.OrderNo, traceID, false)
+			if regErr != nil {
+				var blocked *ReconcileBlocked
+				if cancelReq.IsModify || (errors.As(regErr, &blocked)) {
+					return reconcileBlockedResponse(c, regErr)
+				}
+				// Independent cancel: preparation failure must not block the
+				// existing egress boundary.
+				opID = ""
+			}
+		}
+		c.Locals(reconcileOpKey{}, opID)
 		res, err := brokerFor(provider).CancelOrder(c, d, profile, cancelReq)
 		return finishOrderCancel(c, d, traceID, requestMode, scopeMode, req.OrderNo, requestSnapshot, res, err)
 	})
