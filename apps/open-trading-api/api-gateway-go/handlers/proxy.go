@@ -205,10 +205,12 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 				return n18Error(c, err)
 			}
 			if cl.Operation != orderguard.Cancel {
-				if pdno := proxyPayloadString(preparedPayload, "PDNO"); pdno != "" {
-					if err := rejectUnsupportedDomesticOrderProduct(d, pdno); err != nil {
-						return mutateErrJSON(c, err)
-					}
+				pdno := proxyPayloadString(preparedPayload, "PDNO")
+				if pdno == "" {
+					return mutateErrJSON(c, fiber.NewError(fiber.StatusUnprocessableEntity, "국내 주식 주문 요청에 종목코드(PDNO)가 필요합니다"))
+				}
+				if err := rejectUnsupportedDomesticOrderProduct(d, pdno); err != nil {
+					return mutateErrJSON(c, err)
 				}
 			}
 		}
