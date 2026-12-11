@@ -38,6 +38,7 @@ from .config import (
 from .credential_observability import credential_status
 from .domestic_stock_code import domestic_code_from_ticker
 from .http_errors import error_response, install_error_handlers
+from .net_egress import install_ipv4_only
 from .providers.adapters.dart_fiscal_periods import fiscal_context_from_text
 from .providers.adapters.kr_official import validate_opendart_credential
 from .providers.adapters.statement_history import build_statement_history_groups
@@ -67,6 +68,10 @@ from .storage import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Every outbound provider request goes through urllib3. The deployed container
+# has no IPv6 path, so its unanswered AAAA lookups must not be requested at all.
+install_ipv4_only()
 
 
 class BundleBuildDeadlineExceeded(TimeoutError):

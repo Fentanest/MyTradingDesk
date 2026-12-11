@@ -78,7 +78,7 @@ func (s *Shard) dialWSWithCloseProof(ctx context.Context) (*websocket.Conn, *han
 		}
 	}
 	dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := netDial(ctx, network, addr)
+		conn, err := netDial(ctx, ipv4Network(network, addr), addr)
 		if err != nil {
 			return nil, err
 		}

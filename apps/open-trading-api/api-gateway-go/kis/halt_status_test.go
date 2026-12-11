@@ -70,8 +70,8 @@ func TestN58VIStatusWaitsForOccupiedHistoryBudget(t *testing.T) {
 	defer server.Close()
 	c := NewClient(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture", ProdUrl: server.URL}))
 	c.historyOnce.Do(func() { c.historyBudget = newHistoryBudget(c.auth) })
-	c.historyBudget.lease <- struct{}{}
-	defer func() { <-c.historyBudget.lease }()
+	c.historyBudget.holdForTest()
+	defer c.historyBudget.releaseForTest()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if _, err := c.VIStatusSnapshot(ctx, "NX", "005930"); !errors.Is(err, context.DeadlineExceeded) {

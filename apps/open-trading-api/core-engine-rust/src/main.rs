@@ -77,6 +77,7 @@ mod ls_overseas_chart;
 mod ls_rest;
 mod master;
 mod n16_writer_receipt_adapter;
+mod net_egress;
 mod n18_order_guard;
 mod order_response;
 mod order_execution_window;

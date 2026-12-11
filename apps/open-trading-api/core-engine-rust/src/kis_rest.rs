@@ -358,7 +358,7 @@ impl OrderTransport {
     pub(crate) fn production() -> &'static Self {
         static TRANSPORT: std::sync::OnceLock<OrderTransport> = std::sync::OnceLock::new();
         TRANSPORT.get_or_init(|| Self {
-            client: reqwest::Client::builder()
+            client: crate::net_egress::ipv4_client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(25))
                 .build()

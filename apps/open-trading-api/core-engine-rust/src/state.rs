@@ -42,7 +42,7 @@ impl EngineState {
         if let Err(err) = crate::history_cache::reserve_observation_epoch(&data_root) {
             crate::history_cache::log_epoch_reservation_failure_once(&data_root, "startup", &err);
         }
-        let http = reqwest::Client::builder()
+        let http = crate::net_egress::ipv4_client_builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("reqwest client");
