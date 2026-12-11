@@ -33,6 +33,7 @@ from tradingagents.dataflows.alpha_vantage_transport import (
 from tradingagents.dataflows.opendart import validate_opendart_credential
 from tradingagents.dataflows.stocktwits import fetch_stocktwits_payload
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.net_egress import install_ipv4_only
 
 from .http_errors import install_error_handlers
 from .runtime import TradingAgentsWebManager
@@ -83,6 +84,10 @@ class WatchJobCreateRequest(BaseModel):
 # Go Gateway가 내부에서 호출하는 API 접두사(`/agents`). 비면 루트에서 돈다.
 # 외부 `/agents`는 web-gateway가 React 보드로 이동시키므로 UI 경로가 아니다.
 BASE_PATH = os.environ.get("WEB_BASE_PATH", "").rstrip("/")
+
+# The deployed runtime has no IPv6 path; unanswered AAAA lookups must not be
+# issued by requests/urllib.request/yfinance.
+install_ipv4_only()
 
 app = FastAPI(title="MyTradingDesk TradingAgents API", version="0.3.0")
 install_error_handlers(app)

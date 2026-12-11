@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 const (
@@ -57,7 +59,11 @@ func wtsOfficialTransportNew() (*wtsOfficialTransport, error) {
 		Jar:     jar,
 		Timeout: 20 * time.Second,
 		// A private transport with no environment proxy or broker client.
-		Transport: &http.Transport{ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second},
+		Transport: &http.Transport{
+			ForceAttemptHTTP2:   true,
+			TLSHandshakeTimeout: 10 * time.Second,
+			DialContext:         netdial.WrapDialContext(nil),
+		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

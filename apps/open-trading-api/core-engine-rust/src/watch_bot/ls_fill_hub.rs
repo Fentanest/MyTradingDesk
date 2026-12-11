@@ -107,7 +107,7 @@ impl GatewaySource {
             ),
             provider,
             secret,
-            client: reqwest::Client::builder()
+            client: crate::net_egress::ipv4_client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|_| "fill stream HTTP client could not be built".to_string())?,
