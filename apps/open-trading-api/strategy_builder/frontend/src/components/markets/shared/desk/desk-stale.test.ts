@@ -1826,3 +1826,261 @@ test("C1 거절의 증권사 코드와 사유는 국장·미장 공용 화면에
     assert.equal(readOrderResultLock(key), 0);
   } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
 });
+
+async function usRvsecnclHarness({
+  provider,
+  clockMs,
+}: {
+  provider: "kis" | "ls" | "kiwoom" | "toss";
+  clockMs: number;
+}) {
+  const realNow = Date.now;
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  Date.now = () => clockMs;
+  globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+    fetchCalls += 1;
+    return realFetch(...args);
+  }) as typeof fetch;
+
+  try {
+    const r = runtime();
+    const broker = { provider, profile: "prod", selectionRevision: 0, hydrated: true, providerLabel: "합성", setProvider() {} };
+    const auth = { authenticated: true, mode: "prod" };
+    const calls: Record<string, Value[]> = { capability: [], preview: [], sent: [] };
+    const forbidden = () => { throw new Error("unexpected order API call"); };
+    const props: Value = {
+      market: "us",
+      code: "AAPL",
+      name: "Apple Inc",
+      session: "regular",
+      exchange: "NAS",
+      lastPrice: 200,
+      enabled: true,
+      onRefresh() {},
+      account: { accountNo: "1111222201", productCode: "01" },
+    };
+    const loaded = load("DeskTradePanel.tsx", r, {
+      "@/hooks/useLiveOrders": { useLiveOrders: () => ({ enabled: true, message: null }) },
+      "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
+      "@/lib/api/order-resolution": {
+        getOrderCapability: async (market: string, stockCode: string, action: string, opts: Value) => {
+          calls.capability.push({ market, stockCode, action, opts });
+          return {
+            broker: opts.headers["X-Execution-Broker"],
+            profile: opts.headers["X-Execution-Profile"],
+            supported_order_types: ["limit"],
+            stock_code: stockCode,
+            action,
+            routing_mode: "account_level",
+            allowed_venues: [],
+            default_venue: "",
+            broker_capabilities: {
+              routing_mode: "account_level",
+              requires_account_auth: provider === "kis",
+              overseas_reference: provider === "kis",
+              overseas_session_field: false,
+            },
+          };
+        },
+        previewOrder: async (snapshot: Value, opts: Value) => {
+          calls.preview.push({ snapshot, opts });
+          return {
+            capability_revision: "fixture-us-rev",
+            normalized_price: snapshot.price,
+            resolved_venue: "",
+            resolved_order_type_code: "00",
+            resolved_order_type_label: "지정가",
+            blocked: false,
+            capability: {},
+          };
+        },
+      },
+      "@/lib/api/orders": { cancelOrder: forbidden, executeOrder: forbidden, modifyOrder: forbidden, clearAccountCache: forbidden },
+      "@/lib/api/generated/overseasStockOrder": {
+        postOrder: forbidden,
+        postDaytimeOrder: forbidden,
+        postOrderResv: forbidden,
+        postOrderRvsecncl: async (body: Value, opts: Value) => {
+          calls.sent.push({ endpoint: "order-rvsecncl", body, opts });
+          return { status: "success", dry_run: true };
+        },
+        postDaytimeOrderRvsecncl: async (body: Value, opts: Value) => {
+          calls.sent.push({ endpoint: "daytime-order-rvsecncl", body, opts });
+          return { status: "success", dry_run: true };
+        },
+      },
+      "@/lib/api/account": { getBuyableAmount: forbidden },
+      "@/lib/api/overseas-market": {
+        getOverseasBuyableInfo: async () => ({ orderableAmount: 1000, maxOrderQty: 10 }),
+        getOverseasSearchInfo: async () => ({ info: { daytimeTradingSupported: true } }),
+        getOverseasHolidayCalendar: async () => ({ supported: true, markets: [{ productTypeCode: "512" }] }),
+        getOverseasBrokerCapabilities: async () => ({ overseas: true, reservation: true, policy: { enabled: true } }),
+      },
+      "@/lib/order-confirmation": { resetOrderConfirmation() {}, orderConfirmationRevision: () => 0, canSkipOrderConfirmation: () => false },
+    });
+
+    r.mount(() => loaded.useDeskOrderController(props));
+    await r.settle();
+    r.render().setConfirmLive(true);
+    await r.settle();
+    const setupCapabilityCount = calls.capability.length;
+    assert.equal(r.render().disabledReason, null, `${provider}: unexpected disabledReason`);
+
+    const runModify = async (order: Value, qty: number, price: number) => {
+      const pending = r.render().modify(order, qty, price);
+      await r.settle();
+      const confirmation = r.render().state.confirmation;
+      if (confirmation) {
+        r.render().confirmOrder(true);
+        await r.settle();
+      }
+      await pending;
+      return confirmation;
+    };
+
+    const cleanup = () => {
+      Date.now = realNow;
+      globalThis.fetch = realFetch;
+    };
+
+    return {
+      r,
+      calls,
+      setupCapabilityCount,
+      getFetchCalls: () => fetchCalls,
+      runModify,
+      cleanup,
+    };
+  } catch (error) {
+    Date.now = realNow;
+    globalThis.fetch = realFetch;
+    throw error;
+  }
+}
+
+test("L2 (1): US cancel binds original orderVenue and code across regular and daytime routes", async () => {
+  const regularMs = Date.parse("2026-12-08T15:00:00Z"); // Tue 10:00 ET -> route "order"
+  const daytimeMs = Date.parse("2026-12-08T02:00:00Z"); // Tue 11:00 KST -> route "daytime-order"
+  const order = { orderNo: "1001", code: "IBM", orderVenue: "NYSE", openQty: 3, side: "매수" };
+
+  for (const [clockMs, expectedRoute, expectedEndpoint] of [
+    [regularMs, "order", "order-rvsecncl"],
+    [daytimeMs, "daytime-order", "daytime-order-rvsecncl"],
+  ] as const) {
+    const h = await usRvsecnclHarness({ provider: "kis", clockMs });
+    try {
+      assert.equal(h.r.render().route, expectedRoute);
+      await h.r.render().cancel(order);
+      assert.equal(h.r.render().state.error, null);
+      assert.equal(h.calls.sent.length, 1);
+      assert.equal(h.calls.sent[0].endpoint, expectedEndpoint);
+      assert.equal(h.calls.sent[0].body.OVRS_EXCG_CD, "NYSE");
+      assert.equal(h.calls.sent[0].body.PDNO, "IBM");
+      assert.equal(h.calls.sent[0].body.ORGN_ODNO, "1001");
+      assert.equal(h.calls.sent[0].body.RVSE_CNCL_DVSN_CD, "02");
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test("L2 (2): US modify binds original orderVenue and code across regular and daytime routes", async () => {
+  const regularMs = Date.parse("2026-12-08T15:00:00Z"); // Tue 10:00 ET -> route "order"
+  const daytimeMs = Date.parse("2026-12-08T02:00:00Z"); // Tue 11:00 KST -> route "daytime-order"
+  const order = { orderNo: "1001", code: "IBM", orderVenue: "NYSE", qty: 3, openQty: 3, side: "매수" };
+
+  for (const [clockMs, expectedRoute, expectedEndpoint] of [
+    [regularMs, "order", "order-rvsecncl"],
+    [daytimeMs, "daytime-order", "daytime-order-rvsecncl"],
+  ] as const) {
+    const h = await usRvsecnclHarness({ provider: "kis", clockMs });
+    try {
+      assert.equal(h.r.render().route, expectedRoute);
+      const confirmation = await h.runModify(order, 2, 185.5);
+      assert.equal(h.r.render().state.error, null);
+      assert.ok(confirmation, "modify confirmation modal must open");
+      assert.equal(confirmation.code, "IBM");
+      assert.equal(confirmation.resolution.resolved_venue, "NYSE");
+      assert.ok(h.calls.preview.length >= 1);
+      for (const call of h.calls.preview) {
+        assert.equal(call.snapshot.stock_code, "IBM");
+        assert.equal(call.snapshot.requested_venue, undefined);
+      }
+      assert.equal(h.calls.sent.length, 1);
+      assert.equal(h.calls.sent[0].endpoint, expectedEndpoint);
+      assert.equal(h.calls.sent[0].body.OVRS_EXCG_CD, "NYSE");
+      assert.equal(h.calls.sent[0].body.PDNO, "IBM");
+      assert.equal(h.calls.sent[0].body.ORGN_ODNO, "1001");
+      assert.equal(h.calls.sent[0].body.RVSE_CNCL_DVSN_CD, "01");
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test("L2 (3): US cancel/modify blocks unknown orderVenue for KIS/LS/Kiwoom with zero requests", async () => {
+  const regularMs = Date.parse("2026-12-08T15:00:00Z");
+  for (const provider of ["kis", "ls", "kiwoom"] as const) {
+    const h = await usRvsecnclHarness({ provider, clockMs: regularMs });
+    try {
+      for (const orderVenue of [undefined, "", "%", "UNKNOWN"]) {
+        const order = { orderNo: "1002", code: "IBM", orderVenue, openQty: 1, side: "매수" };
+        await h.r.render().cancel(order);
+        assert.equal(h.r.render().state.error, "원주문 거래소 확인 실패", `${provider} cancel ${String(orderVenue)}`);
+        await h.runModify(order, 1, 180);
+        assert.equal(h.r.render().state.error, "원주문 거래소 확인 실패", `${provider} modify ${String(orderVenue)}`);
+      }
+      assert.equal(h.calls.capability.length, h.setupCapabilityCount, `${provider}: getOrderCapability must not be called`);
+      assert.equal(h.calls.preview.length, 0, `${provider}: previewOrder must not be called`);
+      assert.equal(h.calls.sent.length, 0, `${provider}: rvsecncl must not be called`);
+      assert.equal(h.getFetchCalls(), 0, `${provider}: fetch must not be called`);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test("L2 (4): US cancel/modify blocks missing order.code with zero requests and never falls back to open symbol", async () => {
+  const regularMs = Date.parse("2026-12-08T15:00:00Z");
+  for (const provider of ["kis", "toss"] as const) {
+    const h = await usRvsecnclHarness({ provider, clockMs: regularMs });
+    try {
+      for (const code of [undefined, "", "   "]) {
+        const order = { orderNo: "1003", code, orderVenue: "NYSE", openQty: 1, side: "매수" };
+        await h.r.render().cancel(order);
+        assert.equal(h.r.render().state.error, "원주문 종목코드 확인 실패", `${provider} cancel ${String(code)}`);
+        await h.runModify(order, 1, 180);
+        assert.equal(h.r.render().state.error, "원주문 종목코드 확인 실패", `${provider} modify ${String(code)}`);
+      }
+      assert.equal(h.calls.capability.length, h.setupCapabilityCount);
+      assert.equal(h.calls.preview.length, 0);
+      assert.equal(h.calls.sent.length, 0);
+      assert.equal(h.getFetchCalls(), 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test("L2 (5): Toss US cancel/modify keeps empty orderVenue allowed while binding original order code", async () => {
+  const regularMs = Date.parse("2026-12-08T15:00:00Z");
+  const h = await usRvsecnclHarness({ provider: "toss", clockMs: regularMs });
+  try {
+    const order = { orderNo: "1004", code: " ibm ", orderVenue: "", openQty: 2, side: "매도" };
+    await h.r.render().cancel(order);
+    assert.equal(h.r.render().state.error, null);
+    assert.equal(h.calls.sent.length, 1);
+    assert.equal(h.calls.sent[0].body.PDNO, "IBM");
+    assert.equal(h.calls.sent[0].body.OVRS_EXCG_CD, "");
+
+    await h.runModify({ ...order, orderVenue: undefined }, 2, 190.25);
+    assert.equal(h.r.render().state.error, null);
+    assert.equal(h.calls.sent.length, 2);
+    assert.equal(h.calls.sent[1].body.PDNO, "IBM");
+    assert.equal(h.calls.sent[1].body.OVRS_EXCG_CD, "");
+    assert.equal(h.calls.preview.at(-1).snapshot.stock_code, "IBM");
+  } finally {
+    h.cleanup();
+  }
+});
