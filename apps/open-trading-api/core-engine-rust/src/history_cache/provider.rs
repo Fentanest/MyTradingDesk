@@ -1033,8 +1033,22 @@ impl BrokerProvider {
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
             // LS's documented no-data result is an empty completed query,
             // not a transport failure. It never establishes verified no-trade.
-            if payload["rsp_cd"] == "IGW40011" {
-                if payload[format!("{tr}OutBlock1")].as_array().is_some_and(|rows| !rows.is_empty()) {
+            // t3518 also reports unavailable series (e.g. SPX/DJI minutes) as
+            // rsp_cd=00000 + "자료가 존재하지 않습니다." without OutBlock1.
+            let t3518_no_data = tr == "t3518"
+                && payload
+                    .get("rsp_cd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| matches!(s, "00000" | "0000" | "00001" | "00136" | "00200"))
+                && payload
+                    .get("rsp_msg")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    == Some("자료가 존재하지 않습니다.");
+            if payload["rsp_cd"] == "IGW40011" || t3518_no_data {
+                let out1 = &payload[format!("{tr}OutBlock1")];
+                if !out1.is_null() && !out1.as_array().is_some_and(Vec::is_empty) {
                     return Err(Failure::invalid());
                 }
                 if let Some(observation) = batch.observation.as_mut() {

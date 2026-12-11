@@ -120,7 +120,79 @@ async fn t3518_no_data_creates_no_bars() {
         let r = us_index_request(tf);
         let response = super::super::read(root.root(), &r, &mut broker(&url)).await.unwrap();
         assert!(response.bars.is_empty() && response.display_bars.is_empty(), "{tf}: fake bar from empty LS answer");
-        assert!(response.reason.as_deref() != Some("provider_query_failed"), "{tf}: no-data is not a failure");
+        assert_eq!(response.health, Health::Gap, "{tf}: IGW40011 must classify as empty gap");
+        assert_eq!(response.reason.as_deref(), Some("insufficient_closed_history"), "{tf}: unexpected reason");
+        assert!(response.verified, "{tf}: completed empty query is verified");
+        server.abort();
+    }
+}
+
+async fn t3518_static_payload_mock(payload: Value) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new().route("/v2/execute", post(move || {
+        let payload = payload.clone();
+        async move {
+            Json(json!({"status": 200, "attempts": 1, "result": "success", "outcome_unknown": false, "error": null,
+                "headers": {"tr_cont": "N", "tr_cont_key": ""}, "payload": payload}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (url, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+}
+
+/// Live-observed SPX/DJI minute behavior: LS t3518 returns rsp_cd=00000 with
+/// "자료가 존재하지 않습니다." and omits t3518OutBlock1. That is a normal no-data
+/// response (same principle as IGW40011), never provider_response_invalid.
+/// Genuine schema breakage and non-success business codes must stay failures.
+#[tokio::test]
+async fn t3518_rsp_00000_no_data_is_not_provider_response_invalid() {
+    // 1. Normal t3518 no-data (SPX/DJI minute & daily) -> Gap + insufficient_closed_history (never invalid/query_failed).
+    for tf in ["1m", "15m", "D"] {
+        let root = FixtureRoot::new();
+        let (url, server) = t3518_static_payload_mock(
+            json!({"rsp_cd": "00000", "rsp_msg": "자료가 존재하지 않습니다."}),
+        ).await;
+        let r = us_index_request(tf);
+        let response = super::super::read(root.root(), &r, &mut broker(&url)).await.unwrap();
+        assert!(response.bars.is_empty() && response.display_bars.is_empty(), "{tf}: fake bar created");
+        assert_eq!(response.health, Health::Gap, "{tf}: expected Gap, got {:?} ({:?})", response.health, response.reason);
+        assert_eq!(response.reason.as_deref(), Some("insufficient_closed_history"), "{tf}: must not be provider_response_invalid");
+        assert!(response.verified, "{tf}: normal no-data is verified");
+        server.abort();
+    }
+    // 2. Non-success rsp_cd with the same message must remain QueryFailed (never masked as no-data).
+    {
+        let root = FixtureRoot::new();
+        let (url, server) = t3518_static_payload_mock(
+            json!({"rsp_cd": "09999", "rsp_msg": "자료가 존재하지 않습니다.", "t3518OutBlock": {}}),
+        ).await;
+        let response = super::super::read(root.root(), &us_index_request("15m"), &mut broker(&url)).await.unwrap();
+        assert_eq!(response.health, Health::QueryFailed);
+        assert_eq!(response.reason.as_deref(), Some("provider_query_failed"));
+        server.abort();
+    }
+    // 3. Missing t3518OutBlock1 WITHOUT the no-data message must remain provider_response_invalid.
+    {
+        let root = FixtureRoot::new();
+        let (url, server) = t3518_static_payload_mock(
+            json!({"rsp_cd": "00000", "rsp_msg": "정상처리"}),
+        ).await;
+        let response = super::super::read(root.root(), &us_index_request("15m"), &mut broker(&url)).await.unwrap();
+        assert_eq!(response.health, Health::Unverified);
+        assert_eq!(response.reason.as_deref(), Some("provider_response_invalid"));
+        server.abort();
+    }
+    // 4. Contradictory payload (no-data message + non-empty OutBlock1) must remain provider_response_invalid.
+    {
+        let root = FixtureRoot::new();
+        let (url, server) = t3518_static_payload_mock(json!({
+            "rsp_cd": "00000",
+            "rsp_msg": "자료가 존재하지 않습니다.",
+            "t3518OutBlock1": [{"date": "20261204", "time": "100000", "open": "100", "high": "101", "low": "99", "price": "100", "volume": "1"}]
+        })).await;
+        let response = super::super::read(root.root(), &us_index_request("15m"), &mut broker(&url)).await.unwrap();
+        assert_eq!(response.health, Health::Unverified);
+        assert_eq!(response.reason.as_deref(), Some("provider_response_invalid"));
         server.abort();
     }
 }

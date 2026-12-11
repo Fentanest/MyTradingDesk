@@ -198,7 +198,10 @@ func overseasIndexBoardFirstScreen(c *fiber.Ctx, d *Deps, code, timeframe string
 	bars, displayOnly := selectIndexHistoryBars(cached)
 	if note != "" || cached.Health == "query_failed" || len(bars) == 0 {
 		status := "no_data"
-		if note != "" || cached.Health == "query_failed" {
+		if note != "" || cached.Health == "query_failed" ||
+			strings.HasPrefix(cached.Reason, "provider_response_invalid") ||
+			strings.HasPrefix(cached.Reason, "provider_query_failed") ||
+			strings.HasPrefix(cached.Reason, "history_consumer_expired") {
 			status = "query_failed"
 		}
 		failure := fiber.Map{
