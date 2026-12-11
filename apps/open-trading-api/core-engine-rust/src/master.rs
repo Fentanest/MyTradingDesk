@@ -856,7 +856,7 @@ async fn refresh_kis_domestic_fo_at(
 }
 
 pub fn parse_kis_bond_master(bytes: &[u8]) -> Result<Vec<DomesticBondMasterRecord>> {
-    let (decoded, _, errors) = encoding_rs::EUC_KR.decode(bytes);
+    let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(bytes);
     if errors {
         anyhow::bail!("invalid CP949 bond master");
     }
@@ -947,7 +947,7 @@ fn infer_unknown_fo_option_type(name: &str, strike_price: &str) -> Option<&'stat
 }
 
 pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRecord>> {
-    let (decoded, _, errors) = encoding_rs::EUC_KR.decode(bytes);
+    let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(bytes);
     if errors {
         anyhow::bail!("invalid CP949 index FO master");
     }
@@ -1014,7 +1014,7 @@ pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRec
 }
 
 pub fn parse_kis_fo_stock_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRecord>> {
-    let (decoded, _, errors) = encoding_rs::EUC_KR.decode(bytes);
+    let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(bytes);
     if errors {
         anyhow::bail!("invalid CP949 stock FO master");
     }
@@ -1081,7 +1081,7 @@ pub fn parse_kis_fo_stock_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRec
 }
 
 fn decode_cp949_slice(slice: &[u8]) -> Result<String> {
-    let (decoded, _, errors) = encoding_rs::EUC_KR.decode(slice);
+    let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(slice);
     if errors {
         anyhow::bail!("invalid CP949 commodity FO master");
     }
