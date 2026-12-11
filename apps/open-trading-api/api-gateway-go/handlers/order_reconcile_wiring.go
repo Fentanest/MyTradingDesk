@@ -163,8 +163,15 @@ func (d *Deps) recordReconcileHttpOutcome(operationID string, provider, path, tr
 	if d == nil || d.OrderReconcile == nil || operationID == "" {
 		return
 	}
-	ref, sha, evidenceErr := d.preserveReconcileEvidence(operationID, raw)
 	decision := orderguard.ClassifyOrderResponse(provider, path, tr, status, raw, true)
+	d.recordReconcileDecision(operationID, decision, raw)
+}
+
+func (d *Deps) recordReconcileDecision(operationID string, decision orderguard.ResponseDecision, raw []byte) {
+	if d == nil || d.OrderReconcile == nil || operationID == "" {
+		return
+	}
+	ref, sha, evidenceErr := d.preserveReconcileEvidence(operationID, raw)
 	in := ReconcileResultInput{OperationID: operationID, SendState: "true", C1Outcome: decision.Outcome, C1Code: decision.Code, BrokerOrderNo: decision.OrderID, EvidenceRef: ref, EvidenceSHA256: sha}
 	if evidenceErr != nil {
 		in.RawEvidenceError = "evidence_write_failed"

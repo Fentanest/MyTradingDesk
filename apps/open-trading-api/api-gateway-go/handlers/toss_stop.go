@@ -67,7 +67,13 @@ func executeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, e
 	if !spec.Supported {
 		return nil, errBrokerStopUnsupported("toss")
 	}
-	denied := func() error { return fiber.NewError(fiber.StatusBadRequest, tossStopRegularOnly) }
+	denied := func() error {
+		if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" {
+			d.recordReconcileNoSend(opID, "stop_admission_rejected")
+			c.Locals(reconcileRecordedKey{}, true)
+		}
+		return fiber.NewError(fiber.StatusBadRequest, tossStopRegularOnly)
+	}
 	if !strings.EqualFold(req.Action, "SELL") || req.StopPrice <= 0 || req.Price <= 0 || req.Quantity <= 0 {
 		return nil, denied()
 	}
@@ -115,6 +121,14 @@ func executeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, e
 		return nil, err
 	}
 	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, "/api/v1/conditional-orders", body, true)
+	if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" && len(responseRaw) > 0 {
+		status := fiber.StatusOK
+		if err != nil {
+			status = brokerErrorStatus(err)
+		}
+		d.recordReconcileHttpOutcome(opID, "toss", "/api/v1/conditional-orders", "", status, responseRaw)
+		c.Locals(reconcileRecordedKey{}, true)
+	}
 	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
@@ -155,7 +169,16 @@ func cancelTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market string, st
 	if err != nil {
 		return nil, err
 	}
-	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodDelete, "/api/v1/conditional-orders/"+url.PathEscape(id), nil, true)
+	cancelPath := "/api/v1/conditional-orders/" + url.PathEscape(id)
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodDelete, cancelPath, nil, true)
+	if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" && (err == nil || len(responseRaw) > 0) {
+		status := fiber.StatusNoContent
+		if err != nil {
+			status = brokerErrorStatus(err)
+		}
+		d.recordReconcileDecision(opID, orderguard.ClassifyTossConditionalCancel(cancelPath, status, responseRaw, true), responseRaw)
+		c.Locals(reconcileRecordedKey{}, true)
+	}
 	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
