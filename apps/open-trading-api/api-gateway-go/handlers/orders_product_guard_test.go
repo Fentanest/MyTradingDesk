@@ -79,6 +79,31 @@ func TestDomesticOrderPlainCancelStillAllowedForProductCode(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("plain cancel was blocked: %d %s", status, raw)
 	}
+	// Proxy order-rvsecncl modify ("01") must still block ELW with 422, while
+	// plain cancel ("02") and reservation cancel (CTSC0009U) stay allowed.
+	status, _, raw = uoDo(t, e.app, "POST", "/api/domestic-stock/order/order-rvsecncl", "kis",
+		map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "PDNO": "57JBHH", "RVSE_CNCL_DVSN_CD": "01", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "1000"})
+	if status != 422 || !strings.Contains(string(raw), "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다") {
+		t.Fatalf("proxy revise was not blocked: %d %s", status, raw)
+	}
+	if e.proxyCalls.Load() != 0 {
+		t.Fatalf("blocked proxy revise reached core: %d", e.proxyCalls.Load())
+	}
+	status, _, raw = uoDo(t, e.app, "POST", "/api/domestic-stock/order/order-rvsecncl", "kis",
+		map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "PDNO": "57JBHH", "RVSE_CNCL_DVSN_CD": "02", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "0"})
+	if status != 200 {
+		t.Fatalf("proxy plain cancel was blocked: %d %s", status, raw)
+	}
+	status, _, raw = uoDo(t, e.app, "POST", "/api/domestic-stock/order/order-resv-rvsecncl", "kis",
+		map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "PDNO": "57JBHH", "ord_type": "cancel"})
+	if status != 200 {
+		t.Fatalf("proxy reservation cancel was blocked: %d %s", status, raw)
+	}
+	status, _, raw = uoDo(t, e.app, "POST", "/api/domestic-stock/order/order-resv-rvsecncl", "kis",
+		map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "PDNO": "57JBHH", "ord_type": "modify"})
+	if status != 422 || !strings.Contains(string(raw), "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다") {
+		t.Fatalf("proxy reservation modify was not blocked: %d %s", status, raw)
+	}
 }
 
 // Without elw.json, ELW-shaped codes fail closed unless the stock master lists them.
