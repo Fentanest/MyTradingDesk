@@ -21,7 +21,7 @@ var (
 	marketDataProductOperations           = map[string][]string{
 		"etf":                       {"snapshot", "orderbook", "instrument_detail", "nav", "components"},
 		"etn":                       {"snapshot", "orderbook", "instrument_detail", "nav", "components"},
-		"elw":                       {"snapshot", "orderbook", "instrument_detail", "derivative_metrics"},
+		"elw":                       {"snapshot", "orderbook", "instrument_detail", "derivative_metrics", "lp_metrics"},
 		"warrant":                   {"snapshot", "orderbook", "instrument_detail"},
 		"domestic_index_future":     {"snapshot", "orderbook", "instrument_detail", "derivative_metrics", "investor_flow", "chart_1d", "chart_intraday"},
 		"domestic_index_option":     {"snapshot", "orderbook", "instrument_detail", "derivative_metrics", "investor_flow", "chart_1d", "chart_intraday"},
@@ -189,6 +189,26 @@ type NormalizedDerivativeMetrics struct {
 	Rho               string `json:"rho,omitempty"`
 	ConversionRate    string `json:"conversion_rate,omitempty"`
 	ExpiryDate        string `json:"expiry_date,omitempty"`
+	// KIS ELW-only optional fields (FHKEW15010000, FHPEW03760000, FHPEW02830200).
+	UnderlyingCode       string `json:"underlying_code,omitempty"`
+	UnderlyingPrice      string `json:"underlying_price,omitempty"`
+	UnderlyingChangeRate string `json:"underlying_change_rate,omitempty"`
+	Disparity            string `json:"disparity,omitempty"`
+	ATMClass             string `json:"atm_class,omitempty"`
+	ApproachRate         string `json:"approach_rate,omitempty"`
+	TickConversionPrice  string `json:"tick_conversion_price,omitempty"`
+	WarningNote          string `json:"warning_note,omitempty"`
+	Parity               string `json:"parity,omitempty"`
+	Leverage             string `json:"leverage,omitempty"`
+	Gearing              string `json:"gearing,omitempty"`
+	BreakevenRate        string `json:"breakeven_rate,omitempty"`
+	CapitalSupportPoint  string `json:"capital_support_point,omitempty"`
+	IntrinsicValue       string `json:"intrinsic_value,omitempty"`
+	TimeValue            string `json:"time_value,omitempty"`
+	KOBarrier            string `json:"ko_barrier,omitempty"`
+	LPHoldingRate        string `json:"lp_holding_rate,omitempty"`
+	LPHoldingVolume      string `json:"lp_holding_volume,omitempty"`
+	ObservedDate         string `json:"observed_date,omitempty"`
 }
 
 type NormalizedDerivativeContract struct {

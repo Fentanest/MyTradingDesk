@@ -15,6 +15,7 @@ type catalogStores struct {
 	us      *usSymbolStore
 	krBonds *krBondStore
 	krFO    *krFOStore
+	krELW   *krELWStore
 }
 
 var catalogStoreRegistry sync.Map // data root -> *catalogStores
@@ -28,6 +29,7 @@ func sharedCatalogStores(root string) *catalogStores {
 		us:      newUSSymbolStore(root),
 		krBonds: newKRBondStore(root),
 		krFO:    newKRFOStore(root),
+		krELW:   newKRELWStore(root),
 	})
 	return stores.(*catalogStores)
 }

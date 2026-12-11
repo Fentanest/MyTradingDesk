@@ -110,6 +110,20 @@ func (a *productMarketDataAdapter) fetchKIS(ctx context.Context, request Product
 	case "etf|components", "etn|components":
 		path, trID = "/uapi/etfetn/v1/quotations/inquire-component-stock-price", "FHKST121600C0"
 		query = map[string]string{"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol, "FID_COND_SCR_DIV_CODE": "11216"}
+	case "elw|snapshot", "elw|lp_metrics", "elw|derivative_metrics":
+		upper := strings.ToUpper(strings.TrimSpace(symbol))
+		if !validELWSymbol(upper) {
+			return nil, "", fmt.Errorf("invalid KRX ELW symbol")
+		}
+		switch request.Operation {
+		case "snapshot":
+			path, trID = "/uapi/domestic-stock/v1/quotations/inquire-elw-price", "FHKEW15010000"
+		case "lp_metrics":
+			path, trID = "/uapi/elw/v1/quotations/lp-trade-trend", "FHPEW03760000"
+		default:
+			path, trID = "/uapi/elw/v1/quotations/sensitivity-trend-daily", "FHPEW02830200"
+		}
+		query = map[string]string{"FID_COND_MRKT_DIV_CODE": "W", "FID_INPUT_ISCD": upper}
 	case "domestic_index_future|snapshot", "domestic_index_future|instrument_detail", "domestic_index_future|derivative_metrics",
 		"domestic_index_option|snapshot", "domestic_index_option|instrument_detail", "domestic_index_option|derivative_metrics":
 		path, trID = "/uapi/domestic-futureoption/v1/quotations/inquire-price", "FHMIF10000000"
@@ -296,6 +310,19 @@ func decodeProductMarketDocument(raw []byte) (map[string]any, error) {
 
 func validBondSecuritySymbol(symbol string) bool {
 	if len(symbol) < 10 || len(symbol) > 20 {
+		return false
+	}
+	for _, character := range symbol {
+		if (character < 'A' || character > 'Z') && (character < '0' || character > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// validELWSymbol accepts the 6-char KRX ELW short code (digits/uppercase letters, e.g. 57JBHH).
+func validELWSymbol(symbol string) bool {
+	if len(symbol) != 6 {
 		return false
 	}
 	for _, character := range symbol {

@@ -572,6 +572,9 @@ func allowedAutomaticMarketData(method, path, trID string) bool {
 		{"/uapi/domestic-stock/v1/quotations/program-trade-by-stock-daily", "FHPPG04650201"},
 		{"/uapi/domestic-stock/v1/ranking/short-sale", "FHPST04820000"},
 		{"/uapi/domestic-stock/v1/quotations/tradprt-byamt", "FHKST111900C0"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-elw-price", "FHKEW15010000"},
+		{"/uapi/elw/v1/quotations/lp-trade-trend", "FHPEW03760000"},
+		{"/uapi/elw/v1/quotations/sensitivity-trend-daily", "FHPEW02830200"},
 	}
 	for _, candidate := range allowed {
 		if path == candidate.path && trID == candidate.trID {

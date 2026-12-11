@@ -164,6 +164,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		stores := sharedCatalogStores(d.DataRoot)
 		_, _ = stores.krBonds.load()
 		_, _ = stores.krFO.load()
+		_, _ = stores.krELW.load()
 		kospiCount, kosdaqCount := countExchanges(all)
 		return c.JSON(fiber.Map{
 			"success":      true,
@@ -1384,10 +1385,11 @@ func parseSearchProductTypes(raw, market string) map[string]bool {
 				allowed["etn"] = true
 				allowed["domestic_bond"] = true
 				allowed["domestic_fo"] = true
+				allowed["elw"] = true
 				continue
 			}
 			switch normalized {
-			case "stock", "etf", "etn", "domestic_bond", "domestic_fo":
+			case "stock", "etf", "etn", "domestic_bond", "domestic_fo", "elw":
 				allowed[normalized] = true
 			}
 		} else {
@@ -1454,26 +1456,34 @@ func searchKRWithProductType(c *fiber.Ctx, stores *catalogStores, rawProductType
 		bondsCollected bool
 		fos            []DomesticFOMaster
 		foCollected    bool
-		uncollected    bool
+		elws           []DomesticELWMaster
+		elwCollected   bool
+		missing        []string
 	)
 	if allowed["domestic_bond"] {
 		bonds, bondsCollected = stores.krBonds.load()
 		if !bondsCollected {
-			uncollected = true
+			missing = append(missing, "채권")
 		}
 	}
 	if allowed["domestic_fo"] {
 		fos, foCollected = stores.krFO.load()
 		if !foCollected {
-			uncollected = true
+			missing = append(missing, "선물옵션")
 		}
 	}
-	if uncollected {
+	if allowed["elw"] {
+		elws, elwCollected = stores.krELW.load()
+		if !elwCollected {
+			missing = append(missing, "ELW")
+		}
+	}
+	if len(missing) > 0 {
 		alreadyPartial, _ := state["partial"].(bool)
 		state["partial"] = true
 		if !alreadyPartial {
 			state["partial_reason"] = "catalog_uncollected"
-			state["warning"] = "채권·선물옵션 마스터 미수집 — 설정에서 마스터 수집 후 검색 가능"
+			state["warning"] = strings.Join(missing, "·") + " 마스터 미수집 — 설정에서 마스터 수집 후 검색 가능"
 		}
 	}
 
@@ -1539,6 +1549,24 @@ func searchKRWithProductType(c *fiber.Ctx, stores *catalogStores, rawProductType
 				"product_label": krFOProductLabel(fo),
 			}
 			candidates = append(candidates, krSearchCandidate{score: score, code: fo.Code, item: row})
+		}
+	}
+
+	if allowed["elw"] && allowKRXNonEquity {
+		for _, elw := range elws {
+			score := rankKRSearchMatch(elw.Code, elw.Name, elw.StandardCode+" "+elw.IssuerName+" "+strings.Join(elw.UnderlyingCodes, " "), lowerQuery)
+			if score == 0 {
+				continue
+			}
+			row := fiber.Map{
+				"code":          elw.Code,
+				"name":          elw.Name,
+				"exchange":      "krx",
+				"exchange_name": "KRX",
+				"product_type":  "elw",
+				"product_label": "ELW",
+			}
+			candidates = append(candidates, krSearchCandidate{score: score, code: elw.Code, item: row})
 		}
 	}
 
@@ -1773,8 +1801,12 @@ func searchUSWithProductType(
 			if !(res.probeIncomplete && !res.probeFound) {
 				response["partial_reason"] = "catalog_uncollected"
 			}
-			if response["warning"] == nil {
-				response["warning"] = "미국 ETF·ETN 분류 카탈로그 미수집"
+			// An unconfirmed-venue warning must not hide the missing catalog.
+			const catalogWarning = "미국 ETF·ETN 분류 카탈로그 미수집"
+			if existing, ok := response["warning"].(string); !ok || existing == "" {
+				response["warning"] = catalogWarning
+			} else if !strings.Contains(existing, catalogWarning) {
+				response["warning"] = existing + " · " + catalogWarning
 			}
 		}
 	}

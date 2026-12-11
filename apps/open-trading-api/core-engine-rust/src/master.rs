@@ -732,6 +732,24 @@ pub struct DomesticFOMasterRecord {
     pub underlying_name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomesticELWMasterRecord {
+    pub code: String,
+    pub standard_code: String,
+    pub name: String,
+    pub option_class_code: String,
+    pub ko_barrier: String,
+    pub is_basket: bool,
+    pub underlying_codes: Vec<String>,
+    pub issuer_name: String,
+    pub issuer_code: String,
+    pub strike_price: String,
+    pub last_trade_date: String,
+    pub days_remaining: String,
+    pub right_type: String,
+    pub payment_date: String,
+}
+
 fn write_bonds_json(path: &Path, bonds: &[DomesticBondMasterRecord]) -> Result<()> {
     guard_json_array_floor(path, bonds.len())?;
     let text = serde_json::to_string_pretty(bonds)?;
@@ -746,6 +764,13 @@ fn write_domestic_fo_json(path: &Path, records: &[DomesticFOMasterRecord]) -> Re
 
 static KIS_BONDS_MASTER_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static KIS_FO_MASTER_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static KIS_ELW_MASTER_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn write_elw_json(path: &Path, records: &[DomesticELWMasterRecord]) -> Result<()> {
+    guard_json_array_floor(path, records.len())?;
+    let text = serde_json::to_string_pretty(records)?;
+    crate::backfill_util::write_atomic(path, &text).context("write elw.json")
+}
 
 pub async fn refresh_kis_bonds(http: &reqwest::Client, path: &Path) -> Result<usize> {
     refresh_kis_bonds_at(
@@ -1080,10 +1105,113 @@ pub fn parse_kis_fo_stock_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRec
     Ok(out)
 }
 
-fn decode_cp949_slice(slice: &[u8]) -> Result<String> {
+pub async fn refresh_kis_elw(http: &reqwest::Client, path: &Path) -> Result<usize> {
+    refresh_kis_elw_at(
+        http,
+        path,
+        "https://new.real.download.dws.co.kr/common/master",
+    )
+    .await
+}
+
+async fn refresh_kis_elw_at(http: &reqwest::Client, path: &Path, base: &str) -> Result<usize> {
+    let _lock = KIS_ELW_MASTER_REFRESH.lock().await;
+    let receipt = path.with_file_name("kis-elw-date.txt");
+    let today = crate::util::today_kst_yyyymmdd();
+    if std::fs::read_to_string(&receipt).ok().as_deref() == Some(today.as_str()) {
+        if let Ok(raw) = std::fs::read(path) {
+            if let Ok(rows) = serde_json::from_slice::<Vec<DomesticELWMasterRecord>>(&raw) {
+                if !rows.is_empty() {
+                    return Ok(rows.len());
+                }
+            }
+        }
+    }
+    let bytes = http
+        .get(format!("{base}/elw_code.mst.zip"))
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let rows = parse_kis_elw_master(&unzip_first_entry(&bytes)?)?;
+    write_elw_json(path, &rows)?;
+    crate::backfill_util::write_atomic(&receipt, &today)?;
+    Ok(rows.len())
+}
+
+/// Parse `elw_code.mst` (`ST_ELW_CODE`, 270 bytes/row) using raw CP949 fixed byte
+/// offsets. The official Python sample slices decoded characters and has a
+/// `row[-11:-110]` typo, so byte offsets are used instead.
+pub fn parse_kis_elw_master(bytes: &[u8]) -> Result<Vec<DomesticELWMasterRecord>> {
+    const CTX: &str = "ELW master";
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw_line in bytes.split(|&b| b == b'\n') {
+        let mut line = raw_line;
+        while let Some(rest) = line.strip_suffix(b"\r") {
+            line = rest;
+        }
+        if line.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        if line.len() < 196 {
+            anyhow::bail!("truncated KIS ELW master record");
+        }
+        let code = decode_cp949_slice(&line[0..9], CTX)?.to_uppercase();
+        let standard_code = decode_cp949_slice(&line[9..21], CTX)?.to_uppercase();
+        let name = decode_cp949_slice(&line[21..61], CTX)?;
+        let option_class_code = decode_cp949_slice(&line[61..62], CTX)?;
+        let ko_barrier = decode_cp949_slice(&line[62..75], CTX)?;
+        let is_basket = decode_cp949_slice(&line[75..76], CTX)? == "Y";
+        let mut underlying_codes = Vec::new();
+        for slot in 0..5 {
+            let start = 76 + slot * 9;
+            let value = decode_cp949_slice(&line[start..start + 9], CTX)?.to_uppercase();
+            if !value.is_empty() {
+                underlying_codes.push(value);
+            }
+        }
+        let issuer_name = decode_cp949_slice(&line[121..161], CTX)?;
+        let issuer_code = decode_cp949_slice(&line[161..166], CTX)?;
+        let strike_price = decode_cp949_slice(&line[166..175], CTX)?;
+        let last_trade_date = decode_cp949_slice(&line[175..183], CTX)?;
+        let days_remaining = decode_cp949_slice(&line[183..187], CTX)?;
+        let right_type = decode_cp949_slice(&line[187..188], CTX)?.to_uppercase();
+        let payment_date = decode_cp949_slice(&line[188..196], CTX)?;
+        if code.is_empty() || name.is_empty() {
+            continue;
+        }
+        if !seen.insert(code.clone()) {
+            continue;
+        }
+        out.push(DomesticELWMasterRecord {
+            code,
+            standard_code,
+            name,
+            option_class_code,
+            ko_barrier,
+            is_basket,
+            underlying_codes,
+            issuer_name,
+            issuer_code,
+            strike_price,
+            last_trade_date,
+            days_remaining,
+            right_type,
+            payment_date,
+        });
+    }
+    if out.is_empty() {
+        anyhow::bail!("empty KIS ELW master");
+    }
+    Ok(out)
+}
+
+fn decode_cp949_slice(slice: &[u8], context: &str) -> Result<String> {
     let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(slice);
     if errors {
-        anyhow::bail!("invalid CP949 commodity FO master");
+        anyhow::bail!("invalid CP949 {context}");
     }
     Ok(decoded
         .trim_matches(|c: char| c.is_whitespace() || c == '\0')
@@ -1104,16 +1232,16 @@ pub fn parse_kis_fo_commodity_master(bytes: &[u8]) -> Result<Vec<DomesticFOMaste
         if line_bytes.len() < 76 {
             anyhow::bail!("truncated KIS commodity FO master record");
         }
-        let _com_type = decode_cp949_slice(&line_bytes[0..1])?;
-        let info_type = decode_cp949_slice(&line_bytes[1..2])?;
-        let code = decode_cp949_slice(&line_bytes[2..11])?.to_uppercase();
-        let standard_code = decode_cp949_slice(&line_bytes[11..23])?.to_uppercase();
-        let name = decode_cp949_slice(&line_bytes[23..63])?;
-        let _atm_cls_code = decode_cp949_slice(&line_bytes[63..64])?;
-        let strike_price = decode_cp949_slice(&line_bytes[64..72])?;
-        let contract_month_code = decode_cp949_slice(&line_bytes[72..73])?;
-        let underlying_code = decode_cp949_slice(&line_bytes[73..76])?.to_uppercase();
-        let underlying_name = decode_cp949_slice(&line_bytes[76..])?;
+        let _com_type = decode_cp949_slice(&line_bytes[0..1], "commodity FO master")?;
+        let info_type = decode_cp949_slice(&line_bytes[1..2], "commodity FO master")?;
+        let code = decode_cp949_slice(&line_bytes[2..11], "commodity FO master")?.to_uppercase();
+        let standard_code = decode_cp949_slice(&line_bytes[11..23], "commodity FO master")?.to_uppercase();
+        let name = decode_cp949_slice(&line_bytes[23..63], "commodity FO master")?;
+        let _atm_cls_code = decode_cp949_slice(&line_bytes[63..64], "commodity FO master")?;
+        let strike_price = decode_cp949_slice(&line_bytes[64..72], "commodity FO master")?;
+        let contract_month_code = decode_cp949_slice(&line_bytes[72..73], "commodity FO master")?;
+        let underlying_code = decode_cp949_slice(&line_bytes[73..76], "commodity FO master")?.to_uppercase();
+        let underlying_name = decode_cp949_slice(&line_bytes[76..], "commodity FO master")?;
 
         if code.is_empty() || name.is_empty() {
             anyhow::bail!("invalid KIS commodity FO master record");
@@ -1816,6 +1944,228 @@ mod stage2_master_tests {
         assert_eq!(std::fs::read_to_string(&fo_path).unwrap(), fo_before);
         // Existing symbols.json must remain completely untouched.
         assert_eq!(std::fs::read_to_string(&symbols_path).unwrap(), symbols_before);
+
+        server.abort();
+    }
+
+    /// `fields`: code, standard, name, option_class, ko_barrier, basket,
+    /// underlying (comma separated), issuer, issuer_code, strike, last_trade,
+    /// days, right, payment. Pads to the official 270-byte `ST_ELW_CODE` row.
+    fn elw_line(fields: [&str; 14], total: usize) -> Vec<u8> {
+        let [code, std_code, name, opt, ko, basket, underlying, issuer, issuer_code, strike, last, days, right, pay] =
+            fields;
+        let mut row = Vec::with_capacity(total + 1);
+        row.extend_from_slice(&pad_cp949(code, 9));
+        row.extend_from_slice(&pad_cp949(std_code, 12));
+        row.extend_from_slice(&pad_cp949(name, 40));
+        row.extend_from_slice(&pad_cp949(opt, 1));
+        row.extend_from_slice(&pad_cp949(ko, 13));
+        row.extend_from_slice(&pad_cp949(basket, 1));
+        let mut slots: Vec<&str> = underlying.split(',').filter(|v| !v.is_empty()).collect();
+        slots.resize(5, "");
+        for slot in slots {
+            row.extend_from_slice(&pad_cp949(slot, 9));
+        }
+        row.extend_from_slice(&pad_cp949(issuer, 40));
+        row.extend_from_slice(&pad_cp949(issuer_code, 5));
+        row.extend_from_slice(&pad_cp949(strike, 9));
+        row.extend_from_slice(&pad_cp949(last, 8));
+        row.extend_from_slice(&pad_cp949(days, 4));
+        row.extend_from_slice(&pad_cp949(right, 1));
+        row.extend_from_slice(&pad_cp949(pay, 8));
+        assert_eq!(row.len(), 196);
+        row.resize(total, b' ');
+        row.push(b'\n');
+        row
+    }
+
+    fn sample_elw_bytes() -> Vec<u8> {
+        [
+            elw_line(
+                [
+                    "57JBHH", "KRA57JBHH000", "한국투자 삼성전자 콜 조기종료 ELW 1호", "2",
+                    "70000.00", "N", "005930", "한국투자증권발행사명테스트", "00003", "75000",
+                    "20261218", "7", "C", "20261221",
+                ],
+                270,
+            ),
+            elw_line(
+                [
+                    "58J297", "KRA58J297000", "미래에셋 바스켓 풋 ELW 제88호", "0", "0", "Y",
+                    "005930,000660,035420", "미래에셋증권", "00005", "100", "20270319", "98", "P",
+                    "20270322",
+                ],
+                196,
+            ),
+            elw_line(
+                [
+                    "57JBHH", "KRA57JBHH999", "중복 단축코드 종목", "0", "0", "N", "005930",
+                    "중복발행사", "00001", "1", "20261218", "7", "C", "20261221",
+                ],
+                270,
+            ),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn parses_kis_elw_master_fixed_offsets_cp949() {
+        let rows = parse_kis_elw_master(&sample_elw_bytes()).unwrap();
+        assert_eq!(rows.len(), 2, "duplicate short code keeps first row only");
+
+        let koba = &rows[0];
+        assert_eq!(koba.code, "57JBHH");
+        assert_eq!(koba.standard_code, "KRA57JBHH000");
+        assert_eq!(koba.name, "한국투자 삼성전자 콜 조기종료 ELW 1호");
+        assert!(koba.name.chars().filter(|c| *c >= '가').count() >= 12);
+        assert_eq!(koba.option_class_code, "2");
+        assert_eq!(koba.ko_barrier, "70000.00");
+        assert!(!koba.is_basket);
+        assert_eq!(koba.underlying_codes, vec!["005930"]);
+        assert_eq!(koba.issuer_name, "한국투자증권발행사명테스트");
+        assert!(koba.issuer_name.chars().count() >= 10);
+        assert_eq!(koba.issuer_code, "00003");
+        assert_eq!(koba.strike_price, "75000");
+        assert_eq!(koba.last_trade_date, "20261218");
+        assert_eq!(koba.days_remaining, "7");
+        assert_eq!(koba.right_type, "C");
+        assert_eq!(koba.payment_date, "20261221");
+
+        let basket = &rows[1];
+        assert_eq!(basket.code, "58J297");
+        assert!(basket.is_basket);
+        assert_eq!(basket.underlying_codes, vec!["005930", "000660", "035420"]);
+        assert_eq!(basket.right_type, "P");
+        assert_eq!(basket.option_class_code, "0");
+    }
+
+    #[test]
+    fn parses_kis_elw_master_rejects_bad_rows_and_ignores_bom_bytes() {
+        // 196-byte tail-truncated rows (no trailing mrkt_prtt_no) are accepted.
+        let truncated = elw_line(
+            ["57JBHH", "KRA57JBHH000", "절단행 테스트 종목", "0", "0", "N", "005930",
+             "발행사", "00001", "100", "20261218", "7", "P", "20261221"],
+            196,
+        );
+        assert_eq!(parse_kis_elw_master(&truncated).unwrap().len(), 1);
+
+        // Shorter than the 196-byte minimum is rejected.
+        assert!(parse_kis_elw_master(b"57JBHH   KRA57JBHH000\n")
+            .unwrap_err()
+            .to_string()
+            .contains("truncated"));
+
+        // A 0xFF 0xFE prefix must not be sniffed as a UTF-16 BOM: it is
+        // reported as invalid CP949 with the ELW-specific context.
+        let mut bom = truncated.clone();
+        bom[0] = 0xff;
+        bom[1] = 0xfe;
+        let err = parse_kis_elw_master(&bom).unwrap_err().to_string();
+        assert!(err.contains("CP949") && err.contains("ELW master"), "{err}");
+
+        // Rows with an empty name are skipped; a file of only such rows is empty.
+        let nameless = elw_line(
+            ["57JBHH", "KRA57JBHH000", "", "0", "0", "N", "005930", "발행사", "00001", "1",
+             "20261218", "7", "C", "20261221"],
+            270,
+        );
+        assert!(parse_kis_elw_master(&nameless)
+            .unwrap_err()
+            .to_string()
+            .contains("empty"));
+    }
+
+    #[test]
+    fn commodity_fo_decode_error_context_stays_separate_from_elw() {
+        let mut bad = vec![b' '; 80];
+        bad[23] = 0xff;
+        let err = parse_kis_fo_commodity_master(&bad).unwrap_err().to_string();
+        assert!(err.contains("commodity FO master") && !err.contains("ELW"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn refresh_elw_uses_receipt_floor_guard_and_atomic_write() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let hits = Arc::new(AtomicUsize::new(0));
+        let elw_zip = tests::stored_zip("elw_code.mst", &sample_elw_bytes(), 0);
+        let one_row_zip = tests::stored_zip(
+            "elw_code.mst",
+            &elw_line(
+                ["57JBHH", "KRA57JBHH000", "하한선 테스트 종목", "0", "0", "N", "005930",
+                 "발행사", "00001", "1", "20261218", "7", "C", "20261221"],
+                270,
+            ),
+            0,
+        );
+        let shrink = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (h, z, one, sh) = (hits.clone(), elw_zip, one_row_zip, shrink.clone());
+        let app = axum::Router::new().route(
+            "/:file",
+            axum::routing::get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| {
+                    let (h, z, one, sh) = (h.clone(), z.clone(), one.clone(), sh.clone());
+                    async move {
+                        if file != "elw_code.mst.zip" {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        }
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if sh.load(Ordering::SeqCst) {
+                            (axum::http::StatusCode::OK, one)
+                        } else {
+                            (axum::http::StatusCode::OK, z)
+                        }
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let test_temp = crate::test_temp::TestTempDir::new("stage3_elw_refresh");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let elw_path = root.join("elw.json");
+        let symbols_path = root.join("symbols.json");
+        std::fs::write(&symbols_path, "[]").unwrap();
+
+        assert_eq!(refresh_kis_elw_at(&client, &elw_path, &base).await.unwrap(), 2);
+        // Same KST day: receipt hit, no second download.
+        assert_eq!(refresh_kis_elw_at(&client, &elw_path, &base).await.unwrap(), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_to_string(root.join("kis-elw-date.txt")).unwrap(),
+            crate::util::today_kst_yyyymmdd()
+        );
+        let saved: Vec<DomesticELWMasterRecord> =
+            serde_json::from_str(&std::fs::read_to_string(&elw_path).unwrap()).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].code, "57JBHH");
+
+        // Floor guard: a sharply smaller next-day payload must not overwrite.
+        std::fs::write(root.join("kis-elw-date.txt"), "19990101").unwrap();
+        shrink.store(true, Ordering::SeqCst);
+        // Make the previous file large enough that 1 row is below the floor.
+        let big: Vec<DomesticELWMasterRecord> = (0..20)
+            .map(|i| DomesticELWMasterRecord {
+                code: format!("5{i:05}"),
+                ..saved[0].clone()
+            })
+            .collect();
+        std::fs::write(&elw_path, serde_json::to_string(&big).unwrap()).unwrap();
+        let big_before = std::fs::read_to_string(&elw_path).unwrap();
+        assert!(refresh_kis_elw_at(&client, &elw_path, &base).await.is_err());
+        assert_eq!(std::fs::read_to_string(&elw_path).unwrap(), big_before);
+        assert_eq!(
+            std::fs::read_to_string(root.join("kis-elw-date.txt")).unwrap(),
+            "19990101",
+            "failed refresh must not advance the receipt"
+        );
+        assert_eq!(std::fs::read_to_string(&symbols_path).unwrap(), "[]");
 
         server.abort();
     }

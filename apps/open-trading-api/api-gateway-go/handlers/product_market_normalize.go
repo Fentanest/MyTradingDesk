@@ -67,6 +67,9 @@ func normalizeKISProductMarket(request ProductMarketDataRequest, doc map[string]
 	if isOverseasDerivativeProduct(request.Product) {
 		return normalizeKISOverseasDerivative(request, doc)
 	}
+	if request.Product == "elw" && request.Operation != "instrument_detail" {
+		return normalizeKISELW(request, doc)
+	}
 	switch request.Operation {
 	case "snapshot":
 		row := firstMarketMap(doc["output"])
@@ -101,6 +104,53 @@ func normalizeKISProductMarket(request ProductMarketDataRequest, doc map[string]
 		return ProductMarketDataPayload{Components: normalizeComponents(doc["output2"], "stck_shrn_iscd", "hts_kor_isnm", "etf_cnfg_issu_rlim", "stck_prpr", "etf_vltn_amt", "tday_rsfl_rate")}, nil
 	}
 	return ProductMarketDataPayload{}, fmt.Errorf("KIS normalizer missing operation %q", request.Operation)
+}
+
+// normalizeKISELW maps the three official KIS ELW GET responses. Missing fields
+// stay empty; nothing is inferred or computed here.
+func normalizeKISELW(request ProductMarketDataRequest, doc map[string]any) (ProductMarketDataPayload, error) {
+	switch request.Operation {
+	case "snapshot":
+		row := firstMarketMap(doc["output"])
+		if len(row) == 0 {
+			row = firstMarketMap(doc["output1"])
+		}
+		return ProductMarketDataPayload{
+			Snapshot: &NormalizedSnapshot{
+				Name: mapString(row, "hts_kor_isnm"), Currency: "KRW",
+				LastPrice: absoluteMarketDecimal(row["elw_prpr"]), Change: marketDecimal(row["prdy_vrss"]), ChangeRate: marketDecimal(row["prdy_ctrt"]),
+				Volume: marketDecimal(row["acml_vol"]), PrevClose: absoluteMarketDecimal(row["elw_sdpr"]),
+				Open: absoluteMarketDecimal(row["elw_oprc"]), High: absoluteMarketDecimal(row["elw_hgpr"]), Low: absoluteMarketDecimal(row["elw_lwpr"]),
+			},
+			Derivative: &NormalizedDerivativeMetrics{
+				Underlying: mapString(row, "unas_isnm"), UnderlyingCode: mapString(row, "unas_shrn_iscd"),
+				UnderlyingPrice: absoluteMarketDecimal(row["unas_prpr"]), UnderlyingChangeRate: marketDecimal(row["unas_prdy_ctrt"]),
+				StrikePrice: absoluteMarketDecimal(row["acpr"]), TheoreticalPrice: marketDecimal(row["hts_thpr"]),
+				Disparity: marketDecimal(row["dprt"]), ATMClass: mapString(row, "atm_cls_name"),
+				ImpliedVolatility: marketDecimal(row["hts_ints_vltl"]), ApproachRate: marketDecimal(row["apprch_rate"]),
+				TickConversionPrice: marketDecimal(row["tick_conv_prc"]), WarningNote: mapString(row, "invt_epmd_cntt"),
+			},
+		}, nil
+	case "lp_metrics":
+		head := firstMarketMap(doc["output1"])
+		tail := firstMarketMap(doc["output2"])
+		return ProductMarketDataPayload{Derivative: &NormalizedDerivativeMetrics{
+			ConversionRate: marketDecimal(head["stck_cnvr_rate"]), Parity: marketDecimal(head["prit"]), Leverage: marketDecimal(head["lvrg_val"]),
+			Gearing: marketDecimal(head["gear"]), BreakevenRate: marketDecimal(head["prls_qryr_rate"]), CapitalSupportPoint: marketDecimal(head["cfp"]),
+			IntrinsicValue: marketDecimal(head["invl_val"]), TimeValue: marketDecimal(head["tmvl_val"]),
+			StrikePrice: absoluteMarketDecimal(head["acpr"]), KOBarrier: marketDecimal(head["elw_ko_barrier"]),
+			LPHoldingRate: marketDecimal(tail["lp_hldn_rate"]), LPHoldingVolume: marketDecimal(tail["lp_hvol"]),
+			ObservedDate: mapString(tail, "stck_bsop_date"),
+		}}, nil
+	case "derivative_metrics":
+		row := firstMarketMap(doc["output"])
+		return ProductMarketDataPayload{Derivative: &NormalizedDerivativeMetrics{
+			TheoreticalPrice: marketDecimal(row["hts_thpr"]), Delta: marketDecimal(row["delta_val"]), Gamma: marketDecimal(row["gama"]),
+			Theta: marketDecimal(row["theta"]), Vega: marketDecimal(row["vega"]), Rho: marketDecimal(row["rho"]),
+			ObservedDate: mapString(row, "stck_bsop_date"),
+		}}, nil
+	}
+	return ProductMarketDataPayload{}, fmt.Errorf("KIS ELW normalizer missing operation %q", request.Operation)
 }
 
 func normalizeLSProductMarket(request ProductMarketDataRequest, doc map[string]any) (ProductMarketDataPayload, error) {

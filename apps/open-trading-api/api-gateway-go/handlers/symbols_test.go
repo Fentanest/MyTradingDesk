@@ -339,3 +339,128 @@ func TestSymbolsSearchUSPreservesRetryWhenPrimaryLSMasterStillLoading(t *testing
 		t.Fatalf("partial_reason must be omitted while primary LS master is loading: %#v", doc)
 	}
 }
+
+func searchSymbolsDoc(t *testing.T, app *fiber.App, query string) map[string]any {
+	t.Helper()
+	resp, err := app.Test(httptest.NewRequest("GET", "/api/symbols/search?"+query, nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var doc map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestSymbolsSearchKRELWFilterRankingAndExactUncollectedWarning(t *testing.T) {
+	root := t.TempDir()
+	writeDeskMasters(t, root, []Symbol{
+		{Code: "005930", Name: "삼성전자", Market: "KOSPI", ETFGubun: "0", SecurityGroup: "01"},
+		{Code: "069500", Name: "KODEX 200", Market: "KOSPI", ETFGubun: "1", SecurityGroup: "08"},
+	}, nil)
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+
+	// Only the ELW master is missing: the warning names exactly it.
+	writeStage2KRCatalogs(t, root,
+		[]DomesticBondMaster{{Code: "KR2033022D33", Name: "국고채"}},
+		[]DomesticFOMaster{{Code: "101W09", Name: "코스피200 F", FOSubtype: "domestic_index_future"}})
+	for _, query := range []string{"market=kr&q=삼성&product_type=elw", "market=kr&q=삼성&product_type=all"} {
+		doc := searchSymbolsDoc(t, app, query)
+		if doc["partial"] != true || doc["partial_reason"] != "catalog_uncollected" || asString(doc["warning"]) != "ELW 마스터 미수집 — 설정에서 마스터 수집 후 검색 가능" {
+			t.Fatalf("%s: ELW-only uncollected metadata=%#v", query, doc)
+		}
+	}
+	// An ELW-less filter never warns about ELW.
+	if doc := searchSymbolsDoc(t, app, "market=kr&q=삼성&product_type=etf,etn"); doc["partial"] == true {
+		t.Fatalf("etf,etn must not warn about uncollected ELW: %#v", doc)
+	}
+
+	writeELWCatalog(t, root, []DomesticELWMaster{
+		{Code: "57JBHH", StandardCode: "KRA57JBHH000", Name: "샘플증권 삼성전자 콜 ELW 1호", IssuerName: "샘플증권", UnderlyingCodes: []string{"005930"}},
+		{Code: "58J297", StandardCode: "KRA58J297000", Name: "샘플증권 바스켓 풋 ELW 2호", IssuerName: "다른증권", IsBasket: true, UnderlyingCodes: []string{"000660", "035420"}},
+	})
+	all := searchSymbolsDoc(t, app, "market=kr&q=삼성&product_type=all")
+	if all["partial"] == true {
+		t.Fatalf("all masters collected must not be partial: %#v", all)
+	}
+	// 삼성전자(stock) ranks above the ELW whose name merely contains it.
+	items := asArray(all["items"])
+	if len(items) != 2 || asString(asMap(items[0])["product_type"]) != "stock" || asString(asMap(items[1])["product_type"]) != "elw" {
+		t.Fatalf("all ranking=%#v", all)
+	}
+	elw := asMap(items[1])
+	if elw["code"] != "57JBHH" || elw["product_label"] != "ELW" || elw["exchange"] != "krx" || elw["exchange_name"] != "KRX" {
+		t.Fatalf("ELW row=%#v", elw)
+	}
+	for query, wantCode := range map[string]string{
+		"q=57JBHH":       "57JBHH", // short code
+		"q=KRA58J297000": "58J297", // standard code (extra)
+		"q=다른증권":         "58J297", // issuer (extra)
+		"q=035420":       "58J297", // basket underlying code (extra)
+	} {
+		doc := searchSymbolsDoc(t, app, "market=kr&product_type=elw&"+query)
+		rows := asArray(doc["items"])
+		if len(rows) != 1 || asString(asMap(rows[0])["code"]) != wantCode || asString(asMap(rows[0])["product_type"]) != "elw" {
+			t.Fatalf("%s=%#v", query, doc)
+		}
+	}
+	// A stock-only filter returns no ELW rows, and a non-KRX exchange excludes ELW.
+	if doc := searchSymbolsDoc(t, app, "market=kr&q=ELW&product_type=stock"); len(asArray(doc["items"])) != 0 {
+		t.Fatalf("stock filter leaked ELW: %#v", doc)
+	}
+	if doc := searchSymbolsDoc(t, app, "market=kr&q=57JBHH&product_type=elw&exchange=kospi"); len(asArray(doc["items"])) != 0 {
+		t.Fatalf("exchange=kospi must exclude KRX ELW: %#v", doc)
+	}
+}
+
+func TestSymbolsSearchKRStockMasterLoadingKeepsRetryReasonOverUncollectedCatalogs(t *testing.T) {
+	// No KR stock master -> seed list (partial=true) while bonds, FO and ELW are all uncollected too.
+	root := t.TempDir()
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+
+	doc := searchSymbolsDoc(t, app, "market=kr&q=삼성&product_type=all")
+	if doc["partial"] != true {
+		t.Fatalf("seed master must stay partial: %#v", doc)
+	}
+	if _, has := doc["partial_reason"]; has {
+		t.Fatalf("uncollected bond/FO/ELW must not overwrite the loading state's retry reason: %#v", doc)
+	}
+}
+
+func TestSymbolsSearchUSUnconfirmedVenueWarningKeepsMissingCatalogNotice(t *testing.T) {
+	root := t.TempDir()
+	lsCacheRaw, _ := json.Marshal(lsOverseasSymbolCacheFile{
+		Source: lsOverseasCacheSource, Natcode: "US", Exgubun: "0", FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		Items: []lsOverseasSymbol{
+			{KeySymbol: "ZZZZ9", Symbol: "ZZZZ9", Exchange: "", EnglishName: "Unconfirmed Venue Corp", Currency: "USD"},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(root, "ls_overseas_symbols_US_0.json"), lsCacheRaw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+
+	doc := searchSymbolsDoc(t, app, "market=us&q=ZZZZ9&product_type=all")
+	want := "거래소 미확인 1건 — 티커로 검색하면 거래소를 확인합니다 · 미국 ETF·ETN 분류 카탈로그 미수집"
+	if doc["partial"] != true || asString(doc["warning"]) != want {
+		t.Fatalf("unconfirmed venue + missing catalog must keep both notices: %#v", doc)
+	}
+}
+
+func TestSymbolsSearchUSIgnoresELWProductType(t *testing.T) {
+	root := t.TempDir()
+	writeELWCatalog(t, root, []DomesticELWMaster{{Code: "57JBHH", Name: "샘플 ELW"}})
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+	doc := searchSymbolsDoc(t, app, "market=us&q=57JBHH&product_type=elw")
+	for _, raw := range asArray(doc["items"]) {
+		if asString(asMap(raw)["product_type"]) == "elw" {
+			t.Fatalf("US search must never return ELW rows: %#v", doc)
+		}
+	}
+}

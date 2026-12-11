@@ -1,0 +1,8 @@
+{
+  "_fixture": {"kind":"official-schema-replay","source":"examples_llm/elw/sensitivity_trend_daily/sensitivity_trend_daily.py","selector":"FHPEW02830200","broker_egress":false},
+  "rt_cd":"0","msg_cd":"MCA00000","msg1":"정상처리 되었습니다.",
+  "output":[
+    {"stck_bsop_date":"20261210","elw_prpr":"120","prdy_vrss":"-5","prdy_vrss_sign":"5","prdy_ctrt":"-4.00","hts_thpr":"118.40","delta_val":"0.4034","gama":"0.0000","theta":"-0.5843","vega":"0.9954","rho":"0.3529"},
+    {"stck_bsop_date":"20261209","elw_prpr":"125","prdy_vrss":"0","prdy_vrss_sign":"3","prdy_ctrt":"0.00","hts_thpr":"124.10","delta_val":"0.4192","gama":"0.0000","theta":"-0.5531","vega":"0.9786","rho":"0.3611"}
+  ]
+}

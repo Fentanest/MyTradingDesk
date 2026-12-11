@@ -1,0 +1,12 @@
+{
+  "_fixture": {"kind":"official-schema-replay","source":"examples_llm/elw/lp_trade_trend/lp_trade_trend.py","selector":"FHPEW03760000","broker_egress":false},
+  "rt_cd":"0","msg_cd":"MCA00000","msg1":"정상처리 되었습니다.",
+  "output1":{
+    "elw_prpr":"120","stck_cnvr_rate":"0.010000","prit":"95.20","lvrg_val":"8.450000","gear":"593.3333",
+    "prls_qryr_rate":"5.1000","cfp":"-1.7100","invl_val":"0.00","tmvl_val":"120.00","acpr":"75000.00","elw_ko_barrier":"0.00"
+  },
+  "output2":[
+    {"stck_bsop_date":"20261210","elw_prpr":"120","lp_seln_qty":"30030","lp_seln_avrg_unpr":"120","lp_shnu_qty":"84810","lp_shnu_avrg_unpr":"118","lp_hvol":"7999900","lp_hldn_rate":"99.99","apprch_rate":"5.34"},
+    {"stck_bsop_date":"20261209","elw_prpr":"125","lp_seln_qty":"73510","lp_seln_avrg_unpr":"125","lp_shnu_qty":"74440","lp_shnu_avrg_unpr":"124","lp_hvol":"7945120","lp_hldn_rate":"99.31","apprch_rate":"5.10"}
+  ]
+}

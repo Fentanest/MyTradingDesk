@@ -230,6 +230,10 @@ async fn engine_main() -> i32 {
                 if let Err(error) = master::refresh_kis_domestic_fo(&state.http, &fo_path).await {
                     tracing::warn!("KIS domestic FO master refresh: {error}");
                 }
+                let elw_path = catalog_dir.join("elw.json");
+                if let Err(error) = master::refresh_kis_elw(&state.http, &elw_path).await {
+                    tracing::warn!("KIS ELW master refresh: {error}");
+                }
             }
         });
     }
@@ -1215,6 +1219,19 @@ async fn symbols_collect(State(state): State<Arc<EngineState>>) -> Json<Value> {
                     None
                 }
             };
+            let elw_count = match master::refresh_kis_elw(
+                &state.http,
+                &catalog_dir.join("elw.json"),
+            )
+            .await
+            {
+                Ok(n) => Some(n),
+                Err(error) => {
+                    tracing::warn!("KIS ELW master refresh: {error}");
+                    warnings.push(format!("elw: {error}"));
+                    None
+                }
+            };
             let mut resp = json!({
                 "status": "success",
                 "source": "kis-master",
@@ -1227,6 +1244,9 @@ async fn symbols_collect(State(state): State<Arc<EngineState>>) -> Json<Value> {
                 }
                 if let Some(n) = fo_count {
                     obj.insert("fo_count".to_string(), json!(n));
+                }
+                if let Some(n) = elw_count {
+                    obj.insert("elw_count".to_string(), json!(n));
                 }
                 if !warnings.is_empty() {
                     obj.insert("catalog_warnings".to_string(), json!(warnings));
