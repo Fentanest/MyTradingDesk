@@ -117,6 +117,17 @@ pub(crate) async fn us_master_collect(
         Ok(mut out) => {
             if let Value::Object(ref mut map) = out {
                 map.insert("force".into(), json!(force));
+                // 해외선물(LS o3101) 보조 수집 — 미구성·실패해도 주식 응답은 success 그대로다.
+                if crate::ls_rest::LsAuth::from_env(reqwest::Client::new()).is_some() {
+                    match fo::refresh_if_due(&state.data_root, force).await {
+                        Ok(n) => {
+                            map.insert("overseas_fo_count".into(), json!(n));
+                        }
+                        Err(err) => {
+                            map.insert("overseas_fo_error".into(), json!(err.to_string()));
+                        }
+                    }
+                }
             }
             Json(out)
         }
@@ -839,6 +850,9 @@ pub async fn collect_and_promote(data_root: &str, force: bool) -> Result<Value> 
     collect_and_promote_at(data_root, force, MASTER_BASE_URL).await
 }
 
+#[path = "us_fo_master.rs"]
+pub(crate) mod fo;
+
 /// 기동 1회 수집과 화면 갱신이 겹쳐도 한 번만 받는다(국내 `KIS_MASTER_REFRESH` 와 같은 모양).
 static US_MASTER_COLLECT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -846,7 +860,12 @@ static US_MASTER_COLLECT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 /// (예: 첫 수집에서 승격 실패) 한 번 수집·승격한다. 기동에서 spawn 으로 부르며 정기 주기는 없다.
 /// 카탈로그의 승격까지 끝나 있으면 `None`(아무 요청도 하지 않는다).
 pub async fn collect_if_missing(data_root: &str) -> Option<Result<Value>> {
-    collect_if_missing_at(data_root, MASTER_BASE_URL).await
+    let stock = collect_if_missing_at(data_root, MASTER_BASE_URL).await;
+    // 해외선물(LS o3101)은 주식 수집과 독립이다 — 실패해도 주식 반환값에 영향이 없다.
+    if let Some(Err(err)) = fo::collect_if_missing(data_root).await {
+        tracing::warn!("해외선물 마스터(o3101) 수집 실패: {err}");
+    }
+    stock
 }
 
 async fn collect_if_missing_at(data_root: &str, base: &str) -> Option<Result<Value>> {
