@@ -37,8 +37,17 @@ pub(crate) fn file_state(path: &Path) -> Result<FileState> {
         ctime: (m.ctime(), m.ctime_nsec()),
     })
 }
-static CACHE: LazyLock<Mutex<BTreeMap<PathBuf, Arc<LiveSnapshot>>>> =
+/// `active` is the generation served to readers. `prepared` is the next
+/// generation built before the import-expiry boundary so the request path never
+/// re-reads the 38MB artifact at the boundary.
+struct Slot {
+    active: Arc<LiveSnapshot>,
+    prepared: Option<Arc<LiveSnapshot>>,
+}
+static CACHE: LazyLock<Mutex<BTreeMap<PathBuf, Slot>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
+const BOUNDARY_LEAD: std::time::Duration = std::time::Duration::from_secs(30);
+const BOUNDARY_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Day {
@@ -255,38 +264,81 @@ pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
 }
 fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSnapshot>> {
     let path = PathBuf::from(root).join("shared/wts-calendar.json");
-    let mut cache = CACHE
-        .lock()
-        .map_err(|_| anyhow::anyhow!("wts calendar cache poisoned"))?;
     let state = file_state(&path)?;
     if state.len > calendar_contract::MAX_MARKET_BYTES {
         bail!("wts_calendar_byte_cap");
     }
     let contract = Contract::load()?;
-    if let Some(old) = cache.get(&path) {
-        if old.official_current_at(now)
-            && state == old.file_state
-            && contract.sha256 == old.contract.sha256
-        {
-            return Ok(Arc::clone(old));
+    let old = {
+        let mut cache = CACHE
+            .lock()
+            .map_err(|_| anyhow::anyhow!("wts calendar cache poisoned"))?;
+        match cache.get_mut(&path) {
+            Some(slot) => {
+                if slot.active.official_current_at(now)
+                    && state == slot.active.file_state
+                    && contract.sha256 == slot.active.contract.sha256
+                {
+                    return Ok(Arc::clone(&slot.active));
+                }
+                // A prepared generation is promoted only while still exactly current;
+                // otherwise it is discarded so a stale generation never survives.
+                if let Some(next) = slot.prepared.take() {
+                    if next.official_current_at(now)
+                        && state == next.file_state
+                        && contract.sha256 == next.contract.sha256
+                    {
+                        slot.active = Arc::clone(&next);
+                        return Ok(next);
+                    }
+                }
+                Some(Arc::clone(&slot.active))
+            }
+            None => None,
         }
+    };
+    // Build outside the lock so readers of a valid generation never wait on file I/O.
+    let snapshot = build_snapshot_at(root, now, old.as_ref())?;
+    CACHE
+        .lock()
+        .map_err(|_| anyhow::anyhow!("wts calendar cache poisoned"))?
+        .insert(
+            path,
+            Slot {
+                active: Arc::clone(&snapshot),
+                prepared: None,
+            },
+        );
+    Ok(snapshot)
+}
+/// Builds a snapshot from disk as of `now`. Does not touch the cache.
+fn build_snapshot_at(
+    root: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    old: Option<&Arc<LiveSnapshot>>,
+) -> Result<Arc<LiveSnapshot>> {
+    let path = PathBuf::from(root).join("shared/wts-calendar.json");
+    #[cfg(test)]
+    tests::build_hook(&path);
+    let state = file_state(&path)?;
+    if state.len > calendar_contract::MAX_MARKET_BYTES {
+        bail!("wts_calendar_byte_cap");
     }
+    let contract = Contract::load()?;
     let raw = fs::read(&path)?;
     if file_state(&path)? != state || raw.len() as u64 != state.len {
         bail!("calendar changed during load");
     }
     let digest = calendar_contract::hash(&raw);
-    if let Some(old) = cache.get(&path) {
+    if let Some(old) = old {
         if old.official_current_at(now)
             && digest == old.digest
             && contract.sha256 == old.contract.sha256
         {
-            let updated = Arc::new(LiveSnapshot {
+            return Ok(Arc::new(LiveSnapshot {
                 file_state: state,
                 ..(**old).clone()
-            });
-            cache.insert(path, Arc::clone(&updated));
-            return Ok(updated);
+            }));
         }
     }
     let doc: Document = serde_json::from_slice(&raw)?;
@@ -479,8 +531,99 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
     if file_state(&snapshot.path)? != snapshot.file_state || !snapshot.official_current_at(now) {
         bail!("calendar changed during load");
     }
-    cache.insert(path, Arc::clone(&snapshot));
     Ok(snapshot)
+}
+
+/// One step of the boundary prewarmer (blocking; run it inside `spawn_blocking`).
+/// Builds the next generation `BOUNDARY_LEAD` before the active import expiry and
+/// returns how long to wait before the next step.
+pub(crate) fn prepare_boundary_step(
+    root: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> std::time::Duration {
+    let path = PathBuf::from(root).join("shared/wts-calendar.json");
+    let (active, has_prepared) = match CACHE.lock() {
+        Ok(cache) => match cache.get(&path) {
+            Some(slot) => (Arc::clone(&slot.active), slot.prepared.is_some()),
+            None => return BOUNDARY_POLL,
+        },
+        Err(_) => return BOUNDARY_POLL,
+    };
+    let Some(expiry) = active.import_expires else {
+        return BOUNDARY_POLL;
+    };
+    let until = |at: chrono::DateTime<chrono::Utc>| (at - now).to_std().unwrap_or_default();
+    if has_prepared {
+        if now >= expiry {
+            // Request path promotes or discards; promote early here when still exact.
+            if let (Ok(state), Ok(contract)) = (file_state(&path), Contract::load()) {
+                if let Ok(mut cache) = CACHE.lock() {
+                    if let Some(slot) = cache.get_mut(&path) {
+                        if Arc::ptr_eq(&slot.active, &active) {
+                            if let Some(next) = slot.prepared.take() {
+                                if next.official_current_at(now)
+                                    && state == next.file_state
+                                    && contract.sha256 == next.contract.sha256
+                                {
+                                    slot.active = next;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return BOUNDARY_POLL;
+        }
+        return until(expiry).min(BOUNDARY_POLL);
+    }
+    if now >= expiry {
+        // Missed boundary: the request path reloads at the current time.
+        return BOUNDARY_POLL;
+    }
+    let lead = expiry - chrono::Duration::from_std(BOUNDARY_LEAD).unwrap();
+    if now < lead {
+        return until(lead).min(BOUNDARY_POLL);
+    }
+    match build_snapshot_at(root, expiry, Some(&active)) {
+        Ok(next) => {
+            if let Ok(mut cache) = CACHE.lock() {
+                if let Some(slot) = cache.get_mut(&path) {
+                    if Arc::ptr_eq(&slot.active, &active) {
+                        slot.prepared = Some(next);
+                    }
+                }
+            }
+        }
+        Err(error) => tracing::warn!("WTS calendar boundary generation failed: {error:#}"),
+    }
+    BOUNDARY_POLL
+}
+
+/// Warms the calendar once at boot and keeps the next generation prepared ahead of
+/// every import-expiry boundary, so no request ever rebuilds at the boundary.
+pub(crate) fn spawn_boundary_prewarmer(data_root: String) {
+    tokio::spawn(async move {
+        if PathBuf::from(&data_root)
+            .join("shared/wts-calendar.json")
+            .exists()
+        {
+            let root = data_root.clone();
+            match tokio::task::spawn_blocking(move || load(&root).map(|_| ())).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!("WTS calendar warm load failed: {error:#}"),
+                Err(error) => tracing::warn!("WTS calendar warm load panicked: {error}"),
+            }
+        }
+        loop {
+            let root = data_root.clone();
+            let wait = tokio::task::spawn_blocking(move || {
+                prepare_boundary_step(&root, chrono::Utc::now())
+            })
+            .await
+            .unwrap_or(BOUNDARY_POLL);
+            tokio::time::sleep(wait.max(std::time::Duration::from_millis(250))).await;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -525,6 +668,121 @@ pub(crate) fn write_fixture(root: &std::path::Path, entries: Vec<MarketCalendarE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    type Hook = (PathBuf, mpsc::Sender<()>, mpsc::Receiver<()>);
+    static BUILD_HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+    /// Test seam: pauses the first build of the hooked path until released.
+    pub(super) fn build_hook(path: &Path) {
+        let hook = {
+            let mut g = BUILD_HOOK.lock().unwrap();
+            if g.as_ref().is_some_and(|h| h.0 == path) {
+                g.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, entered, release)) = hook {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+    }
+    fn boundary_fixture(
+        name: &str,
+    ) -> (
+        crate::test_temp::TestTempDir,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    ) {
+        let t = crate::test_temp::TestTempDir::new(name);
+        fs::create_dir_all(t.path().join("shared")).unwrap();
+        let raw =
+            fs::read(calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"))
+                .unwrap();
+        fs::write(t.path().join("shared/wts-calendar.json"), raw).unwrap();
+        let root = t.path().to_str().unwrap().to_string();
+        let expiry = chrono::Utc::now() + chrono::Duration::hours(1);
+        let active = load(&root).unwrap();
+        let path = t.path().join("shared/wts-calendar.json");
+        let mut aged = (*active).clone();
+        aged.import_expires = Some(expiry);
+        CACHE.lock().unwrap().get_mut(&path).unwrap().active = Arc::new(aged);
+        (t, root, expiry)
+    }
+    fn slot(root: &str) -> (Arc<LiveSnapshot>, Option<Arc<LiveSnapshot>>) {
+        let c = CACHE.lock().unwrap();
+        let s = &c[&PathBuf::from(root).join("shared/wts-calendar.json")];
+        (Arc::clone(&s.active), s.prepared.clone())
+    }
+    fn set_prepared_expiry(root: &str, at: chrono::DateTime<chrono::Utc>) -> Arc<LiveSnapshot> {
+        let mut c = CACHE.lock().unwrap();
+        let s = c
+            .get_mut(&PathBuf::from(root).join("shared/wts-calendar.json"))
+            .unwrap();
+        let mut p = (**s.prepared.as_ref().unwrap()).clone();
+        p.import_expires = Some(at);
+        let p = Arc::new(p);
+        s.prepared = Some(Arc::clone(&p));
+        p
+    }
+    fn s30(n: i64) -> chrono::Duration {
+        chrono::Duration::seconds(n)
+    }
+    #[test]
+    fn boundary_prepared_generation_promotes_without_reload_and_never_early() {
+        let (_t, root, expiry) = boundary_fixture("rt3-116-promote");
+        let (active, _) = slot(&root);
+        // Far from the boundary: nothing is built.
+        assert!(prepare_boundary_step(&root, expiry - s30(120)) <= BOUNDARY_POLL);
+        assert!(slot(&root).1.is_none());
+        // Inside the lead window: the next generation is prepared.
+        prepare_boundary_step(&root, expiry - s30(20));
+        let prepared = set_prepared_expiry(&root, expiry + s30(3600));
+        // Before the boundary the active generation is still served.
+        assert!(Arc::ptr_eq(
+            &load_at(&root, expiry - s30(1)).unwrap(),
+            &active
+        ));
+        // At the boundary the prepared generation is promoted with no file re-read.
+        let at = load_at(&root, expiry).unwrap();
+        assert!(Arc::ptr_eq(&at, &prepared));
+        assert!(slot(&root).1.is_none());
+        // Past the new generation's own expiry it is never served again.
+        let later = load_at(&root, expiry + s30(3600)).unwrap();
+        assert!(!Arc::ptr_eq(&later, &prepared));
+    }
+    #[test]
+    fn boundary_prepared_generation_is_discarded_when_file_changes_and_fails_closed() {
+        let (t, root, expiry) = boundary_fixture("rt3-116-discard");
+        prepare_boundary_step(&root, expiry - s30(20));
+        assert!(slot(&root).1.is_some());
+        fs::write(t.path().join("shared/wts-calendar.json"), b"{invalid").unwrap();
+        assert!(load_at(&root, expiry).is_err());
+        assert!(slot(&root).1.is_none());
+    }
+    #[test]
+    fn boundary_build_does_not_block_readers_of_the_active_generation() {
+        let (t, root, expiry) = boundary_fixture("rt3-116-nolock");
+        let (active, _) = slot(&root);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        *BUILD_HOOK.lock().unwrap() = Some((
+            t.path().join("shared/wts-calendar.json"),
+            entered_tx,
+            release_rx,
+        ));
+        let r = root.clone();
+        let builder = std::thread::spawn(move || prepare_boundary_step(&r, expiry - s30(20)));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let r = root.clone();
+        std::thread::spawn(move || tx.send(load_at(&r, expiry - s30(20)).unwrap()).unwrap());
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        release_tx.send(()).unwrap();
+        builder.join().unwrap();
+        assert!(Arc::ptr_eq(&got.expect("reader blocked by build"), &active));
+    }
     #[test]
     fn p2b_f1_cache_reuses_and_refreshes_generation() {
         let test_temp = crate::test_temp::TestTempDir::new("p2b-f1-cache");
