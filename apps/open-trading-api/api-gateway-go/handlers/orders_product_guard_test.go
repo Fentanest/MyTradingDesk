@@ -182,3 +182,44 @@ func TestDomesticExecuteDryRunStillPassesForListedStock(t *testing.T) {
 		t.Fatalf("listed stock was blocked: %d %s", status, raw)
 	}
 }
+
+// Raw domestic proxy non-cancel mutations (new/revise/reserve) without PDNO
+// cannot prove the product family and must fail closed with 422 before sending.
+// Plain cancels without PDNO stay allowed so existing orders remain cancellable.
+func TestDomesticProxyNonCancelWithoutPDNOFailsClosed422(t *testing.T) {
+	e := newUOEnv(t)
+	e.d.OrderAuthority = fixedOrderTestAuthority()
+	const want = "국내 주식 주문 요청에 종목코드(PDNO)가 필요합니다"
+	blocked := []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"order-rvsecncl modify", "/api/domestic-stock/order/order-rvsecncl", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "RVSE_CNCL_DVSN_CD": "01", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "1000"}},
+		{"order-rvsecncl blank PDNO", "/api/domestic-stock/order/order-rvsecncl", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "PDNO": "   ", "RVSE_CNCL_DVSN_CD": "01", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "1000"}},
+		{"order-cash new", "/api/domestic-stock/order/order-cash", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "1000", "ord_dv": "buy"}},
+		{"order-resv reserve", "/api/domestic-stock/order/order-resv", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "1000"}},
+		{"order-resv-rvsecncl modify", "/api/domestic-stock/order/order-resv-rvsecncl", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "ord_type": "modify"}},
+	}
+	for _, rq := range blocked {
+		status, _, raw := uoDo(t, e.app, "POST", rq.path, "kis", rq.body)
+		if status != 422 || !strings.Contains(string(raw), want) {
+			t.Fatalf("%s: expected 422 fail-closed, got %d %s", rq.name, status, raw)
+		}
+	}
+	if e.proxyCalls.Load() != 0 || e.kiwoomCalls.Load() != 0 || e.tossCalls.Load() != 0 {
+		t.Fatalf("missing-PDNO non-cancel reached broker/core: core=%d kiwoom=%d toss=%d", e.proxyCalls.Load(), e.kiwoomCalls.Load(), e.tossCalls.Load())
+	}
+	allowed := []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"order-rvsecncl cancel", "/api/domestic-stock/order/order-rvsecncl", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "RVSE_CNCL_DVSN_CD": "02", "ORD_DVSN": "00", "ORD_QTY": "1", "ORD_UNPR": "0"}},
+		{"order-resv-rvsecncl cancel", "/api/domestic-stock/order/order-resv-rvsecncl", map[string]any{"CANO": "12345678", "ACNT_PRDT_CD": "01", "ord_type": "cancel"}},
+	}
+	for _, rq := range allowed {
+		status, _, raw := uoDo(t, e.app, "POST", rq.path, "kis", rq.body)
+		if status != 200 {
+			t.Fatalf("%s: plain cancel without PDNO was blocked: %d %s", rq.name, status, raw)
+		}
+	}
+}
