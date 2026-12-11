@@ -237,6 +237,22 @@ func (c *Client) invalidateTokenIf(profile, token string) error {
 	return c.cache.InvalidateIf(token)
 }
 
+// CachedAccountRef returns the non-secret account scope from the cached
+// brokerage account without any network call; "" when nothing is cached. The
+// raw account string is only handed to hashFn and never leaves this package.
+func (c *Client) CachedAccountRef(profile string, hashFn func(rawAccount string) string) string {
+	if c == nil || hashFn == nil {
+		return ""
+	}
+	c.mu.Lock()
+	account := c.account.Account
+	c.mu.Unlock()
+	if account.AccountSeq == 0 || account.AccountNo == "" {
+		return ""
+	}
+	return hashFn(account.AccountNo + "|" + strconv.FormatInt(account.AccountSeq, 10))
+}
+
 func (c *Client) Account(ctx context.Context, profile string) (Account, error) {
 	if c == nil || c.cfg == nil {
 		return Account{}, fmt.Errorf("config not loaded")
