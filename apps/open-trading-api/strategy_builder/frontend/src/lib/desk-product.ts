@@ -1,0 +1,114 @@
+/**
+ * 데스크 상품군 판정 단일 원천 — 순수 TypeScript, `"use client"` 금지.
+ *
+ * Server Component(`app/markets/page.tsx`), 공용 훅(`useDeskController`),
+ * 라이브 훅(`useDeskLiveData`), 데스크톱·모바일 컴포넌트가 **모두 이 모듈에서**
+ * 상품군 판정을 가져온다. 여기서 시장(kr/us) 분기를 만들지 않는다 — 국장·미장
+ * 공용 1경로를 유지한다.
+ */
+
+import type { DeskProductType } from "@/lib/api/product-info";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+
+/** `KR` 12자리 채권 표준코드 */
+const KR_BOND_CODE = /^KR[0-9A-Z]{10}$/;
+/** 국내 선물·옵션 6~9자리 영숫자(명시 상품군일 때) */
+const DOMESTIC_FO_ANY = /^[0-9A-Z]{6,9}$/;
+/** 명시 상품군이 없을 때 안전하게 파생코드로 인정하는 8~9자리 영숫자 */
+const DOMESTIC_FO_DERIVED = /^[0-9A-Z]{8,9}$/;
+
+const NON_STOCK_PRODUCTS: ReadonlySet<DeskProductType> = new Set([
+  "etf",
+  "etn",
+  "domestic_bond",
+  "domestic_fo",
+  "elw",
+  "overseas_fo",
+]);
+
+const READ_ONLY_PRODUCTS: ReadonlySet<DeskProductType> = new Set([
+  "domestic_bond",
+  "domestic_fo",
+  "elw",
+  "overseas_fo",
+]);
+
+const EXPLICIT_PRODUCTS: ReadonlySet<DeskProductType> = new Set([
+  "stock",
+  "etf",
+  "etn",
+  "domestic_bond",
+  "domestic_fo",
+  "elw",
+  "overseas_fo",
+]);
+
+function asExplicitProductType(value?: string | null): DeskProductType | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim();
+  return EXPLICIT_PRODUCTS.has(normalized as DeskProductType)
+    ? (normalized as DeskProductType)
+    : undefined;
+}
+
+/**
+ * 주식 외 상품(ETF·ETN·채권·선옵·ELW·해외선옵)인가 — 주식 전용 섹션 숨김 판정.
+ * `productInfo` 가 없거나 `stock` 이면 주식 화면 그대로다.
+ */
+export function isNonStockProductInfo(
+  info?: { productType?: DeskProductType | null } | null,
+): boolean {
+  const productType = info?.productType;
+  return Boolean(productType && NON_STOCK_PRODUCTS.has(productType));
+}
+
+/** 데스크 신규 주문을 지원하지 않고 조회 전용인 상품군인가. */
+export function isReadOnlyDeskProduct(productType?: DeskProductType | null): boolean {
+  return Boolean(productType && READ_ONLY_PRODUCTS.has(productType));
+}
+
+/**
+ * 국장 종목코드 정규화 — 채권 표준코드·선옵 단축/표준코드·기존 6자리 주식/ETF/ETN.
+ *
+ * `src/lib/domestic-stock-code.ts` 의 `normalizeDomesticStockCode`(6자리 전용)는
+ * 불변으로 두고, 그 위에 2단계 상품군 코드만 확장한다.
+ */
+export function normalizeDeskDomesticSymbol(
+  code?: string | null,
+  productType?: DeskProductType | null,
+): string {
+  if (typeof code !== "string") return "";
+  const trimmed = code.trim();
+  if (!/^[0-9A-Za-z]+$/.test(trimmed)) return "";
+  const upper = trimmed.toUpperCase();
+
+  if (KR_BOND_CODE.test(upper)) return upper;
+
+  if (productType === "domestic_fo") {
+    // 명시 선옵이면 6~9자리 모두 허용(`101W09`/`A01609`/`A0169000`/`201W09440`).
+    if (DOMESTIC_FO_ANY.test(upper) && !KR_BOND_CODE.test(upper)) return upper;
+  } else if (DOMESTIC_FO_DERIVED.test(upper) && !upper.startsWith("KR")) {
+    // 상품군 미지정이면 기존 6자리 주식과 충돌하지 않도록 8~9자리만 파생코드로 인정.
+    return upper;
+  }
+
+  return normalizeDomesticStockCode(trimmed);
+}
+
+/**
+ * URL 직접 진입 시 첫 프레임에 상품군을 확정한다.
+ * 명시 `explicit` 우선, 없으면 코드 패턴으로 보수적으로 추론한다.
+ */
+export function inferDomesticDeskProductType(
+  code?: string | null,
+  explicit?: string | null,
+): DeskProductType | undefined {
+  const declared = asExplicitProductType(explicit);
+  if (declared) return declared;
+  if (typeof code !== "string") return undefined;
+  const upper = code.trim().toUpperCase();
+  if (!upper) return undefined;
+  if (KR_BOND_CODE.test(upper)) return "domestic_bond";
+  if (DOMESTIC_FO_DERIVED.test(upper) && !upper.startsWith("KR")) return "domestic_fo";
+  return undefined;
+}

@@ -44,23 +44,6 @@ export type SystemSocketReservations = {
 
 export type SystemStatus = {
   official_calendar?: OfficialCalendarStatus;
-  gateway?: {
-    retired_routes?: {
-      mode: "register" | "observe";
-      observe_since?: string;
-      boot_seq?: number;
-      observe_degraded: boolean;
-      durable_write_error: boolean;
-      groups: Record<string, {
-        calls: number;
-        last_call_at?: string;
-        keys: number;
-        previous_boots_calls?: number;
-        previous_boots_last_call_at?: string;
-        previous_boots_keys?: number;
-      }>;
-    };
-  };
   schema_version: number;
   status: string;
   checked_at: string;

@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   domesticVenueFor,
   overseasOrderExchangeForRoute,
+  usRouteAt,
 } from "./DeskTradePanel";
 
 test("국장 주문 거래소는 세션과 브로커 능력으로 결정한다", () => {
@@ -88,4 +89,71 @@ test("같은 주문 버튼은 시장 이름 대신 지원 주문유형 목록을
       assert.equal(html.includes(">시장가</button>"), supportedOrderTypes.includes("market"));
     }
   }
+});
+
+test("조회 전용 상품은 주문 입력 대신 잠금 카드만 그린다", () => {
+  const controller = {
+    orderUnsupported: true,
+    symbolUnconfirmed: false,
+    state: {},
+  } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"];
+  const html = renderToStaticMarkup(createElement(DeskTradePanel, { presentation: KR_PRESENTATION, controller }));
+  assert.match(html, /data-testid="order-ticket-unsupported"/);
+  assert.match(html, /조회 전용/);
+  assert.match(html, /이 상품군은 데스크 주문을 지원하지 않습니다/);
+  assert.doesNotMatch(html, /주문 전송|주문 점검|매수가능|주문 가능/);
+});
+
+test("미장 상품 기본정보(CTPF1702R) 502 실패 시 오류 문구와 다시 조회 버튼을 숨기지 않고 표시한다", () => {
+  const controller = {
+    orderUnsupported: false,
+    symbolUnconfirmed: false,
+    market: "us",
+    provider: "kis",
+    providerLabel: "한국투자증권",
+    supportedOrderTypes: ["limit"],
+    estimatedAmount: 0,
+    effectivePrice: 0,
+    displayBuyable: null,
+    maxQuantity: 0,
+    state: {
+      side: "BUY",
+      priceType: "limit",
+      quantity: "1",
+      price: "100",
+      dryRun: true,
+      usReference: {
+        key: "k",
+        daytimeSupported: null,
+        holiday: false,
+        note: "해외 상품 기본정보 조회 실패",
+      },
+    },
+    retryReference: () => {},
+  } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"];
+  const html = renderToStaticMarkup(createElement(DeskTradePanel, { presentation: US_PRESENTATION, controller }));
+  assert.match(html, /data-testid="us-reference-info-error"/);
+  assert.match(html, /해외 상품 기본정보 조회 실패/);
+  assert.match(html, />다시 조회<\/button>/);
+});
+
+test("주간거래 시간대에 CTPF1702R 조회가 실패하면 주간주문 경로를 차단한다", () => {
+  // 2026-12-11 12:00 KST (금요일 미국 주간거래 창)
+  const daytimeMs = Date.parse("2026-12-11T03:00:00Z");
+  const blocked = usRouteAt(
+    daytimeMs,
+    { key: "k", daytimeSupported: null, holiday: false, note: "해외 상품 기본정보 조회 실패" },
+    true,
+    "kis",
+  );
+  assert.equal(blocked.route, null);
+  assert.equal(blocked.label, "주간거래 지원 여부 확인 실패");
+
+  const allowed = usRouteAt(
+    daytimeMs,
+    { key: "k", daytimeSupported: true, holiday: false, note: null },
+    true,
+    "kis",
+  );
+  assert.equal(allowed.route, "daytime-order");
 });

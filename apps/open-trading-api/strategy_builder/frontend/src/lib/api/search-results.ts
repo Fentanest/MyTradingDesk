@@ -1,7 +1,7 @@
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import { koreanOnlyText } from "./client";
 
-export type SearchState = { partial?: boolean; warning?: string; stale?: boolean; master_fetched_at?: string };
+export type SearchState = { partial?: boolean; warning?: string; stale?: boolean; master_fetched_at?: string; partial_reason?: string };
 export type SearchLifecycle<T> = {
   onResult?: (result: T) => void;
   isCancelled?: () => boolean;
@@ -46,7 +46,8 @@ export async function searchWithPartialRetry<T extends SearchState>(
   const first = await load();
   if (isCancelled()) return first;
   onResult?.(first);
-  if (!first.partial) return first;
+  // 마스터 미수집 안내는 1.5초 뒤 같은 응답이 돌아올 뿐이라 중복 재시도를 생략한다.
+  if (!first.partial || first.partial_reason === "catalog_uncollected") return first;
   await wait();
   if (isCancelled()) return first;
   try {

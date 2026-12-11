@@ -7,6 +7,8 @@ import { SessionMenu } from "@/components/session/SessionMenu";
 import type { LsMarketStatus, LsRealtimeVI } from "@/lib/api/market";
 import { useSheetHistory } from "@/hooks/useSheetHistory";
 import type { DeskMobileTab, DeskMobileTabId } from "../types";
+import type { DeskProductType } from "@/lib/api/product-info";
+import { inferDomesticDeskProductType, isReadOnlyDeskProduct } from "@/lib/desk-product";
 import type { DeskController } from "../useDeskController";
 import { DeskMobileHome } from "./DeskMobileHome";
 import { DeskMobileSymbol } from "./DeskMobileSymbol";
@@ -39,14 +41,16 @@ export function DeskMobileShell({
   const symbolScreen = useSheetHistory("desk-symbol");
   const [activeTab, setActiveTab] = useState<DeskMobileTabId>("orderbook");
   useEffect(() => {
+    const idleTab = controller.readOnlyProduct ? "info" : "chart";
     controller.setEntryVisible(symbolScreen.open);
-    controller.setTab(symbolScreen.open && (activeTab === "flow" || activeTab === "intraday") ? activeTab : "chart");
-    return () => { controller.setEntryVisible(false); controller.setTab("chart"); };
-  }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible]);
+    controller.setTab(symbolScreen.open && (activeTab === "flow" || activeTab === "intraday" || activeTab === "info") ? activeTab : idleTab);
+    return () => { controller.setEntryVisible(false); controller.setTab(idleTab); };
+  }, [symbolScreen.open, activeTab, controller.setTab, controller.setEntryVisible, controller.readOnlyProduct]);
 
-  const openSymbol = (code: string, exchange?: string) => {
-    controller.setSelected(code, exchange);
-    setActiveTab("orderbook");
+  const openSymbol = (code: string, exchange?: string, productType?: DeskProductType) => {
+    controller.setSelected(code, exchange, productType);
+    // 조회 전용 상품은 호가/차트가 아니라 정보 탭으로 진입한다.
+    setActiveTab(isReadOnlyDeskProduct(inferDomesticDeskProductType(code, productType)) ? "info" : "orderbook");
     symbolScreen.openSheet();
   };
   const openAccount = () => {

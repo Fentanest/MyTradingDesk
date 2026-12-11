@@ -8,6 +8,7 @@ import { Globe2, Settings } from "@/generated/frontend-shared/ui/icons";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { DeskWatchlistSidebar, deskDirClass } from "../DeskPanels";
 import type { DeskController } from "../useDeskController";
+import type { DeskProductType } from "@/lib/api/product-info";
 
 export function DeskMobileHome({
   controller,
@@ -21,7 +22,7 @@ export function DeskMobileHome({
   otherMarketHref: string;
   activeVIs: Map<string, LsRealtimeVI>;
   onOpenSettings: () => void;
-  onOpenSymbol: (code: string, exchange?: string) => void;
+  onOpenSymbol: (code: string, exchange?: string, productType?: DeskProductType) => void;
   onOpenAccount: () => void;
 }) {
   const { presentation: P, merged, liveSessionId, authorityResult, authority } = controller;

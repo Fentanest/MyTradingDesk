@@ -132,3 +132,26 @@ func TestMetricsHistogramBucketsStayCumulativeAndBoundedByCount(t *testing.T) {
 		t.Fatalf("histogram count missing\n%s", rendered)
 	}
 }
+
+func TestInferCategoryClassifiesOverseasPriceAsOverseasStock(t *testing.T) {
+	t.Parallel()
+	collector := newMetricsCollector()
+	collector.observeCall(
+		"manual",
+		"prod",
+		"GET",
+		"/uapi/overseas-price/v1/quotations/search-info",
+		"CTPF1702R",
+		200,
+		"0",
+		80*time.Millisecond,
+	)
+	rendered := collector.render()
+	want := `open_trading_api_kis_requests_total{origin="manual",mode="prod",method="GET",category="overseas_stock",tr_id="CTPF1702R",status_code="200",rt_cd="0"} 1`
+	if !strings.Contains(rendered, want) {
+		t.Fatalf("expected %q in metrics:\n%s", want, rendered)
+	}
+	if strings.Contains(rendered, `category="unknown"`) {
+		t.Fatalf("CTPF1702R must not be labeled category=unknown:\n%s", rendered)
+	}
+}

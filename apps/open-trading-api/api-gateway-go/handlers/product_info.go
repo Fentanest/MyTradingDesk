@@ -54,8 +54,10 @@ type DeskProductUnsupportedField struct {
 type DeskProductInfoResponse struct {
 	Market            string                        `json:"market"`
 	Symbol            string                        `json:"symbol"`
+	Name              string                        `json:"name,omitempty"`
 	ProductType       string                        `json:"product_type"`
 	ProductLabel      string                        `json:"product_label"`
+	OrderSupported    bool                          `json:"order_supported"`
 	SupportStatus     string                        `json:"support_status"`
 	SnapshotNature    string                        `json:"snapshot_nature"`
 	FetchedAt         string                        `json:"fetched_at"`
@@ -204,47 +206,74 @@ func deskProductLabel(productType string) string {
 	}
 }
 
-func classifyDeskProduct(market, symbol, dataRoot string) string {
+func deskProductOrderSupported(productType string) bool {
+	switch productType {
+	case "stock", "etf", "etn":
+		return true
+	default:
+		return false
+	}
+}
+
+// classifyDomesticMasterSymbol classifies a domestic equity/ETF/ETN master row.
+// Shared between product_info.go and symbols.go so search filters and product-info
+// always agree on KR ETF/ETN classification.
+func classifyDomesticMasterSymbol(row Symbol) string {
+	switch {
+	case (row.ETFGubun == "1" && row.SecurityGroup == "08"),
+		(row.SecurityGroup == "EF" && (row.ETFGubun == "1" || row.ETFGubun == "8")):
+		return "etf"
+	case (row.ETFGubun == "2" && row.SecurityGroup == "15"),
+		(row.SecurityGroup == "EN" && (row.ETFGubun == "2" || row.ETFGubun == "9")):
+		return "etn"
+	default:
+		return "stock"
+	}
+}
+
+func classifyUSMasterSymbol(row usSymbol) string {
+	switch {
+	case row.SecurityType == "3" && (row.Classification == "001" || row.Classification == "005"):
+		return "etf"
+	case row.SecurityType == "3" && (row.Classification == "002" || row.Classification == "006"):
+		return "etn"
+	default:
+		return "stock"
+	}
+}
+
+func classifyDeskProduct(market, symbol, dataRoot string) (string, string) {
 	stores := sharedCatalogStores(dataRoot)
 	switch market {
 	case "kr":
-		list, err := stores.kr.loadCurrent()
-		if err != nil {
-			return "stock"
-		}
-		for _, row := range list {
-			if !strings.EqualFold(strings.TrimSpace(row.Code), symbol) {
-				continue
-			}
-			switch {
-			case (row.ETFGubun == "1" && row.SecurityGroup == "08"),
-				(row.SecurityGroup == "EF" && (row.ETFGubun == "1" || row.ETFGubun == "8")):
-				return "etf"
-			case (row.ETFGubun == "2" && row.SecurityGroup == "15"),
-				(row.SecurityGroup == "EN" && (row.ETFGubun == "2" || row.ETFGubun == "9")):
-				return "etn"
-			default:
-				return "stock"
+		if list, err := stores.kr.loadCurrent(); err == nil {
+			for _, row := range list {
+				if !strings.EqualFold(strings.TrimSpace(row.Code), symbol) {
+					continue
+				}
+				return classifyDomesticMasterSymbol(row), strings.TrimSpace(row.Name)
 			}
 		}
-		return "stock"
+		if bond, ok := stores.krBonds.find(symbol); ok {
+			return "domestic_bond", bond.Name
+		}
+		if fo, ok := stores.krFO.find(symbol); ok {
+			return "domestic_fo", fo.Name
+		}
+		if validBondSecuritySymbol(symbol) && strings.HasPrefix(symbol, "KR") {
+			return "domestic_bond", ""
+		}
+		return "stock", ""
 	case "us":
 		for _, row := range stores.us.loadCurrent() {
 			if !strings.EqualFold(strings.TrimSpace(row.Symbol), symbol) {
 				continue
 			}
-			switch {
-			case row.SecurityType == "3" && (row.Classification == "001" || row.Classification == "005"):
-				return "etf"
-			case row.SecurityType == "3" && (row.Classification == "002" || row.Classification == "006"):
-				return "etn"
-			default:
-				return "stock"
-			}
+			return classifyUSMasterSymbol(row), firstNonEmptyString(strings.TrimSpace(row.NameKo), strings.TrimSpace(row.NameEn))
 		}
-		return "stock"
+		return "stock", ""
 	default:
-		return "stock"
+		return "stock", ""
 	}
 }
 
@@ -258,9 +287,10 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		UnsupportedFields: []DeskProductUnsupportedField{},
 	}
 	switch explicit {
-	case "elw", "domestic_fo", "overseas_fo", "domestic_bond":
+	case "elw", "overseas_fo":
 		info.ProductType = explicit
 		info.ProductLabel = deskProductLabel(explicit)
+		info.OrderSupported = deskProductOrderSupported(explicit)
 		info.SupportStatus = "unsupported"
 		info.SnapshotNature = "none"
 		info.SourceLabel = "종목 마스터"
@@ -268,12 +298,16 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		return info, true
 	}
 
+	classifiedType, catalogName := classifyDeskProduct(market, symbol, dataRootOf(d))
 	productType := explicit
 	if productType == "" {
-		productType = classifyDeskProduct(market, symbol, dataRootOf(d))
+		productType = classifiedType
 	}
 	info.ProductType = productType
 	info.ProductLabel = deskProductLabel(productType)
+	info.OrderSupported = deskProductOrderSupported(productType)
+	info.Name = catalogName
+
 	switch {
 	case productType == "stock":
 		info.SupportStatus = "supported"
@@ -281,6 +315,13 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		info.SourceLabel = "종목 마스터"
 		return info, true
 	case market == "us":
+		if productType == "domestic_bond" || productType == "domestic_fo" {
+			info.SupportStatus = "unsupported"
+			info.SnapshotNature = "none"
+			info.SourceLabel = "종목 마스터"
+			info.Notice = info.ProductLabel + "은 국내 시장에서만 조회할 수 있습니다"
+			return info, true
+		}
 		info.SupportStatus = "partial"
 		info.SnapshotNature = "catalog_only"
 		info.SourceLabel = "종목 마스터"
@@ -295,6 +336,15 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 			info.UnsupportedFields = append(info.UnsupportedFields, field)
 		}
 		return info, true
+	}
+
+	switch productType {
+	case "domestic_bond":
+		cacheable := fillKISBondProductInfo(ctx, d, &info)
+		return info, cacheable
+	case "domestic_fo":
+		cacheable := fillKISDomesticFOProductInfo(ctx, d, &info)
+		return info, cacheable
 	}
 
 	info.SourceLabel = "한국투자증권 조회"
@@ -371,6 +421,9 @@ func fillDeskProductFacts(ctx context.Context, d *Deps, info *DeskProductInfoRes
 	s := snapshot.Payload.Snapshot
 	f := snapshot.Payload.Fund
 	if s != nil {
+		if info.Name == "" && strings.TrimSpace(s.Name) != "" {
+			info.Name = strings.TrimSpace(s.Name)
+		}
 		addDeskFact(info, "last_price", "현재가", s.LastPrice, "")
 		addDeskFact(info, "change", "전일 대비", s.Change, "")
 		addDeskFact(info, "change_rate", "등락률", s.ChangeRate, "%")
@@ -489,4 +542,735 @@ func deskComponentsFromPayload(productType string, envelope ProductMarketDataEnv
 		return DeskProductComponents{Status: "empty", Items: []DeskProductComponent{}}
 	}
 	return DeskProductComponents{Status: "available", Items: items}
+}
+
+func fillKISBondProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse) bool {
+	info.Components = DeskProductComponents{Status: "unsupported", Items: []DeskProductComponent{}, Note: "채권은 구성종목이 없습니다"}
+	bondMaster, hasMaster := sharedCatalogStores(dataRootOf(d)).krBonds.find(info.Symbol)
+	if hasMaster && info.Name == "" {
+		info.Name = bondMaster.Name
+	}
+
+	fillMasterOnly := func(notice string) {
+		if hasMaster {
+			info.SupportStatus = "partial"
+			info.SnapshotNature = "catalog_only"
+			info.SourceLabel = "종목 마스터"
+			info.Notice = notice
+			addDeskFact(info, "issue_date", "발행일", formatDeskDate(bondMaster.IssueDate), "")
+			addDeskFact(info, "listed_date", "상장일", formatDeskDate(bondMaster.ListedDate), "")
+			addDeskFact(info, "maturity_date", "만기일", formatDeskDate(bondMaster.MaturityDate), "")
+			return
+		}
+		info.SupportStatus = "unsupported"
+		info.SnapshotNature = "none"
+		info.SourceLabel = "종목 마스터"
+		info.Notice = notice
+	}
+
+	if !validBondSecuritySymbol(info.Symbol) {
+		fillMasterOnly("채권 종목 코드를 확인해 주세요")
+		return false
+	}
+	if d == nil || d.ProductMarketData == nil {
+		fillMasterOnly("한국투자증권 연결 후 시세·발행 상세를 조회할 수 있습니다")
+		return false
+	}
+
+	ks := marketDataKISContext(ctx)
+	req := func(operation string) ProductMarketDataRequest {
+		return ProductMarketDataRequest{
+			Broker: "kis", Product: "bond_security", Operation: operation, Symbol: info.Symbol,
+			Profile: "prod", UserID: "default",
+		}
+	}
+
+	waitInvestorFlowCallSlot()
+	snapshot, snapshotErr := d.ProductMarketData.Fetch(ks, req("snapshot"))
+	waitInvestorFlowCallSlot()
+	detail, detailErr := d.ProductMarketData.Fetch(ks, req("instrument_detail"))
+	waitInvestorFlowCallSlot()
+	metrics, metricsErr := d.ProductMarketData.Fetch(ks, req("bond_metrics"))
+
+	if snapshotErr != nil && detailErr != nil && metricsErr != nil {
+		if errors.Is(snapshotErr, errProductMarketDataUnavailable) ||
+			errors.Is(detailErr, errProductMarketDataUnavailable) ||
+			errors.Is(metricsErr, errProductMarketDataUnavailable) {
+			fillMasterOnly("한국투자증권 연결 후 시세·발행 상세를 조회할 수 있습니다")
+		} else {
+			fillMasterOnly("상품 정보를 조회하지 못했습니다")
+		}
+		return false
+	}
+
+	allOK := snapshotErr == nil && detailErr == nil && metricsErr == nil
+	if allOK {
+		info.SupportStatus = "supported"
+	} else {
+		info.SupportStatus = "partial"
+	}
+	info.SnapshotNature = "rest_snapshot"
+	info.SourceLabel = "한국투자증권 조회"
+
+	var snap *NormalizedSnapshot
+	var snapBond *NormalizedBondMetrics
+	if snapshotErr == nil {
+		snap = snapshot.Payload.Snapshot
+		snapBond = snapshot.Payload.Bond
+	}
+	var detailInst *NormalizedInstrument
+	var detailBond *NormalizedBondMetrics
+	if detailErr == nil {
+		detailInst = detail.Payload.Instrument
+		detailBond = detail.Payload.Bond
+	}
+	var metricsBond *NormalizedBondMetrics
+	if metricsErr == nil {
+		metricsBond = metrics.Payload.Bond
+	}
+
+	info.Name = firstNonEmptyString(
+		instrumentName(detailInst),
+		snapshotName(snap),
+		bondMaster.Name,
+		info.Name,
+	)
+
+	addDeskFact(info, "last_price", "현재가", snapshotLastPrice(snap), "")
+	addDeskFact(info, "change", "전일 대비", snapshotChange(snap), "")
+	addDeskFact(info, "change_rate", "등락률", snapshotChangeRate(snap), "%")
+	addDeskFact(info, "current_yield", "현재수익률", bondYield(snapBond), "%")
+	addDeskFact(info, "coupon_rate", "표면이율", firstNonEmptyString(bondCouponRate(metricsBond), bondCouponRate(detailBond)), "%")
+	addDeskFact(info, "maturity_yield", "만기보장수익률", bondYield(metricsBond), "%")
+	addDeskFact(info, "category", "채권분류", firstNonEmptyString(bondCategoryName(detailBond), bondCategoryName(metricsBond)), "")
+	addDeskFact(info, "issuer", "발행기관", instrumentIssuer(detailInst), "")
+	addDeskFact(info, "face_value", "액면가", firstNonEmptyString(bondFaceValue(detailBond), bondFaceValue(metricsBond)), "")
+	addDeskFact(info, "issue_date", "발행일", formatDeskDate(firstNonEmptyString(bondIssueDate(detailBond), bondIssueDate(metricsBond), bondMaster.IssueDate)), "")
+	addDeskFact(info, "listed_date", "상장일", formatDeskDate(firstNonEmptyString(instrumentListedDate(detailInst), bondMaster.ListedDate)), "")
+	addDeskFact(info, "maturity_date", "만기일", formatDeskDate(firstNonEmptyString(instrumentMaturityDate(detailInst), bondMaster.MaturityDate)), "")
+	addDeskFact(info, "interest_payment_method", "이자지급방식", mapBondInterestPaymentMethod(firstNonEmptyString(bondInterestMethod(metricsBond), bondInterestMethod(detailBond))), "")
+	addDeskFact(info, "redemption_method", "원금상환방식", mapBondRedemptionMethod(bondRedemptionMethod(metricsBond)), "")
+	addDeskFact(info, "trading_status", "거래상태", mapBondTradingStatus(instrumentStatus(detailInst)), "")
+
+	// Never cache partial responses when any of the 3 KIS calls transiently failed.
+	return allOK
+}
+
+func mapBondInterestPaymentMethod(code string) string {
+	switch strings.TrimSpace(code) {
+	case "01":
+		return "할인채"
+	case "02":
+		return "복리채"
+	case "03":
+		return "이표채(확정금리)"
+	case "04":
+		return "이표채(금리연동)"
+	case "05":
+		return "이표채(변동금리)"
+	case "06":
+		return "단리채"
+	case "07":
+		return "분할채"
+	case "09":
+		return "복5단2"
+	case "19":
+		return "기타(고정금리)"
+	case "29":
+		return "기타(변동금리)"
+	default:
+		return ""
+	}
+}
+
+func mapBondRedemptionMethod(code string) string {
+	switch strings.TrimSpace(code) {
+	case "11", "01":
+		return "만기일시상환"
+	case "12", "13", "14", "02":
+		return "분할상환"
+	case "15":
+		return "수시상환"
+	case "19":
+		return "기타상환"
+	default:
+		return ""
+	}
+}
+
+func mapBondTradingStatus(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case "N", "0", "00":
+		return "정상"
+	case "Y", "1", "01":
+		return "거래정지"
+	default:
+		return ""
+	}
+}
+
+func validDomesticFOSymbol(symbol string) bool {
+	if len(symbol) < 6 || len(symbol) > 9 {
+		return false
+	}
+	for _, r := range symbol {
+		if (r < '0' || r > '9') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func inferDomesticFOSubtypeFromCode(symbol string) string {
+	upper := strings.ToUpper(strings.TrimSpace(symbol))
+	if len(upper) >= 6 && len(upper) <= 8 {
+		for _, prefix := range []string{"101", "105", "106"} {
+			if strings.HasPrefix(upper, prefix) {
+				return "domestic_index_future"
+			}
+		}
+	}
+	if len(upper) >= 8 && len(upper) <= 9 {
+		for _, prefix := range []string{"201", "301", "205", "305", "206", "306", "209", "309"} {
+			if strings.HasPrefix(upper, prefix) {
+				return "domestic_index_option"
+			}
+		}
+	}
+	return ""
+}
+
+func foSubtypeLabel(subtype string) string {
+	switch subtype {
+	case "domestic_index_future":
+		return "지수선물"
+	case "domestic_index_option":
+		return "지수옵션"
+	case "domestic_stock_future":
+		return "주식선물"
+	case "domestic_stock_option":
+		return "주식옵션"
+	case "domestic_commodity_future":
+		return "상품선물"
+	default:
+		return "선물·옵션"
+	}
+}
+
+func foContractMonthLabel(code string) string {
+	switch strings.TrimSpace(code) {
+	case "0":
+		return "연결선물"
+	case "1":
+		return "최근월물"
+	case "2":
+		return "차근월물"
+	case "3":
+		return "차차근월물"
+	case "4":
+		return "차차차근월물"
+	default:
+		return ""
+	}
+}
+
+func foOptionTypeLabel(optType, subtype, symbol string) string {
+	switch strings.ToLower(strings.TrimSpace(optType)) {
+	case "call", "c", "2":
+		return "콜옵션"
+	case "put", "p", "3":
+		return "풋옵션"
+	}
+	if strings.HasSuffix(subtype, "_option") {
+		if strings.HasPrefix(symbol, "2") {
+			return "콜옵션"
+		}
+		if strings.HasPrefix(symbol, "3") {
+			return "풋옵션"
+		}
+	}
+	return ""
+}
+
+func nonZeroDecimalString(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	allZero := true
+	for _, r := range trimmed {
+		if r >= '1' && r <= '9' {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return ""
+	}
+	return trimmed
+}
+
+func fillDomesticFOMasterFacts(info *DeskProductInfoResponse, foSubtype string, foMaster DomesticFOMaster, hasMaster bool) {
+	addDeskFact(info, "product_subtype", "상품구분", foSubtypeLabel(foSubtype), "")
+	if hasMaster {
+		addDeskFact(info, "underlying", "기초자산", foMaster.UnderlyingName, "")
+		if strings.HasSuffix(foSubtype, "_option") || strings.TrimSpace(foMaster.OptionType) != "" {
+			addDeskFact(info, "option_type", "콜/풋", foOptionTypeLabel(foMaster.OptionType, foSubtype, info.Symbol), "")
+			addDeskFact(info, "strike_price", "행사가", nonZeroDecimalString(foMaster.StrikePrice), "")
+		}
+		addDeskFact(info, "contract_month", "월물구분", foContractMonthLabel(foMaster.ContractMonthCode), "")
+	}
+}
+
+func fillKISDomesticFOProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse) bool {
+	info.Components = DeskProductComponents{Status: "unsupported", Items: []DeskProductComponent{}, Note: "선물·옵션은 구성종목이 없습니다"}
+	foMaster, hasMaster := sharedCatalogStores(dataRootOf(d)).krFO.find(info.Symbol)
+
+	var foSubtype, querySymbol string
+	if hasMaster {
+		foSubtype = foMaster.FOSubtype
+		querySymbol = foMaster.Code
+		if info.Name == "" {
+			info.Name = foMaster.Name
+		}
+	} else {
+		if !validDomesticFOSymbol(info.Symbol) {
+			info.SupportStatus = "unsupported"
+			info.SnapshotNature = "none"
+			info.SourceLabel = "종목 마스터"
+			info.Notice = "선물·옵션 종목 코드를 확인해 주세요"
+			return false
+		}
+		foSubtype = inferDomesticFOSubtypeFromCode(info.Symbol)
+		if foSubtype == "" {
+			// Ambiguous new alphanumeric KRX codes or uncollected stock/commodity contracts:
+			// never guess FID_COND_MRKT_DIV_CODE; return catalog_only safely without calling KIS.
+			info.SupportStatus = "partial"
+			info.SnapshotNature = "catalog_only"
+			info.SourceLabel = "종목 마스터"
+			info.Notice = "선물·옵션 마스터 수집 후 상세 시세를 조회할 수 있습니다"
+			return false
+		}
+		querySymbol = info.Symbol
+	}
+
+	switch foSubtype {
+	case "domestic_stock_option", "domestic_commodity_future":
+		info.SupportStatus = "partial"
+		info.SnapshotNature = "catalog_only"
+		info.SourceLabel = "종목 마스터"
+		fillDomesticFOMasterFacts(info, foSubtype, foMaster, hasMaster)
+		info.UnsupportedFields = append(info.UnsupportedFields,
+			DeskProductUnsupportedField{Key: "live_quote", Label: "단건 시세", Reason: "한국투자증권 단건 시세 미지원 상품군"},
+			DeskProductUnsupportedField{Key: "theoretical_price", Label: "이론가", Reason: "한국투자증권 단건 시세 미지원 상품군"},
+			DeskProductUnsupportedField{Key: "open_interest", Label: "미결제약정", Reason: "한국투자증권 단건 시세 미지원 상품군"},
+		)
+		info.Notice = foSubtypeLabel(foSubtype) + "은 마스터 기본 정보만 제공합니다"
+		return true
+
+	case "domestic_index_future", "domestic_index_option":
+		if d == nil || d.ProductMarketData == nil {
+			if hasMaster {
+				info.SupportStatus = "partial"
+				info.SnapshotNature = "catalog_only"
+				info.SourceLabel = "종목 마스터"
+				fillDomesticFOMasterFacts(info, foSubtype, foMaster, hasMaster)
+			} else {
+				info.SupportStatus = "unsupported"
+				info.SnapshotNature = "none"
+				info.SourceLabel = "한국투자증권 조회"
+			}
+			info.Notice = "한국투자증권 연결 후 조회할 수 있습니다"
+			return false
+		}
+		ks := marketDataKISContext(ctx)
+		waitInvestorFlowCallSlot()
+		env, err := d.ProductMarketData.Fetch(ks, ProductMarketDataRequest{
+			Broker: "kis", Product: foSubtype, Operation: "derivative_metrics", Symbol: querySymbol,
+			Profile: "prod", UserID: "default",
+		})
+		if err != nil {
+			notice := "선물·옵션 시세를 조회하지 못했습니다"
+			if errors.Is(err, errProductMarketDataUnavailable) {
+				notice = "한국투자증권 연결 후 조회할 수 있습니다"
+			}
+			if hasMaster {
+				info.SupportStatus = "partial"
+				info.SnapshotNature = "catalog_only"
+				info.SourceLabel = "종목 마스터"
+				fillDomesticFOMasterFacts(info, foSubtype, foMaster, hasMaster)
+			} else {
+				info.SupportStatus = "unsupported"
+				info.SnapshotNature = "none"
+				info.SourceLabel = "한국투자증권 조회"
+			}
+			info.Notice = notice
+			return false
+		}
+		info.SupportStatus = "supported"
+		info.SnapshotNature = "rest_snapshot"
+		info.SourceLabel = "한국투자증권 조회"
+		s := env.Payload.Snapshot
+		c := env.Payload.Contract
+		dm := env.Payload.Derivative
+		info.Name = firstNonEmptyString(snapshotName(s), foMaster.Name, info.Name)
+
+		addDeskFact(info, "product_subtype", "상품구분", foSubtypeLabel(foSubtype), "")
+		addDeskFact(info, "underlying", "기초자산", firstNonEmptyString(foMaster.UnderlyingName, contractUnderlying(c), derivativeUnderlying(dm)), "")
+		addDeskFact(info, "contract_month", "월물구분", foContractMonthLabel(foMaster.ContractMonthCode), "")
+		if foSubtype == "domestic_index_option" {
+			addDeskFact(info, "option_type", "콜/풋", foOptionTypeLabel(firstNonEmptyString(foMaster.OptionType, contractOptionType(c)), foSubtype, info.Symbol), "")
+			addDeskFact(info, "strike_price", "행사가", firstNonEmptyString(contractStrike(c), nonZeroDecimalString(foMaster.StrikePrice)), "")
+		}
+		addDeskFact(info, "last_price", "현재가", snapshotLastPrice(s), "")
+		addDeskFact(info, "change", "전일 대비", snapshotChange(s), "")
+		addDeskFact(info, "change_rate", "등락률", snapshotChangeRate(s), "%")
+		addDeskFact(info, "prev_close", "기준가", snapshotPrevClose(s), "")
+		addDeskFact(info, "volume", "거래량", snapshotVolume(s), "")
+		addDeskFact(info, "theoretical_price", "이론가", derivativeTheoreticalPrice(dm), "")
+		addDeskFact(info, "basis", "베이시스", snapshotBasis(s), "")
+		addDeskFact(info, "open_interest", "미결제약정", snapshotOpenInterest(s), "")
+		if lastTrade := formatDeskDate(contractLastTrade(c)); lastTrade != "" {
+			addDeskFact(info, "last_trade_date", "최종거래일", lastTrade, "")
+		}
+		if foSubtype == "domestic_index_option" {
+			addDeskFact(info, "implied_volatility", "내재변동성(IV)", derivativeIV(dm), "%")
+			addDeskFact(info, "delta", "델타", derivativeDelta(dm), "")
+			addDeskFact(info, "gamma", "감마", derivativeGamma(dm), "")
+			addDeskFact(info, "theta", "세타", derivativeTheta(dm), "")
+			addDeskFact(info, "vega", "베가", derivativeVega(dm), "")
+			addDeskFact(info, "rho", "로", derivativeRho(dm), "")
+		}
+		// Never fabricate fields absent from FHMIF10000000: surface real values only,
+		// otherwise report them honestly in unsupported_fields.
+		if v := contractMultiplier(c); v != "" {
+			addDeskFact(info, "multiplier", "거래승수", v, "")
+		} else {
+			info.UnsupportedFields = append(info.UnsupportedFields, DeskProductUnsupportedField{Key: "multiplier", Label: "거래승수", Reason: "KIS 단건 시세 원천 미제공"})
+		}
+		if v := contractTickSize(c); v != "" {
+			addDeskFact(info, "tick_size", "틱사이즈", v, "")
+		} else {
+			info.UnsupportedFields = append(info.UnsupportedFields, DeskProductUnsupportedField{Key: "tick_size", Label: "틱사이즈", Reason: "KIS 단건 시세 원천 미제공"})
+		}
+		if v := snapshotSettlementPrice(s); v != "" {
+			addDeskFact(info, "settlement_price", "결제가", v, "")
+		} else {
+			info.UnsupportedFields = append(info.UnsupportedFields, DeskProductUnsupportedField{Key: "settlement_price", Label: "결제가", Reason: "KIS 단건 시세 원천 미제공"})
+		}
+		return true
+
+	case "domestic_stock_future":
+		if d == nil || d.ProductMarketData == nil {
+			if hasMaster {
+				info.SupportStatus = "partial"
+				info.SnapshotNature = "catalog_only"
+				info.SourceLabel = "종목 마스터"
+				fillDomesticFOMasterFacts(info, foSubtype, foMaster, hasMaster)
+			} else {
+				info.SupportStatus = "unsupported"
+				info.SnapshotNature = "none"
+				info.SourceLabel = "한국투자증권 조회"
+			}
+			info.Notice = "한국투자증권 연결 후 조회할 수 있습니다"
+			return false
+		}
+		ks := marketDataKISContext(ctx)
+		waitInvestorFlowCallSlot()
+		env, err := d.ProductMarketData.Fetch(ks, ProductMarketDataRequest{
+			Broker: "kis", Product: "domestic_stock_future", Operation: "snapshot", Symbol: querySymbol,
+			Profile: "prod", UserID: "default",
+		})
+		if err != nil {
+			notice := "선물·옵션 시세를 조회하지 못했습니다"
+			if errors.Is(err, errProductMarketDataUnavailable) {
+				notice = "한국투자증권 연결 후 조회할 수 있습니다"
+			}
+			if hasMaster {
+				info.SupportStatus = "partial"
+				info.SnapshotNature = "catalog_only"
+				info.SourceLabel = "종목 마스터"
+				fillDomesticFOMasterFacts(info, foSubtype, foMaster, hasMaster)
+			} else {
+				info.SupportStatus = "unsupported"
+				info.SnapshotNature = "none"
+				info.SourceLabel = "한국투자증권 조회"
+			}
+			info.Notice = notice
+			return false
+		}
+		info.SupportStatus = "partial"
+		info.SnapshotNature = "rest_snapshot"
+		info.SourceLabel = "한국투자증권 조회"
+		s := env.Payload.Snapshot
+		info.Name = firstNonEmptyString(snapshotName(s), foMaster.Name, info.Name)
+
+		addDeskFact(info, "product_subtype", "상품구분", foSubtypeLabel(foSubtype), "")
+		addDeskFact(info, "underlying", "기초자산", foMaster.UnderlyingName, "")
+		addDeskFact(info, "contract_month", "월물구분", foContractMonthLabel(foMaster.ContractMonthCode), "")
+		addDeskFact(info, "last_price", "현재가", snapshotLastPrice(s), "")
+		addDeskFact(info, "change", "전일 대비", snapshotChange(s), "")
+		addDeskFact(info, "change_rate", "등락률", snapshotChangeRate(s), "%")
+		addDeskFact(info, "volume", "거래량", snapshotVolume(s), "")
+		info.UnsupportedFields = append(info.UnsupportedFields,
+			DeskProductUnsupportedField{Key: "theoretical_price", Label: "이론가", Reason: "주식선물 단건 조회 원천 미제공"},
+			DeskProductUnsupportedField{Key: "basis", Label: "베이시스", Reason: "주식선물 단건 조회 원천 미제공"},
+			DeskProductUnsupportedField{Key: "open_interest", Label: "미결제약정", Reason: "주식선물 단건 조회 원천 미제공"},
+			DeskProductUnsupportedField{Key: "greeks", Label: "민감도", Reason: "주식선물 단건 조회 원천 미제공"},
+		)
+		return true
+
+	default:
+		info.SupportStatus = "partial"
+		info.SnapshotNature = "catalog_only"
+		info.SourceLabel = "종목 마스터"
+		fillDomesticFOMasterFacts(info, foSubtype, foMaster, hasMaster)
+		info.Notice = "선물·옵션 마스터 기본 정보만 제공합니다"
+		return false
+	}
+}
+
+func snapshotName(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.Name
+}
+
+func snapshotLastPrice(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.LastPrice
+}
+
+func snapshotChange(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.Change
+}
+
+func snapshotChangeRate(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.ChangeRate
+}
+
+func snapshotPrevClose(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.PrevClose
+}
+
+func snapshotVolume(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.Volume
+}
+
+func snapshotBasis(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.Basis
+}
+
+func snapshotOpenInterest(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.OpenInterest
+}
+
+func snapshotSettlementPrice(s *NormalizedSnapshot) string {
+	if s == nil {
+		return ""
+	}
+	return s.SettlementPrice
+}
+
+func instrumentName(i *NormalizedInstrument) string {
+	if i == nil {
+		return ""
+	}
+	return i.Name
+}
+
+func instrumentIssuer(i *NormalizedInstrument) string {
+	if i == nil {
+		return ""
+	}
+	return i.Issuer
+}
+
+func instrumentListedDate(i *NormalizedInstrument) string {
+	if i == nil {
+		return ""
+	}
+	return i.ListedDate
+}
+
+func instrumentMaturityDate(i *NormalizedInstrument) string {
+	if i == nil {
+		return ""
+	}
+	return i.MaturityDate
+}
+
+func instrumentStatus(i *NormalizedInstrument) string {
+	if i == nil {
+		return ""
+	}
+	return i.Status
+}
+
+func bondYield(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.Yield
+}
+
+func bondCouponRate(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.CouponRate
+}
+
+func bondFaceValue(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.FaceValue
+}
+
+func bondIssueDate(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.IssueDate
+}
+
+func bondCategoryName(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.CategoryName
+}
+
+func bondInterestMethod(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.InterestPaymentMethod
+}
+
+func bondRedemptionMethod(b *NormalizedBondMetrics) string {
+	if b == nil {
+		return ""
+	}
+	return b.RedemptionMethod
+}
+
+func contractUnderlying(c *NormalizedDerivativeContract) string {
+	if c == nil {
+		return ""
+	}
+	return c.Underlying
+}
+
+func contractOptionType(c *NormalizedDerivativeContract) string {
+	if c == nil {
+		return ""
+	}
+	return c.OptionType
+}
+
+func contractStrike(c *NormalizedDerivativeContract) string {
+	if c == nil {
+		return ""
+	}
+	return c.Strike
+}
+
+func contractLastTrade(c *NormalizedDerivativeContract) string {
+	if c == nil {
+		return ""
+	}
+	return c.LastTrade
+}
+
+func contractMultiplier(c *NormalizedDerivativeContract) string {
+	if c == nil {
+		return ""
+	}
+	return c.Multiplier
+}
+
+func contractTickSize(c *NormalizedDerivativeContract) string {
+	if c == nil {
+		return ""
+	}
+	return c.TickSize
+}
+
+func derivativeUnderlying(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.Underlying
+}
+
+func derivativeTheoreticalPrice(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.TheoreticalPrice
+}
+
+func derivativeIV(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.ImpliedVolatility
+}
+
+func derivativeDelta(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.Delta
+}
+
+func derivativeGamma(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.Gamma
+}
+
+func derivativeTheta(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.Theta
+}
+
+func derivativeVega(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.Vega
+}
+
+func derivativeRho(dm *NormalizedDerivativeMetrics) string {
+	if dm == nil {
+		return ""
+	}
+	return dm.Rho
 }
