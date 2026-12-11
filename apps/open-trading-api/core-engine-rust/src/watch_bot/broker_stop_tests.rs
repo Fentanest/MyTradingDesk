@@ -1439,7 +1439,7 @@ async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange()
     })).unwrap();
     let mut row = WatchBotStockRuntime { code: "AAPL".into(), broker_stop_order_no: Some("000000283".into()), ..Default::default() };
     let mut rev = 1;
-    let err = super::super::super::history::TEST_CANDLE_NOW
+    let err = history::TEST_CANDLE_NOW
         .scope(at, cycle.cancel(&manager, &mut bad_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
         .await
         .unwrap_err();
@@ -1450,7 +1450,7 @@ async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange()
     let mut good_job: WatchBotPersistedJob = serde_json::from_value(json!({
         "config":{"id":"job","name":"job","strategy_name":"fixture","stocks":[{"code":"AAPL","exchange":"NASD"}]}
     })).unwrap();
-    let _ = super::super::super::history::TEST_CANDLE_NOW
+    let _ = history::TEST_CANDLE_NOW
         .scope(at, cycle.cancel(&manager, &mut good_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
         .await;
     server.abort();
