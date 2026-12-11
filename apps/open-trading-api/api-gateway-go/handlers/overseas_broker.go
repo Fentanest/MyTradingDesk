@@ -923,6 +923,19 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 				dates[0] = usTradeDate()
 			}
 		}
+		// Kiwoom's ledger `ord_dt` is the KST date, while callers send ET dates.
+		// Cover the ET range's KST tail with one extra day via IANA conversion
+		// (never a fixed offset). An implicit empty date is never fabricated.
+		if provider == "kiwoom" && len(dates) > 0 && dates[0] != "" {
+			lastET, parseErr := time.ParseInLocation("20060102", dates[len(dates)-1], ussession.Location())
+			if parseErr != nil {
+				return nil, fiber.NewError(fiber.StatusBadRequest, "조회 기간 확인")
+			}
+			endKST := lastET.AddDate(0, 0, 1).Add(-time.Nanosecond).In(kstZone).Format("20060102")
+			if endKST > dates[len(dates)-1] {
+				dates = append(dates, endKST)
+			}
+		}
 		const maxCalls = 10
 		if len(dates)*len(markets) > maxCalls {
 			return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
