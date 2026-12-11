@@ -289,21 +289,28 @@ impl WorkspaceFsyncTestControl {
 }
 
 #[cfg(test)]
-fn workspace_fsync_test_hook() -> &'static Mutex<Option<(PathBuf, Arc<WorkspaceFsyncTestControl>)>>
-{
-    static HOOK: OnceLock<Mutex<Option<(PathBuf, Arc<WorkspaceFsyncTestControl>)>>> =
+fn workspace_fsync_test_hook() -> &'static Mutex<HashMap<PathBuf, Arc<WorkspaceFsyncTestControl>>> {
+    static HOOK: OnceLock<Mutex<HashMap<PathBuf, Arc<WorkspaceFsyncTestControl>>>> =
         OnceLock::new();
-    HOOK.get_or_init(|| Mutex::new(None))
+    HOOK.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 #[cfg(test)]
 pub(super) fn set_workspace_fsync_test_hook(
-    path: Option<PathBuf>,
+    path: PathBuf,
     control: Option<Arc<WorkspaceFsyncTestControl>>,
 ) {
-    *workspace_fsync_test_hook()
+    let mut hooks = workspace_fsync_test_hook()
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = path.zip(control);
+        .unwrap_or_else(|error| error.into_inner());
+    match control {
+        Some(control) => {
+            hooks.insert(path, control);
+        }
+        None => {
+            hooks.remove(&path);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -311,9 +318,8 @@ fn pause_workspace_delta_fsync_for_test(path: &Path) {
     let control = workspace_fsync_test_hook()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-        .filter(|(target, _)| target == path)
-        .map(|(_, control)| control.clone());
+        .get(path)
+        .cloned();
     let Some(control) = control else { return };
     wait_workspace_persistence_test_gate(&control);
 }
@@ -337,10 +343,10 @@ fn wait_workspace_persistence_test_gate(control: &WorkspaceFsyncTestControl) {
 // The durable commit guard must still be held during publication recovery.
 #[cfg(test)]
 pub(super) fn workspace_replay_test_hook(
-) -> &'static Mutex<Option<(PathBuf, Arc<WorkspaceFsyncTestControl>)>> {
-    static HOOK: OnceLock<Mutex<Option<(PathBuf, Arc<WorkspaceFsyncTestControl>)>>> =
+) -> &'static Mutex<HashMap<PathBuf, Arc<WorkspaceFsyncTestControl>>> {
+    static HOOK: OnceLock<Mutex<HashMap<PathBuf, Arc<WorkspaceFsyncTestControl>>>> =
         OnceLock::new();
-    HOOK.get_or_init(|| Mutex::new(None))
+    HOOK.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1103,9 +1109,8 @@ fn load_workspace_value_from_dir(path: &Path, delta_dir: &Path) -> std::io::Resu
             let control = workspace_replay_test_hook()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .filter(|(target, _)| target == path)
-                .map(|(_, control)| control.clone());
+                .get(path)
+                .cloned();
             if let Some(control) = control {
                 wait_workspace_persistence_test_gate(&control);
             }

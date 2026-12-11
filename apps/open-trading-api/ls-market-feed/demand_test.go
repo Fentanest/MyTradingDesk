@@ -333,3 +333,61 @@ func TestDemandV2SessionAxisTheFeedDoesNotCarryIsSurfaced(t *testing.T) {
 		t.Fatalf("unserved=%s", got)
 	}
 }
+
+func TestDemandRowSymbolSharedAcrossKrAndUs(t *testing.T) {
+	cases := []struct {
+		market, code, symbol, want string
+		bad                        bool
+	}{
+		{"kr", "", "005930", "005930", false},
+		{"kr", "005930", "005930", "005930", false},
+		{"kr", "005930", "", "005930", false},
+		{"us", "", "ko", "KO", false},
+		{"kr", "000660", "005930", "", true},
+	}
+	for _, c := range cases {
+		got, err := demandRowSymbol(c.market, c.code, c.symbol)
+		if (err != nil) != c.bad || got != c.want {
+			t.Fatalf("%+v got=%q err=%v", c, got, err)
+		}
+	}
+}
+
+func TestBotDemandKrSymbolCodeContractV1AndV2(t *testing.T) {
+	dir := t.TempDir()
+	v2 := func(rows ...string) string { return v2File(rows...) }
+	kr := func(extra string) string {
+		return `{"market":"kr",` + extra + `,"tier":"dry_required","confirmed_listing":"kospi","market_session":"j"}`
+	}
+	// accepted: new (symbol only / symbol+code equal), old (code only), us (symbol)
+	for i, row := range []string{`"symbol":"005930"`, `"symbol":"005930","code":"005930"`, `"code":"005930"`} {
+		p := filepath.Join(dir, fmt.Sprintf("v1-%d.json", i))
+		writeDemandFile(t, p, `{"schema_version":1,"symbols":[{"market":"kr",`+row+`}]}`)
+		d, err := ReadBotDemand(p)
+		if err != nil || len(d.Domestic) != 1 || d.Domestic[0] != "005930" {
+			t.Fatalf("v1 %s: %+v %v", row, d, err)
+		}
+		p = filepath.Join(dir, fmt.Sprintf("v2-%d.json", i))
+		writeDemandFile(t, p, v2(kr(row)))
+		d, err = ReadBotDemand(p)
+		if err != nil || len(d.V2) != 1 || d.V2[0].Entry != "005930" {
+			t.Fatalf("v2 %s: %+v %v", row, d, err)
+		}
+	}
+	p := filepath.Join(dir, "us1.json")
+	writeDemandFile(t, p, `{"schema_version":1,"symbols":[{"market":"us","exchange":"NYS","symbol":"KO"}]}`)
+	if d, err := ReadBotDemand(p); err != nil || len(d.Overseas) != 1 || d.Overseas[0] != "NYS:KO" {
+		t.Fatalf("us v1: %+v %v", d, err)
+	}
+	// contradictory kr row is rejected in both schemas
+	p = filepath.Join(dir, "bad1.json")
+	writeDemandFile(t, p, `{"schema_version":1,"symbols":[{"market":"kr","symbol":"005930","code":"000660"}]}`)
+	if _, err := ReadBotDemand(p); err == nil {
+		t.Fatal("v1 conflicting symbol/code must fail closed")
+	}
+	p = filepath.Join(dir, "bad2.json")
+	writeDemandFile(t, p, v2(kr(`"symbol":"005930","code":"000660"`)))
+	if _, err := ReadBotDemand(p); err == nil {
+		t.Fatal("v2 conflicting symbol/code must fail closed")
+	}
+}

@@ -4,7 +4,8 @@
 #
 # --baseline은 Phase 1용이라 FAST TZ 행렬(strict)과 호스트 계약 테스트만 실행한다. 컨테이너
 # 전체 Python 스위트를 호스트 의존성으로 흉내 내는 방식은 환경 계약을 바꾸므로 기각했고,
-# --full에서 기존 tz-matrix의 context-full/agents-full 컨테이너 경로를 호출한다.
+# --full에서 기존 tz-matrix의 context-full/agents-full 컨테이너 경로와
+# TradingAgents 제품 이미지 기반 전체 pytest(scripts/container-tradingagents-python.sh)를 호출한다.
 # Go/TypeScript 경로는 동적 탐색하지 않고 정본 모듈 허용목록으로 고정해 새 패키지가
 # 검증 없이 조용히 편입되는 일을 막는다. Track 9 생성물은 baseline 대상이 아니며,
 # 전체 재생성 뒤 파일 단위 명시 허용목록의 diff가 언제나 0이어야 한다.
@@ -42,7 +43,7 @@ BASELINE_MANIFEST="${ROOT}/scripts/validation-warning-baseline.json"
 usage() {
   echo "사용법: scripts/validate-all.sh --baseline|--full"
   echo "  --baseline  FAST strict TZ + 호스트 계약 + 코드별 경고 기준선 (Phase 1)"
-  echo "  --full      all --strict TZ + 컨테이너 전체 Python 경로"
+  echo "  --full      all --strict TZ + TradingAgents 전체 pytest + 컨테이너 전체 Python 경로"
   echo "  공통        N17용 격리 REDIS_TEST_URL 필수 (운영 Redis 사용 금지)"
 }
 
@@ -121,6 +122,22 @@ run_step "Track 6 env 계약" \
 run_step "Track 9 생성물 드리프트" \
   "${TEST_PYTHON}" "${ROOT}/scripts/check-generated-drift.py"
 
+# 2-2 교차 계약 드리프트: WTS·BT 두 저장소의 ls-coordinator 공유 계약 JSON 이
+# 바이트 단위로 같아야 한다. 형제 BT 가 없거나 아직 계약을 싣지 않은 단독
+# 포크에서는 파일 부재로 건너뛴다(스크립트가 안내 후 exit 0).
+BT_ROOT="${MTD_BT_ROOT:-}"
+if [[ -z "${BT_ROOT}" ]]; then
+  # 연결된 worktree에서도 WTS 본저장소 옆의 BT를 찾는다.
+  git_common_dir="$(git -C "${ROOT}" rev-parse --path-format=absolute --git-common-dir)"
+  BT_ROOT="${git_common_dir%/*}/../mytradingdesk-backtest"
+fi
+if [[ -f "${BT_ROOT}/apps/open-trading-api/contracts/ls-coordinator-shared-contract.json" ]]; then
+  run_step "ls-coordinator-shared-contract cross-repo drift" \
+    bash "${ROOT}/apps/open-trading-api/scripts/check-ls-coordinator-contract-drift.sh" "${BT_ROOT}"
+else
+  echo "⏭️ ls-coordinator-shared-contract cross-repo drift: 형제 BT 계약 파일 없음 — 건너뜀"
+fi
+
 # 시간대 행렬의 칸별 원출력을 남긴다. 운영 데이터·비밀값이 마운트되는 `data/` 와
 # 분리된 검사 전용 숨김 폴더다. `.gitignore` 대상이라 작업트리를 더럽히지 않고,
 # /tmp 와 달리 검사 뒤에도 남는다. 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.
@@ -140,11 +157,15 @@ else
   run_step "시간대 행렬 (전체 strict; 컨테이너 Python 포함)" \
     env TZ_MATRIX_EVIDENCE_DIR="${tz_matrix_evidence}" \
     bash "${ROOT}/scripts/tz-matrix-test.sh" all --strict
+  run_step "TradingAgents 전체 pytest (제품 이미지·오프라인·읽기전용)" \
+    bash "${ROOT}/scripts/container-tradingagents-python.sh" \
+    -m pytest -q -o cache_dir=/tmp/pytest-cache tests
 fi
 
 shell_tests=(
   "${ROOT}/scripts/tests/upstream-merge-scaffold.test.sh"
   "${ROOT}/scripts/tests/validate-evidence-retention.test.sh"
+  "${ROOT}/scripts/tests/ls-coordinator-contract-drift.test.sh"
 )
 for shell_test in "${shell_tests[@]}"; do
   run_step "shell test: ${shell_test##*/}" bash "${shell_test}"

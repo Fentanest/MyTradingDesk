@@ -974,7 +974,7 @@ async fn approval_and_slot_persistence_on_nosend_vs_unknown() {
             }
             None => {
                 manager.bind_persisted_live_order_intent(
-                    data_root, "fixture", "prod", kind, "approval", revision, &id, "0000017", None,
+                    data_root, "fixture", "prod", kind, "approval", revision, &id, "0000017", None, None, None,
                 ).await.unwrap();
             }
         };

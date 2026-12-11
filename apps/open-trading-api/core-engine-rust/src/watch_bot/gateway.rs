@@ -649,44 +649,7 @@ pub(super) async fn fetch_gateway_overseas_order_history(
         let history: Value =
             gateway_get_json(client, url, user_id, mode, "해외 주문 내역").await?;
         ensure_overseas_success(&history, "해외 주문 내역")?;
-        for row in overseas_rows(&history, "output")? {
-            let order_no = loose_string(row.get("odno"));
-            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
-            if order_no.is_empty() || code.is_empty() {
-                continue;
-            }
-            let status = loose_string(row.get("prcs_stat_name"));
-            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
-            let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
-                optional_quantity(row.get("ft_ord_qty")),
-                optional_quantity(row.get("ft_ccld_qty")),
-                optional_quantity(row.get("nccs_qty")),
-            ) else {
-                return Err("해외 주문 내역 수량 미확인".to_string());
-            };
-            history_by_order.insert(
-                key,
-                GatewayOrderHistoryOrder {
-                    order_no,
-                    stock_code: code,
-                    stock_name: loose_string(row.get("prdt_name")),
-                    order_type: loose_string(row.get("sll_buy_dvsn_cd")),
-                    order_qty,
-                    order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
-                    avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
-                    total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
-                    filled_qty,
-                    unfilled_qty,
-                    order_date: loose_string(row.get("ord_dt")),
-                    cancelled: status.contains("취소")
-                        || status.to_ascii_lowercase().contains("cancel"),
-                    status,
-                    // Overseas history has no settled cost field: estimate kept.
-                    fee_amount: None,
-                    tax_amount: None,
-                },
-            );
-        }
+        parse_overseas_history_rows(&history, money, None, &mut history_by_order)?;
     }
     Ok(history_by_order.into_values().collect())
 }
@@ -740,31 +703,7 @@ pub(super) async fn fetch_gateway_overseas_account(
         let balance: Value =
             gateway_get_json(client, balance_url, user_id, mode, "해외 보유 종목").await?;
         ensure_overseas_success(&balance, "해외 보유 종목")?;
-        for row in overseas_rows(&balance, "output1")? {
-            let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
-            if code.is_empty() {
-                continue;
-            }
-            let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
-                .ok_or("보유 수량 미확인")?;
-            let quantity = loose_u64(Some(quantity));
-            let available_quantity = overseas_available_quantity(row);
-            let avg = optional_f64(row.get("pchs_avg_pric"));
-            let current = optional_f64(row.get("now_pric2"));
-            let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
-            holdings_by_code.insert(
-                code.clone(),
-                GatewayHolding {
-                    stock_code: code,
-                    stock_name: String::new(),
-                    quantity,
-                    available_quantity,
-                    avg_price: avg.map(|value| money.to_ledger(value)),
-                    current_price: current.map(|value| money.to_ledger(value)),
-                    eval_amount: eval.map(|value| money.to_ledger(value)),
-                },
-            );
-        }
+        parse_overseas_holdings(&balance, money, &mut holdings_by_code)?;
 
         let pending_url = format!(
             "{}/api/overseas-stock/account/inquire-nccs?{}&OVRS_EXCG_CD={}&SORT_SQN=DS",
@@ -804,46 +743,7 @@ pub(super) async fn fetch_gateway_overseas_account(
         let history: Value =
             gateway_get_json(client, history_url, user_id, mode, "해외 주문 내역").await?;
         ensure_overseas_success(&history, "해외 주문 내역")?;
-        for row in overseas_rows(&history, "output")? {
-            let order_no = loose_string(row.get("odno"));
-            let code = loose_string(row.get("pdno")).to_ascii_uppercase();
-            if order_no.is_empty() || code.is_empty() {
-                continue;
-            }
-            let status = loose_string(row.get("prcs_stat_name"));
-            let cancelled =
-                status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
-            let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
-            let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
-                optional_quantity(row.get("ft_ord_qty")),
-                optional_quantity(row.get("ft_ccld_qty")),
-                optional_quantity(row.get("nccs_qty")),
-            ) else {
-                quantities_unknown = true;
-                continue;
-            };
-            history_by_order.insert(
-                key,
-                GatewayOrderHistoryOrder {
-                    order_no,
-                    stock_code: code,
-                    stock_name: loose_string(row.get("prdt_name")),
-                    order_type: loose_string(row.get("sll_buy_dvsn_cd")),
-                    order_qty,
-                    order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
-                    avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
-                    total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
-                    filled_qty,
-                    unfilled_qty,
-                    order_date: loose_string(row.get("ord_dt")),
-                    cancelled,
-                    status,
-                    // Overseas history has no settled cost field: estimate kept.
-                    fee_amount: None,
-                    tax_amount: None,
-                },
-            );
-        }
+        parse_overseas_history_rows(&history, money, Some(&mut quantities_unknown), &mut history_by_order)?;
     }
 
     let sample = stocks
@@ -902,6 +802,203 @@ pub(super) async fn fetch_gateway_overseas_account(
     ))
 }
 
+/// Shared overseas holdings parser (account snapshot and holdings-only read).
+/// A missing or non-numeric `ovrs_cblc_qty` is unknown and fails the read; a
+/// blank `ord_psbl_qty` stays `None` and is never confirmed as 0.
+fn parse_overseas_holdings(
+    balance: &Value,
+    money: WatchBotMoney,
+    out: &mut HashMap<String, GatewayHolding>,
+) -> Result<(), String> {
+    for row in overseas_rows(balance, "output1")? {
+        let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
+        if code.is_empty() {
+            continue;
+        }
+        let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
+            .ok_or("보유 수량 미확인")?;
+        let quantity = loose_u64(Some(quantity));
+        let available_quantity = overseas_available_quantity(row);
+        let avg = optional_f64(row.get("pchs_avg_pric"));
+        let current = optional_f64(row.get("now_pric2"));
+        let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
+        out.insert(
+            code.clone(),
+            GatewayHolding {
+                stock_code: code,
+                stock_name: String::new(),
+                quantity,
+                available_quantity,
+                avg_price: avg.map(|value| money.to_ledger(value)),
+                current_price: current.map(|value| money.to_ledger(value)),
+                eval_amount: eval.map(|value| money.to_ledger(value)),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Shared overseas order-history parser. `quantities_unknown = Some(flag)` is the
+/// account snapshot: an unknown quantity sets the flag (BUY only is blocked)
+/// and the row is skipped. `None` is the standalone history read: an unknown
+/// quantity fails closed.
+fn parse_overseas_history_rows(
+    history: &Value,
+    money: WatchBotMoney,
+    mut quantities_unknown: Option<&mut bool>,
+    out: &mut HashMap<(String, String, String), GatewayOrderHistoryOrder>,
+) -> Result<(), String> {
+    for row in overseas_rows(history, "output")? {
+        let order_no = loose_string(row.get("odno"));
+        let code = loose_string(row.get("pdno")).to_ascii_uppercase();
+        if order_no.is_empty() || code.is_empty() {
+            continue;
+        }
+        let status = loose_string(row.get("prcs_stat_name"));
+        let cancelled = status.contains("취소") || status.to_ascii_lowercase().contains("cancel");
+        let Some(key) = super::reconcile::order_identity(&loose_string(row.get("ord_dt")), &order_no, &code) else { continue; };
+        let (Some(order_qty), Some(filled_qty), Some(unfilled_qty)) = (
+            optional_quantity(row.get("ft_ord_qty")),
+            optional_quantity(row.get("ft_ccld_qty")),
+            optional_quantity(row.get("nccs_qty")),
+        ) else {
+            match quantities_unknown.as_deref_mut() {
+                Some(flag) => {
+                    *flag = true;
+                    continue;
+                }
+                None => return Err("해외 주문 내역 수량 미확인".to_string()),
+            }
+        };
+        out.insert(
+            key,
+            GatewayOrderHistoryOrder {
+                order_no,
+                stock_code: code,
+                stock_name: loose_string(row.get("prdt_name")),
+                order_type: loose_string(row.get("sll_buy_dvsn_cd")),
+                order_qty,
+                order_price: money.to_ledger(loose_f64(row.get("ft_ord_unpr3"))),
+                avg_price: money.to_ledger(loose_f64(row.get("ft_ccld_unpr3"))),
+                total_filled_amount: money.to_ledger(loose_f64(row.get("ft_ccld_amt3"))),
+                filled_qty,
+                unfilled_qty,
+                order_date: loose_string(row.get("ord_dt")),
+                cancelled,
+                status,
+                // Overseas history has no settled cost field: estimate kept.
+                fee_amount: None,
+                tax_amount: None,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Market-neutral gateway read/submit context: KR and US differ only in the
+/// inputs (money, stocks) and the payload adapter, not in the flow.
+#[derive(Clone, Copy)]
+pub(super) struct GatewayMarketContext<'a> {
+    pub client: &'a reqwest::Client,
+    pub gateway_base: &'a str,
+    pub user_id: &'a str,
+    pub mode: &'a str,
+    pub execution_provider: &'a str,
+    pub execution_profile: &'a str,
+    pub money: WatchBotMoney,
+    pub stocks: &'a [WatchBotStock],
+}
+
+pub(super) type GatewayMarketAccount = (
+    Vec<GatewayHolding>,
+    Option<GatewayBalanceSummary>,
+    Vec<GatewayPendingOrder>,
+    Vec<GatewayOrderHistoryOrder>,
+);
+
+pub(super) async fn fetch_gateway_market_account(
+    ctx: &GatewayMarketContext<'_>,
+    prices: &HashMap<String, GatewayBatchPrice>,
+    start_date: &str,
+    end_date: &str,
+) -> Result<GatewayMarketAccount, String> {
+    if ctx.money.is_us() {
+        return fetch_gateway_overseas_account(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, ctx.stocks, prices, start_date, end_date, ctx.money,
+        ).await;
+    }
+    let order_history = fetch_gateway_order_history(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+        ctx.execution_profile, start_date, end_date,
+    ).await?;
+    let holdings = fetch_gateway_holdings(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+    ).await?;
+    let balance_summary = fetch_gateway_balance_summary(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+    ).await?;
+    let pending = fetch_gateway_pending(
+        ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+    ).await?;
+    Ok((holdings, balance_summary, pending, order_history))
+}
+
+pub(super) async fn fetch_gateway_market_holdings(
+    ctx: &GatewayMarketContext<'_>,
+) -> Result<Vec<GatewayHolding>, String> {
+    if ctx.money.is_us() {
+        fetch_gateway_overseas_holdings(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, ctx.stocks, ctx.money,
+        ).await
+    } else {
+        fetch_gateway_holdings(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
+        ).await
+    }
+}
+
+pub(super) async fn fetch_gateway_market_order_history(
+    ctx: &GatewayMarketContext<'_>,
+    start_date: &str,
+    end_date: &str,
+) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
+    if ctx.money.is_us() {
+        fetch_gateway_overseas_order_history(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, ctx.stocks, start_date, end_date, ctx.money,
+        ).await
+    } else {
+        fetch_gateway_order_history(
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile, start_date, end_date,
+        ).await
+    }
+}
+
+/// History query window (YYYYMMDD start, end) for either market. US ends on the
+/// US trading date (unparseable → UTC date); KR ends on the KST date. With a job
+/// config, KR starts at `watch_bot_history_start_date` (job creation, at most
+/// 7 days back); otherwise (and for US) the window is `end - 7d ..= end`.
+pub(super) fn watch_bot_history_date_window(
+    config: Option<&WatchBotJobConfig>,
+    money: WatchBotMoney,
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let end = if money.is_us() {
+        NaiveDate::parse_from_str(&crate::us_session::at(now.timestamp()).trading_date, "%Y-%m-%d")
+            .unwrap_or_else(|_| now.date_naive())
+    } else {
+        now.with_timezone(&crate::util::kst_offset()).date_naive()
+    };
+    let end_text = end.format("%Y%m%d").to_string();
+    match config {
+        Some(config) if !money.is_us() => (watch_bot_history_start_date_at(config, now), end_text),
+        _ => ((end - chrono::Duration::days(7)).format("%Y%m%d").to_string(), end_text),
+    }
+}
+
 /// Ownership diagnostics need holdings only. Keeping this read separate from
 /// buying-power, pending, and history endpoints preserves success-empty versus
 /// fetch failure without inventing empty account state from an unrelated call.
@@ -936,31 +1033,7 @@ pub(super) async fn fetch_gateway_overseas_holdings(
         let balance: Value =
             gateway_get_json(client, url, user_id, mode, "해외 보유 종목").await?;
         ensure_overseas_success(&balance, "해외 보유 종목")?;
-        for row in overseas_rows(&balance, "output1")? {
-            let code = loose_string(row.get("ovrs_pdno")).to_ascii_uppercase();
-            if code.is_empty() {
-                continue;
-            }
-            let quantity = row.get("ovrs_cblc_qty").filter(|v| v.is_number() || v.as_str().is_some_and(|s| s.replace(',', "").parse::<f64>().is_ok()))
-                .ok_or("보유 수량 미확인")?;
-            let quantity = loose_u64(Some(quantity));
-            let available_quantity = overseas_available_quantity(row);
-            let avg = optional_f64(row.get("pchs_avg_pric"));
-            let current = optional_f64(row.get("now_pric2"));
-            let eval = optional_f64(row.get("ovrs_stck_evlu_amt"));
-            holdings_by_code.insert(
-                code.clone(),
-                GatewayHolding {
-                    stock_code: code,
-                    stock_name: String::new(),
-                    quantity,
-                    available_quantity,
-                    avg_price: avg.map(|value| money.to_ledger(value)),
-                    current_price: current.map(|value| money.to_ledger(value)),
-                    eval_amount: eval.map(|value| money.to_ledger(value)),
-                },
-            );
-        }
+        parse_overseas_holdings(&balance, money, &mut holdings_by_code)?;
     }
     let mut holdings = holdings_by_code.into_values().collect::<Vec<_>>();
     holdings.sort_by(|left, right| left.stock_code.cmp(&right.stock_code));
@@ -1059,6 +1132,45 @@ pub(super) async fn submit_gateway_overseas_order(
     submit_gateway_order_input(
         data_root, client, gateway_base, user_id, execution_profile, execution_provider, "us", payload, input,
     ).await
+}
+
+/// Market-neutral order target; only the payload adapter differs per market.
+pub(super) enum MarketOrderTarget<'a> {
+    Domestic {
+        stock_code: &'a str,
+        stock_name: &'a str,
+        order_type: &'a str,
+        price: u64,
+        venue: Option<&'a str>,
+        stop_price: u64,
+        config: Option<&'a WatchBotJobConfig>,
+        venue_fee_bps: Option<(f64, f64)>,
+    },
+    Overseas { stock: &'a WatchBotStock },
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn submit_gateway_market_order(
+    data_root: &str,
+    ctx: &GatewayMarketContext<'_>,
+    target: MarketOrderTarget<'_>,
+    action: &str,
+    quantity: u64,
+    submission: super::execution_policy::OrderSubmission,
+    input: GatewayOrderInput<'_>,
+) -> Result<Value, String> {
+    match target {
+        MarketOrderTarget::Overseas { stock } => submit_gateway_overseas_order(
+            data_root, ctx.client, ctx.gateway_base, ctx.user_id, ctx.execution_profile,
+            ctx.execution_provider, stock, action, quantity, submission, input,
+        ).await,
+        MarketOrderTarget::Domestic { stock_code, stock_name, order_type, price, venue, stop_price, config, venue_fee_bps } =>
+            submit_gateway_live_order(
+                data_root, ctx.client, ctx.gateway_base, ctx.user_id, ctx.execution_profile,
+                stock_code, stock_name, action, quantity, ctx.execution_provider, order_type,
+                price, venue, stop_price, config, venue_fee_bps, input,
+            ).await,
+    }
 }
 
 fn overseas_submission_payload(
@@ -1378,6 +1490,9 @@ pub(super) async fn cancel_gateway_broker_stop(
     stock_code: &str,
     quantity: u64,
     broker_org_no: &str,
+    // 원주문 주문구분. 미확인(`None`)은 빈 값으로 보내 코어가 원주문 원문에서
+    // 확인하게 한다. 비-KIS 공급자는 기존 지정가 취소를 그대로 유지한다.
+    ord_dvsn: Option<&str>,
 ) -> Result<(), String> {
     crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
@@ -1387,6 +1502,11 @@ pub(super) async fn cancel_gateway_broker_stop(
         execution_provider,
         execution_profile,
     );
+    let division = if execution_provider == "kis" {
+        ord_dvsn.map(str::trim).filter(|dvsn| !dvsn.is_empty()).unwrap_or("")
+    } else {
+        "00"
+    };
     let response = client
         .post(url)
         .header("X-User-Id", sanitize_user_id(user_id))
@@ -1405,7 +1525,7 @@ pub(super) async fn cancel_gateway_broker_stop(
             "qty": quantity,
             "krx_fwdg_ord_orgno": broker_org_no,
             "orgn_odno": order_no,
-            "ord_dvsn": "00",
+            "ord_dvsn": division,
             "rvse_cncl_dvsn_cd": "02",
             "qty_all_ord_yn": "Y",
             "price": 0,
@@ -1417,20 +1537,14 @@ pub(super) async fn cancel_gateway_broker_stop(
     super::order_outcome::receive(std::path::Path::new(data_root), &payload).map(|_| ())
 }
 
-pub(super) fn watch_bot_history_start_date(config: &WatchBotJobConfig) -> String {
-    let fallback = Utc::now()
+fn watch_bot_history_start_date_at(config: &WatchBotJobConfig, now: DateTime<Utc>) -> String {
+    let min_start = now
         .checked_sub_signed(chrono::Duration::days(7))
-        .unwrap_or_else(Utc::now)
-        .format("%Y%m%d")
-        .to_string();
+        .unwrap_or(now);
     let Ok(parsed) = DateTime::parse_from_rfc3339(&config.created_at) else {
-        return fallback;
+        return min_start.format("%Y%m%d").to_string();
     };
-    let created = parsed.with_timezone(&Utc);
-    let min_start = Utc::now()
-        .checked_sub_signed(chrono::Duration::days(7))
-        .unwrap_or_else(Utc::now);
-    created.max(min_start).format("%Y%m%d").to_string()
+    parsed.with_timezone(&Utc).max(min_start).format("%Y%m%d").to_string()
 }
 
 pub(super) async fn fetch_gateway_batch_prices(
@@ -2799,7 +2913,7 @@ mod b4_tests {
         assert_eq!(wire["OVRS_ORD_UNPR"], format!("{:.4}", plan.price));
         let market = OrderSubmission::build(execution_capabilities("kis", WatchBotMoney::KRW), None, 100.0, true, 0.5).unwrap();
         assert!(overseas_submission_payload(&stock, "BUY", 2, market, "regular", "NASD").is_err());
-        assert!(cancel_gateway_broker_stop(evidence_root.to_str().unwrap(), &client, &base, "fixture", "prod", "kiwoom", "mock", "005930", 2, "").await.is_err());
+        assert!(cancel_gateway_broker_stop(evidence_root.to_str().unwrap(), &client, &base, "fixture", "prod", "kiwoom", "mock", "005930", 2, "", None).await.is_err());
         assert_eq!(sent.lock().unwrap().len(), 4);
         server.abort();
     }
@@ -2890,13 +3004,6 @@ pub(in crate::watch_bot) struct StopGateway<'a> {
     pub job_id: &'a str,
 }
 
-struct KisStopConnection<'a> {
-    transport: &'a crate::kis_rest::OrderTransport,
-    credentials: &'a crate::kis_rest::Credentials,
-    account: String,
-    product_code: String,
-}
-
 impl StopGateway<'_> {
     pub(in crate::watch_bot) fn scope(&self, symbol: &str, date: &str) -> String {
         serde_json::json!([self.user_id, self.job_id, self.provider, self.profile, self.account, symbol, date]).to_string()
@@ -2932,22 +3039,9 @@ impl StopGateway<'_> {
             .json().await.map_err(|error| error.to_string())
     }
 
+    /// Every provider uses the one signed gateway stop path. The gateway owns
+    /// durable egress, session windows and broker registration verification.
     pub(in crate::watch_bot) async fn dispatch(&self, purpose: &str, payload: Value) -> Result<Value, String> {
-        if self.provider == "kis" {
-            let root = std::path::Path::new(&self.state.data_root);
-            let auth = self.state.auth.as_ref().ok_or("KIS execution account unavailable")?;
-            let (account, product_code) = auth.config().account_for(crate::kis_rest::Mode::Prod);
-            if account != self.account || account.is_empty() {
-                return Err("KIS execution account mismatch".into());
-            }
-            let credentials = auth.credentials(crate::kis_rest::Mode::Prod, "execution")
-                .await.map_err(|error| super::order_outcome::from_anyhow(root, error))?;
-            let connection = KisStopConnection {
-                transport: crate::kis_rest::OrderTransport::production(),
-                credentials: &credentials, account, product_code,
-            };
-            return self.dispatch_kis(purpose, payload, connection).await;
-        }
         self.dispatch_gateway(purpose, payload).await
     }
 
@@ -2969,17 +3063,6 @@ impl StopGateway<'_> {
         Ok(())
     }
 
-    async fn publish_kis_receipt(&self, identity: &Value, receipt: &Value) -> Result<(), String> {
-        let ack: Value = self.request("receipt", serde_json::json!({
-            "scope": identity["scope"], "operation_id": identity["operation_id"], "receipt": receipt,
-        })).await?.error_for_status().map_err(|error| error.to_string())?
-            .json().await.map_err(|error| error.to_string())?;
-        if ack["scope"] != identity["scope"] || ack["operation_id"] != identity["operation_id"] {
-            return Err("보호 주문 영수증 기록 불일치".into());
-        }
-        Ok(())
-    }
-
     fn kis_receipt_path(&self, identity: &Value) -> std::path::PathBuf {
         use sha2::Digest;
         let scope = &identity["scope"];
@@ -2989,6 +3072,8 @@ impl StopGateway<'_> {
             .join("order-reconcile-receipts").join(format!("{digest:x}.json"))
     }
 
+    /// One-time compatibility for legacy local KIS receipt files. New receipts
+    /// are never written locally; an existing file is published and removed.
     async fn recover_kis_receipt(&self, identity: &Value) -> Result<(), String> {
         let path = self.kis_receipt_path(identity);
         match std::fs::symlink_metadata(&path) {
@@ -2999,7 +3084,13 @@ impl StopGateway<'_> {
         let raw = crate::n18_supervised::private_read(&path, 8 << 20)
             .map_err(|error| error.to_string())?;
         let receipt = crate::order_response::read_wire_value(&raw).map_err(|error| error.to_string())?;
-        self.publish_kis_receipt(identity, &receipt).await?;
+        let ack: Value = self.request("receipt", serde_json::json!({
+            "scope": identity["scope"], "operation_id": identity["operation_id"], "receipt": receipt,
+        })).await?.error_for_status().map_err(|error| error.to_string())?
+            .json().await.map_err(|error| error.to_string())?;
+        if ack["scope"] != identity["scope"] || ack["operation_id"] != identity["operation_id"] {
+            return Err("보호 주문 영수증 기록 불일치".into());
+        }
         if let Err(error) = std::fs::remove_file(path) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!(%error, "published KIS stop receipt could not be removed locally");
@@ -3007,157 +3098,21 @@ impl StopGateway<'_> {
         }
         Ok(())
     }
-
-    async fn dispatch_kis(
-        &self, purpose: &str, payload: Value, connection: KisStopConnection<'_>,
-    ) -> Result<Value, String> {
-        let root = std::path::Path::new(&self.state.data_root);
-        let result = super::order_outcome::native(root, self.kis_stop_wire(purpose, &payload, connection).await);
-        let receipt = match &result {
-            Ok(value) => value.clone(),
-            Err(error) => {
-                let Ok(receipt) = crate::n18_order_guard::strict_json(error.as_bytes()) else {
-                    return result;
-                };
-                receipt
-            }
-        };
-        if let Err(error) = self.publish_kis_receipt(&payload, &receipt).await {
-            tracing::warn!(%error, "KIS stop receipt publication failed");
-            if let Some(pending) = pending_kis_receipt(&receipt) {
-                let path = self.kis_receipt_path(&payload);
-                let raw = serde_json::to_vec(&receipt).map_err(|error| error.to_string())?;
-                match crate::n18_supervised::private_dir(path.parent().expect("receipt directory"))
-                    .and_then(|()| crate::n18_supervised::exclusive(&path, &raw))
-                {
-                    Ok(()) => return Err(pending.error_json().to_string()),
-                    Err(save_error) => tracing::error!(%save_error, "KIS stop receipt recovery storage failed"),
-                }
-                return Err(crate::order_response::ResponseError::new(pending, raw).json_with_evidence(root).to_string());
-            }
-            return Err(error);
-        }
-        result
-    }
-
-    fn kis_egress<'a>(&'a self, payload: &'a Value) -> crate::kis_rest::StopEgress<'a> {
-        Box::pin(async move {
-            let confirmed = self.read::<Value>("egress", payload.clone()).await
-                .map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(confirmed["operation_id"] == payload["operation_id"]
-                && confirmed["scope"] == payload["scope"], "KIS stop egress identity mismatch");
-            Ok(())
-        })
-    }
-
-    async fn kis_stop_wire(
-        &self, purpose: &str, payload: &Value, connection: KisStopConnection<'_>,
-    ) -> anyhow::Result<Value> {
-        use anyhow::Context;
-        use crate::kis_rest::{self, CancelRequest, OrderRequest, Side};
-        let KisStopConnection { transport, credentials, account, product_code } = connection;
-        let now = super::order_candle_guard::now();
-        let today = now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
-        anyhow::ensure!(
-            payload["trading_date"].as_str() == Some(today.as_str()),
-            "KIS stop trading date mismatch"
-        );
-        let persist = self.kis_egress(payload);
-        let until = payload["input_valid_until_utc"].as_i64();
-        if matches!(purpose, "dependent_stop_cancel" | "orphan_cancel") {
-            let stop = &payload["stop"];
-            let req = CancelRequest {
-                _mode: "prod".into(), account, product_code,
-                krx_fwdg_ord_orgno: stop["organization_no"].as_str().context("KIS stop organization unavailable")?.into(),
-                orgn_odno: stop["order_no"].as_str().context("KIS stop order number unavailable")?.into(),
-                excg_id: stop["venue"].as_str().context("KIS stop venue unavailable")?.into(),
-                ord_dvsn: kis_rest::kis_stop_ord_dvsn(), rvse_cncl_dvsn_cd: "02".into(),
-                qty_all_ord_yn: "Y".into(), qty: 0, price: 0,
-            };
-            if purpose == "dependent_stop_cancel" && until.is_none_or(|end| end <= 0) {
-                return Err(crate::n18_order_guard::input_denial(false));
-            }
-            return transport.submit_cancel_with_input_window(credentials, &req, until, persist).await;
-        }
-        let cndt_pric = payload["trigger_price"].as_u64();
-        let ord_dvsn = if cndt_pric.is_some() {
-            kis_rest::kis_stop_ord_dvsn()
-        } else {
-            payload["order_division"].as_str().context("KIS exit order division unavailable")?.into()
-        };
-        let order = OrderRequest {
-            _mode: "prod".into(), account, product_code,
-            code: payload["symbol"].as_str().context("KIS stop symbol unavailable")?.into(),
-            side: Side::Sell,
-            qty: payload["quantity"].as_u64().context("KIS stop quantity unavailable")?,
-            price: payload["limit_price"].as_u64().context("KIS stop limit price unavailable")?,
-            ord_dvsn, cndt_pric,
-            excg_id: payload["venue"].as_str().context("KIS stop venue unavailable")?.into(),
-        };
-        let window = kis_rest::order_execution_window(&self.state.data_root, &order, now)?;
-        let window = match purpose {
-            "stop_restore" => window.for_stop_restore(),
-            "decision_input" => window.with_input_validity(until.ok_or_else(|| crate::n18_order_guard::input_denial(false))?),
-            _ => return Err(crate::n18_order_guard::invalid()),
-        };
-        transport.submit_registered_stop_order(credentials, &order, window, persist).await
-    }
-}
-
-fn pending_kis_receipt(receipt: &Value) -> Option<crate::order_response::Decision> {
-    use super::order_outcome::Outcome;
-    let decision = match super::order_outcome::outcome(receipt) {
-        Outcome::Accepted(mut decision) => {
-            decision.received_order_id = std::mem::take(&mut decision.order_id);
-            decision
-        }
-        Outcome::Rejected(decision) => decision,
-        Outcome::Unknown => {
-            // native() already projected the producer's unknown result here.
-            let decision: crate::order_response::Decision =
-                serde_json::from_value(receipt["order_response"].clone()).ok()?;
-            if !decision.supported()
-                || decision.outcome != crate::order_response::UNKNOWN
-                || !decision.identifier_valid
-                || decision.invalid_identifier
-                || decision.received_order_id.is_empty()
-            {
-                return None;
-            }
-            decision
-        }
-        Outcome::NotSent => return None,
-    };
-    let mut pending = decision.unproven();
-    pending.reason = "stop_receipt_unavailable".into();
-    Some(pending)
 }
 
 #[cfg(test)]
 mod kis_stop_wire_tests {
     use super::*;
     use crate::kis_rest::{self, OrderRequest, Side};
-    use crate::n18_order_guard::ExecutionWindow;
     use crate::watch_bot::{history::TEST_CANDLE_NOW, tests::MockLiveConsent};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Child, Command, Stdio};
     use std::sync::{
         atomic::{AtomicI64, AtomicUsize, Ordering},
         Arc, Mutex,
     };
     use std::time::Duration;
-
-    struct FixtureRoot(PathBuf);
-    impl Drop for FixtureRoot {
-        fn drop(&mut self) {
-            let ledger = self.0.join("gateway/order-reconcile");
-            if ledger.is_dir() {
-                let _ = std::fs::set_permissions(ledger, std::fs::Permissions::from_mode(0o700));
-            }
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     struct Handle(Child);
     impl Drop for Handle {
@@ -3207,97 +3162,137 @@ mod kis_stop_wire_tests {
     }
 
     #[tokio::test]
-    async fn kis_stop_wire_uses_durable_gateway_egress_and_preserves_receipts() {
+    async fn kis_stop_gateway_single_path_preserves_receipts_and_no_send() {
         let _consent = MockLiveConsent::enable();
-        let now = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00+09:00")
-            .unwrap()
-            .with_timezone(&Utc);
-        let root = FixtureRoot(std::env::temp_dir().join(format!(
-            "kis-stop-wire-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        )));
-        std::fs::create_dir_all(root.0.join("shared")).unwrap();
+        let temp = crate::test_temp::TestTempDir::new("kis-stop-gateway");
+        let root = temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
         std::fs::write(
-            root.0.join("shared/wts-calendar.json"),
+            root.join("shared/wts-calendar.json"),
             include_bytes!("../../../contracts/fixtures/wts-calendar/parity.json"),
         )
         .unwrap();
-        let secret = root.0.join("fixture-key");
+        let secret = root.join("fixture-key");
         std::fs::write(&secret, [b'k'; 64]).unwrap();
         let _secret = KeyEnv(std::env::var_os("FILL_STREAM_SECRET_FILE"));
         std::env::set_var("FILL_STREAM_SECRET_FILE", &secret);
 
-        let mut peer = start_gateway_peer(
-            &root.0, "^TestKisStopEgressServer$", "WTS_KIS_STOP_FIXTURE_ROOT",
-        );
-        let ready = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Ok(raw) = std::fs::read(root.0.join("gateway-ready.json")) {
-                    break serde_json::from_slice::<Value>(&raw).unwrap();
-                }
-                assert!(
-                    peer.0.try_wait().unwrap().is_none(),
-                    "gateway fixture exited: {}",
-                    std::fs::read_to_string(root.0.join("gateway.log")).unwrap()
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let address: std::net::SocketAddr = ready["address"].as_str().unwrap().parse().unwrap();
-        assert!(address.ip().is_loopback());
-
-        let ledger = root.0.join("gateway/order-reconcile");
-        let orders = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
-        let fail_receipt = Arc::new(AtomicUsize::new(0));
-        let hash_requests = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(std::collections::BTreeMap::<String, String>::new()));
+        let accepted_posts = Arc::new(AtomicUsize::new(0));
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let receipts = Arc::new(Mutex::new(std::collections::BTreeMap::<String, Value>::new()));
         let app = axum::Router::new().fallback({
-            let orders = orders.clone();
-            let fail_receipt = fail_receipt.clone();
-            let hash_requests = hash_requests.clone();
-            let ledger = ledger.clone();
+            let seen = seen.clone();
+            let accepted_posts = accepted_posts.clone();
+            let paths = paths.clone();
+            let receipts = receipts.clone();
             move |request: axum::extract::Request| {
-                let (orders, fail_receipt, ledger) = (orders.clone(), fail_receipt.clone(), ledger.clone());
-                let hash_requests = hash_requests.clone();
+                let (seen, accepted_posts) = (seen.clone(), accepted_posts.clone());
+                let (paths, receipts) = (paths.clone(), receipts.clone());
                 async move {
-                    if request.uri().path() == "/uapi/hashkey" {
-                        hash_requests.fetch_add(1, Ordering::SeqCst);
-                        panic!("unexpected KIS hashkey request");
-                    }
-                    assert!(!request.headers().contains_key("hashkey"));
-                    assert_eq!(request.method(), reqwest::Method::POST);
+                    use axum::response::IntoResponse;
                     let (parts, body) = request.into_parts();
+                    let path = parts.uri.path().to_string();
+                    paths.lock().unwrap().push(path.clone());
+                    assert!(
+                        path.starts_with("/internal/watch-bot/stop/"),
+                        "stop dispatch left the single gateway path: {path}"
+                    );
+                    let action = path.rsplit('/').next().unwrap().to_string();
                     let raw = axum::body::to_bytes(body, 65_536).await.unwrap();
-                    let command = serde_json::from_slice::<Value>(&raw).unwrap();
-                    assert!(matches!(parts.uri.path(), p if p == kis_rest::order_path() || p == kis_rest::cancel_path()));
-                    let tr = parts.headers["tr_id"].to_str().unwrap().to_owned();
-                    orders.lock().unwrap().push((tr, command));
-                    let receipt_failure = fail_receipt.swap(0, Ordering::SeqCst);
-                    if receipt_failure != 0 {
-                        std::fs::set_permissions(ledger, std::fs::Permissions::from_mode(0o500)).unwrap();
+                    let signature = parts
+                        .headers
+                        .get("X-Order-Input-Signature")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default();
+                    assert!(
+                        crate::order_execution_window::verify_gateway_order_input(&raw, signature)
+                            .unwrap(),
+                        "unsigned stop input reached the gateway"
+                    );
+                    let command: Value = serde_json::from_slice(&raw).unwrap();
+                    assert_eq!(command["endpoint"], Value::String(action.clone()));
+                    let operation = command["operation_id"].as_str().unwrap().to_string();
+                    let scope = command["scope"].clone();
+                    match action.as_str() {
+                        "receipt" => {
+                            receipts
+                                .lock()
+                                .unwrap()
+                                .insert(operation.clone(), command["receipt"].clone());
+                            axum::Json(serde_json::json!({
+                                "registered": true, "operation_id": operation, "scope": scope,
+                            }))
+                            .into_response()
+                        }
+                        "reconcile" => {
+                            let receipt = receipts
+                                .lock()
+                                .unwrap()
+                                .get(&operation)
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            axum::Json(serde_json::json!({
+                                "operation_id": operation, "scope": scope, "receipt": receipt,
+                            }))
+                            .into_response()
+                        }
+                        "egress" => axum::Json(serde_json::json!({
+                            "operation_id": operation, "scope": scope,
+                        }))
+                        .into_response(),
+                        _ => {
+                            let mut seen = seen.lock().unwrap();
+                            if seen.contains_key(&operation) {
+                                return (
+                                    axum::http::StatusCode::CONFLICT,
+                                    axum::Json(serde_json::json!({
+                                        "status": "error", "sent": false, "blocked": true,
+                                        "phase": "admission_rejected",
+                                        "code": "stop_registration_unverified",
+                                        "message": "duplicate stop registration",
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            seen.insert(operation.clone(), action.clone());
+                            if operation == "denied" {
+                                return (
+                                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                                    axum::Json(serde_json::json!({
+                                        "status": "error", "sent": false, "blocked": true,
+                                        "phase": "admission_rejected", "code": "order_input_expired",
+                                        "message": "stop input expired",
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            accepted_posts.fetch_add(1, Ordering::SeqCst);
+                            let decision = crate::order_response::classify(
+                                "kis",
+                                crate::kis_rest::order_path(),
+                                "TTTC0011U",
+                                200,
+                                br#"{"rt_cd":"0","output":{"ODNO":"0000000017","KRX_FWDG_ORD_ORGNO":"06010"}}"#,
+                                true,
+                            );
+                            axum::Json(serde_json::json!({
+                                "output": {"ODNO": "0000000017", "KRX_FWDG_ORD_ORGNO": "06010"},
+                                "_order_response": decision,
+                            }))
+                            .into_response()
+                        }
                     }
-                    if receipt_failure == 2 {
-                        // A failure code with a valid identifier is contradictory.
-                        return axum::Json(serde_json::json!({"rt_cd":"1","output":{"ODNO":"0000000018"}}));
-                    }
-                    axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017","KRX_FWDG_ORD_ORGNO":"06010"}}))
                 }
             }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let broker = format!("http://{}", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        assert!(address.ip().is_loopback());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let send_clock = Arc::new(AtomicI64::new(now.timestamp()));
-        let clock = send_clock.clone();
-        let (transport, client, credentials) = kis_rest::loopback_order_transport(
-            &broker,
-            Arc::new(move || chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()),
-        ).unwrap();
         let mut engine =
-            crate::series_fetch::tests::n7f_test_state(&root.0, &format!("http://{address}"));
-        engine.http = client.clone();
+            crate::series_fetch::tests::n7f_test_state(&root, &format!("http://{address}"));
+        engine.http = reqwest::Client::builder().no_proxy().build().unwrap();
         let gateway = StopGateway {
             state: &engine,
             user_id: "fixture",
@@ -3307,204 +3302,85 @@ mod kis_stop_wire_tests {
             account: "12345678",
             job_id: "job",
         };
-        let connection = || KisStopConnection {
-            transport: &transport,
-            credentials: &credentials,
-            account: "12345678".into(),
-            product_code: "01".into(),
-        };
-        let commands = &ready["commands"];
-
-        TEST_CANDLE_NOW
-            .scope(now, async {
-                let result = gateway
-                    .dispatch_kis("stop_restore", commands["restore"].clone(), connection())
-                    .await;
-                {
-                    let captured = orders.lock().unwrap();
-                    assert_eq!(captured.len(), 1);
-                    let (tr, wire) = &captured[0];
-                    assert_eq!(tr, "TTTC0011U");
-                    assert_eq!(wire["ORD_DVSN"], "22");
-                    assert_eq!(wire["EXCG_ID_DVSN_CD"], "KRX");
-                    assert_eq!(wire["ORD_QTY"], "5");
-                    assert_eq!(wire["CNDT_PRIC"], "93");
-                    assert_eq!(wire["ORD_UNPR"], "92");
-                }
-                let replay = gateway
-                    .dispatch_kis("stop_restore", commands["restore"].clone(), connection())
-                    .await;
-                assert_eq!(
-                    orders.lock().unwrap().len(),
-                    1,
-                    "duplicate egress reached physical POST"
-                );
-                assert!(replay.is_err());
-                assert_eq!(
-                    super::super::order_outcome::accepted_order_id(&result.unwrap()).as_deref(),
-                    Some("0000000017")
-                );
-
-                std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o500)).unwrap();
-                let denied = gateway
-                    .dispatch_kis(
-                        "stop_restore",
-                        commands["storage-failure"].clone(),
-                        connection(),
-                    )
-                    .await;
-                std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o700)).unwrap();
-                assert_eq!(
-                    orders.lock().unwrap().len(),
-                    1,
-                    "attempt persistence failure reached physical POST"
-                );
-                assert!(denied.is_err());
-
-                let invalid_kind = gateway
-                    .dispatch_kis(
-                        "stop_restore",
-                        commands["invalid-kind"].clone(),
-                        connection(),
-                    )
-                    .await;
-                assert_eq!(
-                    orders.lock().unwrap().len(),
-                    1,
-                    "non-stop restore order reached physical POST"
-                );
-                assert_eq!(
-                    crate::watch_bot::model::broker_stop::denial(&invalid_kind.unwrap_err())
-                        .as_deref(),
-                    Some("order_input_unavailable")
-                );
-
-                // Supply a session window on purpose to exercise the final N18
-                // venue restriction independently of earlier calendar admission.
-                let invalid_venue = OrderRequest {
-                    _mode: "prod".into(),
-                    account: "12345678".into(),
-                    product_code: "01".into(),
-                    code: "005930".into(),
-                    side: Side::Sell,
-                    qty: 5,
-                    price: 92,
-                    ord_dvsn: "22".into(),
-                    cndt_pric: Some(93),
-                    excg_id: "NXT".into(),
-                };
-                let rejected = transport
-                    .submit_registered_stop_order(
-                        &credentials,
-                        &invalid_venue,
-                        ExecutionWindow::new(now.timestamp() - 1, now.timestamp() + 60)
-                            .for_stop_restore(),
-                        gateway.kis_egress(&commands["invalid-wire"]),
-                    )
-                    .await;
-                assert_eq!(
-                    orders.lock().unwrap().len(),
-                    1,
-                    "NXT restore reached physical POST"
-                );
-                assert_eq!(
-                    rejected
-                        .unwrap_err()
-                        .downcast_ref::<crate::n18_order_guard::Denial>()
-                        .unwrap()
-                        .code,
-                    "order_input_unavailable"
-                );
-
-                // Advance time only after the gateway durably marks the attempt.
-                let restore = OrderRequest {
-                    excg_id: "KRX".into(),
-                    ..invalid_venue
-                };
-                let persist = gateway.kis_egress(&commands["storage-failure"]);
-                let expired = transport
-                    .submit_registered_stop_order(
-                        &credentials,
-                        &restore,
-                        ExecutionWindow::new(now.timestamp() - 1, now.timestamp() + 1)
-                            .for_stop_restore(),
-                        Box::pin(async {
-                            persist.await?;
-                            send_clock.store(now.timestamp() + 1, Ordering::SeqCst);
-                            Ok(())
-                        }),
-                    )
-                    .await
-                    .unwrap_err();
-                let denial = expired.downcast_ref::<crate::n18_order_guard::Denial>().unwrap();
-                assert_eq!(denial.code, "order_session_ended");
-                assert!(!denial.sent);
-                assert_eq!(send_clock.swap(now.timestamp(), Ordering::SeqCst), now.timestamp() + 1);
-                assert_eq!(orders.lock().unwrap().len(), 1, "expired restore reached POST");
-
-                for (failure, id, field, outcome, order) in [
-                    (
-                        1,
-                        "receipt-failure",
-                        "_order_response",
-                        "accepted",
-                        "0000000017",
-                    ),
-                    (
-                        2,
-                        "unknown-receipt-failure",
-                        "order_response",
-                        "outcome_unknown",
-                        "0000000018",
-                    ),
-                ] {
-                    let command = &commands[id];
-                    fail_receipt.store(failure, Ordering::SeqCst);
-                    let pending = gateway
-                        .dispatch_kis("stop_restore", command.clone(), connection())
-                        .await
-                        .unwrap_err();
-                    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o700))
-                        .unwrap();
-                    let pending: Value = serde_json::from_str(&pending).unwrap();
-                    assert_eq!(pending["code"], "stop_receipt_unavailable");
-                    assert_eq!(pending["received_order_id"], order);
-                    assert!(gateway.kis_receipt_path(command).is_file());
-                    let observation: Value = gateway
-                        .read(
-                            "reconcile",
-                            serde_json::json!({
-                                "scope": command["scope"], "operation_id": id,
-                            }),
-                        )
-                        .await
-                        .unwrap();
-                    let decision = &observation["receipt"][field];
-                    assert_eq!(decision["outcome"], outcome);
-                    assert_eq!(decision["received_order_id"], order);
-                    assert!(!gateway.kis_receipt_path(command).exists());
-                    assert_eq!(
-                        orders.lock().unwrap().len(),
-                        failure + 1,
-                        "receipt recovery resubmitted the stop"
-                    );
-                }
-
-                gateway
-                    .dispatch_kis(
-                        "dependent_stop_cancel",
-                        commands["cancel"].clone(),
-                        connection(),
-                    )
-                    .await
-                    .unwrap();
-                let captured = orders.lock().unwrap();
-                assert_eq!(captured.len(), 4);
-                assert_eq!(hash_requests.load(Ordering::SeqCst), 0);
-                assert_eq!(captured[3].0, kis_rest::cancel_tr_id(kis_rest::Mode::Prod));
-                assert_eq!(captured[3].1["ORGN_ODNO"], "0000011");
+        let scope = serde_json::json!([
+            "fixture", "job", "kis", "prod", "12345678", "005930", "20261006"
+        ]);
+        let command = |operation: &str, purpose: &str| {
+            serde_json::json!({
+                "operation_id": operation,
+                "scope": scope,
+                "symbol": "005930",
+                "trading_date": "20261006",
+                "purpose": purpose,
+                "quantity": 5,
+                "side": "SELL",
+                "order_type": "limit",
+                "limit_price": 92,
+                "venue": "KRX",
+                "trigger_price": 93,
+                "input_valid_until_utc": 1_791_280_000_i64,
             })
+        };
+
+        let accepted = gateway
+            .dispatch("decision_input", command("accept", "decision_input"))
+            .await
+            .unwrap();
+        assert_eq!(
+            super::super::order_outcome::accepted_order_id(&accepted).as_deref(),
+            Some("0000000017")
+        );
+        // The gateway owns durable egress: a duplicate registration never reaches
+        // a second physical order dispatch.
+        assert!(gateway
+            .dispatch("decision_input", command("accept", "decision_input"))
+            .await
+            .is_err());
+        assert_eq!(accepted_posts.load(Ordering::SeqCst), 1);
+
+        // A pre-send expiry keeps `sent:false` and records the no-send proof.
+        let denied = gateway
+            .dispatch("decision_input", command("denied", "decision_input"))
             .await;
+        assert!(denied.is_err());
+        let proof = serde_json::json!({
+            "sent": false, "blocked": true, "code": "order_input_expired"
+        });
+        gateway
+            .record_exit_no_send("no-send", scope.clone(), proof.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            receipts.lock().unwrap().get("no-send"),
+            Some(&proof),
+            "no-send receipt was not preserved by the gateway"
+        );
+        assert_eq!(accepted_posts.load(Ordering::SeqCst), 1);
+        assert!(
+            !root.join("order-reconcile-receipts").exists(),
+            "new local stop receipts must never be created"
+        );
+        let accepted_paths = paths.lock().unwrap().clone();
+        assert!(accepted_paths
+            .iter()
+            .all(|path| path.starts_with("/internal/watch-bot/stop/")));
+        assert_eq!(accepted_paths.len(), 4, "unexpected gateway calls: {accepted_paths:?}");
+
+        // Legacy local receipt recovery publishes once and removes the old file.
+        let identity = serde_json::json!({
+            "scope": scope, "operation_id": "legacy"
+        });
+        let legacy = gateway.kis_receipt_path(&identity);
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, serde_json::to_vec(&accepted).unwrap()).unwrap();
+        std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let observation: Value = gateway
+            .read("reconcile", identity.clone())
+            .await
+            .unwrap();
+        assert_eq!(observation["receipt"]["_order_response"]["received_order_id"], "0000000017");
+        assert!(!legacy.exists(), "legacy receipt file was not removed");
+        assert_eq!(accepted_posts.load(Ordering::SeqCst), 1);
         server.abort();
     }
 
@@ -3539,7 +3415,13 @@ mod kis_stop_wire_tests {
         let order = serde_json::json!({"venue":"KRX"});
         let end = chrono::DateTime::parse_from_rfc3339("2026-10-06T16:00:00+09:00")
             .unwrap().timestamp();
-        assert!(crate::order_execution_window::for_gateway(data_root, "kr", "kis", &order, at).is_err());
+        // KIS now shares the gateway path: the 15:40~16:00 closing-price session
+        // is an active candidate, bounded at 16:00 like kiwoom/ls.
+        assert_eq!(
+            crate::order_execution_window::for_gateway(data_root, "kr", "kis", &order, at)
+                .unwrap().end_utc,
+            end
+        );
 
         let mut sent = 0;
         for provider in ["kiwoom", "ls"] {
@@ -3739,5 +3621,212 @@ mod kis_stop_wire_tests {
             super::overseas_live_order_gate(root, "kiwoom", at("2026-12-07T20:30:00-05:00"))
                 .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod market_neutral_tests {
+    use super::*;
+    use super::super::execution_policy::{execution_capabilities, OrderSubmission};
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        (base, tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); }))
+    }
+
+    fn ctx<'a>(
+        client: &'a reqwest::Client, base: &'a str, money: WatchBotMoney, stocks: &'a [WatchBotStock],
+    ) -> GatewayMarketContext<'a> {
+        GatewayMarketContext {
+            client, gateway_base: base, user_id: "fixture", mode: "prod",
+            execution_provider: "kiwoom", execution_profile: "prod", money, stocks,
+        }
+    }
+
+    fn us_stocks() -> Vec<WatchBotStock> {
+        vec![WatchBotStock { code: "AAPL".into(), exchange: "NAS".into(), ..Default::default() }]
+    }
+
+    /// Loopback US gateway: `pending_qty`/`history_qty` set the `nccs_qty` /
+    /// `ft_ord_qty` fields; `psbl` sets `ord_psbl_qty`.
+    fn us_gateway(pending_qty: Value, history_qty: Value, psbl: Value) -> Router {
+        Router::new().fallback(move |request: axum::extract::Request| {
+            let (pending_qty, history_qty, psbl) = (pending_qty.clone(), history_qty.clone(), psbl.clone());
+            async move {
+                assert_eq!(request.method(), axum::http::Method::GET);
+                Json(match request.uri().path() {
+                    "/api/overseas-stock/account/inquire-balance" => serde_json::json!({"rt_cd":"0","output1":[
+                        {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":psbl,
+                         "pchs_avg_pric":"10","now_pric2":"10","ovrs_stck_evlu_amt":"100"}]}),
+                    "/api/overseas-stock/account/inquire-nccs" => serde_json::json!({"rt_cd":"0","output":[
+                        {"pdno":"AAPL","odno":"1","ord_dt":"20261020","nccs_qty":pending_qty}]}),
+                    "/api/overseas-stock/account/inquire-ccnl" => serde_json::json!({"rt_cd":"0","output":[
+                        {"pdno":"AAPL","odno":"2","ord_dt":"20261020","ft_ord_qty":history_qty,
+                         "ft_ccld_qty":"1","nccs_qty":"0","prcs_stat_name":"체결"}]}),
+                    "/api/overseas-stock/account/inquire-psamount" =>
+                        serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"125"}}),
+                    path => panic!("unexpected mock path: {path}"),
+                })
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn us_account_unknown_quantity_blocks_buy_only_and_blank_available_stays_none() {
+        let client = reqwest::Client::new();
+        let stocks = us_stocks();
+        // Confirmed quantities: summary present; blank ord_psbl_qty is None, never Some(0).
+        let (base, server) = serve(us_gateway("1".into(), "1".into(), "".into())).await;
+        let (holdings, summary, pending, history) = fetch_gateway_market_account(
+            &ctx(&client, &base, WatchBotMoney::USD, &stocks), &HashMap::new(), "20261020", "20261021",
+        ).await.unwrap();
+        server.abort();
+        assert!(summary.is_some());
+        assert_eq!(holdings[0].available_quantity, None);
+        assert_eq!((pending.len(), history.len()), (1, 1));
+        // Unknown pending or history quantity: balance_summary None, holdings kept.
+        for (pending_qty, history_qty) in [(Value::from(""), Value::from("1")), (Value::from("1"), Value::from(""))] {
+            let (base, server) = serve(us_gateway(pending_qty, history_qty, "10".into())).await;
+            let (holdings, summary, _, _) = fetch_gateway_market_account(
+                &ctx(&client, &base, WatchBotMoney::USD, &stocks), &HashMap::new(), "20261020", "20261021",
+            ).await.unwrap();
+            server.abort();
+            assert!(summary.is_none(), "unknown quantity must block BUY via no summary");
+            assert_eq!(holdings[0].quantity, 10);
+            assert_eq!(holdings[0].available_quantity, Some(10));
+        }
+    }
+
+    #[tokio::test]
+    async fn us_standalone_history_and_holdings_fail_closed_on_unknown_quantity() {
+        let client = reqwest::Client::new();
+        let stocks = us_stocks();
+        let (base, server) = serve(us_gateway("1".into(), "".into(), "10".into())).await;
+        let c = ctx(&client, &base, WatchBotMoney::USD, &stocks);
+        let error = fetch_gateway_market_order_history(&c, "20261020", "20261021").await.unwrap_err();
+        assert_eq!(error, "해외 주문 내역 수량 미확인");
+        server.abort();
+        let (base, server) = serve(us_gateway("1".into(), "1".into(), "".into())).await;
+        let c = ctx(&client, &base, WatchBotMoney::USD, &stocks);
+        assert_eq!(fetch_gateway_market_order_history(&c, "20261020", "20261021").await.unwrap().len(), 1);
+        let holdings = fetch_gateway_market_holdings(&c).await.unwrap();
+        assert_eq!(holdings[0].available_quantity, None);
+        server.abort();
+        // Missing holding quantity is unknown, not zero.
+        let app = Router::new().fallback(|| async {
+            Json(serde_json::json!({"rt_cd":"0","output1":[{"ovrs_pdno":"AAPL"}]}))
+        });
+        let (base, server) = serve(app).await;
+        let c = ctx(&client, &base, WatchBotMoney::USD, &stocks);
+        assert_eq!(fetch_gateway_market_holdings(&c).await.unwrap_err(), "보유 수량 미확인");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn kr_market_paths_share_flow_and_reject_stale_history() {
+        let client = reqwest::Client::new();
+        for stale in [false, true] {
+            let app = Router::new().fallback(move |request: axum::extract::Request| async move {
+                Json(match request.uri().path() {
+                    "/api/domestic-stock/account/holdings" => serde_json::json!({"data":[
+                        {"stock_code":"005930","stock_name":"s","quantity":3,"available_quantity":3,
+                         "avg_price":1,"current_price":1,"eval_amount":3}]}),
+                    "/api/domestic-stock/order/history" => serde_json::json!({"stale":stale,"data":{"orders":[]}}),
+                    "/api/domestic-stock/order/pending" => serde_json::json!({"data":{"orders":[]}}),
+                    "/api/domestic-stock/account/balance" => serde_json::json!({"data":{}}),
+                    path => panic!("unexpected mock path: {path}"),
+                })
+            });
+            let (base, server) = serve(app).await;
+            let c = ctx(&client, &base, WatchBotMoney::KRW, &[]);
+            let history = fetch_gateway_market_order_history(&c, "20261020", "20261021").await;
+            let account = fetch_gateway_market_account(&c, &HashMap::new(), "20261020", "20261021").await;
+            if stale {
+                assert!(history.unwrap_err().contains("미확인"), "stale KR history must fail closed");
+                assert!(account.is_err(), "stale KR history blocks the whole account read");
+            } else {
+                assert!(history.unwrap().is_empty());
+                assert_eq!(fetch_gateway_market_holdings(&c).await.unwrap().len(), 1);
+                assert_eq!(account.unwrap().0[0].stock_code, "005930");
+            }
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn history_window_kr_uses_kst_date_and_us_uses_trading_date() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        // KST 2026-10-07 02:00 is ET 2026-10-06 13:00: KR is already on the 7th,
+        // US still on the 6th trading date.
+        let now = at("2026-10-07T02:00:00+09:00");
+        assert_eq!(watch_bot_history_date_window(None, WatchBotMoney::KRW, now),
+            ("20260930".to_string(), "20261007".to_string()));
+        assert_eq!(watch_bot_history_date_window(None, WatchBotMoney::USD, now),
+            ("20260929".to_string(), "20261006".to_string()));
+        // With a job config the KR start is the job's creation date, at most 7 days back.
+        let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"w","name":"w","strategy_name":"w"})).unwrap();
+        config.created_at = "2026-10-05T00:00:00+09:00".into();
+        assert_eq!(watch_bot_history_date_window(Some(&config), WatchBotMoney::KRW, now),
+            ("20261004".to_string(), "20261007".to_string()));
+        // Old job: start is now-7d, formatted as the UTC date (existing behavior kept).
+        config.created_at = "2026-01-01T00:00:00+09:00".into();
+        assert_eq!(watch_bot_history_date_window(Some(&config), WatchBotMoney::KRW, now).0, "20260929");
+    }
+
+    #[tokio::test]
+    async fn market_submit_uses_one_path_with_market_specific_payloads() {
+        let _consent = super::super::tests::MockLiveConsent::enable();
+        let fixture = signed_gateway_fixture::GatewayInputFixture::new();
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = sent.clone();
+        let app = Router::new().route("/internal/watch-bot/order", post(move |Json(body): Json<Value>| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(body);
+                Json(super::super::order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"1234567"}"#))
+            }
+        }));
+        let (base, server) = serve(app).await;
+        let client = reqwest::Client::new();
+        let stocks = us_stocks();
+        let kr_at = signed_gateway_fixture::GatewayInputFixture::at();
+        // KR: 2026-10-06 10:00 KST; US: 2026-10-06 10:00 ET (regular session).
+        let us_at = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00-04:00").unwrap().with_timezone(&Utc);
+        let kr_plan = OrderSubmission::build(
+            execution_capabilities("kiwoom", WatchBotMoney::KRW),
+            Some("limit"), 50000.0, true, 0.5).unwrap();
+        let us_plan = OrderSubmission::build(
+            execution_capabilities("kiwoom", WatchBotMoney::USD),
+            Some("limit"), 12.3456, true, 0.5).unwrap();
+        for (money, at, us) in [(WatchBotMoney::KRW, kr_at, false), (WatchBotMoney::USD, us_at, true)] {
+            let request_id = super::super::reconcile::new_attempt_id().unwrap();
+            let c = ctx(&client, &base, money, &stocks);
+            let target = if us {
+                MarketOrderTarget::Overseas { stock: &stocks[0] }
+            } else {
+                MarketOrderTarget::Domestic {
+                    stock_code: "005930", stock_name: "s", order_type: kr_plan.order_type(),
+                    price: kr_plan.price as u64, venue: None, stop_price: 0, config: None, venue_fee_bps: None,
+                }
+            };
+            super::super::history::TEST_CANDLE_NOW.scope(at, submit_gateway_market_order(
+                fixture.root.to_str().unwrap(), &c, target, "BUY", 2, if us { us_plan } else { kr_plan },
+                GatewayOrderInput { request_id: &request_id, input_until: at.timestamp() + 1 },
+            )).await.unwrap();
+        }
+        server.abort();
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!((sent[0]["market"].as_str(), sent[1]["market"].as_str()), (Some("kr"), Some("us")));
+        assert_eq!(sent[0]["order"]["stock_code"], "005930");
+        assert_eq!(sent[0]["order"]["quantity"], 2);
+        assert_eq!(sent[1]["order"]["PDNO"], "AAPL");
+        assert_eq!(sent[1]["order"]["ORD_QTY"], "2");
+        assert_eq!(sent[1]["order"]["ord_dv"], "buy");
+        assert_eq!(sent[1]["provider"], "kiwoom");
     }
 }

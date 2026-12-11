@@ -446,3 +446,111 @@ func TestUnifiedUSLS(t *testing.T) {
 		t.Fatalf("ls stale: %d %v", status, body)
 	}
 }
+
+// #16: the unified routes reach the same reconcile pre-registration as the
+// legacy ones. A halted/unwritable ledger blocks new and modify before any
+// upstream write, an independent cancel is still sent and recorded, and a
+// normal new order leaves its operation in the ledger.
+func TestUnifiedRoutesPassThroughReconcilePreRegistration(t *testing.T) {
+	krNow := time.Date(2026, 9, 14, 17, 0, 0, 0, kstZone)
+	usNow := time.Date(2026, 9, 14, 14, 0, 0, 0, time.UTC)
+	krState := map[string]string{"krx": "KnownClosed", "nxt": "KnownOpen"}
+	usState := map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen", "regular": "KnownOpen"}
+	kr := func(extra map[string]any) map[string]any {
+		body := map[string]any{"market": "kr", "stock_code": "005930", "action": "BUY", "order_type": "limit", "quantity": 1, "qty": 1, "price": 70000, "venue": "NXT", "order_no": "17"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return body
+	}
+	us := func(extra map[string]any) map[string]any {
+		body := map[string]any{"market": "us", "stock_code": "AAPL", "action": "BUY", "order_type": "limit", "quantity": 1, "qty": 1, "price": 100, "venue": "NAS", "session": "regular", "order_no": "17"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return body
+	}
+	blockedStatus := func(status int) bool { return status == 409 || status == 503 }
+	for _, mode := range []string{"halt", "ledger_unwritable"} {
+		breakLedger := func(d *Deps) {
+			if mode == "halt" {
+				haltReconcileConnection(d.OrderReconcile, "toss", "prod")
+			} else {
+				d.OrderReconcile.writable = false
+			}
+		}
+		for _, market := range []string{"kr", "us"} {
+			t.Run(mode+"/"+market+"/toss", func(t *testing.T) {
+				at, state, body := krNow, krState, kr
+				if market == "us" {
+					at, state, body = usNow, usState, us
+				}
+				app, d, sends := reconcileSendFixture(t, at, state)
+				RegisterUnifiedOrders(app.Group("/orders", RequireExecutionProvider(d)), d)
+				breakLedger(d)
+				for _, route := range []string{"execute", "modify"} {
+					extra := map[string]any{}
+					if route == "execute" && market == "kr" {
+						extra["capability_revision"] = ""
+					}
+					status, raw := n6Request(t, app, "/orders/"+route, "toss", body(extra))
+					if !blockedStatus(status) || sends.Load() != 0 {
+						t.Fatalf("%s %s %s: status=%d sends=%d %s", mode, market, route, status, sends.Load(), raw)
+					}
+				}
+				status, raw := n6Request(t, app, "/orders/cancel", "toss", body(nil))
+				if status != 200 || sends.Load() != 1 {
+					t.Fatalf("%s %s independent cancel: status=%d sends=%d %s", mode, market, status, sends.Load(), raw)
+				}
+				if mode == "halt" && reconcileOpsByKind(d.OrderReconcile, reconcileOperationCancel) != 1 {
+					t.Fatalf("%s cancel must be recorded in the ledger", market)
+				}
+			})
+		}
+	}
+	for _, market := range []string{"kr", "us"} {
+		t.Run("normal/"+market+"/toss", func(t *testing.T) {
+			at, state, body := krNow, krState, kr
+			if market == "us" {
+				at, state, body = usNow, usState, us
+			}
+			app, d, sends := reconcileSendFixture(t, at, state)
+			RegisterUnifiedOrders(app.Group("/orders", RequireExecutionProvider(d)), d)
+			status, raw := n6Request(t, app, "/orders/execute", "toss", body(nil))
+			if status != 200 || sends.Load() != 1 || reconcileOpsByKind(d.OrderReconcile, reconcileOperationNew) != 1 {
+				t.Fatalf("%s normal execute: status=%d sends=%d new ops=%d %s", market, status, sends.Load(), reconcileOpsByKind(d.OrderReconcile, reconcileOperationNew), raw)
+			}
+		})
+	}
+	// US KIS goes through proxyPostTR's preRegisterProxyOrder.
+	for _, mode := range []string{"halt", "ledger_unwritable"} {
+		t.Run(mode+"/us/kis", func(t *testing.T) {
+			e := newUOEnv(t)
+			e.d.OrderReconcile = NewOrderReconcileService(e.d.DataRoot)
+			if mode == "halt" {
+				haltReconcileConnection(e.d.OrderReconcile, "kis", "prod")
+			} else {
+				e.d.OrderReconcile.writable = false
+			}
+			for _, route := range []string{"execute", "modify"} {
+				body := uoUSExecute(map[string]any{"order_no": "17", "qty": 1, "quantity": 1, "price": 201.25})
+				status, _, raw := uoDo(t, e.app, "POST", "/api/orders/"+route, "kis", body)
+				if !blockedStatus(status) || e.proxyCalls.Load() != 0 {
+					t.Fatalf("kis %s %s: status=%d proxy=%d %s", mode, route, status, e.proxyCalls.Load(), raw)
+				}
+			}
+			status, _, raw := uoDo(t, e.app, "POST", "/api/orders/cancel", "kis", uoUSExecute(map[string]any{"order_no": "17", "qty": 1}))
+			if status != 200 || e.proxyCalls.Load() != 1 {
+				t.Fatalf("kis %s independent cancel: status=%d proxy=%d %s", mode, status, e.proxyCalls.Load(), raw)
+			}
+		})
+	}
+	t.Run("normal/us/kis", func(t *testing.T) {
+		e := newUOEnv(t)
+		e.d.OrderReconcile = NewOrderReconcileService(e.d.DataRoot)
+		status, _, raw := uoDo(t, e.app, "POST", "/api/orders/execute", "kis", uoUSExecute(nil))
+		if status != 200 || e.proxyCalls.Load() != 1 || reconcileOpsByKind(e.d.OrderReconcile, reconcileOperationNew) != 1 {
+			t.Fatalf("kis normal execute: status=%d proxy=%d new ops=%d %s", status, e.proxyCalls.Load(), reconcileOpsByKind(e.d.OrderReconcile, reconcileOperationNew), raw)
+		}
+	})
+}

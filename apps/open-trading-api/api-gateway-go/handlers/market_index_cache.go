@@ -19,7 +19,18 @@ type indexDisplayCache struct {
 	DisplayBars []chartCacheBar `json:"display_bars"`
 }
 
+// indexCacheOptions are sent only by the overseas board first screen: the
+// interactive coordinator lane and a page cap. Zero values send nothing.
+type indexCacheOptions struct {
+	CallLane string
+	MaxPages int
+}
+
 func fetchIndexChartCache(ctx context.Context, d *Deps, code, period, from, to string, now time.Time) (indexDisplayCache, string) {
+	return fetchIndexChartCacheWithOptions(ctx, d, code, period, from, to, now, indexCacheOptions{})
+}
+
+func fetchIndexChartCacheWithOptions(ctx context.Context, d *Deps, code, period, from, to string, now time.Time, opts indexCacheOptions) (indexDisplayCache, string) {
 	var out indexDisplayCache
 	if ctx == nil {
 		ctx = context.Background()
@@ -46,10 +57,17 @@ func fetchIndexChartCache(ctx context.Context, d *Deps, code, period, from, to s
 		}
 	}
 	asOf := now.UTC().Format(time.RFC3339)
-	body, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"key": key, "from": start.Format("2006-01-02"), "to": end.Format("2006-01-02"),
 		"as_of": asOf, "min_bars": 1,
-	})
+	}
+	if opts.CallLane != "" {
+		payload["call_lane"] = opts.CallLane
+	}
+	if opts.MaxPages > 0 {
+		payload["max_pages"] = opts.MaxPages
+	}
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {
 		return out, "index cache request failed"

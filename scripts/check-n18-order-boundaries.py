@@ -49,7 +49,8 @@ GROUPS = {
         "api-gateway-go/ls/n18_supervised.go", "api-gateway-go/toss/client.go",
         "api-gateway-go/toss/n18_identity.go", "api-gateway-go/toss/n18_supervised.go",
         "order-guard-go/wire.go", "order-guard-go/prepared.go", "order-guard-go/draft.go",
-        "order-guard-go/supervised.go", "order-guard-go/evidence.go",
+        "order-guard-go/supervised.go", "order-guard-go/evidence.go", "order-guard-go/locks.go",
+        "api-gateway-go/handlers/order_reconcile_wiring.go",
     ]),
     "runtime_order_response": ("Codx: core order response", "Order response classification and reconciliation evidence", [
         "core-engine-rust/src/order_response.rs",
@@ -61,7 +62,7 @@ GROUPS = {
     "test_fixture": ("Codx: focused regression owners", "Loopback or synthetic command fixtures, not production bypasses", [
         "core-engine-rust/src/n18_order_guard_tests.rs", "core-engine-rust/src/n18_kis_transport_tests.rs",
         "core-engine-rust/src/n18_supervised_tests.rs", "order-guard-go/n18_test.go",
-        "order-guard-go/egress_test.go", "order-guard-go/interim_regression_test.go",
+        "order-guard-go/egress_test.go", "order-guard-go/interim_regression_test.go", "order-guard-go/d2_d1_test.go",
         "ls-coordinator/n18_test.go", "ls-coordinator/n18_supervised_test.go",
         "api-gateway-go/ls/client_v2_test.go", "api-gateway-go/ls/n18_supervised_test.go",
         "api-gateway-go/kiwoom/client_test.go", "api-gateway-go/kiwoom/n18_test.go",
