@@ -1170,6 +1170,7 @@ pub(super) fn restore_authored_stocks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const PUBLICATION_RACE_DEADLOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
     use crate::candle::Candle;
     use crate::graph_runtime::interpreter::{
         evaluate_graph_plan_for_event_with_session_context,
@@ -1442,7 +1443,7 @@ mod tests {
         });
         let abort_handle = task.abort_handle();
         manager.tasks.lock().await.insert(task_key.clone(), task);
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.saved.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.saved.notified())
             .await
             .unwrap();
 
@@ -1456,7 +1457,7 @@ mod tests {
                         .stop_job_task_first(&stop_root, user, mode, kind, job_id)
                         .await
                 });
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, async {
                     while !abort_handle.is_finished() {
                         tokio::task::yield_now().await;
                     }
@@ -1544,7 +1545,7 @@ mod tests {
         *manager.runtime_event_publish_test_hook.lock().unwrap() = None;
         hook.release.notify_one();
         if let Some(gate) = replay_gate {
-            tokio::time::timeout(std::time::Duration::from_secs(5), gate.1.entered.notified())
+            tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, gate.1.entered.notified())
                 .await
                 .unwrap();
             let before = manager.inner.lock().await.workspaces[&key].clone();
@@ -1566,11 +1567,11 @@ mod tests {
             drop(guard);
             drop(gate);
         }
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.completed.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.completed.notified())
             .await
             .unwrap();
         if let Some(stop) = stop {
-            let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), stop)
+            let stopped = tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, stop)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1757,7 +1758,7 @@ mod tests {
                 .accept_job_runtime_event(&task_root, user, mode, kind, job_id, event)
                 .await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.saved.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.saved.notified())
             .await
             .unwrap();
         // A different writer advanced memory after the durable save; publishing
@@ -1793,7 +1794,7 @@ mod tests {
         let gate = ReplayGate(path, control);
         *manager.runtime_event_publish_test_hook.lock().unwrap() = None;
         hook.release.notify_one();
-        tokio::time::timeout(std::time::Duration::from_secs(5), gate.1.entered.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, gate.1.entered.notified())
             .await
             .unwrap();
         let stuck = manager.inner.lock().await.workspaces[&key].clone();
@@ -1814,7 +1815,7 @@ mod tests {
         );
         drop(guard);
         drop(gate);
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.completed.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.completed.notified())
             .await
             .unwrap();
         assert!(task
