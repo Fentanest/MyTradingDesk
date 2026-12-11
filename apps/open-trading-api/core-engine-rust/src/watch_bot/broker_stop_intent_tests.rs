@@ -194,7 +194,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
     };
     let (revision, child, result) = state
         .watch_bot
-        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, send)
+        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, "", send)
         .await
         .unwrap();
     assert!(result.is_err());
@@ -242,7 +242,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
     let counter = resent.clone();
     assert!(state
         .watch_bot
-        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, async move {
+        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, "", async move {
             counter.fetch_add(1, Ordering::SeqCst);
             Ok(("1234567".into(), String::new()))
         })
@@ -410,7 +410,7 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
         };
         let (_, child, result) = state
             .watch_bot
-            .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, async {
+            .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, "", async {
                 assert_eq!(
                     read_job(text).fills[0]
                         .broker_stop_intent
@@ -512,7 +512,7 @@ async fn child_persistence_failure_never_polls_the_sender() {
     let count = sends.clone();
     assert!(state
         .watch_bot
-        .submit_broker_stop_child(&scope, 0, &mut row, 5, 95, async move {
+        .submit_broker_stop_child(&scope, 0, &mut row, 5, 95, "", async move {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(("1234567".into(), String::new()))
         })
@@ -520,4 +520,174 @@ async fn child_persistence_failure_never_polls_the_sender() {
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 0);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// T8: an unresolved initial stop submission is resolved from the gateway
+// reconcile observation, never by a second stop send. A normal-limit
+// acceptance is exposed as a type mismatch; a verified stop binds the number
+// and adds one job-owned SELL ledger without a new send.
+#[test]
+fn t8_unresolved_stop_submission_mismatch_and_verified_binding() {
+    use core_engine_rust::order_reconcile::{decide, Contract, Input};
+    let contract: Contract = serde_json::from_str(include_str!(
+        "../../../contracts/order-reconcile-v1.json"
+    ))
+    .unwrap();
+    let parent_id = "parent-1";
+    let operation = "parent-1:broker-stop";
+    let scope = "fixture-scope";
+    let make_job = || {
+        let mut job = fixture_job();
+        job.fills.push(WatchBotFill {
+            id: parent_id.into(),
+            timestamp: "2026-08-25T09:00:00+09:00".into(),
+            stock_code: "005930".into(),
+            side: "BUY".into(),
+            provider: "kiwoom".into(),
+            profile: "prod".into(),
+            account: String::new(),
+            client_intent_id: Some(parent_id.into()),
+            order_id: Some("7654321".into()),
+            submitted_quantity: Some(5),
+            remaining_quantity: Some(0),
+            reconciliation_status: Some("filled".into()),
+            broker_stop_intent: Some(WatchBotBrokerStopIntent {
+                id: operation.into(),
+                created_at: "2026-08-25T09:00:01+09:00".into(),
+                quantity: 5,
+                trigger_price: 95,
+                limit_price: 95,
+                venue: "KRX".into(),
+                state: State::SubmissionUnknown,
+                order_id: None,
+                broker_org_no: None,
+                response: None,
+            }),
+            ..WatchBotFill::default()
+        });
+        job
+    };
+    let observation = |stop_verified: bool| {
+        let mut input = Input {
+            operation_id: operation.into(),
+            version: 1,
+            operation: "stop_new".into(),
+            expected_scope: scope.into(),
+            observed_scope: scope.into(),
+            expected_order_no: "9001".into(),
+            order_no: "9001".into(),
+            original_order_no: "9001".into(),
+            read_ok: true,
+            complete: true,
+            candidates: 1,
+            identity: "order_number".into(),
+            state: "live".into(),
+            ordered: "5".into(),
+            filled: "0".into(),
+            remaining: "5".into(),
+            stop_verified,
+            ..Input::default()
+        };
+        let decision = decide(&contract, &input);
+        input.stop_verified = stop_verified;
+        super::super::model::broker_stop::Observation {
+            input,
+            decision,
+            evidence_ref: "fixture-evidence".into(),
+            revision: 1,
+            trading_date: "20260825".into(),
+            symbol: "005930".into(),
+            order_no: "9001".into(),
+            original_order_no: "9001".into(),
+            organization_no: "org-1".into(),
+            venue: "KRX".into(),
+            kis_exchange: None,
+            children_complete: true,
+            child_order_no: None,
+            child_remaining: None,
+            filled_qty: Some(0),
+            cancelled_qty: None,
+            cumulative_amount: None,
+            session_open: true,
+            session_changed: false,
+            resolved_attempt_id: None,
+            resolved_reason: None,
+            receipt_operation_id: Some(operation.into()),
+            attempted: Some(true),
+            receipt: None,
+        }
+    };
+    let costs = super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+    let mut row = WatchBotStockRuntime {
+        code: "005930".into(),
+        ..Default::default()
+    };
+
+    // A broker-side normal limit order is not protection.
+    let mut job = make_job();
+    let mismatch = observation(false);
+    assert_eq!(mismatch.decision.reason, "stop_type_unverified");
+    assert!(WatchBotManager::apply_submission_observation(
+        &mut job,
+        &mut row,
+        parent_id,
+        operation,
+        scope,
+        &mismatch,
+        WatchBotMoney::KRW,
+        &costs,
+    )
+    .unwrap());
+    assert_eq!(row.last_order_status.as_deref(), Some("broker_stop_type_mismatch"));
+    assert_eq!(row.last_order_message.as_deref(), Some("보호 주문 유형 불일치 · 확인 필요"));
+    assert!(job.fills[0].broker_stop_intent.as_ref().unwrap().unresolved());
+    assert_eq!(job.fills.iter().filter(|fill| fill.is_broker_stop_ledger).count(), 0);
+    assert!(!WatchBotManager::apply_submission_observation(
+        &mut job, &mut row, parent_id, operation, scope, &mismatch, WatchBotMoney::KRW, &costs,
+    )
+    .unwrap());
+
+    // A verified stop binds the number and registers one job-owned SELL
+    // ledger row; no send happens here.
+    let mut job = make_job();
+    let mut row = WatchBotStockRuntime {
+        code: "005930".into(),
+        ..Default::default()
+    };
+    let verified = observation(true);
+    assert_eq!(verified.decision.status, "confirmed");
+    assert!(WatchBotManager::apply_submission_observation(
+        &mut job,
+        &mut row,
+        parent_id,
+        operation,
+        scope,
+        &verified,
+        WatchBotMoney::KRW,
+        &costs,
+    )
+    .unwrap());
+    let child = job
+        .fills
+        .iter()
+        .find(|fill| fill.client_intent_id.as_deref() == Some(parent_id))
+        .unwrap()
+        .broker_stop_intent
+        .as_ref()
+        .unwrap();
+    assert_eq!(child.state, State::Submitted);
+    assert_eq!(child.order_id.as_deref(), Some("9001"));
+    let ledger = job
+        .fills
+        .iter()
+        .find(|fill| fill.is_broker_stop_ledger)
+        .expect("job-owned SELL ledger");
+    assert_eq!(ledger.order_id.as_deref(), Some("9001"));
+    assert_eq!(ledger.side, "SELL");
+    assert_eq!(row.broker_stop_order_no.as_deref(), Some("9001"));
+    assert!(!WatchBotManager::apply_submission_observation(
+        &mut job, &mut row, parent_id, operation, scope, &verified, WatchBotMoney::KRW, &costs,
+    )
+    .unwrap());
+    assert_eq!(job.fills.iter().filter(|fill| fill.is_broker_stop_ledger).count(), 1);
 }

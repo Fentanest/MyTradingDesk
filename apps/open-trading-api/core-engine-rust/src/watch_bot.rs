@@ -43,6 +43,7 @@ mod ls_fill_hub;
 pub(crate) use ls_fill_hub::{fill_notice_mode, FillNoticeMode};
 mod freshness;
 mod gateway;
+mod gateway_reconcile;
 mod gateway_types;
 mod helpers;
 pub(crate) mod history;

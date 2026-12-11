@@ -1241,20 +1241,33 @@ fn rest_gap_events(
         let previous_gross = fill
             .gross_amount
             .unwrap_or_else(|| fill.price.saturating_mul(fill.quantity));
-        let history_gross = if order.total_filled_amount > 0 {
-            order.total_filled_amount
-        } else {
-            order.avg_price.saturating_mul(order.filled_qty)
-        };
-        let delta_gross = history_gross.saturating_sub(previous_gross);
-        if fill.is_broker_stop_ledger && history_gross <= previous_gross {
+        // T20: only the broker's native cumulative amount is a native total.
+        // Never promote `avg_price × filled_qty` to that field.
+        let history_gross = (order.total_filled_amount > 0).then_some(order.total_filled_amount);
+        if fill.is_broker_stop_ledger && history_gross.is_none_or(|gross| gross <= previous_gross) {
             return Err(format!("보호 주문의 실제 체결 금액 없음 · 주문번호 {order_id}"));
         }
-        let delta_price = if delta_gross > 0 {
-            spec.money.to_display(delta_gross / delta_qty.max(1))
-        } else {
-            spec.money
-                .to_display(order.avg_price.max(order.order_price))
+        let delta_gross = history_gross.map(|gross| gross.saturating_sub(previous_gross));
+        // T20: a missing/zero actual fill amount or price is never replaced by
+        // the limit/condition price, zero, or the account balance difference.
+        if history_gross.is_none() && order.avg_price == 0 {
+            return Err(format!(
+                "주문 내역 실제 체결 금액·가격 미확인 · 주문번호 {order_id}"
+            ));
+        }
+        if delta_gross == Some(0) {
+            return Err(format!(
+                "주문 내역 실제 체결 금액·가격 미확인 · 주문번호 {order_id}"
+            ));
+        }
+        let delta_price = match delta_gross {
+            Some(gross) if gross > 0 => spec.money.to_display(gross / delta_qty),
+            _ if order.avg_price > 0 => spec.money.to_display(order.avg_price),
+            _ => {
+                return Err(format!(
+                    "주문 내역 실제 체결 금액·가격 미확인 · 주문번호 {order_id}"
+                ))
+            }
         };
         if !delta_price.is_finite() || delta_price <= 0.0 {
             return Err(format!("주문 내역 체결가 없음 · 주문번호 {order_id}"));
@@ -1284,10 +1297,14 @@ fn rest_gap_events(
             "cumulative_filled_qty".to_string(),
             Value::from(order.filled_qty),
         );
-        event.data.insert(
-            "cumulative_filled_amount".to_string(),
-            Value::from(history_gross),
-        );
+        // T20: only a native cumulative amount crosses into the ledger. A
+        // derived `avg_price × qty` is deliberately not presented as one.
+        if let Some(gross) = history_gross {
+            event.data.insert(
+                "cumulative_filled_amount".to_string(),
+                Value::from(gross),
+            );
+        }
         event
             .data
             .insert("detection".to_string(), Value::from("order_history_cursor"));
@@ -2528,6 +2545,62 @@ mod tests {
             events[0].data["cumulative_filled_amount"],
             Value::from(355_000)
         );
+    }
+
+    // T20: a missing native amount/price must fail closed — never the limit
+    // price, zero, or a balance difference — and the later exact facts apply
+    // exactly once through the existing cumulative dedupe.
+    #[test]
+    fn t20_rest_gap_never_invents_fill_price_and_applies_actual_once() {
+        let spec = spec("toss", "kr", "");
+        let mut job = owned_job("toss", "", "005930", "BUY");
+        job.fills[0].quantity = 2;
+        job.fills[0].gross_amount = Some(140_000);
+        let mut history = vec![GatewayOrderHistoryOrder {
+            order_no: "1001".to_string(),
+            stock_code: "005930".to_string(),
+            order_type: "매수".to_string(),
+            order_date: "20260825".to_string(),
+            order_qty: 10,
+            order_price: 50_000,
+            avg_price: 0,
+            total_filled_amount: 0,
+            filled_qty: 5,
+            unfilled_qty: 5,
+            ..GatewayOrderHistoryOrder::default()
+        }];
+        let error = rest_gap_events(&job, &spec, &history, 1_777_000_000_000).unwrap_err();
+        assert!(error.contains("실제 체결 금액·가격 미확인"), "{error}");
+        assert!(!error.contains("50000"));
+
+        // The broker later supplies the real cumulative amount and average.
+        history[0].avg_price = 70_000;
+        history[0].total_filled_amount = 352_000;
+        let events = rest_gap_events(&job, &spec, &history, 1_777_000_000_000).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].fill_qty, Some(3));
+        assert_eq!(events[0].data["cumulative_filled_amount"], Value::from(352_000));
+        assert_eq!(events[0].fill_price, Some(70_666.0));
+
+        let costs = super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        assert!(super::super::reconcile::apply_runtime_fill_event(
+            &mut job.fills,
+            &events[0],
+            &costs,
+            super::super::WatchBotMoney::KRW,
+        )
+        .unwrap());
+        assert_eq!(job.fills[0].quantity, 5);
+        assert_eq!(job.fills[0].gross_amount, Some(352_000));
+        assert!(!super::super::reconcile::apply_runtime_fill_event(
+            &mut job.fills,
+            &events[0],
+            &costs,
+            super::super::WatchBotMoney::KRW,
+        )
+        .unwrap());
+        assert_eq!(job.fills[0].quantity, 5);
+        assert_eq!(job.fills[0].gross_amount, Some(352_000));
     }
 
     #[tokio::test]

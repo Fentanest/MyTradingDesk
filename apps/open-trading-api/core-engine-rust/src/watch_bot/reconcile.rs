@@ -209,6 +209,12 @@ pub(super) fn reconcile_unbound_live_order_intents(
         .iter()
         .filter_map(|fill| fill.order_id.as_deref().and_then(|id|
             order_identity(&fill_order_date(fill), id, &fill.stock_code)))
+        .chain(fills.iter().filter_map(|fill| {
+            // E01: a number held by a broker stop (parent intent) is never a
+            // candidate for an unrelated outside-channel order.
+            fill.broker_stop_intent.as_ref().and_then(|child| child.order_id.as_deref())
+                .and_then(|id| order_identity(&fill_order_date(fill), id, &fill.stock_code))
+        }))
         .collect::<std::collections::HashSet<_>>();
     let mut bindings = Vec::<(String, String)>::new();
     for intent in fills
@@ -231,6 +237,8 @@ pub(super) fn reconcile_unbound_live_order_intents(
                         .is_some_and(|side| side.eq_ignore_ascii_case(&intent.side))
                     && !intent_date.is_empty()
                     && compact_date(&order.order_date) == intent_date
+                    // E01: a limit intent must match the broker's limit price too.
+                    && (intent.price == 0 || order.order_price == 0 || order.order_price == intent.price)
             })
             .collect::<Vec<_>>();
         if candidates.len() == 1 {

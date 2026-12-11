@@ -107,13 +107,13 @@ func tossPending(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile))
 	scope := executionScopeMode(executionTradeMode(c, d), "toss", profile)
 	if entry, ok := loadFreshMarketCache(cacheKey); ok {
-		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload)))
+		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}))
 	}
 	orders, raw, err := tossFetchOpenOrders(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("toss", "TOSS-ORDERS-OPEN", err)
 		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload))
+			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 			stale["stale"] = true
 			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
@@ -125,7 +125,7 @@ func tossPending(c *fiber.Ctx, d *Deps, profile string) error {
 		"orders":      orders,
 		"total_count": len(orders),
 	})
-	out = mergeOptimisticPending(user(c), scope, out)
+	out = mergeOptimisticPending(user(c), scope, out, reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
 	storeMarketCache(cacheKey, "TOSS-ORDERS-OPEN", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
 	return c.JSON(cloneMarketPayload(out))
 }

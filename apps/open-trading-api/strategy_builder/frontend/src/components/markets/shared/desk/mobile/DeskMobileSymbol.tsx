@@ -82,6 +82,7 @@ function DeskMobileOrders({ controller }: { controller: DeskController }) {
         mutationBusy={controller.orderController.state.actionBusy}
         mutationDisabledReason={controller.orderController.disabledReason}
         requestConfirmation={requestConfirmation}
+        reconcileOperations={controller.orderController.reconcile?.status?.operations}
       />
       <DsConfirmSheet
         open={confirmationOpen && request != null}

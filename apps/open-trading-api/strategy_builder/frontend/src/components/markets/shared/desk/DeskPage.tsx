@@ -740,6 +740,7 @@ export default function DeskPage({
               onModify={orderController.modify}
               mutationBusy={orderController.state.actionBusy}
               mutationDisabledReason={orderController.disabledReason}
+              reconcileOperations={orderController.reconcile?.status?.operations}
               provider={orderController.provider}
             />
           </DeskResizable>
