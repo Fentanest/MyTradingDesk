@@ -107,3 +107,21 @@ test('kr desk search attaches the product_type filter and parses row badges', as
   assert.equal(result.items[0]?.productLabel, 'ETF');
 });
 
+
+test('kr desk search forwards the elw filter and parses ELW row badges', async (t) => {
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return Response.json({
+      partial: false,
+      items: [{ code: '57JBHH', name: '삼성전자 콜 ELW', exchange: 'elw', product_type: 'elw', product_label: 'ELW' }],
+    });
+  });
+  const result = await searchDeskSymbols('kr', '57JBHH', 8, {}, 'elw');
+  assert.equal(new URL(urls[0]).searchParams.get('product_type'), 'elw');
+  assert.equal(result.items[0]?.productType, 'elw');
+  assert.equal(result.items[0]?.productLabel, 'ELW');
+  // 필터를 생략하면 기존 경로 그대로 product_type 쿼리를 붙이지 않는다.
+  await searchDeskSymbols('kr', '57JBHH', 8, {});
+  assert.equal(new URL(urls[1]).searchParams.has('product_type'), false);
+});

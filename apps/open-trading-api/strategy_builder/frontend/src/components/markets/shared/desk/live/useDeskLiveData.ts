@@ -772,11 +772,11 @@ export function useDeskLiveData({
   const minuteSource = useMemo(() => new DeskMinuteSource(market), [market]);
   const [chartProtection] = useState(() => new DeskChartProtection());
   useEffect(() => {
-    if (!enabled || !entryVisible || webSession.state !== "authenticated") return;
+    if (!enabled || !entryVisible || readOnlyProduct || webSession.state !== "authenticated") return;
     const key = chartCacheKey(market, code, exchange, session, timeframe);
     if (!key) return;
     return chartProtection.open([key]);
-  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, webSession.state]);
+  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, readOnlyProduct, webSession.state]);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
       return {

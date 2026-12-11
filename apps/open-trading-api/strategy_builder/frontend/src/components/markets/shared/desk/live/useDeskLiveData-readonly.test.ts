@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { isReadOnlyDeskProduct, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
 
 const source = readFileSync(new URL("./useDeskLiveData.ts", import.meta.url), "utf8");
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -19,7 +20,7 @@ function stockInfoEffectHarness() {
     "nowTimeLabel", "errorMessage", js,
   );
   return (
-    options: { readOnlyProduct: boolean },
+    options: { readOnlyProduct: boolean; productType?: string; code?: string },
     calls: { runDomain: string[]; productInfo: unknown[][]; overlay: { stockInfo?: { productInfo?: unknown } } },
   ) => {
     const adapter = { fetchStockInfo: () => Promise.resolve({ overlay: {} }) };
@@ -27,8 +28,8 @@ function stockInfoEffectHarness() {
       (effect: () => (() => void) | void) => { effect(); },
       true,
       options.readOnlyProduct,
-      "domestic_bond",
-      "KR2033022D33",
+      options.productType ?? "domestic_bond",
+      options.code ?? "KR2033022D33",
       "kr",
       adapter,
       (domain: string, fetcher: unknown) => { calls.runDomain.push(domain); void fetcher; return () => {}; },
@@ -75,4 +76,66 @@ test("조회 전용 잠금은 equityReady·selectedCode·빈 뉴스/보고서·�
   assert.match(source, /financials: \{ origin: "sample", empty: true \}/);
   // 종목별 주식 도메인 effect 가 모두 equityReady 로 막힌다.
   assert.ok((source.match(/if \(!equityReady\) return;/g) ?? []).length >= 8);
+});
+
+test("ELW 57JBHH 조회 전용은 상품 정보 1건만 조회하고 주식 도메인·주문 경로를 열지 않는다", async () => {
+  const run = stockInfoEffectHarness();
+  const calls = { runDomain: [] as string[], productInfo: [] as unknown[][], overlay: {} as { stockInfo?: { productInfo?: unknown } } };
+  run({ readOnlyProduct: true, productType: "elw", code: "57JBHH" }, calls);
+  await flush();
+  assert.deepEqual(calls.runDomain, []);
+  assert.equal(calls.productInfo.length, 1);
+  assert.equal(calls.productInfo[0]?.[1], "57JBHH");
+  assert.equal((calls.productInfo[0]?.[2] as { productType?: string } | undefined)?.productType, "elw");
+});
+
+test("product_type 없는 직접 URL 의 product-info ELW 응답은 컨트롤러 상품군을 elw 로 전환한다", async () => {
+  const controller = readFileSync(new URL("../useDeskController.ts", import.meta.url), "utf8");
+  const start = controller.indexOf("  useEffect(() => {\n    const discovered = resolveDiscoveredReadOnlyProductType(");
+  const endMarker = "overlay.stockInfo?.productInfo, selectedProductType]);";
+  const end = controller.indexOf(endMarker, start) + endMarker.length;
+  assert.ok(start >= 0 && end > start, "controller discovery effect slice must be found");
+  const js = ts.transpile(controller.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+  const create = new Function("useEffect", "resolveDiscoveredReadOnlyProductType", "presentation", "selected", "overlay", "selectedProductType", "setSelectedProductType", js);
+  const set: unknown[] = [];
+  const mount = (selected: string, productInfo: unknown, current?: string) => create(
+    (effect: () => void) => { effect(); }, resolveDiscoveredReadOnlyProductType,
+    { id: "kr" }, selected, { stockInfo: { productInfo } }, current, (value: unknown) => set.push(value),
+  );
+  const elw = { market: "kr", symbol: "57JBHH", productType: "elw", orderSupported: false };
+  mount("57JBHH", elw);
+  assert.deepEqual(set, ["elw"]);
+  // 이미 전환됐으면 다시 설정하지 않고, 이전 종목 응답은 새 종목을 바꾸지 않는다.
+  mount("57JBHH", elw, "elw");
+  mount("005930", elw);
+  assert.deepEqual(set, ["elw"]);
+  assert.equal(isReadOnlyDeskProduct("elw"), true);
+});
+
+test("모바일 셸은 조회 전용으로 확정되면 주식 탭을 정보 탭으로 맞추되 계좌 탭은 유지한다", () => {
+  const shell = readFileSync(new URL("../mobile/DeskMobileShell.tsx", import.meta.url), "utf8");
+  const file = ts.createSourceFile("DeskMobileShell.tsx", shell, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const effects: ts.ArrowFunction[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(file) === "useEffect" && ts.isArrowFunction(node.arguments[0])) effects.push(node.arguments[0]);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const sync = effects.find(effect => effect.getText(file).includes("setActiveTab"));
+  assert.ok(sync);
+  // mobile-tab.test.tsx 는 마지막 effect 를 탭 매핑으로 추출하므로 동기화 effect 는 그보다 앞에 있어야 한다.
+  assert.ok(effects.indexOf(sync) < effects.length - 1);
+  const run = new Function("controller", "activeTab", "setActiveTab", `(${sync.getText(file)})();`) as (
+    controller: { readOnlyProduct: boolean }, activeTab: string, setActiveTab: (tab: string) => void,
+  ) => void;
+  const next = (readOnlyProduct: boolean, activeTab: string) => {
+    const tabs: string[] = [];
+    run({ readOnlyProduct }, activeTab, tab => tabs.push(tab));
+    return tabs;
+  };
+  assert.deepEqual(next(true, "orderbook"), ["info"]);
+  assert.deepEqual(next(true, "chart"), ["info"]);
+  assert.deepEqual(next(true, "info"), []);
+  assert.deepEqual(next(true, "account"), []);
+  assert.deepEqual(next(false, "orderbook"), []);
 });

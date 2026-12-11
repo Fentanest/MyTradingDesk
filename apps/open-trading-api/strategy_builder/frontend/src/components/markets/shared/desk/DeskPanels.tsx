@@ -194,6 +194,7 @@ const KR_PRODUCT_FILTERS: ReadonlyArray<{ id: DeskSearchProductFilter; label: st
   { id: "etf_etn", label: "ETF·ETN" },
   { id: "domestic_bond", label: "채권" },
   { id: "domestic_fo", label: "선옵" },
+  { id: "elw", label: "ELW" },
 ];
 const US_PRODUCT_FILTERS: ReadonlyArray<{ id: DeskSearchProductFilter; label: string }> = [
   { id: "all", label: "전체" },

@@ -6,6 +6,7 @@ import {
   isNonStockProductInfo,
   isReadOnlyDeskProduct,
   normalizeDeskDomesticSymbol,
+  resolveDiscoveredReadOnlyProductType,
 } from "@/lib/desk-product";
 
 test("비주식 상품 판별은 ETF·ETN·채권·선옵·ELW·해외선옵만 true", () => {
@@ -52,4 +53,31 @@ test("URL 직접 진입 상품군은 명시 우선, 없으면 코드 패턴으�
   assert.equal(inferDomesticDeskProductType("005930", "etf"), "etf");
   // 알 수 없는 명시값은 무시하고 코드로 추론한다.
   assert.equal(inferDomesticDeskProductType("KR2033022D33", "bogus"), "domestic_bond");
+});
+
+test("ELW 6자리 코드는 영문으로 시작해도 명시 상품군에서 그대로 보존된다", () => {
+  assert.equal(normalizeDeskDomesticSymbol("57JBHH", "elw"), "57JBHH");
+  assert.equal(normalizeDeskDomesticSymbol(" 57jbhh ", "elw"), "57JBHH");
+  assert.equal(normalizeDeskDomesticSymbol("J12345", "elw"), "J12345");
+  // 기존 주식·채권·선옵 정규화는 그대로다.
+  assert.equal(normalizeDeskDomesticSymbol("005930", "elw"), "005930");
+  assert.equal(normalizeDeskDomesticSymbol("KR2033022D33", "elw"), "KR2033022D33");
+});
+
+test("product-info 응답으로 조회 전용 상품군을 발견하되 이전 종목 응답은 무시한다", () => {
+  const info = (over: Partial<{ market: string; symbol: string; productType: "elw" | "stock" | "etf"; orderSupported: boolean }> = {}) => ({
+    market: "kr", symbol: "57JBHH", productType: "elw" as const, orderSupported: false, ...over,
+  });
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "57JBHH", info()), "elw");
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", " 57jbhh ", info({ symbol: "57jbhh " })), "elw");
+  // 이전 종목·다른 시장 응답의 늦은 도착은 새 종목을 오염시키지 않는다.
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "005930", info()), undefined);
+  assert.equal(resolveDiscoveredReadOnlyProductType("us", "57JBHH", info()), undefined);
+  // 조회 전용 상품군이 아니더라도 서버가 주문 미지원이라 알리면 그 상품군을 따른다.
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "069500", info({ symbol: "069500", productType: "etf", orderSupported: false })), "etf");
+  // 주식·주문 가능 ETF 는 건드리지 않는다.
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "005930", info({ symbol: "005930", productType: "stock", orderSupported: true })), undefined);
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "069500", info({ symbol: "069500", productType: "etf", orderSupported: true })), undefined);
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "57JBHH", undefined), undefined);
+  assert.equal(resolveDiscoveredReadOnlyProductType("kr", "57JBHH", null), undefined);
 });

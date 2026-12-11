@@ -57,7 +57,7 @@ import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
 import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
-import { inferDomesticDeskProductType, isReadOnlyDeskProduct } from "@/lib/desk-product";
+import { inferDomesticDeskProductType, isReadOnlyDeskProduct, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
 import type { DeskProductType } from "@/lib/api/product-info";
 
 export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now, authority]: Parameters<typeof chooseDisplayedQuote>) {
@@ -359,6 +359,20 @@ export function useDeskController(
     readOnlyProduct,
     productType: inferredProductType,
   });
+
+  // `product_type` 없는 직접 URL(`/markets?code=57JBHH`)도 서버 판정(product-info)으로
+  // 조회 전용 상품군을 발견하면 즉시 전환한다 — 주식 폴링·SSE·주문 폼을 멈춘다.
+  // 현재 선택 종목과 일치하는 응답만 인정해 이전 종목 응답의 늦은 도착을 막는다.
+  useEffect(() => {
+    const discovered = resolveDiscoveredReadOnlyProductType(
+      presentation.id,
+      selected,
+      overlay.stockInfo?.productInfo,
+    );
+    if (discovered && selectedProductType !== discovered) {
+      setSelectedProductType(discovered);
+    }
+  }, [presentation.id, selected, overlay.stockInfo?.productInfo, selectedProductType]);
 
   const slot = useCallback(
     (domain: DeskLiveDomain): DeskSlotStatus & { realtimeState?: DeskRealtimeState } => {

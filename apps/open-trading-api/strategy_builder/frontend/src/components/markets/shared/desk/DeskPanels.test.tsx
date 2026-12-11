@@ -283,3 +283,71 @@ test("D519: DeskOrderActivityPanel defaults to account-wide and toggles '이 종
   assert.doesNotMatch(html, /AAPL/);
   stateMock.mock.restore();
 });
+
+test("국장 검색에만 ELW 칩이 있고 선택하면 elw 필터로 검색해 ELW 배지를 보여준다", async (t) => {
+  const requests: URL[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://localhost:3000");
+    if (url.pathname === "/api/symbols/status") return Response.json({ total_count: 100, needs_update: false });
+    requests.push(url);
+    return Response.json({
+      partial: false,
+      items: [{ code: "57JBHH", name: "삼성전자 콜 ELW", exchange: "elw", product_type: "elw", product_label: "ELW" }],
+    });
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    location: new URL("http://localhost:3000/markets"),
+    localStorage: { getItem: () => null },
+    setTimeout,
+    clearTimeout,
+  } });
+  t.after(() => {
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const states: unknown[] = [];
+  const effects: (() => void | (() => void))[] = [];
+  let cursor = 0;
+  t.mock.method(react, "useState", (initial: unknown) => {
+    const slot = cursor++;
+    if (!(slot in states)) states[slot] = initial;
+    return [states[slot], (value: unknown) => { states[slot] = value; }];
+  });
+  t.mock.method(react, "useEffect", (effect: () => void | (() => void)) => { effects.push(effect); });
+  t.mock.method(react, "useMemo", (compute: () => unknown) => compute());
+  t.mock.method(react, "useRef", (initial: unknown) => ({ current: initial }));
+  const props: SidebarProps = {
+    presentation: KR_PRESENTATION,
+    items: [{ code: "005930", name: "삼성전자", exchange: "kospi", price: null, rate: null }],
+    selected: "005930", filterVisible: true, filter: "57JBHH", onSelect() {},
+  };
+  const render = () => {
+    cursor = 0;
+    effects.length = 0;
+    return renderToStaticMarkup(Sidebar(props));
+  };
+
+  const kr = render();
+  assert.match(kr, /data-desk-product-filter="elw"[^>]*>ELW</);
+  props.presentation = US_PRESENTATION;
+  assert.doesNotMatch(render(), /data-desk-product-filter="elw"/);
+
+  props.presentation = KR_PRESENTATION;
+  render();
+  // ELW 칩 선택 = 상품군 필터 상태를 elw 로 바꾼 것과 같다.
+  const filterSlot = states.findIndex(value => (value as { value?: string } | null)?.value === "all");
+  assert.ok(filterSlot >= 0);
+  states[filterSlot] = { market: "kr", value: "elw" };
+  const pressed = render();
+  assert.match(pressed, /aria-pressed="true"[^>]*data-desk-product-filter="elw"/);
+  const cleanup = effects[0]();
+  t.mock.timers.tick(250);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(requests.at(-1)?.searchParams.get("product_type"), "elw");
+  const result = render();
+  assert.match(result, /data-desk-search-result="57JBHH"/);
+  assert.match(result, /data-desk-product-badge="elw"[^>]*>ELW</);
+  cleanup?.();
+});
