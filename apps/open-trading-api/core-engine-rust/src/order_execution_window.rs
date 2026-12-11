@@ -155,6 +155,7 @@ fn resolve_inner(
     };
     let snapshot = crate::wts_calendar::load(root)?;
     let venue = body["EXCG_ID_DVSN_CD"].as_str().unwrap_or("KRX");
+    let wire_sor = domestic && venue == "SOR" && provider != "toss";
     let axes: &[&str] = if !domestic {
         &["regular"]
     } else {
@@ -162,6 +163,8 @@ fn resolve_inner(
             "KRX" => &["krx"],
             "NXT" => &["nxt"],
             "SOR" => &["krx", "nxt"],
+            // 토스는 wire 거래소가 없어 축별 독립 병합을 쓴다(N1).
+            "" if provider == "toss" => &["krx", "nxt"],
             _ => anyhow::bail!("unknown venue"),
         }
     };
@@ -171,6 +174,12 @@ fn resolve_inner(
         "us-session-contract.json"
     }))?;
     let document: Value = serde_json::from_slice(&raw)?;
+    let date_iso = date.format("%Y-%m-%d").to_string();
+    let effective_from = document["effective_selector"]["rules"][0]["effective_from"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    anyhow::ensure!(!domestic || !effective_from.is_empty(), "effective date");
     let mut candidates = Vec::new();
     for axis in axes {
         let entry = snapshot.entry(market, axis, &date.format("%Y%m%d").to_string())?;
@@ -193,14 +202,15 @@ fn resolve_inner(
             "unverified ordinary window"
         );
         let mut add = |code: &str, start: i64, end: i64| -> Result<()> {
-            if !allowed(domestic, axis, body, path, code) {
+            if !allowed(provider, domestic, axis, body, path, code) {
+                return Ok(());
+            }
+            // D518: LS "82" 시간외 단일가는 시행일 전에만 존재한다.
+            if domestic && code == "post_offhours_single" && date_iso >= effective_from {
                 return Ok(());
             }
             // D517: wire SOR 는 krx regular ∩ nxt main 에서만 허용한다.
-            if domestic
-                && venue == "SOR"
-                && !matches!((*axis, code), ("krx", "regular") | ("nxt", "main"))
-            {
+            if wire_sor && !matches!((*axis, code), ("krx", "regular") | ("nxt", "main")) {
                 return Ok(());
             }
             let start_day = date
@@ -302,6 +312,23 @@ fn resolve_inner(
                     boundary("end_boundary")?,
                 )?;
             }
+            // D518: 시행일 전에는 레거시 시간외 단일가 창(legacy_overrides.krx_window)을 쓴다.
+            let legacy = &document["effective_selector"]["legacy_overrides"];
+            if *axis == "krx" && date_iso < effective_from && legacy["krx_window"].is_object() {
+                let w = &legacy["krx_window"];
+                let boundary = |key: &str| -> Result<i64> {
+                    let name = w[key].as_str().context("boundary ref")?;
+                    legacy["boundaries"][name]
+                        .as_i64()
+                        .or_else(|| document["boundaries"][name].as_i64())
+                        .context("boundary")
+                };
+                add(
+                    w["code"].as_str().context("window code")?,
+                    boundary("start_boundary")?,
+                    boundary("end_boundary")?,
+                )?;
+            }
         } else {
             for (code, w) in document["projections"]["evaluation_sessions"]
                 .as_object()
@@ -341,7 +368,7 @@ fn resolve_inner(
             .filter_map(|merged| merged.into_iter().find(|window| window.check(now).is_ok()))
             .collect();
         // D517: wire SOR 는 양축이 모두 활성일 때만 허용한다(fail-closed).
-        if venue == "SOR" && active.len() != 2 {
+        if wire_sor && active.len() != 2 {
             anyhow::bail!("no active order window");
         }
         return match active.len() {
@@ -397,34 +424,39 @@ fn merge_windows(mut windows: Vec<ExecutionWindow>) -> Vec<ExecutionWindow> {
     merged
 }
 
-fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> bool {
+fn allowed(
+    provider: &str,
+    domestic: bool,
+    axis: &str,
+    body: &Value,
+    path: &str,
+    code: &str,
+) -> bool {
     if !domestic {
-        return if path.contains("daytime-") {
-            code.starts_with("daytime")
+        let session_kind = if path.contains("daytime-") {
+            "daytime"
         } else {
-            matches!(code, "premarket" | "regular" | "after")
+            "non_daytime"
         };
+        let window = if code.starts_with("daytime") {
+            "daytime"
+        } else {
+            code
+        };
+        return crate::order_routing_contract::execution_window_phase_allowed(
+            provider,
+            "us",
+            "regular",
+            "",
+            session_kind,
+            window,
+        );
     }
-    match body["ORD_DVSN"].as_str().unwrap_or("") {
-        "22" => axis == "krx" && code == "regular" && body["EXCG_ID_DVSN_CD"] == "KRX",
-        "05" => axis == "krx" && code == "pre_offhours_close",
-        "06" => axis == "krx" && code == "post_offhours_close",
-        "41" | "42" | "43" | "44" | "45" | "46" | "47" => {
-            axis == "krx" && code == "krx_aftermarket"
-        }
-        "27" | "28" | "29" => axis == "nxt" && code == "pre",
-        "00" | "01" | "02" | "03" | "04" | "11" | "12" | "13" | "14" | "15" | "16" => {
-            if axis == "krx" {
-                matches!(code, "opening_auction" | "regular" | "closing_auction")
-            } else {
-                matches!(
-                    code,
-                    "pre" | "main" | "after_order_entry" | "after_execution"
-                )
-            }
-        }
-        _ => false,
-    }
+    let kind = body["ORD_DVSN"].as_str().unwrap_or("");
+    let venue = body["EXCG_ID_DVSN_CD"].as_str().unwrap_or("");
+    crate::order_routing_contract::execution_window_phase_allowed(
+        provider, "kr", axis, venue, kind, code,
+    )
 }
 
 #[cfg(test)]
@@ -439,8 +471,7 @@ mod tests {
         let root = test_temp.path().to_path_buf();
         std::fs::create_dir_all(root.join("shared")).unwrap();
         let raw = std::fs::read(
-            crate::calendar_contract::contract_dir()
-                .join("fixtures/wts-calendar/parity.json"),
+            crate::calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"),
         )
         .unwrap();
         let mut doc: Value = serde_json::from_slice(&raw).unwrap();
@@ -481,17 +512,20 @@ mod tests {
                 "SOR must be blocked at {blocked}"
             );
         }
-        let window = resolve(root, path, "TTTC0012U", &body, at("2026-09-14T10:00:00+09:00"))
-            .unwrap()
-            .unwrap();
+        let window = resolve(
+            root,
+            path,
+            "TTTC0012U",
+            &body,
+            at("2026-09-14T10:00:00+09:00"),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             window.start_utc,
             at("2026-09-14T09:00:30+09:00").timestamp()
         );
-        assert_eq!(
-            window.end_utc,
-            at("2026-09-14T15:20:00+09:00").timestamp()
-        );
+        assert_eq!(window.end_utc, at("2026-09-14T15:20:00+09:00").timestamp());
     }
 
     /// D517: 한 축이 휴장이면 wire SOR 는 열린 축 하나로 진행하지 않고 차단한다.
@@ -527,7 +561,14 @@ mod tests {
         let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
         let path = "/uapi/domestic-stock/v1/trading/order-cash";
         let body = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"SOR"});
-        assert!(resolve(root, path, "TTTC0012U", &body, at("2026-09-14T10:00:00+09:00")).is_err());
+        assert!(resolve(
+            root,
+            path,
+            "TTTC0012U",
+            &body,
+            at("2026-09-14T10:00:00+09:00")
+        )
+        .is_err());
     }
 
     /// DST 전환일 앞뒤에서 예약 마감(정규장 개장 10분 전, ET)이 chrono-tz 오프셋을 따른다.
@@ -562,7 +603,11 @@ mod tests {
             ("SOR", "krx", "regular", false),
         ] {
             let body = serde_json::json!({"ORD_DVSN":"22", "EXCG_ID_DVSN_CD":venue});
-            assert_eq!(allowed(true, axis, &body, path, phase), expected, "{venue}/{phase}");
+            assert_eq!(
+                allowed("kis", true, axis, &body, path, phase),
+                expected,
+                "{venue}/{phase}"
+            );
         }
     }
 
@@ -659,12 +704,33 @@ mod tests {
         let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
         let daytime = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"daytime"});
         // 2026-10-05 20:15 EDT (거래일 2026-10-06)
-        assert!(for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:15:00-04:00")).is_err());
+        assert!(for_gateway(
+            root,
+            "us",
+            "kiwoom",
+            &daytime,
+            at("2026-10-05T20:15:00-04:00")
+        )
+        .is_err());
         // 20:30 개시
-        let w = for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:30:00-04:00")).unwrap();
+        let w = for_gateway(
+            root,
+            "us",
+            "kiwoom",
+            &daytime,
+            at("2026-10-05T20:30:00-04:00"),
+        )
+        .unwrap();
         assert_eq!(w.start_utc, at("2026-10-05T20:30:00-04:00").timestamp());
         // 자정 너머 같은 거래일 창
-        let w = for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-06T00:30:00-04:00")).unwrap();
+        let w = for_gateway(
+            root,
+            "us",
+            "kiwoom",
+            &daytime,
+            at("2026-10-06T00:30:00-04:00"),
+        )
+        .unwrap();
         assert_eq!(w.end_utc, at("2026-10-06T04:00:00-04:00").timestamp());
         // LS 주간거래 미지원
         assert!(for_gateway(root, "us", "ls", &daytime, at("2026-10-05T20:30:00-04:00")).is_err());
@@ -674,7 +740,14 @@ mod tests {
         assert_eq!(w.start_utc, at("2026-10-05T21:00:00-04:00").timestamp());
         // 애프터 1초 전은 키움도 일반 주문 경로로 허용된다.
         let after = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"after"});
-        let w = for_gateway(root, "us", "kiwoom", &after, at("2026-10-05T19:59:59-04:00")).unwrap();
+        let w = for_gateway(
+            root,
+            "us",
+            "kiwoom",
+            &after,
+            at("2026-10-05T19:59:59-04:00"),
+        )
+        .unwrap();
         assert_eq!(w.end_utc, at("2026-10-05T20:00:00-04:00").timestamp());
     }
 
@@ -687,8 +760,7 @@ mod tests {
         let root = test_temp.path().to_path_buf();
         std::fs::create_dir_all(root.join("shared")).unwrap();
         let raw = std::fs::read(
-            crate::calendar_contract::contract_dir()
-                .join("fixtures/wts-calendar/parity.json"),
+            crate::calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"),
         )
         .unwrap();
         let mut doc: Value = serde_json::from_slice(&raw).unwrap();
@@ -710,7 +782,12 @@ mod tests {
                 .unwrap()
                 .iter()
                 .zip(proof["source_row_hashes"].as_array().unwrap())
-                .map(|(r, h)| (r.as_str().unwrap().to_string(), h.as_str().unwrap().to_string()))
+                .map(|(r, h)| {
+                    (
+                        r.as_str().unwrap().to_string(),
+                        h.as_str().unwrap().to_string(),
+                    )
+                })
                 .collect()
         };
         let mut overrides: BoundaryOverrides = serde_json::from_value(serde_json::json!({
@@ -736,14 +813,168 @@ mod tests {
         let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
         let daytime = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"daytime"});
         assert!(
-            for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:15:00-04:00")).is_err(),
+            for_gateway(
+                root,
+                "us",
+                "kiwoom",
+                &daytime,
+                at("2026-10-05T20:15:00-04:00")
+            )
+            .is_err(),
             "clipped empty daytime window must be rejected"
         );
         let regular = serde_json::json!({"OVRS_EXCG_CD":"NASD"});
-        let w = for_gateway(root, "us", "kiwoom", &regular, at("2026-10-06T10:00:00-04:00"))
-            .expect("regular must survive the empty daytime candidate");
+        let w = for_gateway(
+            root,
+            "us",
+            "kiwoom",
+            &regular,
+            at("2026-10-06T10:00:00-04:00"),
+        )
+        .expect("regular must survive the empty daytime candidate");
         assert_eq!(w.start_utc, at("2026-10-06T09:30:00-04:00").timestamp());
         assert_eq!(w.end_utc, at("2026-10-06T16:00:00-04:00").timestamp());
+    }
+
+    /// 20261006 템플릿을 지정 날짜로 복제한 달력 루트를 만든다.
+    fn cm02_root(test_temp: &crate::test_temp::TestTempDir, dates: &[&str]) -> String {
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        let raw = std::fs::read(
+            crate::calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let mut doc: Value = serde_json::from_slice(&raw).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        for date in dates {
+            for axis in ["krx", "nxt"] {
+                let mut clone = entries
+                    .iter()
+                    .find(|row| {
+                        row["entry"]["market"] == "kr"
+                            && row["entry"]["venue"] == axis
+                            && row["entry"]["date"] == "20261006"
+                    })
+                    .expect("kr 20261006 template")
+                    .clone();
+                clone["entry"]["date"] = serde_json::json!(date);
+                entries.push(clone);
+            }
+        }
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        root.to_str().unwrap().to_string()
+    }
+
+    fn gw(root: &str, provider: &str, at: &str, order: Value) -> Result<ExecutionWindow> {
+        let now = DateTime::parse_from_rfc3339(at)
+            .unwrap()
+            .with_timezone(&Utc);
+        for_gateway(root, "kr", provider, &order, now)
+    }
+
+    /// M5·D515~D518·N1: for_gateway 국내 경로는 공용 계약으로 wire 코드를 도출한다.
+    #[test]
+    fn for_gateway_domestic_uses_shared_contract() {
+        let t = crate::test_temp::TestTempDir::new("cm02-for-gateway");
+        let root = cm02_root(&t, &["20260904", "20260914"]);
+        let at = |s: &str| {
+            DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .with_timezone(&Utc)
+                .timestamp()
+        };
+        // M5: 키움 15:45 시간외 종가는 지정가만(옛 KIS "06" 근사 제거).
+        let w = gw(
+            &root,
+            "kiwoom",
+            "2026-09-14T15:45:00+09:00",
+            serde_json::json!({"venue":"KRX","order_type":"limit"}),
+        )
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-09-14T16:00:00+09:00"));
+        assert!(gw(
+            &root,
+            "kiwoom",
+            "2026-09-14T15:45:00+09:00",
+            serde_json::json!({"venue":"KRX","order_type":"market"})
+        )
+        .is_err());
+        // D516: 키움 16:30 애프터마켓은 거래소 미지정 차단, NXT 지정가 허용.
+        assert!(gw(
+            &root,
+            "kiwoom",
+            "2026-09-14T16:30:00+09:00",
+            serde_json::json!({"venue":"","order_type":"limit"})
+        )
+        .is_err());
+        let w = gw(
+            &root,
+            "kiwoom",
+            "2026-09-14T16:30:00+09:00",
+            serde_json::json!({"venue":"NXT","order_type":"limit"}),
+        )
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-09-14T20:00:00+09:00"));
+        // 브로커 스톱: 키움 허용, LS 미지원.
+        assert!(gw(
+            &root,
+            "kiwoom",
+            "2026-09-14T10:00:00+09:00",
+            serde_json::json!({"stop_price":70000})
+        )
+        .is_ok());
+        assert!(gw(
+            &root,
+            "ls",
+            "2026-09-14T10:00:00+09:00",
+            serde_json::json!({"stop_price":70000})
+        )
+        .is_err());
+        // KIS 16:30 애프터마켓: 지정가 "41" 허용, 시장가 차단.
+        let w = gw(
+            &root,
+            "kis",
+            "2026-09-14T16:30:00+09:00",
+            serde_json::json!({"venue":"","order_type":"limit"}),
+        )
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-09-14T20:00:00+09:00"));
+        assert!(gw(
+            &root,
+            "kis",
+            "2026-09-14T16:30:00+09:00",
+            serde_json::json!({"venue":"","order_type":"market"})
+        )
+        .is_err());
+        // D518: LS "82" 는 시행 전(09-04)만 허용.
+        let w = gw(
+            &root,
+            "ls",
+            "2026-09-04T17:00:00+09:00",
+            serde_json::json!({"venue":"KRX","order_type":"limit"}),
+        )
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-09-04T18:00:00+09:00"));
+        assert!(gw(
+            &root,
+            "ls",
+            "2026-09-14T17:00:00+09:00",
+            serde_json::json!({"venue":"KRX","order_type":"limit"})
+        )
+        .is_err());
+        // N1: 토스 15:29:59 는 KRX 15:30 상한(교차 병합 금지).
+        let w = gw(
+            &root,
+            "toss",
+            "2026-09-14T15:29:59+09:00",
+            serde_json::json!({"venue":"","order_type":"limit"}),
+        )
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-09-14T15:30:00+09:00"));
     }
 }
 
@@ -759,62 +990,52 @@ pub(crate) fn for_gateway(
     let raw = order.get("request").unwrap_or(order);
     let (path, tr, body) = match market {
         "kr" => {
-            let venue = order["venue"]
-                .as_str()
-                .filter(|v| matches!(*v, "KRX" | "NXT" | "SOR"))
-                .unwrap_or("SOR");
-            let active = |division, venue| {
-                resolve(root, crate::kis_rest::order_path(),
-                    crate::kis_rest::order_tr_id(crate::kis_rest::Mode::Prod, crate::kis_rest::Side::Buy),
-                    &serde_json::json!({"ORD_DVSN":division,"EXCG_ID_DVSN_CD":venue}), now)?
-                    .context("stock session window missing")
-            };
-            if provider == "kis" {
-                // 브로커 잔류 스톱은 정규 KRX 스톱지정가 후보 하나만 쓴다.
-                if order["stop_price"].as_u64().unwrap_or(0) > 0
-                    || order["use_broker_stop"].as_bool() == Some(true)
-                {
-                    return active("22", "KRX");
-                }
-                let regular = active("00", venue);
-                if !matches!(venue, "KRX" | "SOR") {
-                    return regular;
-                }
-                // 일반 국내 주문은 Go OrderAuthority 와 코어 order_api 가 실제
-                // ORD_DVSN+EXCG_ID 로 다시 좁히므로, 지금 활성인 후보 중 가장
-                // 늦게 끝나는 세션만 상한으로 돌려준다.
-                let mut best: Option<ExecutionWindow> = None;
-                let mut last_error = None;
-                for candidate in [
-                    regular,
-                    active("05", "KRX"),
-                    active("06", "KRX"),
-                    active("41", "KRX"),
-                ] {
-                    match candidate {
-                        Ok(window) => {
-                            best = Some(match best {
-                                Some(previous) if previous.end_utc >= window.end_utc => previous,
-                                _ => window,
-                            });
-                        }
-                        Err(error) => last_error = Some(error),
+            // M5: wire 거래소·전표 코드는 공용 계약(D515~D518)이 정한다.
+            let axes = crate::order_api::project_domestic_calendar_axes(root, now.timestamp())
+                .map_err(|_| guard::session_denial(false))?;
+            let is_broker_stop = order["stop_price"].as_u64().unwrap_or(0) > 0
+                || order["use_broker_stop"].as_bool() == Some(true);
+            let requested_venue = order["venue"].as_str().unwrap_or("").trim();
+            let order_type = match order["order_type"].as_str() {
+                Some(t) => t,
+                None => {
+                    if matches!(order["ord_dvsn"].as_str(), Some("01" | "03" | "3")) {
+                        "market"
+                    } else {
+                        "limit"
                     }
                 }
-                return best.ok_or_else(|| last_error.unwrap_or_else(guard::invalid));
-            }
-            let regular = active("00", venue);
-            if matches!(provider, "kiwoom" | "ls") && matches!(venue, "KRX" | "SOR") {
-                // Go still selects the actual venue, order code and window.
-                // 61/81 are the only additional Go-approved KRX candidates.
-                let offhours = active("05", "KRX").or_else(|_| active("06", "KRX"));
-                return match (regular, offhours) {
-                    (Ok(a), Ok(b)) => Ok(if a.end_utc >= b.end_utc { a } else { b }),
-                    (result, Err(_)) => result,
-                    (Err(_), result @ Ok(_)) => result,
-                };
-            }
-            return regular;
+            };
+            let intent = order["intent"].as_str().unwrap_or("");
+            let (wire_venue, wire_code) =
+                crate::order_routing_contract::resolve_gateway_domestic_wire_kind(
+                    provider,
+                    &axes.krx_state,
+                    &axes.krx_phase,
+                    &axes.nxt_state,
+                    &axes.nxt_phase,
+                    axes.krx_pre_offhours_active,
+                    order_type,
+                    intent,
+                    requested_venue,
+                    is_broker_stop,
+                )
+                .map_err(|_| guard::session_denial(false))?;
+            let body_venue = if provider == "toss" && wire_venue.is_empty() {
+                "SOR"
+            } else {
+                wire_venue.as_str()
+            };
+            let body = serde_json::json!({"ORD_DVSN": wire_code, "EXCG_ID_DVSN_CD": body_venue});
+            return resolve_inner(
+                root,
+                crate::kis_rest::order_path(),
+                &body,
+                Operation::New,
+                now,
+                provider,
+            )
+            .map_err(|_| guard::session_denial(false));
         }
         "us" => {
             let exchange = raw["OVRS_EXCG_CD"]
@@ -836,8 +1057,8 @@ pub(crate) fn for_gateway(
     // US 주문창은 실제 브로커 정책(키움 20:30 시작 등)으로 판정한다. 국내는
     // KIS 전표 경로 그대로다(브로커별 거래소/전표 코드는 Go 가 다시 좁힌다).
     let wire_provider = if market == "us" { provider } else { "kis" };
-    resolve_for_provider(root, path, tr, &body, now, wire_provider)
-        ?.context("stock session window missing")
+    resolve_for_provider(root, path, tr, &body, now, wire_provider)?
+        .context("stock session window missing")
 }
 
 /// Same existing shared key as fill/N18, with a distinct purpose domain.
