@@ -29,7 +29,8 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 	bounds, bounded := c.Locals(orderInputKey{}).(trustedInputBounds)
 	if op == orderguard.Cancel {
 		if bounded && bounds.Reason == orderguard.DependentStopCancel {
-			if provider != "kiwoom" || (market != "kr" && market != "us") || bounds.InputEnd <= 0 {
+			if (provider != "kiwoom" && provider != "toss") || (market != "kr" && market != "us") ||
+				!brokerStopSpecFor(provider, market).Supported || bounds.InputEnd <= 0 {
 				return nil, orderguard.InputUnavailable()
 			}
 			w := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: bounds.Reason}
@@ -57,7 +58,7 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 			w.EndUTC = bounds.SessionEnd
 		}
 		if bounds.Reason == orderguard.StopRestore {
-			if provider != "kiwoom" || brokerStopSpecFor(provider, market).OrderTypeCode != kind || !brokerStopSpecFor(provider, market).Supported ||
+			if (provider != "kiwoom" && provider != "toss") || brokerStopSpecFor(provider, market).OrderTypeCode != kind || !brokerStopSpecFor(provider, market).Supported ||
 				bounds.InputEnd != 0 || op != orderguard.New {
 				return nil, orderguard.InputUnavailable()
 			}
@@ -351,7 +352,14 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 			return false
 		}
 	case "toss":
-		if kind != "LIMIT" && kind != "MARKET" {
+		switch kind {
+		case "LIMIT", "MARKET":
+		case "STOP":
+			// toss_openapi.json POST /api/v1/conditional-orders: domestic
+			// conditional orders trigger only in the KRX regular session, so the
+			// stop window opens for no other phase or exchange (fail-closed).
+			return axis == "krx" && phase == "regular"
+		default:
 			return false
 		}
 	default:

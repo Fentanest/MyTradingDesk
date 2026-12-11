@@ -1737,6 +1737,259 @@
         "token-revoked": "token_invalid"
       },
       "identifier_declared": true
+    },
+    {
+      "name": "toss-conditional-orders",
+      "provider": "toss",
+      "paths": [
+        "/api/v1/conditional-orders",
+        "/api/v1/conditional-orders/{id}/modify"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [
+          [
+            "result",
+            "conditionalOrderId"
+          ]
+        ],
+        "format": "string",
+        "min_length": 1,
+        "max_length": 0,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "error",
+            "code"
+          ],
+          "type": "string",
+          "success": [],
+          "reject": [],
+          "other_is_failure": true
+        }
+      ],
+      "display_code_path": [
+        "error",
+        "code"
+      ],
+      "message_paths": [
+        [
+          "error",
+          "message"
+        ]
+      ],
+      "known_http_rejections": [
+        400,
+        401,
+        402,
+        403,
+        404,
+        405,
+        406,
+        407,
+        409,
+        410,
+        411,
+        412,
+        413,
+        414,
+        415,
+        416,
+        417,
+        418,
+        419,
+        420,
+        421,
+        422,
+        423,
+        424,
+        425,
+        426,
+        427,
+        428,
+        430,
+        431,
+        432,
+        433,
+        434,
+        435,
+        436,
+        437,
+        438,
+        439,
+        440,
+        441,
+        442,
+        443,
+        444,
+        445,
+        446,
+        447,
+        448,
+        449,
+        450,
+        451,
+        452,
+        453,
+        454,
+        455,
+        456,
+        457,
+        458,
+        459,
+        460,
+        461,
+        462,
+        463,
+        464,
+        465,
+        466,
+        467,
+        468,
+        469,
+        470,
+        471,
+        472,
+        473,
+        474,
+        475,
+        476,
+        477,
+        478,
+        479,
+        480,
+        481,
+        482,
+        483,
+        484,
+        485,
+        486,
+        487,
+        488,
+        489,
+        490,
+        491,
+        492,
+        493,
+        494,
+        495,
+        496,
+        497,
+        498,
+        499
+      ],
+      "detail_failures": [
+        {
+          "path": [
+            "error",
+            "code"
+          ],
+          "values": [
+            "rate-limit"
+          ],
+          "statuses": [
+            429
+          ]
+        }
+      ],
+      "sources": [
+        "toss_openapi.json ConditionalOrderCreateResponse/ConditionalOrderResponse.conditionalOrderId string (POST /api/v1/conditional-orders, POST .../{conditionalOrderId}/modify)"
+      ],
+      "exclusive_fields": [
+        "result",
+        "error"
+      ],
+      "code_categories": {
+        "rate-limit": "quota",
+        "token-revoked": "token_invalid"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "toss-conditional-cancel",
+      "provider": "toss",
+      "paths": [
+        "/api/v1/conditional-orders/{id}"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [
+          [
+            "result",
+            "conditionalOrderId"
+          ]
+        ],
+        "format": "string",
+        "min_length": 1,
+        "max_length": 0,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "error",
+            "code"
+          ],
+          "type": "string",
+          "success": [],
+          "reject": [
+            "invalid-request",
+            "conditional-order-not-found",
+            "token-revoked",
+            "rate-limit"
+          ],
+          "other_is_failure": false
+        }
+      ],
+      "display_code_path": [
+        "error",
+        "code"
+      ],
+      "message_paths": [
+        [
+          "error",
+          "message"
+        ]
+      ],
+      "known_http_rejections": [
+        400,
+        401,
+        403,
+        404,
+        422
+      ],
+      "detail_failures": [
+        {
+          "path": [
+            "error",
+            "code"
+          ],
+          "values": [
+            "rate-limit"
+          ],
+          "statuses": [
+            429
+          ]
+        }
+      ],
+      "sources": [
+        "toss_openapi.json DELETE /api/v1/conditional-orders/{conditionalOrderId}: 204 No Content on success; 409 already-processing is NOT a confirmed rejection (cancel unconfirmed -> outcome_unknown)"
+      ],
+      "exclusive_fields": [
+        "result",
+        "error"
+      ],
+      "code_categories": {
+        "rate-limit": "quota",
+        "token-revoked": "token_invalid"
+      },
+      "identifier_declared": false
     }
   ],
   "failure_statuses": [

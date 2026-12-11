@@ -141,7 +141,7 @@ func (c *Client) n18Gate(profile, method, path string, body map[string]any, actu
 	}
 	now := c.OrderGuard.Now()
 	c.mu.Lock()
-	if path == "/api/v1/orders" {
+	if path == "/api/v1/orders" || path == "/api/v1/conditional-orders" {
 		symbol, _ := body["symbol"].(string)
 		if p, ok := c.n18Products[symbol]; ok && now.Before(p.expires) {
 			cl.Market = p.market
@@ -188,6 +188,10 @@ func (c *Client) n18GateWindow(ctx context.Context, profile, method, path string
 		return err
 	}
 	if cl.Operation == orderguard.Cancel {
+		// A signed dependent-stop cancellation carries its own input deadline.
+		if w := orderguard.WindowFromContext(ctx); w != nil && w.InputValidityReason == orderguard.DependentStopCancel {
+			return w.CheckInput(c.OrderGuard.Now())
+		}
 		return nil
 	}
 	return orderguard.WindowFromContext(ctx).Check(c.OrderGuard.Now())
