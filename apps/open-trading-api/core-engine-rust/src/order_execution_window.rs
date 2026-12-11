@@ -390,6 +390,9 @@ fn merge_windows(mut windows: Vec<ExecutionWindow>) -> Vec<ExecutionWindow> {
 
 fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> bool {
     if !domestic {
+        if body["regular_only"] == true {
+            return code == "regular";
+        }
         return if path.contains("daytime-") {
             code.starts_with("daytime")
         } else {
@@ -607,6 +610,43 @@ mod tests {
         assert_eq!(w.end_utc, at("2026-10-05T20:00:00-04:00").timestamp());
     }
 
+    /// 키움 미국 증권사 손절은 정규장 한정이다. 일반 지정가 주문은 기존대로 프리/애프터/주간 허용.
+    #[test]
+    fn gateway_us_kiwoom_broker_stop_is_regular_session_only() {
+        let test_temp = crate::test_temp::TestTempDir::new("wts-us-kiwoom-stop");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let stop = |session: &str| serde_json::json!({
+            "OVRS_EXCG_CD":"NASD","session":session,"stop_price":"101.5","use_broker_stop":true
+        });
+        let w = for_gateway(root, "us", "kiwoom", &stop("regular"), at("2026-10-06T10:00:00-04:00")).unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T16:00:00-04:00").timestamp());
+        for (session, time) in [
+            ("premarket", "2026-10-06T05:00:00-04:00"),
+            ("after", "2026-10-06T17:00:00-04:00"),
+            ("daytime", "2026-10-05T21:00:00-04:00"),
+            ("daytime", "2026-10-06T01:00:00-04:00"),
+            ("regular", "2026-10-05T20:15:00-04:00"),
+        ] {
+            assert!(for_gateway(root, "us", "kiwoom", &stop(session), at(time)).is_err(), "{session} {time}");
+        }
+        // numeric stop_price alone also selects the stop path; unknown exchange stays closed.
+        let numeric = serde_json::json!({"OVRS_EXCG_CD":"NASD","stop_price":101.5});
+        assert!(for_gateway(root, "us", "kiwoom", &numeric, at("2026-10-06T17:00:00-04:00")).is_err());
+        // Ordinary limit orders keep the pre/after/daytime behaviour.
+        let plain = |session: &str| serde_json::json!({"OVRS_EXCG_CD":"NASD","session":session});
+        assert!(for_gateway(root, "us", "kiwoom", &plain("premarket"), at("2026-10-06T05:00:00-04:00")).is_ok());
+        assert!(for_gateway(root, "us", "kiwoom", &plain("after"), at("2026-10-06T17:00:00-04:00")).is_ok());
+        assert!(for_gateway(root, "us", "kiwoom", &plain("daytime"), at("2026-10-05T21:00:00-04:00")).is_ok());
+    }
+
     /// 특별일 daytime_previous=[20:00,20:20) 는 키움 클리핑 후 빈 창이다.
     /// 그 후보 때문에 정상 정규장 요청까지 "invalid window" 로 죽으면 안 된다.
     #[test]
@@ -749,7 +789,33 @@ pub(crate) fn for_gateway(
             let exchange = raw["OVRS_EXCG_CD"]
                 .as_str()
                 .context("US order exchange missing")?;
+            // 키움 미국 증권사 손절(`ust20001` trde_tp="34" STOP LIMIT)은 정규장 한정
+            // fail-closed 다. 공식 원문(docs/broker-apis/attachments/kiwoom/
+            // getApiInfoListAjax-20261111.json resp_data[299] ust20001, 공지 seqid=70)에
+            // 정규장 밖 접수 여부가 없으므로 추측하지 않는다: 미국 달력 regular 창과
+            // 키움 브로커 주문창(regular 단계)의 교집합 안에서만 창을 열고,
+            // 프리/애프터/주간/휴장/브로커 공백(ET 20:00~20:30)은 모두 Err 다.
             let daytime = raw["session"] == "daytime";
+            let broker_stop = provider == "kiwoom"
+                && (order["use_broker_stop"].as_bool() == Some(true)
+                    || positive_stop_price(&order["stop_price"])
+                    || positive_stop_price(&raw["stop_price"]));
+            if broker_stop {
+                let broker = crate::us_session::broker_order_window_at(provider, now.timestamp());
+                anyhow::ensure!(
+                    broker.open && broker.phase == crate::us_session::REGULAR && !broker.daytime,
+                    "broker stop requires the regular US session"
+                );
+                let exchange = match exchange {
+                    "NASD" | "NYSE" | "AMEX" | "NAS" | "NYS" | "AMS" => exchange,
+                    _ => return Err(guard::invalid()),
+                };
+                (
+                    "/uapi/overseas-stock/v1/trading/order",
+                    "TTTT1002U",
+                    serde_json::json!({"OVRS_EXCG_CD":exchange,"regular_only":true}),
+                )
+            } else {
             (
                 if daytime {
                     "/uapi/overseas-stock/v1/trading/daytime-order"
@@ -759,6 +825,7 @@ pub(crate) fn for_gateway(
                 if daytime { "TTTS6036U" } else { "TTTT1002U" },
                 serde_json::json!({"OVRS_EXCG_CD":exchange}),
             )
+            }
         }
         _ => return Err(guard::invalid()),
     };
@@ -767,6 +834,13 @@ pub(crate) fn for_gateway(
     let wire_provider = if market == "us" { provider } else { "kis" };
     resolve_for_provider(root, path, tr, &body, now, wire_provider)
         ?.context("stock session window missing")
+}
+
+fn positive_stop_price(value: &Value) -> bool {
+    value.as_f64().is_some_and(|v| v > 0.0)
+        || value
+            .as_str()
+            .is_some_and(|v| v.trim().parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0))
 }
 
 /// Same existing shared key as fill/N18, with a distinct purpose domain.

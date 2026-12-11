@@ -3002,11 +3002,17 @@ pub(in crate::watch_bot) struct StopGateway<'a> {
     pub profile: &'a str,
     pub account: &'a str,
     pub job_id: &'a str,
+    /// `"kr"` | `"us"`. KR keeps the legacy 7-element scope; US appends `"us"`.
+    pub market: &'static str,
 }
 
 impl StopGateway<'_> {
     pub(in crate::watch_bot) fn scope(&self, symbol: &str, date: &str) -> String {
-        serde_json::json!([self.user_id, self.job_id, self.provider, self.profile, self.account, symbol, date]).to_string()
+        let mut scope = vec![self.user_id, self.job_id, self.provider, self.profile, self.account, symbol, date];
+        if self.market == "us" {
+            scope.push("us");
+        }
+        serde_json::json!(scope).to_string()
     }
 
     pub(in crate::watch_bot) async fn request(
@@ -3301,6 +3307,7 @@ mod kis_stop_wire_tests {
             profile: "prod",
             account: "12345678",
             job_id: "job",
+            market: "kr",
         };
         let scope = serde_json::json!([
             "fixture", "job", "kis", "prod", "12345678", "005930", "20261006"
