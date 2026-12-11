@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   buildAdminCloseBody,
   buildAdminResumeBody,
+  connectionHaltKey,
   emptyCloseForm,
   groupAdminReconcile,
   operationStatusText,
@@ -87,10 +88,10 @@ test("D3: 네 종결 단언은 필요한 값만 서버 계약 본문으로 보�
   assert.equal(cancelled.body?.filled, "0");
   assert.equal(buildAdminCloseBody(form({ assertion: "cancel_confirmed", order_no: "0000111", quantity: "5" })).error !== undefined, true);
 
-  const filled = buildAdminCloseBody(form({ assertion: "filled_qty_confirmed", order_no: "0000111", filled: "4" }));
-  assert.equal(filled.body?.filled, "4");
-  assert.equal("quantity" in (filled.body ?? {}), false);
-  assert.equal(buildAdminCloseBody(form({ assertion: "filled_qty_confirmed", order_no: "0000111", filled: "0" })).error !== undefined, true);
+  const filled = buildAdminCloseBody(form({ assertion: "filled_qty_confirmed", order_no: "0000111", quantity: "4" }));
+  assert.equal(filled.body?.quantity, "4");
+  assert.equal("filled" in (filled.body ?? {}), false);
+  assert.equal(buildAdminCloseBody(form({ assertion: "filled_qty_confirmed", order_no: "0000111", quantity: "0" })).error !== undefined, true);
 
   // 브라우저가 임의 verified 필드를 만들지 않는다.
   for (const assertion of ["order_found_with_number", "no_such_order_confirmed", "cancel_confirmed", "filled_qty_confirmed"] as const) {
@@ -103,8 +104,7 @@ test("D3: 네 종결 단언은 필요한 값만 서버 계약 본문으로 보�
   assert.equal(buildAdminCloseBody(form({ reason: "  " })).error, "관리자 사유를 입력해 주세요");
 });
 
-test("D1: 명시 재개는 서버가 준 정확한 generation 과 관리자 사유를 보낸다", () => {
-  const symbol = buildAdminResumeBody({
+test("D1: 명시 재개는 서버가 준 정확한 generation 과 관리자 사유를 보낸다", () => {  const symbol = buildAdminResumeBody({
     target: "symbol_lock",
     scope_key: "kis|prod|a1b2c3d4e5f60708|kr|005930",
     connection_key: "",
@@ -132,6 +132,14 @@ test("D1: 명시 재개는 서버가 준 정확한 generation 과 관리자 사�
   });
   assert.equal(buildAdminResumeBody({ target: "symbol_lock", scope_key: "", connection_key: "", generation: 1, reason: "x" }).error !== undefined, true);
   assert.equal(buildAdminResumeBody({ target: "symbol_lock", scope_key: "k", connection_key: "", generation: 1, reason: " " }).error, "관리자 재개 사유를 입력해 주세요");
+});
+
+test("D2: 연결 재개는 행의 connection_key/provider·profile만 쓰고 상단 입력으로 추측하지 않는다", () => {
+  assert.equal(connectionHaltKey({ halted: true, generation: 2, reason_label: null, resumable: true, halted_at: null, connection_key: "ls|prod" }), "ls|prod");
+  assert.equal(connectionHaltKey({ halted: true, generation: 2, reason_label: null, resumable: true, halted_at: null, connection_key: "  ", provider: "toss", profile: "prod" }), "toss|prod");
+  assert.equal(connectionHaltKey({ halted: true, generation: 2, reason_label: null, resumable: true, halted_at: null }), "");
+  // 키가 없으면 재개 본문을 만들지 않는다(비활성 근거).
+  assert.equal(buildAdminResumeBody({ target: "connection_halt", scope_key: "", connection_key: connectionHaltKey({ halted: true, generation: 2, reason_label: null, resumable: true, halted_at: null }), generation: 2, reason: "확인" }).error !== undefined, true);
 });
 
 test("관리자 목록은 연결 정지·종목 잠금·미해소·확정·종결·모순을 분리한다", () => {

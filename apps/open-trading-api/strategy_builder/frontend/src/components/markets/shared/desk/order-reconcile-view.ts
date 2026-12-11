@@ -32,6 +32,40 @@ export function reconcileContextKey(broker: string, profile: string, market: Mar
   return JSON.stringify([broker, profile, market]);
 }
 
+/** localStorage 지연 대신 현재 선택 문맥을 요청 헤더로 고정한다. */
+export function reconcileExecutionHeaders(broker: string, profile: string): Record<string, string> {
+  return { "X-Execution-Broker": broker, "X-Execution-Profile": profile };
+}
+
+export type ReconcileRequestOptions = { headers: Record<string, string> };
+
+type ReconcileCheckDeps = {
+  refresh: (market: MarketId, options?: ReconcileRequestOptions) => Promise<unknown>;
+  status: (market: MarketId, options?: ReconcileRequestOptions) => Promise<OrderReconcileStatus>;
+};
+
+/**
+ * 「주문 내역 확인」의 서버 순서 — 읽기 전용 대사 갱신이 끝난 뒤 상태를 읽는다.
+ * 병렬로 읽으면 갱신 전 구 상태로 잠금을 풀 수 있다. 갱신 실패는 상태 읽기를
+ * 막지 않지만, 상태 조회 실패는 null(미확인)로 남겨 로컬 폴백만 허용한다.
+ */
+export async function runReconcileCheck(
+  market: MarketId,
+  options: ReconcileRequestOptions,
+  deps: ReconcileCheckDeps,
+): Promise<OrderReconcileStatus | null> {
+  try {
+    await deps.refresh(market, options);
+  } catch {
+    // 새 증거 수집 실패 — 기존 잠금을 풀 근거가 아니다. 이어서 서버 상태만 읽는다.
+  }
+  try {
+    return await deps.status(market, options);
+  } catch {
+    return null;
+  }
+}
+
 function stamp(status: OrderReconcileStatus): [number, number] {
   const time = Date.parse(status.server_time);
   const revision = status.operations.reduce((max, op) => Math.max(max, op.revision ?? 0), 0);
@@ -121,6 +155,14 @@ export function reconcileNotices(
 /** 진행 상태는 고정된 보조 위치에만 — running↔idle 마다 안내를 붙였다 떼지 않는다. */
 export function reconcileQueryNote(status: OrderReconcileStatus | null | undefined): string | null {
   return status?.query_status === "running" ? RECONCILE_RUNNING_LABEL : null;
+}
+
+/** 신규·정정 전송 차단 판정 — 취소 경로는 이 판정을 쓰지 않는다. */
+export function reconcileBlocksSend(
+  status: OrderReconcileStatus | null | undefined,
+  symbol: string | undefined,
+): boolean {
+  return Boolean(reconcileHalt(status) || reconcileSymbolLock(status, symbol));
 }
 
 const VISIBLE_STATES = new Set(["unknown", "accepted", "cancel_pending", "pending", "response_recorded"]);

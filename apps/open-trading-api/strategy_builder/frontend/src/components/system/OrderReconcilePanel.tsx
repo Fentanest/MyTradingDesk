@@ -17,6 +17,7 @@ import {
   runAdminOrderReconcile,
   type AdminOrderReconcileResponse,
   type AdminReconcileOperation,
+  type ConnectionHaltDTO,
   type ReconcileCloseAssertion,
   type ReconcileCloseBody,
   type ReconcileMarket,
@@ -61,7 +62,7 @@ export const RECONCILE_ASSERTIONS: ReconcileAssertionSpec[] = [
     value: "filled_qty_confirmed",
     label: "체결 N주 — 누적 체결수량 확인",
     hint: "주문번호와 확인 누적 체결수량(양수)이 필요합니다. 새로 더할 delta 가 아닙니다.",
-    required: ["order_no", "filled"],
+    required: ["order_no", "quantity"],
     quantityLabel: "누적 체결수량",
   },
 ];
@@ -124,8 +125,7 @@ export function buildAdminCloseBody(form: ReconcileCloseForm): { body?: Reconcil
   }
   if (spec.required.includes("filled")) {
     const filled = form.filled.trim();
-    const ok = form.assertion === "cancel_confirmed" ? nonNegative(filled) : positive(filled);
-    if (!ok) return { error: form.assertion === "cancel_confirmed" ? "동반 누적 체결수량을 0 이상으로 입력해 주세요" : "누적 체결수량을 양수로 입력해 주세요" };
+    if (!nonNegative(filled)) return { error: "동반 누적 체결수량을 0 이상으로 입력해 주세요" };
     body.filled = filled;
   }
   return { body };
@@ -174,8 +174,19 @@ export function groupAdminReconcile(payload: AdminOrderReconcileResponse) {
   };
 }
 
-export function operationStatusText(op: AdminReconcileOperation): string {
-  const base = safeReconcileLabel(op.status_label, "주문 결과 미확인");
+/**
+ * 재개 대상 증권사 연결 키. DTO가 준 키/provider·profile만 쓰고, 없으면 상단
+ * 입력칸으로 추측하지 않는다(다른 연결 재개 방지).
+ */
+export function connectionHaltKey(halt: ConnectionHaltDTO): string {
+  const key = halt.connection_key?.trim();
+  if (key) return key;
+  const provider = halt.provider?.trim();
+  const profile = halt.profile?.trim();
+  return provider && profile ? `${provider}|${profile}` : "";
+}
+
+export function operationStatusText(op: AdminReconcileOperation): string {  const base = safeReconcileLabel(op.status_label, "주문 결과 미확인");
   if (op.v1_reservation_release?.status_label) {
     return `${base} · ${safeReconcileLabel(op.v1_reservation_release.status_label, "예약 유지 중")}`;
   }
@@ -329,15 +340,22 @@ export function OrderReconcilePanel() {
       <h3 style={{ marginBottom: 4 }}>증권사 연결 정지(D2)</h3>
       {groups?.connectionHalts.length ? (
         <table className="ds-table" style={{ width: "100%", minWidth: 620 }}>
-          <thead><tr><th>사유</th><th>세대</th><th>정지 시각</th><th>재개</th></tr></thead>
-          <tbody>{groups.connectionHalts.map((halt, index) => (
-            <tr key={`halt-${index}`}>
-              <td>{safeReconcileLabel(halt.reason_label, "증거 손상")}</td>
-              <td>{halt.generation}</td>
-              <td>{serverTimeLabel(halt.halted_at)}</td>
-              <td>{halt.resumable ? resumeField(`halt-${index}`, true, "연결 재개 사유", () => resume("connection_halt", `halt-${index}`, halt.generation, undefined, `${provider}|${profile}`)) : "재개 불가 · 원인 수리 필요"}</td>
-            </tr>
-          ))}</tbody>
+          <thead><tr><th>연결</th><th>사유</th><th>세대</th><th>정지 시각</th><th>재개</th></tr></thead>
+          <tbody>{groups.connectionHalts.map((halt, index) => {
+            const key = connectionHaltKey(halt);
+            const id = key || `halt-${index}`;
+            return (
+              <tr key={id}>
+                <td>{key || "연결 식별 미확인"}</td>
+                <td>{safeReconcileLabel(halt.reason_label, "증거 손상")}</td>
+                <td>{halt.generation}</td>
+                <td>{serverTimeLabel(halt.halted_at)}</td>
+                <td>{halt.resumable && key
+                  ? resumeField(id, true, "연결 재개 사유", () => resume("connection_halt", id, halt.generation, undefined, key))
+                  : key ? "재개 불가 · 원인 수리 필요" : "연결 식별 미확인 · 재개 불가"}</td>
+              </tr>
+            );
+          })}</tbody>
         </table>
       ) : <p className="ds-muted">증권사 연결 정지 없음</p>}
 

@@ -78,6 +78,7 @@ import { DeskOrderNumberInput, normalizeOrderInput, parseOrderPrice } from "./De
 
 import { ORDER_RESULT_LOCK_MESSAGE, orderResultLockKey, readOrderResultLock, subscribeOrderResultLock, lockOrderResult, clearOrderResultLock } from "./order-result-lock";
 import {
+  reconcileBlocksSend,
   reconcileHalt,
   reconcileNotices,
   reconcileQueryNote,
@@ -450,6 +451,9 @@ export function useDeskOrderController({
   const [unlockCheck, setUnlockCheck] = useReducer((_old: { key: string; version: number } | null, next: { key: string; version: number } | null) => next, null);
   const currentLockKey = useRef(lockKey);
   currentLockKey.current = lockKey;
+  // 확인 모달을 기다리는 동안 서버 대사 잠금이 도착할 수 있다 — 최신값을 ref 로 유지한다.
+  const reconcileRef = useRef(reconcile);
+  reconcileRef.current = reconcile;
   useEffect(() => { setUnlockCheck(null); }, [lockKey]);
   const executionKey = JSON.stringify([provider, profile, selectionRevision, hydrated, authenticated, mode]);
   const orderCapabilityKey = JSON.stringify([executionKey, market, code, scopedState.side, enabled]);
@@ -901,7 +905,7 @@ export function useDeskOrderController({
     if (market === "kr" && !code) return "종목코드를 확인해 주세요";
     if (!state.dryRun && !liveOrders.enabled) return liveOrders.message;
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
-    if (reconcileHalt(reconcile?.status) || reconcileSymbolLock(reconcile?.status, code)) {
+    if (reconcileBlocksSend(reconcile?.status, code)) {
       return "대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 주문할 수 없습니다";
     }
     if (!hydrated) return "실행 계좌 설정 복원 중";
@@ -1020,6 +1024,11 @@ export function useDeskOrderController({
       if (!resolution) return;
       if (symbolUnconfirmedRef.current) { setError(WATCHLIST_SYMBOL_UNCONFIRMED); return; }
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
+      // 확인 모달 대기 중 도착한 서버 대사 잠금 — 전송 0회로 막는다.
+      if (reconcileBlocksSend(reconcileRef.current?.status, snapshot.stock_code)) {
+        setError("대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 주문할 수 없습니다");
+        return;
+      }
       let dryRun = state.dryRun;
       if (market === "kr") {
         const request: OrderRequest = {
@@ -1195,6 +1204,11 @@ export function useDeskOrderController({
       const resolution = await resolveAndConfirm(snapshot, "주문 정정 확인", order.orderVenue);
       if (!resolution) return;
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
+      // 확인 모달 대기 중 도착한 서버 대사 잠금 — 정정 전송 0회.
+      if (reconcileBlocksSend(reconcileRef.current?.status, snapshot.stock_code)) {
+        setError("대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 정정할 수 없습니다");
+        return;
+      }
       let dryRun = state.dryRun;
       if (market === "kr") {
         sent = true;

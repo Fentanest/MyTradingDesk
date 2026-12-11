@@ -9,11 +9,14 @@ import {
   deskOpenQuantity,
   deskReconcileRows,
   mergeDeskOrdersWithReconcile,
+  reconcileBlocksSend,
   reconcileContextKey,
+  reconcileExecutionHeaders,
   reconcileNotices,
   reconcileQueryNote,
   reconcileStatusIsNewer,
   reconcileSymbolLock,
+  runReconcileCheck,
   safeReconcileLabel,
 } from "./order-reconcile-view";
 import { DeskReconcileNotices, DeskReconcileOperations } from "./order-reconcile-ui";
@@ -186,4 +189,54 @@ test("§10: 영문 내부 코드·HTTP 코드·trace ID·해시 라벨은 화면
   // 진행 표시는 고정 보조 위치 문구 하나뿐이다.
   assert.equal(reconcileQueryNote(status({ query_status: "running" })), "증권사 내역 확인 중");
   assert.equal(reconcileQueryNote(status()), null);
+});
+
+// ── 「주문 내역 확인」 순서·문맥 헤더·확인 후 잠금 경합 ──────────────────
+test("§10: 주문 내역 확인은 대사 갱신 완료 뒤에 상태를 읽고 현재 문맥 헤더를 명시한다", async () => {
+  const events: string[] = [];
+  const headers = reconcileExecutionHeaders("ls", "prod");
+  const ok = status({ server_time: "2026-12-11T09:00:20Z" });
+  const refreshed = await runReconcileCheck("kr", { headers }, {
+    refresh: async (_market, options) => { events.push(`refresh:${options?.headers["X-Execution-Broker"]}`); return {}; },
+    status: async (_market, options) => { events.push(`status:${options?.headers["X-Execution-Broker"]}`); assert.deepEqual(options?.headers, headers); return ok; },
+  });
+  assert.deepEqual(events, ["refresh:ls", "status:ls"], "상태 조회가 대사 갱신보다 먼저 실행됐다");
+  assert.equal(refreshed, ok);
+
+  // 갱신 실패는 상태 조회를 막지 않지만, 상태 실패는 미확인(null)이다.
+  const afterRefreshFailure = await runReconcileCheck("kr", { headers }, {
+    refresh: async () => { throw new Error("fixture refresh failure"); },
+    status: async () => ok,
+  });
+  assert.equal(afterRefreshFailure, ok);
+  const afterStatusFailure = await runReconcileCheck("kr", { headers }, {
+    refresh: async () => ({}),
+    status: async () => { throw new Error("fixture status failure"); },
+  });
+  assert.equal(afterStatusFailure, null);
+});
+
+test("D1: 확인 모달 대기 중 도착한 서버 잠금은 전송 차단으로 판정된다", () => {
+  const cleared = status();
+  assert.equal(reconcileBlocksSend(cleared, "005930"), false);
+  // 모달 대기 전에는 잠금이 없었지만 대기 중 새 상태가 도착한 경우(최신 ref) 차단.
+  const arrived = status({
+    server_time: "2026-12-11T09:00:40Z",
+    symbol_locks: [{
+      scope_key: "kis|prod|a1b2c3d4e5f60708|kr|005930",
+      symbol: "005930",
+      locked: true,
+      resumable: false,
+      generation: 1,
+      status_label: "주문 결과 미확인",
+      locked_at: baseline,
+      unresolved_count: 1,
+    }],
+  });
+  assert.equal(reconcileBlocksSend(cleared, "005930"), false);
+  assert.equal(reconcileBlocksSend(arrived, "005930"), true);
+  assert.equal(reconcileBlocksSend(arrived, "000660"), false);
+  // 증권사 연결 정지는 종목과 무관하게 차단한다.
+  const halted = status({ connection_halt: { halted: true, generation: 2, reason_label: "증거 손상", resumable: false, halted_at: baseline } });
+  assert.equal(reconcileBlocksSend(halted, "000660"), true);
 });

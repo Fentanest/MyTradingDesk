@@ -49,8 +49,10 @@ import { clearSharedExecutionReads, getStoredUserId, getStoredTradeMode } from "
 import { getOrderReconcileStatus, refreshOrderReconcile } from "../../../../../lib/api/order-reconcile";
 import {
   reconcileContextKey,
+  reconcileExecutionHeaders,
   reconcileStatusIsNewer,
   reconcileSymbolLock,
+  runReconcileCheck,
   type DeskReconcileView,
 } from "../order-reconcile-view";
 
@@ -1393,8 +1395,12 @@ export function useDeskLiveData({
    */
   const readReconcileStatus = useCallback(async (signal?: AbortSignal) => {
     const key = reconcileContextRef.current;
+    const options = {
+      headers: reconcileExecutionHeaders(executionBroker, profile),
+      ...(signal ? { signal } : {}),
+    };
     try {
-      const status = await getOrderReconcileStatus(market, signal ? { signal } : undefined);
+      const status = await getOrderReconcileStatus(market, options);
       applyReconcileStatus(key, status);
     } catch {
       if (key !== reconcileContextRef.current) return;
@@ -1402,7 +1408,7 @@ export function useDeskLiveData({
         ? { ...prev, loading: false, error_label: "대사 상태를 확인하지 못했습니다" }
         : prev);
     }
-  }, [market, applyReconcileStatus]);
+  }, [market, executionBroker, profile, applyReconcileStatus]);
 
   useEffect(() => {
     if (!executionReady) return;
@@ -1420,14 +1426,18 @@ export function useDeskLiveData({
    */
   const checkServerReconcile = useCallback(async (symbol: string): Promise<"locked" | "clear" | "unavailable"> => {
     const key = reconcileContextRef.current;
-    const [, statusResult] = await Promise.allSettled([refreshOrderReconcile(market), getOrderReconcileStatus(market)]);
-    if (statusResult.status !== "fulfilled") return "unavailable";
-    const status = statusResult.value;
+    // 갱신 → 상태 읽기는 순차다. 병렬이면 갱신 전 구 상태로 잠금을 풀 수 있다.
+    const status = await runReconcileCheck(
+      market,
+      { headers: reconcileExecutionHeaders(executionBroker, profile) },
+      { refresh: refreshOrderReconcile, status: getOrderReconcileStatus },
+    );
+    if (!status) return "unavailable";
     applyReconcileStatus(key, status);
     if (status.connection_halt?.halted) return "locked";
     if (reconcileSymbolLock(status, symbol)) return "locked";
     return "clear";
-  }, [market, applyReconcileStatus]);
+  }, [market, executionBroker, profile, applyReconcileStatus]);
 
   // Also bound slots whose request cannot start (e.g. no selected symbol after
   // a list failure, or an unauthenticated account). Successful replies recover

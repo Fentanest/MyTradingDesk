@@ -18,6 +18,10 @@ export type ConnectionHaltDTO = {
   reason_label: string | null;
   resumable: boolean;
   halted_at: string | null;
+  /** 재개 대상 연결 키(provider|profile). 서버가 주지 않으면 provider/profile로만 조립한다. */
+  connection_key?: string;
+  provider?: string;
+  profile?: string;
 };
 
 export type SymbolLockDTO = {
