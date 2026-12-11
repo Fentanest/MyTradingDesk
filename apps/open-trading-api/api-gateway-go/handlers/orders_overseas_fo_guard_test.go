@@ -91,3 +91,48 @@ func TestOverseasStockOrderGuardChecksEverySymbolKeyAndDaytimeRevise(t *testing.
 		t.Fatalf("daytime cancel was blocked: %s", raw)
 	}
 }
+
+// KIS proxies flatten a {"request": {...}} wrapper, and a non-string
+// RVSE_CNCL_DVSN_CD must never be read as a plain cancel.
+func TestOverseasStockOrderGuardBlocksWrappedRequestAndNonStringCancel(t *testing.T) {
+	e := newOverseasFOGuardEnv(t)
+	writeOverseasFOMaster(t, e.d.DataRoot, []OverseasFOMaster{{Symbol: "NQZ26"}})
+	post := func(op string, body map[string]any) (int, string) {
+		status, _, raw := uoDo(t, e.app, "POST", "/api/overseas-stock/order/"+op, "kis", body)
+		return status, string(raw)
+	}
+	inner := func(extra map[string]any) map[string]any {
+		m := map[string]any{"PDNO": "NQZ26", "OVRS_EXCG_CD": "NASD", "ORD_QTY": "1", "OVRS_ORD_UNPR": "10", "ORGN_ODNO": "0001"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	blocked := func(label, op string, body map[string]any) {
+		t.Helper()
+		if status, raw := post(op, body); status != 422 || !strings.Contains(raw, overseasFOGuardMessage) {
+			t.Fatalf("%s %s: status=%d body=%s", label, op, status, raw)
+		}
+	}
+	for _, op := range []string{"order", "daytime-order", "order-resv"} {
+		blocked("wrapped", op, map[string]any{"request": inner(nil)})
+	}
+	for _, op := range []string{"order-rvsecncl", "daytime-order-rvsecncl"} {
+		blocked("wrapped revise", op, map[string]any{"request": inner(map[string]any{"RVSE_CNCL_DVSN_CD": "01"})})
+		blocked("mixed non-string", op, inner(map[string]any{"RVSE_CNCL_DVSN_CD": "02", "rvse_cncl_dvsn_cd": 1}))
+	}
+	blocked("numeric cancel code", "order-rvsecncl", inner(map[string]any{"RVSE_CNCL_DVSN_CD": 2}))
+	blocked("numeric cancel code", "daytime-order-rvsecncl", inner(map[string]any{"RVSE_CNCL_DVSN_CD": 2}))
+	if e.proxyCalls.Load() != 0 || e.kiwoomCalls.Load() != 0 || e.tossCalls.Load() != 0 {
+		t.Fatalf("order was transmitted: core=%d kiwoom=%d toss=%d", e.proxyCalls.Load(), e.kiwoomCalls.Load(), e.tossCalls.Load())
+	}
+	for _, op := range []string{"order-rvsecncl", "daytime-order-rvsecncl"} {
+		if status, raw := post(op, map[string]any{"request": inner(map[string]any{"RVSE_CNCL_DVSN_CD": "02"})}); status == 422 && strings.Contains(raw, overseasFOGuardMessage) {
+			t.Fatalf("wrapped plain cancel blocked on %s: %s", op, raw)
+		}
+	}
+	resv := map[string]any{"request": map[string]any{"PDNO": "NQZ26", "OVRS_EXCG_CD": "NASD", "RSVN_ORD_RCIT_DT": "20261211", "OVRS_RSVN_ODNO": "1"}}
+	if status, raw := post("order-resv-ccnl", resv); status == 422 && strings.Contains(raw, overseasFOGuardMessage) {
+		t.Fatalf("wrapped reservation cancel blocked: %s", raw)
+	}
+}
