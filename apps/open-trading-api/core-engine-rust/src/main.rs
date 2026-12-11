@@ -225,6 +225,9 @@ async fn engine_main() -> i32 {
         });
     }
 
+    // WTS 달력: 기동 시 1회 워밍 + 가져오기 만료 경계 30초 전 다음 세대 사전 준비.
+    wts_calendar::spawn_boundary_prewarmer(state.data_root.clone());
+
     // 미장 종목 마스터가 없으면(새 설치) 기동 뒤 한 번만 받는다. 기동을 막지 않고 정기 주기는 없다.
     {
         let data_root = state.data_root.clone();
