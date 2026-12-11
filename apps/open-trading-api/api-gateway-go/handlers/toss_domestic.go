@@ -320,7 +320,16 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 	if req.IsModify {
 		op = orderguard.Revise
 	}
-	ctx, err := orderWindowContext(c, d, "toss", "kr", "SOR", asString(body["orderType"]), op)
+	// 정정은 종목의 실제 허용 거래소로 주문창 축을 좁힌다. 종목코드를 모르거나
+	// 권한 계산기가 없으면 KRX 단일 축으로 fail-closed 한다(절대 SOR 아님).
+	venue := "SOR"
+	if req.IsModify {
+		venue = "KRX"
+		if code := strings.TrimSpace(req.StockCode); code != "" && d.OrderAuthority != nil {
+			venue = tossDomesticVenue(d.OrderAuthority.Capability("toss", profile, "kr", code, "", "").AllowedVenues)
+		}
+	}
+	ctx, err := orderWindowContext(c, d, "toss", "kr", venue, asString(body["orderType"]), op)
 	if err != nil {
 		return nil, err
 	}
