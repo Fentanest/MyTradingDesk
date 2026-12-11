@@ -3552,7 +3552,7 @@ mod kis_stop_wire_tests {
     #[test]
     fn overseas_live_order_gate_for_session_matches_selected_session() {
         let temp = crate::test_temp::TestTempDir::new("us-live-gate-selected");
-        hotfix_a_us_calendar(temp.path(), &[]);
+        hotfix_a_us_calendar(temp.path(), &["20261207"]);
         let root = temp.path().to_str().unwrap();
         let at = chrono::DateTime::parse_from_rfc3339("2026-12-07T05:30:00-05:00")
             .unwrap()
@@ -3566,6 +3566,19 @@ mod kis_stop_wire_tests {
         assert_eq!(
             super::overseas_live_order_gate_for_session(root, "kis", at, None).unwrap(),
             "pre"
+        );
+        // 조기 폐장일 13:30 EST 는 달력상 활성 세션이 after: 선택 regular 는 막힌다.
+        let early = chrono::DateTime::parse_from_rfc3339("2026-11-27T13:30:00-05:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(super::overseas_live_order_gate_for_session(root, "kis", early, Some("regular")).is_err());
+        assert_eq!(
+            super::overseas_live_order_gate_for_session(root, "kis", early, Some("after")).unwrap(),
+            "after"
+        );
+        assert_eq!(
+            super::overseas_live_order_gate_for_session(root, "kis", early, None).unwrap(),
+            "after"
         );
     }
 }
