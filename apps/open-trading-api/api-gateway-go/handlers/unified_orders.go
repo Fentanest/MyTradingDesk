@@ -136,6 +136,9 @@ func unifiedOrderExecute(c *fiber.Ctx, d *Deps) error {
 	if code == "" {
 		return unifiedReject(c, "stock_code is required")
 	}
+	if err := rejectUnsupportedOrderProduct(d, "us", code); err != nil {
+		return mutateErrJSON(c, err)
+	}
 	if action != "BUY" && action != "SELL" {
 		return unifiedReject(c, "action must be BUY or SELL")
 	}
@@ -277,6 +280,11 @@ func unifiedOrderReviseCancel(c *fiber.Ctx, d *Deps, modify bool) error {
 	}
 	if code == "" {
 		return unifiedReject(c, "stock_code is required")
+	}
+	if modify {
+		if err := rejectUnsupportedOrderProduct(d, "us", code); err != nil {
+			return mutateErrJSON(c, err)
+		}
 	}
 	// #118: the original order's exchange is never guessed or defaulted.
 	if provider != "toss" && venue == "" {

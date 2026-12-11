@@ -420,7 +420,7 @@ func TestDeskProductInfoExplicitUnsupportedFamilies(t *testing.T) {
 		"overseas_fo": "해외 선물·옵션",
 	} {
 		info := getDeskProductInfo(t, deps, "market=kr&symbol=005930&product_type="+productType)
-		if info.ProductType != productType || info.ProductLabel != label || info.OrderSupported || info.SupportStatus != "unsupported" || info.Notice != label+" 정보는 아직 표시할 수 없습니다" {
+		if info.ProductType != productType || info.ProductLabel != label || info.OrderSupported || info.SupportStatus != "unsupported" || info.SnapshotNature != "none" || info.Notice != "해외 선물·옵션은 미장(해외) 시장에서만 조회할 수 있습니다" {
 			t.Fatalf("%s=%#v", productType, info)
 		}
 	}
@@ -1082,5 +1082,124 @@ func TestELWDaysRemainingUsesExplicitKST(t *testing.T) {
 		if got := elwDaysRemainingLabel(tc.last, master, tc.now); got != tc.want {
 			t.Fatalf("%s: got %q want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func writeOverseasFOMaster(t *testing.T, root string, rows []OverseasFOMaster) {
+	t.Helper()
+	path := filepath.Join(root, "shared", "catalog", "us", "overseas-fo.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(rows)
+	if err := os.WriteFile(path, raw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func overseasFOTestAdapter(t *testing.T) *deskProductTestAdapter {
+	t.Helper()
+	raw, err := os.ReadFile("../../tests/fixtures/product-market-data/ls/o3105.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	row := doc["o3105OutBlock"].(map[string]any)
+	row["DlStrtTm"], row["DlEndTm"] = "090000", "053000"
+	payload, err := normalizeLSOverseasDerivative(ProductMarketDataRequest{Broker: "ls", Product: "overseas_future", Operation: "snapshot"}, "o3105", row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &deskProductTestAdapter{
+		envelopes: map[string]ProductMarketDataEnvelope{"overseas_future|snapshot": deskTestEnvelope("overseas_future", "snapshot", payload)},
+		snapErr:   map[string]error{}, compErr: map[string]error{},
+	}
+}
+
+func TestDeskProductInfoOverseasFutureUsesLSOnceAndNeverKIS(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	adapter := overseasFOTestAdapter(t)
+	deps := deskProductTestDeps(t, "us", adapter, false)
+	writeOverseasFOMaster(t, deps.DataRoot, []OverseasFOMaster{{Symbol: "CUSN23", Name: "마스터이름", Exchange: "HKEX", Currency: "CNY"}})
+
+	info := getDeskProductInfo(t, deps, "market=us&symbol=cusn23")
+	if info.ProductType != "overseas_fo" || info.OrderSupported || info.SupportStatus != "supported" || info.SnapshotNature != "rest_snapshot" || info.SourceLabel != "LS증권 조회" {
+		t.Fatalf("info=%#v", info)
+	}
+	if len(adapter.calls) != 1 || adapter.calls[0].Broker != "ls" || adapter.calls[0].Product != "overseas_future" || adapter.calls[0].Operation != "snapshot" {
+		t.Fatalf("calls=%#v", adapter.calls)
+	}
+	for _, call := range adapter.calls {
+		if call.Broker == "kis" {
+			t.Fatalf("KIS must not be called: %#v", call)
+		}
+	}
+	if got := deskFact(t, info, "last_price").Value; got != "7.2011" {
+		t.Fatalf("last_price=%q", got)
+	}
+	if got := deskFact(t, info, "exchange").Value; got != "홍콩거래소 (HKEX)" {
+		t.Fatalf("exchange=%q", got)
+	}
+	if got := deskFact(t, info, "trade_hours_kst").Value; got != "09:00 ~ 05:30" {
+		t.Fatalf("hours=%q", got)
+	}
+	if got := deskFact(t, info, "listed_date").Value; got != "2023-01-16" {
+		t.Fatalf("listed=%q", got)
+	}
+	keys := map[string]string{}
+	for _, field := range info.UnsupportedFields {
+		keys[field.Key] = field.Reason
+	}
+	for _, key := range []string{"implied_volatility", "delta", "gamma", "theta", "vega", "rho"} {
+		if keys[key] != "LS증권 해외선물 단건 조회 원천 미제공 — 해외옵션 Greeks 미지원" {
+			t.Fatalf("%s reason=%q", key, keys[key])
+		}
+	}
+	if keys["open_interest"] != "LS증권 해외선물 단건 시세 원천 미제공" {
+		t.Fatalf("open_interest=%q", keys["open_interest"])
+	}
+	// 60s cache then refresh=1 re-queries.
+	getDeskProductInfo(t, deps, "market=us&symbol=CUSN23")
+	if len(adapter.calls) != 1 {
+		t.Fatalf("cached call count=%d", len(adapter.calls))
+	}
+	time.Sleep(deskProductInfoRefreshMinimum + 20*time.Millisecond)
+	getDeskProductInfo(t, deps, "market=us&symbol=CUSN23&refresh=1")
+	if len(adapter.calls) != 2 {
+		t.Fatalf("refresh call count=%d", len(adapter.calls))
+	}
+}
+
+func TestDeskProductInfoOverseasFutureFallbacksAreNotCached(t *testing.T) {
+	deskProductInfoCacheStore = newDeskProductInfoCache()
+	adapter := &deskProductTestAdapter{errs: map[string]error{"overseas_future|snapshot": errProductMarketDataUnavailable}, snapErr: map[string]error{}, compErr: map[string]error{}}
+	deps := deskProductTestDeps(t, "us", adapter, false)
+	writeOverseasFOMaster(t, deps.DataRoot, []OverseasFOMaster{{Symbol: "NQZ26", Name: "E-mini NASDAQ", Exchange: "CME", ExchangeName: "CME", TickSize: "0.25"}})
+
+	known := getDeskProductInfo(t, deps, "market=us&symbol=NQZ26")
+	if known.ProductType != "overseas_fo" || known.SupportStatus != "partial" || known.SnapshotNature != "catalog_only" || known.SourceLabel != "종목 마스터" || known.Notice != "LS증권 연결 후 실시간 시세를 조회할 수 있습니다" {
+		t.Fatalf("known=%#v", known)
+	}
+	if got := deskFact(t, known, "tick_size").Value; got != "0.25" {
+		t.Fatalf("tick=%q", got)
+	}
+	getDeskProductInfo(t, deps, "market=us&symbol=NQZ26")
+	if len(adapter.calls) != 2 {
+		t.Fatalf("fallback must not be cached, calls=%d", len(adapter.calls))
+	}
+	unknown := getDeskProductInfo(t, deps, "market=us&symbol=ZZZ9&product_type=overseas_fo")
+	if unknown.SupportStatus != "unsupported" || unknown.SnapshotNature != "none" || unknown.SourceLabel != "LS증권 조회" {
+		t.Fatalf("unknown=%#v", unknown)
+	}
+	bad := getDeskProductInfo(t, deps, "market=us&symbol=A%20B&product_type=overseas_fo")
+	if bad.SupportStatus != "unsupported" || bad.SnapshotNature != "none" {
+		t.Fatalf("bad=%#v", bad)
+	}
+	kr := getDeskProductInfo(t, deps, "market=kr&symbol=NQZ26&product_type=overseas_fo")
+	if kr.SupportStatus != "unsupported" || kr.Notice != "해외 선물·옵션은 미장(해외) 시장에서만 조회할 수 있습니다" {
+		t.Fatalf("kr=%#v", kr)
 	}
 }

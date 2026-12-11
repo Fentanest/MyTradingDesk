@@ -464,3 +464,96 @@ func TestSymbolsSearchUSIgnoresELWProductType(t *testing.T) {
 		}
 	}
 }
+
+func writeSymbolsFOMaster(t *testing.T, root string) {
+	t.Helper()
+	writeOverseasFOMaster(t, root, []OverseasFOMaster{
+		{Symbol: "NQZ26", Name: "E-mini NASDAQ-100 Dec26", UnderlyingCode: "NQ", UnderlyingName: "E-mini NASDAQ-100", Exchange: "CME", ExchangeName: "시카고상업거래소", Currency: "USD"},
+		{Symbol: "HSIZ26", Name: "Hang Seng Dec26", UnderlyingCode: "HSI", Exchange: "HKEX", ExchangeName: "홍콩거래소", Currency: "HKD"},
+	})
+}
+
+func searchUSDoc(t *testing.T, app *fiber.App, query string) map[string]any {
+	t.Helper()
+	resp, err := app.Test(httptest.NewRequest("GET", "/api/symbols/search?"+query, nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var doc map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&doc)
+	return doc
+}
+
+func TestSymbolsSearchUSOverseasFOChipSkipsEquityProbesAndReportsUncollected(t *testing.T) {
+	root := t.TempDir()
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+
+	doc := searchUSDoc(t, app, "market=us&q=NQ&product_type=overseas_fo")
+	if doc["partial"] != true || doc["partial_reason"] != "catalog_uncollected" || asString(doc["warning"]) != "해외선물 마스터 미수집 — 설정에서 미장 마스터 수집 후 검색 가능" || len(asArray(doc["items"])) != 0 {
+		t.Fatalf("uncollected doc=%#v", doc)
+	}
+	writeSymbolsFOMaster(t, root)
+	doc = searchUSDoc(t, app, "market=us&q=NQ&product_type=overseas_fo")
+	items := asArray(doc["items"])
+	if len(items) != 1 || doc["partial"] != nil {
+		t.Fatalf("doc=%#v", doc)
+	}
+	row := asMap(items[0])
+	if asString(row["code"]) != "NQZ26" || asString(row["exchange"]) != "CME" || asString(row["product_type"]) != "overseas_fo" || asString(row["product_label"]) != "해외선물" {
+		t.Fatalf("row=%#v", row)
+	}
+	hk := asArray(searchUSDoc(t, app, "market=us&q=%ED%99%8D%EC%BD%A9&product_type=overseas_fo")["items"])
+	if len(hk) != 1 || asString(asMap(hk[0])["exchange"]) != "HKEX" {
+		t.Fatalf("exchange name search=%#v", hk)
+	}
+}
+
+func TestSymbolsSearchUSAllMergesFuturesAndFutureOutageNeverBreaksEquities(t *testing.T) {
+	root := t.TempDir()
+	usDir := filepath.Join(root, "shared", "catalog", "us")
+	if err := os.MkdirAll(usDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	lsCacheRaw, _ := json.Marshal(lsOverseasSymbolCacheFile{
+		Source: lsOverseasCacheSource, Natcode: "US", Exgubun: "0", FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		Items: []lsOverseasSymbol{{KeySymbol: "82NQAA", Symbol: "NQAA", Exchange: "NAS", ExchangeName: "NASDAQ", ExchCD: "82", EnglishName: "Nq Corp", Currency: "USD"}},
+	})
+	if err := os.WriteFile(filepath.Join(root, "ls_overseas_symbols_US_0.json"), lsCacheRaw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	usRaw, _ := json.Marshal([]usSymbol{{Symbol: "NQAA", Exchange: "NASD", NameEn: "Nq Corp", SecurityType: "2"}})
+	if err := os.WriteFile(filepath.Join(usDir, "symbols.json"), usRaw, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+
+	// Futures master not collected: equities are unaffected.
+	doc := searchUSDoc(t, app, "market=us&q=NQ&product_type=all")
+	items := asArray(doc["items"])
+	if len(items) != 1 || asString(asMap(items[0])["code"]) != "NQAA" {
+		t.Fatalf("equities must be unaffected: %#v", doc)
+	}
+	writeSymbolsFOMaster(t, root)
+	doc = searchUSDoc(t, app, "market=us&q=NQ&product_type=all")
+	items = asArray(doc["items"])
+	if len(items) != 2 {
+		t.Fatalf("merged=%#v", doc)
+	}
+	types := map[string]string{}
+	for _, item := range items {
+		types[asString(asMap(item)["code"])] = asString(asMap(item)["product_type"])
+	}
+	if types["NQAA"] != "stock" || types["NQZ26"] != "overseas_fo" {
+		t.Fatalf("types=%#v", types)
+	}
+	// Without product_type the response never includes futures.
+	plain := searchUSDoc(t, app, "market=us&q=NQ")
+	for _, item := range asArray(plain["items"]) {
+		if asString(asMap(item)["product_type"]) == "overseas_fo" {
+			t.Fatalf("futures leaked into untyped search: %#v", plain)
+		}
+	}
+}

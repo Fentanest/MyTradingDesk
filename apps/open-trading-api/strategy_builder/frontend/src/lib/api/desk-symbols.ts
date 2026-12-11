@@ -7,7 +7,7 @@ import { createOverseasWatchlistEntry, type OverseasWatchlistEntry } from '@/lib
 import type { MarketId } from '@/components/markets/shared/desk/types';
 
 /** 데스크 통합 검색 상품군 필터 — 국장·미장 공용. */
-export type DeskSearchProductFilter = 'all' | 'stock' | 'etf_etn' | 'domestic_bond' | 'domestic_fo' | 'elw';
+export type DeskSearchProductFilter = 'all' | 'stock' | 'etf_etn' | 'domestic_bond' | 'domestic_fo' | 'elw' | 'overseas_fo';
 
 /** API 매핑: `etf_etn` → `etf,etn`. 생략(undefined)이면 쿼리를 붙이지 않는다. */
 const PRODUCT_FILTER_QUERY: Record<DeskSearchProductFilter, string> = {
@@ -17,6 +17,7 @@ const PRODUCT_FILTER_QUERY: Record<DeskSearchProductFilter, string> = {
   domestic_bond: 'domestic_bond',
   domestic_fo: 'domestic_fo',
   elw: 'elw',
+  overseas_fo: 'overseas_fo',
 };
 
 const DESK_PRODUCT_TYPES: ReadonlySet<string> = new Set([
@@ -43,7 +44,7 @@ export type DeskSymbol = {
   /** 통합 검색이 상품군 필터를 명시했을 때만 채워진다. */
   productType?: DeskProductType;
   productLabel?: string;
-} & ({ market: 'kr'; symbol: Symbol } | { market: 'us'; entry: OverseasWatchlistEntry });
+} & ({ market: 'kr'; symbol: Symbol } | { market: 'us'; entry?: OverseasWatchlistEntry });
 export type DeskSymbolSearch = SearchState & { items: DeskSymbol[] };
 
 type OverseasSearchResponse = SearchState & {
@@ -54,6 +55,7 @@ type OverseasSearchResponse = SearchState & {
     korean_name?: string;
     english_name?: string;
     exchange?: string;
+    exchange_name?: string;
     sector?: string;
     industry?: string;
     product_type?: string;
@@ -61,9 +63,9 @@ type OverseasSearchResponse = SearchState & {
   }>;
 };
 
-function rankOverseasEntry(entry: OverseasWatchlistEntry, keyword: string): number {
-  const symbol = entry.symbol.toLowerCase();
-  const name = entry.name.toLowerCase();
+function rankOverseasRow(row: { symbol: string; name: string }, keyword: string): number {
+  const symbol = row.symbol.toLowerCase();
+  const name = row.name.toLowerCase();
   if (symbol === keyword) return 0;
   if (name === keyword) return 1;
   if (symbol.startsWith(keyword)) return 2;
@@ -160,26 +162,41 @@ export async function searchDeskSymbols(
       if (productFilter) params.set('product_type', PRODUCT_FILTER_QUERY[productFilter]);
       const { items = [], partial, warning, stale, master_fetched_at, partial_reason } =
         await apiGet<OverseasSearchResponse>(`/api/symbols/search?${params}`);
-      const entries = new Map<string, { entry: OverseasWatchlistEntry; productType?: DeskProductType; productLabel?: string }>();
+      type UsRow = {
+        symbol: string; name: string; exchange: string; exchangeName: string;
+        entry?: OverseasWatchlistEntry; productType?: DeskProductType; productLabel?: string;
+      };
+      const entries = new Map<string, UsRow>();
       const unconfirmed: string[] = [];
       for (const item of items) {
         const symbol = item.symbol ?? item.code ?? '';
         if (!symbol.trim()) continue;
         const productType = asDeskProductType(item.product_type);
         const productLabel = typeof item.product_label === 'string' ? item.product_label : undefined;
+        if (productType === 'overseas_fo') {
+          // 해외선물은 NAS/NYS/AMS 주식 항목으로 만들지 않고 원 거래소(CME·HKEX 등)를 그대로 둔다.
+          const code = symbol.trim().toUpperCase();
+          const exchange = (item.exchange ?? '').trim().toUpperCase();
+          entries.set(`${exchange}:${code}`, {
+            symbol: code, name: item.name || code, exchange,
+            exchangeName: item.exchange_name || exchange,
+            productType, productLabel: productLabel || '해외선물',
+          });
+          continue;
+        }
         const entry = createOverseasWatchlistEntry({
           symbol,
           name: item.name || item.korean_name || item.english_name || symbol,
           exchange: item.exchange,
           sector: item.sector || item.industry,
         });
-        if (entry) entries.set(entry.symbol, { entry, productType, productLabel });
+        if (entry) entries.set(entry.symbol, { symbol: entry.symbol, name: entry.name, exchange: entry.exchange, exchangeName: entry.exchange, entry, productType, productLabel });
         else unconfirmed.push(symbol.trim().toUpperCase());
       }
       const lowerKeyword = keyword.toLowerCase();
       const ranked = [...entries.values()].sort((left, right) =>
-        rankOverseasEntry(left.entry, lowerKeyword) - rankOverseasEntry(right.entry, lowerKeyword) ||
-        left.entry.symbol.localeCompare(right.entry.symbol, 'en'));
+        rankOverseasRow(left, lowerKeyword) - rankOverseasRow(right, lowerKeyword) ||
+        left.symbol.localeCompare(right.symbol, 'en'));
       // Listings whose venue LS has not confirmed cannot be shown; that is not "no result".
       const hidden = unconfirmed.length > 0;
       const hiddenWarning = hidden
@@ -187,9 +204,9 @@ export async function searchDeskSymbols(
         : undefined;
       return { partial: partial === true || hidden, warning: warning || hiddenWarning, stale: stale === true, master_fetched_at,
         ...(partial_reason ? { partial_reason } : {}),
-        items: ranked.slice(0, limit).map(({ entry, productType, productLabel }) => ({
-          market: 'us' as const, entry, code: entry.symbol, name: entry.name,
-          exchange: entry.exchange, exchange_name: entry.exchange,
+        items: ranked.slice(0, limit).map(({ entry, symbol, name, exchange, exchangeName, productType, productLabel }) => ({
+          market: 'us' as const, ...(entry ? { entry } : {}), code: symbol, name,
+          exchange, exchange_name: exchangeName,
           ...(productType ? { productType } : {}),
           ...(productLabel ? { productLabel } : {}),
         })),

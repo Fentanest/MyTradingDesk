@@ -39,7 +39,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 			if rawProductType == "" {
 				return overseasSearch(c)
 			}
-			return searchUSWithProductType(c, overseasStore, sharedCatalogStores(d.DataRoot).us, rawProductType)
+			return searchUSWithProductType(c, overseasStore, sharedCatalogStores(d.DataRoot), rawProductType)
 		case "kr":
 		default:
 			return errJSON(c, fiber.StatusBadRequest, "시장을 확인해 주세요.")
@@ -1363,12 +1363,75 @@ func symbolsUSCollectHandler(d *Deps) fiber.Handler {
 		}
 		switch doc.Status {
 		case "success", "not_modified", "fresh":
+			_, _ = sharedCatalogStores(d.DataRoot).usFO.load()
 			return c.JSON(fiber.Map{"success": true, "total_count": doc.Counts.Eligible, "errors": []string{}})
 		default:
 			log.Printf("us master collect: %s %s", doc.Status, doc.Message)
 			return c.JSON(failed)
 		}
 	}
+}
+
+type usFOSearchRow struct {
+	score  int
+	symbol string
+	item   fiber.Map
+}
+
+// searchOverseasFORows ranks overseas-futures master rows for a query. The bool
+// reports whether the master file was collected at all.
+func searchOverseasFORows(store *usFOStore, q, exchangeFilter string) ([]usFOSearchRow, bool) {
+	list, collected := store.load()
+	lowerQuery := strings.ToLower(strings.TrimSpace(q))
+	if lowerQuery == "" {
+		return nil, collected
+	}
+	exch := strings.ToUpper(strings.TrimSpace(exchangeFilter))
+	rows := make([]usFOSearchRow, 0, 16)
+	for _, fo := range list {
+		if exch != "" && exch != "ALL" && !strings.EqualFold(fo.Exchange, exch) {
+			continue
+		}
+		extra := strings.Join([]string{fo.UnderlyingCode, fo.UnderlyingName, fo.Exchange, fo.ExchangeName}, " ")
+		score := rankKRSearchMatch(fo.Symbol, fo.Name, extra, lowerQuery)
+		if score == 0 {
+			continue
+		}
+		rows = append(rows, usFOSearchRow{score: score, symbol: fo.Symbol, item: fiber.Map{
+			"symbol":        fo.Symbol,
+			"code":          fo.Symbol,
+			"name":          firstNonEmptyString(fo.Name, fo.Symbol),
+			"exchange":      fo.Exchange,
+			"exchange_name": fo.ExchangeName,
+			"currency":      fo.Currency,
+			"product_type":  "overseas_fo",
+			"product_label": "해외선물",
+		}})
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].score != rows[j].score {
+			return rows[i].score > rows[j].score
+		}
+		return rows[i].symbol < rows[j].symbol
+	})
+	return rows, collected
+}
+
+// mergeOverseasFORows interleaves futures rows with already-ranked equity rows
+// by score (equity first on ties) and cuts to the limit.
+func mergeOverseasFORows(equity []fiber.Map, scores []int, fo []usFOSearchRow, limit int) []fiber.Map {
+	out := make([]fiber.Map, 0, len(equity)+len(fo))
+	i, j := 0, 0
+	for len(out) < limit && (i < len(equity) || j < len(fo)) {
+		if j >= len(fo) || (i < len(equity) && scores[i] >= fo[j].score) {
+			out = append(out, equity[i])
+			i++
+		} else {
+			out = append(out, fo[j].item)
+			j++
+		}
+	}
+	return out
 }
 
 func parseSearchProductTypes(raw, market string) map[string]bool {
@@ -1397,10 +1460,11 @@ func parseSearchProductTypes(raw, market string) map[string]bool {
 				allowed["stock"] = true
 				allowed["etf"] = true
 				allowed["etn"] = true
+				allowed["overseas_fo"] = true
 				continue
 			}
 			switch normalized {
-			case "stock", "etf", "etn":
+			case "stock", "etf", "etn", "overseas_fo":
 				allowed[normalized] = true
 			}
 		}
@@ -1610,9 +1674,10 @@ type typedUSOverseasSymbol struct {
 func searchUSWithProductType(
 	c *fiber.Ctx,
 	overseasStore *lsOverseasSymbolStore,
-	usStore *usSymbolStore,
+	stores *catalogStores,
 	rawProductType string,
 ) error {
+	usStore := stores.us
 	q := strings.TrimSpace(c.Query("q"))
 	if q == "" {
 		q = strings.TrimSpace(c.Query("query"))
@@ -1623,6 +1688,33 @@ func searchUSWithProductType(
 	}
 	if limit > 50 {
 		limit = 50
+	}
+
+	allowedTypes := parseSearchProductTypes(rawProductType, "us")
+	wantEquity := allowedTypes["stock"] || allowedTypes["etf"] || allowedTypes["etn"]
+	wantFO := allowedTypes["overseas_fo"]
+	var foRows []usFOSearchRow
+	if wantFO {
+		var foCollected bool
+		foRows, foCollected = searchOverseasFORows(stores.usFO, q, strings.TrimSpace(c.Query("exchange", "all")))
+		if !wantEquity {
+			response := fiber.Map{"source": "ls", "source_tr": "o3101", "query": q, "total": 0, "items": []fiber.Map{}}
+			if len(foRows) > limit {
+				foRows = foRows[:limit]
+			}
+			items := make([]fiber.Map, 0, len(foRows))
+			for _, row := range foRows {
+				items = append(items, row.item)
+			}
+			response["total"] = len(items)
+			response["items"] = items
+			if !foCollected {
+				response["partial"] = true
+				response["partial_reason"] = "catalog_uncollected"
+				response["warning"] = "해외선물 마스터 미수집 — 설정에서 미장 마스터 수집 후 검색 가능"
+			}
+			return c.JSON(response)
+		}
 	}
 
 	usCatalog := usStore.load()
@@ -1755,11 +1847,16 @@ func searchUSWithProductType(
 	}
 
 	out := make([]fiber.Map, 0, len(filtered))
+	scores := make([]int, 0, len(filtered))
 	for _, item := range filtered {
 		row := normalizeLSOverseasSymbol(item.row)
 		row["product_type"] = item.productType
 		row["product_label"] = deskProductLabel(item.productType)
 		out = append(out, row)
+		scores = append(scores, item.score)
+	}
+	if len(foRows) > 0 {
+		out = mergeOverseasFORows(out, scores, foRows, limit)
 	}
 
 	response := fiber.Map{

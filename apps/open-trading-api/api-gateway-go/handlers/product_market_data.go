@@ -221,6 +221,17 @@ type NormalizedDerivativeContract struct {
 	Multiplier    string `json:"multiplier,omitempty"`
 	TickSize      string `json:"tick_size,omitempty"`
 	Exchange      string `json:"exchange,omitempty"`
+
+	UnderlyingName    string `json:"underlying_name,omitempty"`
+	ExchangeName      string `json:"exchange_name,omitempty"`
+	TickValue         string `json:"tick_value,omitempty"`
+	InitialMargin     string `json:"initial_margin,omitempty"`
+	MaintenanceMargin string `json:"maintenance_margin,omitempty"`
+	TradeStartKST     string `json:"trade_start_kst,omitempty"`
+	TradeEndKST       string `json:"trade_end_kst,omitempty"`
+	TradeStartLocal   string `json:"trade_start_local,omitempty"`
+	TradeEndLocal     string `json:"trade_end_local,omitempty"`
+	FirstTransferDate string `json:"first_transfer_date,omitempty"`
 }
 
 type NormalizedInvestorFlowPayload struct {

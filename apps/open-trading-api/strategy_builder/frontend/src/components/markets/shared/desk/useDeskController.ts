@@ -57,7 +57,7 @@ import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
 import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
-import { inferDomesticDeskProductType, isReadOnlyDeskProduct, resolveConfirmedDeskProductType, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
+import { inferDeskProductType, isReadOnlyDeskProduct, resolveConfirmedDeskProductType, resolveDiscoveredReadOnlyProductType } from "@/lib/desk-product";
 import type { DeskProductInfo, DeskProductType } from "@/lib/api/product-info";
 
 export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now, authority]: Parameters<typeof chooseDisplayedQuote>) {
@@ -149,11 +149,11 @@ export function useDeskController(
   const presentation = presentationForMarket(market);
   const adapter = deskLiveAdapterFor(presentation.id);
   const rules = adapter.rules;
-  const initialReadOnly = isReadOnlyDeskProduct(initialProductType ?? inferDomesticDeskProductType(initialCode));
+  const initialReadOnly = isReadOnlyDeskProduct(initialProductType ?? inferDeskProductType(presentation.id, initialCode));
   const minuteIntent = useRef(0);
   const [selected, setSelectedState] = useState(initialCode);
   const [selectedProductType, setSelectedProductType] = useState<DeskProductType | undefined>(
-    () => initialProductType ?? inferDomesticDeskProductType(initialCode),
+    () => initialProductType ?? inferDeskProductType(presentation.id, initialCode),
   );
   const setSelected = useCallback((value:string)=>{minuteIntent.current=performance.now();setSelectedState(value);},[]);
   const [selectedExchange, setSelectedExchange] = useState<AuthorityExchange | null>(null);
@@ -162,7 +162,7 @@ export function useDeskController(
       setSelected(initialCode);
       setSelectedExchange(null);
     }
-    setSelectedProductType(initialProductType ?? inferDomesticDeskProductType(initialCode));
+    setSelectedProductType(initialProductType ?? inferDeskProductType(presentation.id, initialCode));
   }, [initialCode, initialProductType]);
   const [tab, setTab] = useState<DeskTabId>(() => initialReadOnly ? "info" : "chart");
   const [entryVisible, setEntryVisible] = useState(viewportMode !== "mobile");
@@ -333,7 +333,7 @@ export function useDeskController(
 
   // 상품군은 명시 선택값이 있으면 그것을, 없으면 종목코드 패턴으로 보수 추론한다.
   // 조회 전용이면 첫 프레임부터 탭을 `info` 로 두어 주문 폼·주식 탭 깜빡임을 막는다.
-  const inferredProductType = selectedProductType ?? inferDomesticDeskProductType(selected);
+  const inferredProductType = selectedProductType ?? inferDeskProductType(presentation.id, selected);
   // 상품군 판정 전(명시·추론 없음 + 일치하는 product-info 응답 없음)에는 주문 패널을 첫 프레임부터
   // 「확인 중」으로 잠근다. 응답은 한 번 확정되면 늦은 기업정보 덮어쓰기에도 유지한다.
   const [confirmedInfo, setConfirmedInfo] = useState<DeskProductInfo | null>(null);
@@ -500,10 +500,10 @@ export function useDeskController(
   const selectCode = useCallback((code: string, selectedVenue?: string, productType?: DeskProductType) => {
     if (watchlist?.some(item => item.code === code && item.symbolUnconfirmed)) return;
     setSelected(code);
-    setSelectedProductType(inferDomesticDeskProductType(code, productType));
+    setSelectedProductType(inferDeskProductType(presentation.id, code, productType));
     const exchange = selectedVenue ?? watchlist?.find((item) => item.code === code)?.exchange;
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
-  }, [watchlist]);
+  }, [watchlist, presentation.id]);
 
   const livePortfolio = useMemo(
     () =>

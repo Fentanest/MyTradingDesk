@@ -234,6 +234,11 @@ async fn engine_main() -> i32 {
                 if let Err(error) = master::refresh_kis_elw(&state.http, &elw_path).await {
                     tracing::warn!("KIS ELW master refresh: {error}");
                 }
+                if crate::ls_rest::LsAuth::from_env(reqwest::Client::new()).is_some() {
+                    if let Err(error) = crate::us_master::fo::refresh_if_due(&state.data_root, false).await {
+                        tracing::warn!("LS overseas FO master refresh: {error}");
+                    }
+                }
             }
         });
     }

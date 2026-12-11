@@ -193,6 +193,11 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 	if err != nil {
 		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
+	if prepared.Mutation != orderguard.Cancel {
+		if err := rejectUnsupportedOrderProduct(d, "us", mapString(raw, "PDNO", "pdno", "stock_code", "symbol")); err != nil {
+			return mutateErrJSON(c, err)
+		}
+	}
 	if prepared.TossStop != nil {
 		prepared.Body["expireDate"] = tossUSExpireDate(d)
 	}

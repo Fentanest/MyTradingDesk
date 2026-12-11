@@ -351,3 +351,72 @@ test("국장 검색에만 ELW 칩이 있고 선택하면 elw 필터로 검색해
   assert.match(result, /data-desk-product-badge="elw"[^>]*>ELW</);
   cleanup?.();
 });
+
+test("미장 검색은 해외선물 칩을 포함한 4칩을 그리고 선택하면 overseas_fo 필터로 검색해 해외선물 배지를 보여준다", async (t) => {
+  const requests: URL[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://localhost:3000");
+    if (url.pathname === "/api/symbols/status") return Response.json({ total_count: 100, needs_update: false });
+    requests.push(url);
+    return Response.json({
+      partial: false,
+      items: [{ code: "NQZ26", name: "E-mini NASDAQ-100 Dec26", exchange: "CME", exchange_name: "시카고상업거래소", product_type: "overseas_fo", product_label: "해외선물" }],
+    });
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    location: new URL("http://localhost:3000/markets"),
+    localStorage: { getItem: () => null },
+    setTimeout,
+    clearTimeout,
+  } });
+  t.after(() => {
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const states: unknown[] = [];
+  const effects: (() => void | (() => void))[] = [];
+  let cursor = 0;
+  t.mock.method(react, "useState", (initial: unknown) => {
+    const slot = cursor++;
+    if (!(slot in states)) states[slot] = initial;
+    return [states[slot], (value: unknown) => { states[slot] = value; }];
+  });
+  t.mock.method(react, "useEffect", (effect: () => void | (() => void)) => { effects.push(effect); });
+  t.mock.method(react, "useMemo", (compute: () => unknown) => compute());
+  t.mock.method(react, "useRef", (initial: unknown) => ({ current: initial }));
+  const props: SidebarProps = {
+    presentation: US_PRESENTATION,
+    items: [{ code: "AAPL", name: "애플", exchange: "NAS", price: null, rate: null }],
+    selected: "AAPL", filterVisible: true, filter: "NQ", onSelect() {},
+  };
+  const render = () => {
+    cursor = 0;
+    effects.length = 0;
+    return renderToStaticMarkup(Sidebar(props));
+  };
+
+  props.presentation = US_PRESENTATION;
+  const us = render();
+  for (const label of ["전체", "주식", "ETF·ETN", "해외선물"]) assert.match(us, new RegExp(`data-desk-product-filter="[a-z_]+"[^>]*>${label}<`));
+  assert.match(us, /data-desk-product-filter="overseas_fo"[^>]*>해외선물</);
+  props.presentation = KR_PRESENTATION;
+  assert.doesNotMatch(render(), /data-desk-product-filter="overseas_fo"/);
+
+  props.presentation = US_PRESENTATION;
+  render();
+  const filterSlot = states.findIndex(value => (value as { value?: string } | null)?.value === "all");
+  assert.ok(filterSlot >= 0);
+  states[filterSlot] = { market: "us", value: "overseas_fo" };
+  const pressed = render();
+  assert.match(pressed, /aria-pressed="true"[^>]*data-desk-product-filter="overseas_fo"/);
+  const cleanup = effects[0]();
+  t.mock.timers.tick(250);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(requests.at(-1)?.searchParams.get("product_type"), "overseas_fo");
+  const result = render();
+  assert.match(result, /data-desk-search-result="NQZ26"/);
+  assert.match(result, /data-desk-product-badge="overseas_fo"[^>]*>해외선물</);
+  cleanup?.();
+});

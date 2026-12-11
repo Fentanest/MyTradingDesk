@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -43,8 +44,47 @@ func productCapabilities(kis, overseas bool) map[BrokerProduct]ProductCapabiliti
 func unsupportedProduct(c *fiber.Ctx, provider string, product BrokerProduct, operation string) error {
 	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{"status": "error", "error_code": "broker_feature_unsupported", "broker": provider, "product": product, "operation": operation, "message": "selected broker does not implement this product operation"})
 }
+
+// overseasStockOrderBodyField reads a request-body field case-insensitively.
+func overseasStockOrderBodyField(raw map[string]any, names ...string) string {
+	for key, value := range raw {
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				if text, ok := value.(string); ok {
+					return strings.TrimSpace(text)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// rejectOverseasFOOnStockOrder blocks overseas-futures master codes on the
+// overseas stock order routes before any broker transmission. Plain cancels
+// (reservation cancel, RVSE_CNCL_DVSN_CD=02) stay allowed.
+func rejectOverseasFOOnStockOrder(c *fiber.Ctx, d *Deps, operation string) error {
+	if operation == "order-resv-ccnl" || len(c.Body()) == 0 {
+		return nil
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(c.Body(), &raw); err != nil {
+		return nil
+	}
+	if (operation == "order-rvsecncl" || operation == "daytime-order-rvsecncl") &&
+		overseasStockOrderBodyField(raw, "RVSE_CNCL_DVSN_CD") == "02" {
+		return nil
+	}
+	symbol := overseasStockOrderBodyField(raw, "PDNO", "stock_code", "symbol")
+	return rejectUnsupportedOrderProduct(d, "us", symbol)
+}
+
 func brokerProductOrder(d *Deps, product BrokerProduct, operation string, kis fiber.Handler) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		if product == OverseasStock {
+			if err := rejectOverseasFOOnStockOrder(c, d, operation); err != nil {
+				return mutateErrJSON(c, err)
+			}
+		}
 		return brokerFor(executionProvider(c, d)).ProductOrder(c, d, product, operation, kis)
 	}
 }
