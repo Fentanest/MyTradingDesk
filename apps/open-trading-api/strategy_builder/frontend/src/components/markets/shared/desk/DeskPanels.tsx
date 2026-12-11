@@ -200,6 +200,7 @@ const US_PRODUCT_FILTERS: ReadonlyArray<{ id: DeskSearchProductFilter; label: st
   { id: "all", label: "전체" },
   { id: "stock", label: "주식" },
   { id: "etf_etn", label: "ETF·ETN" },
+  { id: "overseas_fo", label: "해외선물" },
 ];
 
 function DeskWatchlistSidebarImpl({
@@ -379,7 +380,7 @@ function DeskWatchlistSidebarImpl({
         <div className="ds-caption" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", color: "var(--ds-ink-muted)" }}>관심 종목 밖 검색 결과</div>
       )}
       {outsideItems.map((o) => (
-        <button key={`out-${o.exchange}-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code, o.exchange ?? undefined, o.productType); }}
+        <button key={`out-${o.exchange ?? ""}-${o.productType ?? ""}-${o.code}`} data-desk-search-result={o.code} onClick={() => { outsideNames.set(o.code, o.name); onSelect(o.code, o.exchange ?? undefined, o.productType); }}
           className={`ds-nav-row ${o.code === selected ? "ds-nav-row--active" : ""}`}>
           <span className="ds-data-md" style={{ fontWeight: 600 }}>
             {o.name}

@@ -119,6 +119,32 @@ export function inferDomesticDeskProductType(
 }
 
 /**
+ * 시장별 상품군 추론 진입점 — 명시값이 우선이고, 코드 패턴 추론은 국장(`kr`)에서만 한다.
+ * 미장(`us`)은 8~9자리 영숫자(`NQZ26`·`6EZ26`)를 국내 파생코드로 오인하지 않도록 추론하지 않고
+ * `undefined` 를 돌려 주문 패널이 첫 프레임부터 「확인 중」으로 잠기게 한다.
+ */
+export function inferDeskProductType(
+  market: string,
+  code?: string | null,
+  explicit?: string | null,
+): DeskProductType | undefined {
+  const declared = asExplicitProductType(explicit);
+  if (declared) return declared;
+  return market === "kr" ? inferDomesticDeskProductType(code) : undefined;
+}
+
+/** 미장 종목코드 정규화 — 주식(`AAPL`·`BRK.B`)과 해외선물(`6EZ26`·`CUSN23`) 모두 대문자 영숫자·`.`·`-` 1~16자. */
+const OVERSEAS_SYMBOL = /^[0-9A-Z][0-9A-Z.-]{0,15}$/;
+export function normalizeDeskOverseasSymbol(
+  code?: string | null,
+  _productType?: DeskProductType | null,
+): string {
+  if (typeof code !== "string") return "";
+  const upper = code.trim().toUpperCase();
+  return OVERSEAS_SYMBOL.test(upper) ? upper : "";
+}
+
+/**
  * 주문 패널 잠금 해제용 상품군 확정 — 명시값·코드 추론이 없으면 현재 (시장, 종목)과 일치하는
  * `product-info` 응답의 상품군(주식·ETF·ETN·ELW·채권·선옵 모두)을 쓴다.
  * 아직 판정되지 않았으면 `undefined` — 호출자는 주문 패널을 「확인 중」으로 잠가야 한다.
@@ -133,7 +159,7 @@ export function resolveConfirmedDeskProductType(
     productType?: DeskProductType | null;
   } | null,
 ): DeskProductType | undefined {
-  const known = explicitProductType ?? inferDomesticDeskProductType(selected);
+  const known = inferDeskProductType(market, selected, explicitProductType);
   if (known) return known;
   if (!productInfo || !productInfo.productType) return undefined;
   if (productInfo.market !== market) return undefined;

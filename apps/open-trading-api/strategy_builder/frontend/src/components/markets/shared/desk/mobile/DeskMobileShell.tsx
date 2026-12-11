@@ -8,7 +8,7 @@ import type { LsMarketStatus, LsRealtimeVI } from "@/lib/api/market";
 import { useSheetHistory } from "@/hooks/useSheetHistory";
 import type { DeskMobileTab, DeskMobileTabId } from "../types";
 import type { DeskProductType } from "@/lib/api/product-info";
-import { inferDomesticDeskProductType, isReadOnlyDeskProduct } from "@/lib/desk-product";
+import { inferDeskProductType, isReadOnlyDeskProduct } from "@/lib/desk-product";
 import type { DeskController } from "../useDeskController";
 import { DeskMobileHome } from "./DeskMobileHome";
 import { DeskMobileSymbol } from "./DeskMobileSymbol";
@@ -55,7 +55,7 @@ export function DeskMobileShell({
   const openSymbol = (code: string, exchange?: string, productType?: DeskProductType) => {
     controller.setSelected(code, exchange, productType);
     // 조회 전용 상품은 호가/차트가 아니라 정보 탭으로 진입한다.
-    setActiveTab(isReadOnlyDeskProduct(inferDomesticDeskProductType(code, productType)) ? "info" : "orderbook");
+    setActiveTab(isReadOnlyDeskProduct(inferDeskProductType(controller.presentation.id, code, productType)) ? "info" : "orderbook");
     symbolScreen.openSheet();
   };
   const openAccount = () => {

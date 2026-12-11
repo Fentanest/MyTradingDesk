@@ -279,6 +279,9 @@ func classifyDeskProduct(market, symbol, dataRoot string) (string, string) {
 			}
 			return classifyUSMasterSymbol(row), firstNonEmptyString(strings.TrimSpace(row.NameKo), strings.TrimSpace(row.NameEn))
 		}
+		if fo, ok := stores.usFO.find(symbol); ok {
+			return "overseas_fo", firstNonEmptyString(fo.Name, fo.UnderlyingName, fo.Symbol)
+		}
 		return "stock", ""
 	default:
 		return "stock", ""
@@ -294,18 +297,6 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 		Components:        DeskProductComponents{Status: "empty", Items: []DeskProductComponent{}},
 		UnsupportedFields: []DeskProductUnsupportedField{},
 	}
-	switch explicit {
-	case "overseas_fo":
-		info.ProductType = explicit
-		info.ProductLabel = deskProductLabel(explicit)
-		info.OrderSupported = deskProductOrderSupported(explicit)
-		info.SupportStatus = "unsupported"
-		info.SnapshotNature = "none"
-		info.SourceLabel = "종목 마스터"
-		info.Notice = info.ProductLabel + " 정보는 아직 표시할 수 없습니다"
-		return info, true
-	}
-
 	classifiedType, catalogName := classifyDeskProduct(market, symbol, dataRootOf(d))
 	productType := explicit
 	if productType == "" {
@@ -315,6 +306,18 @@ func buildDeskProductInfo(ctx context.Context, d *Deps, market, symbol, explicit
 	info.ProductLabel = deskProductLabel(productType)
 	info.OrderSupported = deskProductOrderSupported(productType)
 	info.Name = catalogName
+
+	if productType == "overseas_fo" {
+		if market != "us" {
+			info.SupportStatus = "unsupported"
+			info.SnapshotNature = "none"
+			info.SourceLabel = "종목 마스터"
+			info.Notice = "해외 선물·옵션은 미장(해외) 시장에서만 조회할 수 있습니다"
+			return info, true
+		}
+		cacheable := fillLSOverseasFutureProductInfo(ctx, d, &info)
+		return info, cacheable
+	}
 
 	switch {
 	case productType == "stock":
@@ -387,6 +390,7 @@ const (
 	productGuardELW         = "ELW 상품은 국내 주식 주문으로 전송할 수 없습니다"
 	productGuardBond        = "국내 채권 상품은 국내 주식 주문으로 전송할 수 없습니다"
 	productGuardFO          = "국내 선물·옵션 상품은 국내 주식 주문으로 전송할 수 없습니다"
+	productGuardOverseasFO  = "해외 선물·옵션 상품은 해외 주식 주문으로 전송할 수 없습니다"
 	productGuardELWBlind    = "ELW 마스터가 확인되지 않아 ELW 형식 종목의 주문을 차단했습니다"
 	productGuardELWUnlisted = "ELW 형식 종목이 상장 주식 마스터에서 확인되지 않아 주문을 차단했습니다"
 )
@@ -416,6 +420,22 @@ func isLikelyKRELWCode(code string) bool {
 // order paths. Without the ELW master, ELW-shaped codes not confirmed as listed
 // stock/ETF/ETN fail closed.
 func rejectUnsupportedDomesticOrderProduct(d *Deps, rawCode string) error {
+	return rejectUnsupportedOrderProduct(d, "kr", rawCode)
+}
+
+// rejectUnsupportedOrderProduct is the single server-side product guard for the
+// stock order paths of both markets. "us" rejects overseas-futures master codes.
+func rejectUnsupportedOrderProduct(d *Deps, market, rawCode string) error {
+	if market == "us" {
+		lookup := strings.ToUpper(strings.TrimSpace(rawCode))
+		if lookup == "" {
+			return nil
+		}
+		if _, ok := sharedCatalogStores(dataRootOf(d)).usFO.find(lookup); ok {
+			return fiber.NewError(fiber.StatusUnprocessableEntity, productGuardOverseasFO)
+		}
+		return nil
+	}
 	lookup := strings.ToUpper(strings.TrimSpace(rawCode))
 	if lookup == "" {
 		return nil
@@ -1671,4 +1691,159 @@ func derivativeLPHoldingRate(dm *NormalizedDerivativeMetrics) string {
 }
 func derivativeObservedDate(dm *NormalizedDerivativeMetrics) string {
 	return derivativeField(dm, func(m *NormalizedDerivativeMetrics) string { return m.ObservedDate })
+}
+
+func validOverseasFutureSymbol(symbol string) bool {
+	if len(symbol) < 2 || len(symbol) > 16 {
+		return false
+	}
+	for i := 0; i < len(symbol); i++ {
+		c := symbol[i]
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// formatDeskClock turns an LS HHMMSS time into HH:MM; other shapes pass through.
+func formatDeskClock(value string) string {
+	v := strings.TrimSpace(value)
+	if len(v) != 6 {
+		return v
+	}
+	for _, ch := range v {
+		if ch < '0' || ch > '9' {
+			return v
+		}
+	}
+	return v[:2] + ":" + v[2:4]
+}
+
+func formatDeskClockRange(start, end string) string {
+	s, e := formatDeskClock(start), formatDeskClock(end)
+	if s == "" || e == "" {
+		return ""
+	}
+	return s + " ~ " + e
+}
+
+func withDeskCode(name, code string) string {
+	name, code = strings.TrimSpace(name), strings.TrimSpace(code)
+	switch {
+	case name != "" && code != "" && !strings.EqualFold(name, code):
+		return name + " (" + code + ")"
+	case name != "":
+		return name
+	default:
+		return code
+	}
+}
+
+func fillOverseasFutureMasterFacts(info *DeskProductInfoResponse, m OverseasFOMaster) {
+	addDeskFact(info, "product_subtype", "상품구분", "해외선물", "")
+	addDeskFact(info, "underlying", "기초상품", withDeskCode(m.UnderlyingName, m.UnderlyingCode), "")
+	addDeskFact(info, "exchange", "거래소", withDeskCode(m.ExchangeName, m.Exchange), "")
+	addDeskFact(info, "currency", "기준통화", m.Currency, "")
+	addDeskFact(info, "contract_month", "월물", m.ContractYear+m.ContractMonth, "")
+	addDeskFact(info, "settlement_price", "정산가격", m.SettlementPrice, "")
+	addDeskFact(info, "tick_size", "호가단위(틱사이즈)", m.TickSize, "")
+	addDeskFact(info, "tick_value", "틱가치", m.TickValue, "")
+	addDeskFact(info, "multiplier", "계약당금액", m.Multiplier, "")
+	addDeskFact(info, "initial_margin", "개시증거금", m.InitialMargin, "")
+	addDeskFact(info, "maintenance_margin", "유지증거금", m.MaintenanceMargin, "")
+	addDeskFact(info, "trade_hours_kst", "거래시간(한국)", formatDeskClockRange(m.TradeStartKST, m.TradeEndKST), "")
+}
+
+// fillLSOverseasFutureProductInfo serves overseas futures from LS o3105 (one
+// call) plus the us/overseas-fo.json master. No KIS call is ever made (U5).
+func fillLSOverseasFutureProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse) bool {
+	info.OrderSupported = false
+	info.ProductLabel = "해외선물"
+	info.Components = DeskProductComponents{Status: "unsupported", Items: []DeskProductComponent{}, Note: "해외선물은 구성종목 개념이 없습니다"}
+	const greeksReason = "LS증권 해외선물 단건 조회 원천 미제공 — 해외옵션 Greeks 미지원"
+	info.UnsupportedFields = append(info.UnsupportedFields,
+		DeskProductUnsupportedField{Key: "implied_volatility", Label: "내재변동성(IV)", Reason: greeksReason},
+		DeskProductUnsupportedField{Key: "delta", Label: "델타", Reason: greeksReason},
+		DeskProductUnsupportedField{Key: "gamma", Label: "감마", Reason: greeksReason},
+		DeskProductUnsupportedField{Key: "theta", Label: "세타", Reason: greeksReason},
+		DeskProductUnsupportedField{Key: "vega", Label: "베가", Reason: greeksReason},
+		DeskProductUnsupportedField{Key: "rho", Label: "로", Reason: greeksReason},
+		DeskProductUnsupportedField{Key: "open_interest", Label: "미결제약정", Reason: "LS증권 해외선물 단건 시세 원천 미제공"},
+	)
+	if !validOverseasFutureSymbol(info.Symbol) {
+		info.SupportStatus = "unsupported"
+		info.SnapshotNature = "none"
+		info.SourceLabel = "종목 마스터"
+		info.Notice = "해외선물 종목 코드를 확인해 주세요"
+		return true
+	}
+	foMaster, hasMaster := sharedCatalogStores(dataRootOf(d)).usFO.find(info.Symbol)
+	var env ProductMarketDataEnvelope
+	var err error
+	if d == nil || d.ProductMarketData == nil {
+		err = errProductMarketDataUnavailable
+	} else {
+		env, err = d.ProductMarketData.Fetch(ctx, ProductMarketDataRequest{
+			Broker: "ls", Product: "overseas_future", Operation: "snapshot", Symbol: info.Symbol,
+			Profile: "prod", UserID: "default",
+		})
+	}
+	if err != nil {
+		if hasMaster {
+			info.SupportStatus = "partial"
+			info.SnapshotNature = "catalog_only"
+			info.SourceLabel = "종목 마스터"
+			info.Name = firstNonEmptyString(info.Name, foMaster.Name)
+			fillOverseasFutureMasterFacts(info, foMaster)
+		} else {
+			info.SupportStatus = "unsupported"
+			info.SnapshotNature = "none"
+			info.SourceLabel = "LS증권 조회"
+		}
+		info.Notice = "해외선물 시세를 조회하지 못했습니다"
+		if errors.Is(err, errProductMarketDataUnavailable) {
+			info.Notice = "LS증권 연결 후 실시간 시세를 조회할 수 있습니다"
+		}
+		return false
+	}
+	info.SupportStatus = "supported"
+	info.SnapshotNature = "rest_snapshot"
+	info.SourceLabel = "LS증권 조회"
+	s, c, inst := env.Payload.Snapshot, env.Payload.Contract, env.Payload.Instrument
+	if c == nil {
+		c = &NormalizedDerivativeContract{}
+	}
+	info.Name = firstNonEmptyString(snapshotName(s), instrumentName(inst), foMaster.Name, info.Name)
+	currency := ""
+	if s != nil {
+		currency = s.Currency
+	}
+	addDeskFact(info, "product_subtype", "상품구분", "해외선물", "")
+	addDeskFact(info, "underlying", "기초상품", withDeskCode(firstNonEmptyString(c.UnderlyingName, foMaster.UnderlyingName), firstNonEmptyString(c.Underlying, foMaster.UnderlyingCode)), "")
+	addDeskFact(info, "exchange", "거래소", withDeskCode(firstNonEmptyString(c.ExchangeName, foMaster.ExchangeName), firstNonEmptyString(c.Exchange, foMaster.Exchange)), "")
+	addDeskFact(info, "currency", "기준통화", firstNonEmptyString(currency, foMaster.Currency), "")
+	addDeskFact(info, "contract_month", "월물", firstNonEmptyString(c.ContractMonth, foMaster.ContractYear+foMaster.ContractMonth), "")
+	addDeskFact(info, "last_price", "현재가", snapshotLastPrice(s), "")
+	addDeskFact(info, "change", "전일 대비", snapshotChange(s), "")
+	addDeskFact(info, "change_rate", "등락률", snapshotChangeRate(s), "%")
+	addDeskFact(info, "prev_close", "전일종가", snapshotPrevClose(s), "")
+	addDeskFact(info, "settlement_price", "정산가격", firstNonEmptyString(snapshotSettlementPrice(s), foMaster.SettlementPrice), "")
+	if s != nil {
+		addDeskFact(info, "open", "시가", s.Open, "")
+		addDeskFact(info, "high", "고가", s.High, "")
+		addDeskFact(info, "low", "저가", s.Low, "")
+	}
+	addDeskFact(info, "volume", "누적거래량", snapshotVolume(s), "")
+	addDeskFact(info, "tick_size", "호가단위(틱사이즈)", firstNonEmptyString(c.TickSize, foMaster.TickSize), "")
+	addDeskFact(info, "tick_value", "틱가치", firstNonEmptyString(c.TickValue, foMaster.TickValue), "")
+	addDeskFact(info, "multiplier", "계약당금액", firstNonEmptyString(c.Multiplier, foMaster.Multiplier), "")
+	addDeskFact(info, "initial_margin", "개시증거금", firstNonEmptyString(c.InitialMargin, foMaster.InitialMargin), "")
+	addDeskFact(info, "maintenance_margin", "유지증거금", firstNonEmptyString(c.MaintenanceMargin, foMaster.MaintenanceMargin), "")
+	addDeskFact(info, "listed_date", "상장일", formatDeskDate(instrumentListedDate(inst)), "")
+	addDeskFact(info, "maturity_date", "만기일", formatDeskDate(firstNonEmptyString(instrumentMaturityDate(inst), c.Expiry)), "")
+	addDeskFact(info, "last_trade_date", "최종거래일", formatDeskDate(contractLastTrade(c)), "")
+	addDeskFact(info, "trade_hours_kst", "거래시간(한국)", formatDeskClockRange(firstNonEmptyString(c.TradeStartKST, foMaster.TradeStartKST), firstNonEmptyString(c.TradeEndKST, foMaster.TradeEndKST)), "")
+	addDeskFact(info, "trade_hours_local", "거래시간(현지)", formatDeskClockRange(c.TradeStartLocal, c.TradeEndLocal), "")
+	return true
 }

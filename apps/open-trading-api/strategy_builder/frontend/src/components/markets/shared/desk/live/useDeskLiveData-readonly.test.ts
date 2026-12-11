@@ -221,3 +221,18 @@ test("상품 판정 프로브 실패는 잠금을 풀지 않고 productProbeErro
   assert.equal(read().error, null);
   assert.deepEqual(read().stockInfo?.productInfo, stock);
 });
+
+test("미장 product-info 의 overseas_fo 응답도 컨트롤러 상품군을 조회 전용으로 전환한다", () => {
+  const controller = readFileSync(new URL("../useDeskController.ts", import.meta.url), "utf8");
+  const start = controller.indexOf("  useEffect(() => {\n    const discovered = resolveDiscoveredReadOnlyProductType(");
+  const endMarker = "overlay.stockInfo?.productInfo, selectedProductType]);";
+  const end = controller.indexOf(endMarker, start) + endMarker.length;
+  assert.ok(start >= 0 && end > start, "controller discovery effect slice must be found");
+  const js = ts.transpile(controller.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+  const create = new Function("useEffect", "resolveDiscoveredReadOnlyProductType", "presentation", "selected", "overlay", "selectedProductType", "setSelectedProductType", js);
+  const set: unknown[] = [];
+  create((effect: () => void) => { effect(); }, resolveDiscoveredReadOnlyProductType,
+    { id: "us" }, "NQZ26", { stockInfo: { productInfo: { market: "us", symbol: "NQZ26", productType: "overseas_fo", orderSupported: false } } }, undefined,
+    (value: unknown) => set.push(value));
+  assert.deepEqual(set, ["overseas_fo"]);
+});

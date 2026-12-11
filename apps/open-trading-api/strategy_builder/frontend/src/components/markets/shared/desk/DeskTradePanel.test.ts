@@ -216,3 +216,18 @@ test("주간거래 시간대에 CTPF1702R 조회가 실패하면 주간주문 �
   );
   assert.equal(allowed.route, "daytime-order");
 });
+
+test("미장도 상품군 판정 전에는 같은 공용 확인 중 카드만 그리고 주문 버튼을 그리지 않는다", () => {
+  const html = renderToStaticMarkup(createElement(DeskTradePanel, {
+    presentation: US_PRESENTATION,
+    controller: {
+      orderProductPending: true, orderUnsupported: false, symbolUnconfirmed: false,
+      market: "us", provider: "ls", providerLabel: "LS증권", routeLabel: "자동 최선집행", supportedOrderTypes: ["limit"],
+      estimatedAmount: 100, effectivePrice: 100, displayBuyable: null, maxQuantity: 1,
+      state: { side: "BUY", priceType: "limit", quantity: "1", price: "100", dryRun: true },
+    } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"],
+  }));
+  assert.match(html, /data-testid="order-ticket-product-pending"/);
+  assert.match(html, /상품군 확인 중입니다/);
+  assert.doesNotMatch(html, /<button|주문 전송|주문 점검/);
+});

@@ -307,17 +307,20 @@ export function useWatchlistPreview(): WatchlistPreviewState {
           isCancelled: () => cancelled,
           onResult: result => {
             if (cancelled) return;
-            setCandidates(result.items.map(item => {
-              const key = item.market === "kr" ? normalizeDomesticStockCodeWithPrefix(item.code) : overseasWatchlistKey(item.entry);
+            setCandidates(result.items.flatMap(item => {
+              // 해외선물처럼 주식 항목(entry)이 없는 행은 워치리스트 구독 대상이 아니다.
+              const entry = item.market === "us" ? item.entry : undefined;
+              if (item.market === "us" && !entry) return [];
+              const key = item.market === "kr" ? normalizeDomesticStockCodeWithPrefix(item.code) : overseasWatchlistKey(entry!);
               const view = {
                 key, code: displayDomesticStockCode(item.code), name: item.name,
                 exchange: exchangeDisplayName(item.exchange_name) || "—",
-                sector: item.market === "us" ? watchlistSectorText(item.entry.sector) : null,
+                sector: item.market === "us" ? watchlistSectorText(entry!.sector) : null,
                 already: subscribed.has(key),
               };
-              return item.market === "kr"
+              return [item.market === "kr"
                 ? { ...view, market: "domestic" as const, symbol: item.symbol }
-                : { ...view, code: item.code, market: "overseas" as const, entry: item.entry };
+                : { ...view, code: item.code, market: "overseas" as const, entry: entry! }];
             }));
             setSearchNotice(overseasSearchNotice(result));
             setSearchError(null);

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -43,8 +44,100 @@ func productCapabilities(kis, overseas bool) map[BrokerProduct]ProductCapabiliti
 func unsupportedProduct(c *fiber.Ctx, provider string, product BrokerProduct, operation string) error {
 	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{"status": "error", "error_code": "broker_feature_unsupported", "broker": provider, "product": product, "operation": operation, "message": "selected broker does not implement this product operation"})
 }
+
+// overseasStockOrderBodyFields returns every string value stored under any of
+// the names (case-insensitive). All values are returned so a request that mixes
+// keys cannot pick which one is inspected by map iteration order.
+func overseasStockOrderBodyFields(raw map[string]any, names ...string) []string {
+	var out []string
+	for key, value := range raw {
+		for _, name := range names {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if text, ok := value.(string); ok {
+				out = append(out, strings.TrimSpace(text))
+			}
+			break
+		}
+	}
+	return out
+}
+
+// overseasStockOrderPayloadMaps returns the body plus any nested "request"
+// object (any case): KIS order proxies flatten that wrapper before sending, so
+// the guard must inspect it too.
+func overseasStockOrderPayloadMaps(raw map[string]any) []map[string]any {
+	maps := []map[string]any{raw}
+	for key, value := range raw {
+		if !strings.EqualFold(key, "request") {
+			continue
+		}
+		if nested, ok := value.(map[string]any); ok {
+			maps = append(maps, nested)
+		}
+	}
+	return maps
+}
+
+// rejectOverseasFOSymbols refuses the request when ANY candidate symbol field
+// in any given map is an overseas-futures master code.
+func rejectOverseasFOSymbols(d *Deps, maps ...map[string]any) error {
+	for _, raw := range maps {
+		for _, symbol := range overseasStockOrderBodyFields(raw, "PDNO", "stock_code", "symbol") {
+			if err := rejectUnsupportedOrderProduct(d, "us", symbol); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isExplicitOverseasPlainCancel is true only when at least one
+// RVSE_CNCL_DVSN_CD key exists and every one (any case, any map) is the string
+// "02". Any non-string or other value fails closed.
+func isExplicitOverseasPlainCancel(maps ...map[string]any) bool {
+	seen := 0
+	for _, raw := range maps {
+		for key, value := range raw {
+			if !strings.EqualFold(key, "RVSE_CNCL_DVSN_CD") {
+				continue
+			}
+			text, ok := value.(string)
+			if !ok || strings.TrimSpace(text) != "02" {
+				return false
+			}
+			seen++
+		}
+	}
+	return seen > 0
+}
+
+// rejectOverseasFOOnStockOrder blocks overseas-futures master codes on the
+// overseas stock order routes before any broker transmission. Plain cancels
+// (reservation cancel, RVSE_CNCL_DVSN_CD=02 on every spelling) stay allowed.
+func rejectOverseasFOOnStockOrder(c *fiber.Ctx, d *Deps, operation string) error {
+	if operation == "order-resv-ccnl" || len(c.Body()) == 0 {
+		return nil
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(c.Body(), &raw); err != nil {
+		return nil
+	}
+	maps := overseasStockOrderPayloadMaps(raw)
+	if (operation == "order-rvsecncl" || operation == "daytime-order-rvsecncl") && isExplicitOverseasPlainCancel(maps...) {
+		return nil
+	}
+	return rejectOverseasFOSymbols(d, maps...)
+}
+
 func brokerProductOrder(d *Deps, product BrokerProduct, operation string, kis fiber.Handler) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		if product == OverseasStock {
+			if err := rejectOverseasFOOnStockOrder(c, d, operation); err != nil {
+				return mutateErrJSON(c, err)
+			}
+		}
 		return brokerFor(executionProvider(c, d)).ProductOrder(c, d, product, operation, kis)
 	}
 }

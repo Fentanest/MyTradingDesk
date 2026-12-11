@@ -125,3 +125,29 @@ test('kr desk search forwards the elw filter and parses ELW row badges', async (
   await searchDeskSymbols('kr', '57JBHH', 8, {});
   assert.equal(new URL(urls[1]).searchParams.has('product_type'), false);
 });
+
+test('us overseas_fo search keeps the original exchange and product type instead of hiding it as unconfirmed', async () => {
+  const original = globalThis.fetch;
+  const urls: URL[] = [];
+  globalThis.fetch = async input => {
+    urls.push(new URL(String(input)));
+    return new Response(JSON.stringify({ items: [
+      { symbol: 'NQZ26', code: 'NQZ26', name: 'E-mini NASDAQ-100 Dec26', exchange: 'CME', exchange_name: '시카고상업거래소', product_type: 'overseas_fo', product_label: '해외선물' },
+      { symbol: 'NQZ26', code: 'NQZ26', name: 'Other', exchange: 'OSE', exchange_name: '오사카', product_type: 'overseas_fo', product_label: '해외선물' },
+    ] }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const result = await searchDeskSymbols('us', 'NQ', 8, {}, 'overseas_fo');
+    assert.equal(urls[0].searchParams.get('product_type'), 'overseas_fo');
+    assert.equal(result.partial, false);
+    assert.equal(result.warning, undefined);
+    assert.equal(result.items.length, 2);
+    const first = result.items.find(item => item.exchange === 'CME');
+    assert.ok(first);
+    assert.equal(first.productType, 'overseas_fo');
+    assert.equal(first.productLabel, '해외선물');
+    assert.equal(first.exchange_name, '시카고상업거래소');
+    assert.equal(first.market, 'us');
+    assert.equal(first.market === 'us' ? first.entry : 1, undefined);
+  } finally { globalThis.fetch = original; }
+});

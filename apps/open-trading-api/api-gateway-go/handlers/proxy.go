@@ -213,6 +213,18 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 					return mutateErrJSON(c, err)
 				}
 			}
+		} else if strings.HasPrefix(apiURL, "/uapi/overseas-stock/") {
+			// orderguard.Classify only knows the domestic KIS paths, so plain
+			// cancels are recognised here (reservation cancel, or
+			// RVSE_CNCL_DVSN_CD "02" on every key spelling); all else is checked.
+			maps := overseasStockOrderPayloadMaps(preparedPayload)
+			plainCancel := strings.HasSuffix(apiURL, "/order-resv-ccnl") ||
+				(strings.HasSuffix(apiURL, "order-rvsecncl") && isExplicitOverseasPlainCancel(maps...))
+			if !plainCancel {
+				if err := rejectOverseasFOSymbols(d, maps...); err != nil {
+					return mutateErrJSON(c, err)
+				}
+			}
 		}
 		requestPayload := map[string]any{}
 		for key, value := range preparedPayload {

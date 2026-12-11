@@ -369,6 +369,11 @@ func normalizeLSOverseasDerivative(request ProductMarketDataRequest, selector st
 		Underlying: mapString(row, "BscGdsCd"), ContractMonth: mapString(row, "LstngYr") + mapString(row, "LstngM"),
 		Expiry: mapString(row, "MtrtDt"), LastTrade: mapString(row, "FnlDlDt"),
 		Multiplier: marketDecimal(row["CtrtPrAmt"]), TickSize: marketDecimal(row["UntPrc"]), Exchange: mapString(row, "ExchCd"),
+		UnderlyingName: mapString(row, "BscGdsNm"), ExchangeName: mapString(row, "ExchNm"),
+		TickValue: marketDecimal(row["MnChgAmt"]), InitialMargin: marketDecimal(row["OpngMgn"]), MaintenanceMargin: marketDecimal(row["MntncMgn"]),
+		TradeStartKST: mapString(row, "DlStrtTm"), TradeEndKST: mapString(row, "DlEndTm"),
+		TradeStartLocal: mapString(row, "OvsStrTm"), TradeEndLocal: mapString(row, "OvsEndTm"),
+		FirstTransferDate: mapString(row, "FstTrsfrDt"),
 	}
 	snapshot := &NormalizedSnapshot{
 		Name: mapString(row, "SymbolNm", "symbolname"), Currency: mapString(row, "CrncyCd"),
@@ -381,7 +386,11 @@ func normalizeLSOverseasDerivative(request ProductMarketDataRequest, selector st
 	}
 	switch request.Operation {
 	case "snapshot":
-		return ProductMarketDataPayload{Snapshot: snapshot, Contract: contract}, nil
+		instrument := &NormalizedInstrument{
+			Name: snapshot.Name, SecurityType: request.Product, Market: contract.Exchange, Currency: snapshot.Currency,
+			ListedDate: mapString(row, "LstngDt"), MaturityDate: contract.Expiry,
+		}
+		return ProductMarketDataPayload{Snapshot: snapshot, Contract: contract, Instrument: instrument}, nil
 	case "orderbook":
 		book := &NormalizedOrderbook{ObservedAt: mapString(row, "hotime")}
 		for level := 1; level <= 5; level++ {

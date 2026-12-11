@@ -2,7 +2,9 @@ import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  inferDeskProductType,
   inferDomesticDeskProductType,
+  normalizeDeskOverseasSymbol,
   isNonStockProductInfo,
   isReadOnlyDeskProduct,
   normalizeDeskDomesticSymbol,
@@ -93,4 +95,34 @@ test("resolveConfirmedDeskProductType 은 명시·추론·일치하는 product-i
   assert.equal(resolveConfirmedDeskProductType("kr", "000660", undefined, { market: "kr", symbol: "005930", productType: "stock" }), undefined);
   assert.equal(resolveConfirmedDeskProductType("us", "005930", undefined, { market: "kr", symbol: "005930", productType: "stock" }), undefined);
   assert.equal(resolveConfirmedDeskProductType("kr", "005930", undefined, { market: "kr", symbol: "005930", productType: null }), undefined);
+});
+
+test("미장 종목코드 정규화는 해외선물·주식 코드를 받고 공백·주입 문자열은 거부한다", () => {
+  for (const code of ["6EZ26", "CUSN23", "NQZ26", "AAPL", "BRK.B"]) {
+    assert.equal(normalizeDeskOverseasSymbol(code), code);
+  }
+  assert.equal(normalizeDeskOverseasSymbol(" nqz26 ", "overseas_fo"), "NQZ26");
+  for (const bad of ["", "  ", "A B", "NQ;DROP", "../x", ".AB", "A".repeat(17)]) {
+    assert.equal(normalizeDeskOverseasSymbol(bad), "", JSON.stringify(bad));
+  }
+  assert.equal(normalizeDeskOverseasSymbol(undefined), "");
+});
+
+test("inferDeskProductType 은 미장에서 국내 8~9자리 패턴을 추론하지 않고 명시값만 확정한다", () => {
+  assert.equal(inferDeskProductType("us", "NQZ26"), undefined);
+  assert.equal(inferDeskProductType("us", "NQZ2600"), undefined);
+  assert.equal(inferDeskProductType("us", "6EZ26", "overseas_fo"), "overseas_fo");
+  assert.equal(inferDeskProductType("us", "AAPL", "bogus"), undefined);
+  // 국장 동작은 그대로다.
+  assert.equal(inferDeskProductType("kr", "KR2033022D33"), "domestic_bond");
+  assert.equal(inferDeskProductType("kr", "A0169000"), "domestic_fo");
+  assert.equal(inferDeskProductType("kr", "005930"), undefined);
+  assert.equal(inferDeskProductType("kr", "005930", "etf"), "etf");
+});
+
+test("미장 resolveConfirmedDeskProductType 은 판정 전 undefined(확인 중 잠금), product-info 도착 뒤 overseas_fo 로 확정한다", () => {
+  assert.equal(resolveConfirmedDeskProductType("us", "NQZ2600", undefined, null), undefined);
+  assert.equal(resolveConfirmedDeskProductType("us", "NQZ26", undefined, { market: "us", symbol: "NQZ26", productType: "overseas_fo" }), "overseas_fo");
+  assert.equal(resolveConfirmedDeskProductType("us", "NQZ26", undefined, { market: "kr", symbol: "NQZ26", productType: "overseas_fo" }), undefined);
+  assert.equal(resolveConfirmedDeskProductType("us", "NQZ26", "overseas_fo", null), "overseas_fo");
 });
