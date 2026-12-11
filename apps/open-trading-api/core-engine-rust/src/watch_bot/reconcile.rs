@@ -78,6 +78,7 @@ pub(super) fn new_live_order_intent(
             root_client_intent_id: Some(root_client_intent_id.unwrap_or(&intent_id).to_string()),
             order_type: Some(order_type.to_string()),
             venue: venue.map(str::to_string),
+            broker_ord_dvsn: None,
             broker_org_no: None,
             cancel_replace_count,
             submitted_quantity: Some(submitted_quantity),

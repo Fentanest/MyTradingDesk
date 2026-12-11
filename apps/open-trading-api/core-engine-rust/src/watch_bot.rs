@@ -8,7 +8,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use tokio::task::JoinHandle;
 
-use crate::kis_rest::{self, Mode, OrderRequest, Side};
+use crate::kis_rest::{Mode, Side};
 use crate::state::EngineState;
 use crate::strategy;
 

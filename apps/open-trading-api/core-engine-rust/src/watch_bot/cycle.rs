@@ -954,6 +954,8 @@ impl WatchBotManager {
         intent_id: &str,
         broker_order_id: &str,
         broker_org_no: Option<&str>,
+        broker_venue: Option<&str>,
+        broker_ord_dvsn: Option<&str>,
     ) -> Result<u64, String> {
         let key = workspace_key(user_id, mode, workspace_kind);
         let mut guard = self.inner.lock().await;
@@ -975,6 +977,15 @@ impl WatchBotManager {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
+            if let Some(venue) = broker_venue
+                .map(str::trim)
+                .filter(|venue| matches!(*venue, "KRX" | "NXT" | "SOR"))
+            {
+                fill.venue = Some(venue.to_string());
+            }
+            if let Some(dvsn) = broker_ord_dvsn.map(str::trim).filter(|dvsn| !dvsn.is_empty()) {
+                fill.broker_ord_dvsn = Some(dvsn.to_string());
+            }
             if let Some(signal_key) = fill.signal_key.as_deref() {
                 super::approval::consume_candidate(&mut job.approval_candidates, signal_key);
             }
@@ -2831,6 +2842,8 @@ mod tests {
                 "intent-crash-boundary",
                 "broker-1001",
                 Some("org-1001"),
+                None,
+                None,
             )
             .await
             .unwrap();
