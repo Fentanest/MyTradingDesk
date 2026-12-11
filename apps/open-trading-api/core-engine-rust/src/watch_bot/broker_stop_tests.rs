@@ -1342,7 +1342,6 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
     server.abort();
 }
 
-<<<<<<< HEAD
 #[test]
 fn kiwoom_us_stop_uses_the_us_contract_scope_and_usd_fixed_point() {
     let test_temp = crate::test_temp::TestTempDir::new("kiwoom-us-stop-scope");
