@@ -498,6 +498,41 @@ mod tests {
         }
     }
 
+    /// 토스 국내 증권사 손절은 KRX 정규장 한정이다(toss_openapi.json:7704).
+    /// 일반 토스 주문(손절 아님)은 기존 후보 창을 유지한다.
+    #[test]
+    fn gateway_kr_toss_broker_stop_is_krx_regular_only() {
+        let test_temp = crate::test_temp::TestTempDir::new("wts-kr-toss-stop");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let stop = serde_json::json!({"venue":"KRX","use_broker_stop":true});
+        let w = for_gateway(root, "kr", "toss", &stop, at("2026-10-06T10:00:00+09:00")).unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T15:20:00+09:00").timestamp());
+        for time in [
+            "2026-10-06T08:20:00+09:00",
+            "2026-10-06T15:45:00+09:00",
+            "2026-10-06T18:00:00+09:00",
+            "2026-10-09T10:00:00+09:00",
+        ] {
+            assert!(for_gateway(root, "kr", "toss", &stop, at(time)).is_err(), "{time}");
+            let numeric = serde_json::json!({"venue":"NXT","stop_price":101});
+            assert!(for_gateway(root, "kr", "toss", &numeric, at(time)).is_err(), "numeric {time}");
+        }
+        // NXT 로 표기해도 손절은 KRX 정규장 창만 쓴다.
+        let nxt = serde_json::json!({"venue":"NXT","use_broker_stop":true});
+        assert!(for_gateway(root, "kr", "toss", &nxt, at("2026-10-06T18:00:00+09:00")).is_err());
+        // 손절이 아닌 일반 주문은 기존 경로(시간외 허용 가능성)를 유지한다.
+        let plain = serde_json::json!({"venue":"KRX"});
+        assert!(for_gateway(root, "kr", "toss", &plain, at("2026-10-06T10:00:00+09:00")).is_ok());
+    }
+
     #[test]
     fn order_window_calendar_contract_ordinary_early_close_and_unknown() {
         let test_temp = crate::test_temp::TestTempDir::new("wts-order-window");
@@ -771,6 +806,17 @@ pub(crate) fn for_gateway(
                     }
                 }
                 return best.ok_or_else(|| last_error.unwrap_or_else(guard::invalid));
+            }
+            // 토스 국내 증권사 손절(POST /api/v1/conditional-orders)은 KRX 정규장 한정
+            // fail-closed 다. 원문: docs/broker-apis/toss_openapi.json:7704 description
+            // "**발동 세션** ... 국내 주식: KRX 정규장에서만 발동됩니다." 그러므로
+            // 시간외/NXT/동시호가/휴장에는 창을 열지 않는다(코어 "22" 후보 =
+            // krx 축 regular 창 하나만, EXCG=KRX 고정). 일반 토스 주문은 아래 기존 경로.
+            if provider == "toss"
+                && (order["stop_price"].as_u64().unwrap_or(0) > 0
+                    || order["use_broker_stop"].as_bool() == Some(true))
+            {
+                return active("22", "KRX");
             }
             let regular = active("00", venue);
             if matches!(provider, "kiwoom" | "ls") && matches!(venue, "KRX" | "SOR") {

@@ -1051,6 +1051,43 @@ fn kiwoom_preflight_uses_the_query_stop_label() {
     }
 }
 
+/// 토스 `conditionalOrderId`(영숫자·`-`·`_`)는 숫자 전용 필터에 탈락하지 않고,
+/// 계약 밖 거래소(NXT)·잘못된 주문유형은 거부된다.
+#[test]
+fn toss_kr_preflight_keeps_alphanumeric_conditional_order_id() {
+    let id = "gaZIG-dYMWil8AAXyPmlRg";
+    let mut state = pending();
+    state.stop.order_no = id.into();
+    state.stop.organization_no = String::new();
+    let row = WatchBotStockRuntime {
+        code: "005930".into(),
+        broker_stop_order_no: Some(id.into()),
+        ..Default::default()
+    };
+    let build = |venue: &str, label: &str, order_no: &str| {
+        let mut stop = state.stop.clone();
+        stop.venue = venue.into();
+        stop.order_no = order_no.into();
+        serde_json::from_value::<Preflight>(json!({"scope":"scope","trading_date":state.trading_date,
+            "symbol":"005930","side":"SELL","order_type":label,"stop":stop,"evidence_ref":"fixture:toss-conditional",
+            "possible_qty":10,"complete":true})).unwrap()
+    };
+    for (venue, label, order_no, expected) in [
+        ("KRX", "STOP", id, true),
+        ("KRX", "SINGLE", id, true),
+        ("KRX", "LIMIT", id, true),
+        ("NXT", "STOP", id, false),
+        ("SOR", "STOP", id, false),
+        ("KRX", "OCO", id, false),
+        ("KRX", "00", id, false),
+        ("KRX", "STOP", "other-id", false),
+    ] {
+        assert_eq!(build(venue, label, order_no).proves("scope", &row, "toss", "kr"), expected, "{venue} {label} {order_no}");
+    }
+    // toss/us 는 ③-3 조각이라 여전히 미지원.
+    assert!(!build("KRX", "STOP", id).proves("scope", &row, "toss", "us"));
+}
+
 #[tokio::test]
 async fn one_symbol_preflight_failure_does_not_stop_other_symbols() {
     use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
@@ -1382,7 +1419,7 @@ async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange()
 
     let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), &base);
     let manager = WatchBotManager::default();
-    let costs = super::super::cost_schedule::OrderCostContext::default();
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
     let cycle = Cycle {
         gateway: StopGateway {
             state: &engine, user_id: "u", mode: "prod", provider: "kiwoom",
@@ -1402,7 +1439,7 @@ async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange()
     })).unwrap();
     let mut row = WatchBotStockRuntime { code: "AAPL".into(), broker_stop_order_no: Some("000000283".into()), ..Default::default() };
     let mut rev = 1;
-    let err = super::super::history::TEST_CANDLE_NOW
+    let err = super::super::super::history::TEST_CANDLE_NOW
         .scope(at, cycle.cancel(&manager, &mut bad_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
         .await
         .unwrap_err();
@@ -1413,7 +1450,7 @@ async fn kiwoom_us_preflight_sends_confirmed_venue_and_blocks_unknown_exchange()
     let mut good_job: WatchBotPersistedJob = serde_json::from_value(json!({
         "config":{"id":"job","name":"job","strategy_name":"fixture","stocks":[{"code":"AAPL","exchange":"NASD"}]}
     })).unwrap();
-    let _ = super::super::history::TEST_CANDLE_NOW
+    let _ = super::super::super::history::TEST_CANDLE_NOW
         .scope(at, cycle.cancel(&manager, &mut good_job, &mut rev, &mut row, ("sig", at.timestamp() + 60), false))
         .await;
     server.abort();
