@@ -610,12 +610,13 @@ async fn order_cancel_handler_sends_original_venue_and_division_or_nothing() {
         .unwrap()
         .with_timezone(&chrono::Utc);
 
-    for (case, pending, requested, want_send) in [
-        ("nxt-forged-krx", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "", Some(("NXT", "00"))),
-        ("krx", json!({"venue":"KRX","ord_dvsn_cd":"00"}), "", Some(("KRX", "00"))),
-        ("unknown-venue", json!({"venue":"","ord_dvsn_cd":"00"}), "", None),
-        ("unknown-division", json!({"venue":"NXT","ord_dvsn_cd":""}), "", None),
-        ("conflicting-division", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "22", None),
+    for (case, pending, requested_venue, requested, want_send) in [
+        ("nxt-timeout-cancel", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "", "", Some(("NXT", "00"))),
+        ("nxt-forged-krx-rejected", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "KRX", "", None),
+        ("krx-timeout-cancel", json!({"venue":"KRX","ord_dvsn_cd":"00"}), "", "", Some(("KRX", "00"))),
+        ("unknown-venue", json!({"venue":"","ord_dvsn_cd":"00"}), "", "", None),
+        ("unknown-division", json!({"venue":"NXT","ord_dvsn_cd":""}), "", "", None),
+        ("conflicting-division", json!({"venue":"NXT","ord_dvsn_cd":"00"}), "", "22", None),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -642,7 +643,7 @@ async fn order_cancel_handler_sends_original_venue_and_division_or_nothing() {
         let sent: Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
         let sink = sent.clone();
         let body = json!({"mode":"prod","access_token":"fixture","order_no":"0000000017",
-            "org_no":"00950","stock_code":"005930","ord_dvsn":requested,"venue":"KRX"});
+            "org_no":"00950","stock_code":"005930","ord_dvsn":requested,"venue":requested_venue});
         let Json(response) = order_cancel_with(
             state,
             Default::default(),

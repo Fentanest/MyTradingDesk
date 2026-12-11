@@ -439,3 +439,53 @@ async fn n22_whole_contributors_and_process_restart_preserve_observation() {
     assert_eq!(new.window_observation.as_ref().unwrap().counter,"1");
     server.abort();
 }
+
+// U9's after-hours 1m display read is background work: every page carries
+// X-MTD-History-Class=background. Foreground KIS reads never carry it.
+#[tokio::test]
+async fn window_pages_mark_background_class_only() {
+    use axum::http::HeaderMap;
+
+    let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(vec![]));
+    let log = seen.clone();
+    let app = Router::new().route(
+        "/internal/candle-ingestion/history-cache/:symbol",
+        get(move |headers: HeaderMap| {
+            log.lock().unwrap().push(
+                headers
+                    .get("x-mtd-history-class")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string),
+            );
+            async move { Json(json!({"rt_cd":"0","output2":[]})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let window = after_window::read(FixtureRoot::new().root(), &input("153000", "200000"), &provider(&base))
+        .await
+        .unwrap();
+    assert!(window.provider_calls > 0);
+    let backgrounds = seen.lock().unwrap().clone();
+    assert!(!backgrounds.is_empty(), "window made no provider page");
+    assert!(
+        backgrounds.iter().all(|class| class.as_deref() == Some("background")),
+        "window pages were not background: {backgrounds:?}"
+    );
+
+    seen.lock().unwrap().clear();
+    let foreground = FixtureRoot::new();
+    let mut foreground_provider = provider(&base);
+    let mut calls = 0;
+    let _ = foreground_provider.fetch(&request("1m"), &mut calls).await;
+    assert!(calls > 0, "foreground read made no provider page");
+    let foreground_headers = seen.lock().unwrap().clone();
+    assert!(
+        foreground_headers.iter().all(Option::is_none),
+        "foreground read carried a background class: {foreground_headers:?}"
+    );
+    assert!(!foreground.root().is_empty());
+    server.abort();
+}

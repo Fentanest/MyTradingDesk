@@ -76,6 +76,7 @@ import { canSkipOrderConfirmation, rememberOrderConfirmation, resetOrderConfirma
 import { DsConfirmSheet } from "@/components/ui/DsConfirmSheet";
 import { DeskOrderNumberInput, normalizeOrderInput, parseOrderPrice } from "./DeskOrderNumberInput";
 
+import { MODIFY_PARTIAL_FILL_MESSAGE, cancelBlockReason, deskOrderRowKey, isOrderProvenUnfilled, modifyQuantityBlockReason, orderAmendCancelContract } from "./orderQtyContract";
 import { ORDER_RESULT_LOCK_MESSAGE, orderResultLockKey, readOrderResultLock, subscribeOrderResultLock, lockOrderResult, clearOrderResultLock } from "./order-result-lock";
 
 type Side = "BUY" | "SELL";
@@ -1104,17 +1105,24 @@ export function useDeskOrderController({
 
   const cancel = useCallback(async (order: DeskOrder) => {
     if (!order.orderNo || !requireMutationSafety("취소")) return;
-    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
-    if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
+    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : (order.code ?? "").trim().toUpperCase();
+    if (!orderCode) { setError("원주문 종목코드 확인 실패"); return; }
+    const usOrderExchange = market === "us" ? overseasOrderExchangeForRoute(order.orderVenue, usRoute.route ?? "order") : "";
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
     }
-    dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    const contract = orderAmendCancelContract(market, provider);
+    const blocked = cancelBlockReason(order, contract);
+    if (blocked) { setError(blocked); return; }
+    if (market === "us" && provider !== "toss" && !usOrderExchange) {
+      setError("원주문 거래소 확인 실패"); return;
+    }
+    dispatch({ type: "patch", patch: { actionBusy: deskOrderRowKey(order), error: null, message: null } });
     try {
       let dryRun = state.dryRun;
       if (market === "kr") {
         const response = await cancelOrder(
-          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0 },
+          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0, ...(provider === "kis" ? { qty_all_ord_yn: "Y" as const } : {}) },
           mutationOptions,
         );
         if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
@@ -1126,12 +1134,12 @@ export function useDeskOrderController({
         const body = {
           CANO: cano,
           ACNT_PRDT_CD: productCode,
-          OVRS_EXCG_CD: overseasOrderExchangeForRoute(exchange, usRoute.route),
-          PDNO: order.code ?? code,
+          OVRS_EXCG_CD: usOrderExchange,
+          PDNO: orderCode,
           ORGN_ODNO: order.orderNo,
           RVSE_CNCL_DVSN_CD: "02",
-          // An unknown remaining quantity still allows the cancel; the broker validates it.
-          ORD_QTY: String(order.openQty != null ? Math.max(1, order.openQty) : order.qty ?? 0),
+          // 확인된 미체결 잔량만 보낸다. 잔량 미확인이면 원주문량으로 대신하지 않는다(수량 생략이 명세에 있는 증권사만 여기까지 온다).
+          ORD_QTY: order.openQty != null ? String(order.openQty) : "",
           OVRS_ORD_UNPR: "0",
           MGCO_APTM_ODNO: "",
           ORD_SVR_DVSN_CD: "0",
@@ -1152,32 +1160,41 @@ export function useDeskOrderController({
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
+  }, [cano, capabilitySession, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
 
   const modify = useCallback(async (order: DeskOrder, nextQuantity: number, nextPrice: number) => {
-    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
-    if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
+    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : (order.code ?? "").trim().toUpperCase();
+    if (!orderCode) { setError("원주문 종목코드 확인 실패"); return; }
     if (readOrderResultLock(orderResultLockKey(provider, profile, market, orderCode))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
     if (!order.orderNo || !requireMutationSafety("정정")) return;
+    const usOrderExchange = market === "us" ? overseasOrderExchangeForRoute(order.orderVenue, usRoute.route ?? "order") : "";
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
+      setError("원주문 거래소 확인 실패"); return;
+    }
+    if (market === "us" && provider !== "toss" && !usOrderExchange) {
       setError("원주문 거래소 확인 실패"); return;
     }
     if (nextQuantity <= 0 || nextPrice <= 0) {
       setError("정정 수량과 가격을 확인해 주세요");
       return;
     }
-    dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
+    const contract = orderAmendCancelContract(market, provider);
+    const quantityBlocked = modifyQuantityBlockReason(order, nextQuantity, contract);
+    if (quantityBlocked) { setError(quantityBlocked); return; }
+    if (!contract.modifyOnPartialFill && !isOrderProvenUnfilled(order)) { setError(MODIFY_PARTIAL_FILL_MESSAGE); return; }
+    dispatch({ type: "patch", patch: { actionBusy: deskOrderRowKey(order), error: null, message: null } });
     let sent = false;
     try {
       const snapshot: OrderResolutionRequest = { operation: "modify", market, stock_code: orderCode, action: order.side === "매수" ? "BUY" : "SELL", quantity: nextQuantity, price: market === "kr" ? Math.round(nextPrice) : Number(nextPrice.toFixed(2)), order_type: "limit", order_no: order.orderNo, org_no: order.orgNo ?? "" };
-      const resolution = await resolveAndConfirm(snapshot, "주문 정정 확인", order.orderVenue);
+      const resolution = await resolveAndConfirm(snapshot, "주문 정정 확인", market === "us" ? (usOrderExchange || undefined) : order.orderVenue);
       if (!resolution) return;
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
       let dryRun = state.dryRun;
       if (market === "kr") {
         sent = true;
         const response = await modifyOrder(
-          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision },
+          { order_no: order.orderNo, org_no: snapshot.org_no ?? "", stock_code: snapshot.stock_code, venue: order.orderVenue, action: snapshot.action, order_type: snapshot.order_type, qty: snapshot.quantity, price: snapshot.price, capability_revision: resolution.capability_revision,
+            ...(provider === "kis" ? { qty_all_ord_yn: order.openQty != null && snapshot.quantity === order.openQty ? "Y" as const : "N" as const } : {}) },
           mutationOptions,
         );
         if (!response.success) throw response;
@@ -1189,8 +1206,8 @@ export function useDeskOrderController({
         const body = {
           CANO: cano,
           ACNT_PRDT_CD: productCode,
-          OVRS_EXCG_CD: overseasOrderExchangeForRoute(exchange, usRoute.route),
-          PDNO: order.code ?? code,
+          OVRS_EXCG_CD: usOrderExchange,
+          PDNO: orderCode,
           ORGN_ODNO: order.orderNo,
           RVSE_CNCL_DVSN_CD: "01",
           ORD_QTY: String(nextQuantity),
@@ -1212,11 +1229,11 @@ export function useDeskOrderController({
       if (!dryRun) await refreshAfterMutation();
     } catch (error) {
       if (!state.dryRun) resetOrderConfirmation(market);
-      setError(sent ? orderMutationError(error) : formatMutationErrorMessage(error, "주문 정정 중 오류가 발생했습니다"), order.code ?? code);
+      setError(sent ? orderMutationError(error) : formatMutationErrorMessage(error, "주문 정정 중 오류가 발생했습니다"), orderCode);
     } finally {
       dispatch({ type: "patch", patch: { actionBusy: null } });
     }
-  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
+  }, [provider, profile, resolveAndConfirm, cano, capabilitySession, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, setError, state.dryRun, usRoute.route]);
 
   return {
     state: { ...state, buyable: currentBuyable, buyableLoading,

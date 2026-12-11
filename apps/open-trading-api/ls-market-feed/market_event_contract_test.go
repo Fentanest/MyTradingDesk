@@ -25,8 +25,8 @@ type marketEventContract struct {
 		} `json:"subscription_reject"`
 	} `json:"events"`
 	NasdaqObserver struct {
-		TradeTR         string   `json:"trade_tr"`
-		ExpectedSymbols []string `json:"expected_symbols"`
+		TradeTR                  string   `json:"trade_tr"`
+		RequiredListingExchanges []string `json:"required_listing_exchanges"`
 	} `json:"nasdaq_observer"`
 }
 
@@ -52,8 +52,11 @@ func TestTradeAndSubscriptionEventsMatchContract(t *testing.T) {
 	if contract.NasdaqObserver.TradeTR != overseasTradeTR {
 		t.Fatalf("trade TR mismatch: implementation=%q contract=%q", overseasTradeTR, contract.NasdaqObserver.TradeTR)
 	}
-	if len(contract.NasdaqObserver.ExpectedSymbols) != 5 {
-		t.Fatalf("expected_symbols=%v", contract.NasdaqObserver.ExpectedSymbols)
+	if len(contract.NasdaqObserver.RequiredListingExchanges) != 3 ||
+		contract.NasdaqObserver.RequiredListingExchanges[0] != "NASDAQ" ||
+		contract.NasdaqObserver.RequiredListingExchanges[1] != "NYSE" ||
+		contract.NasdaqObserver.RequiredListingExchanges[2] != "NYSE_ARCA" {
+		t.Fatalf("required_listing_exchanges=%v", contract.NasdaqObserver.RequiredListingExchanges)
 	}
 
 	ack, ok := subscriptionStatusEvent(map[string]any{

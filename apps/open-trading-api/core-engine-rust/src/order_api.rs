@@ -435,9 +435,6 @@ pub(crate) struct UiCancelRequest {
     /// (원주문 주문구분 확인 필수), Some("00") = 명시 지정가.
     #[serde(default)]
     ord_dvsn: Option<String>,
-    /// 공개 UI가 보내는 값이지만 원주문 증거로 절대 신뢰하지 않는다.
-    #[serde(default, rename = "venue")]
-    _venue: Option<String>,
     #[serde(default = "default_rvse")]
     rvse_cncl_dvsn_cd: String,
     #[serde(default, alias = "qty")]
@@ -448,6 +445,22 @@ pub(crate) struct UiCancelRequest {
     account: Option<String>,
     #[serde(default)]
     product_code: Option<String>,
+    // Hint only: picks one leg of a KIS SOR split order; never evidence by itself.
+    #[serde(default)]
+    venue: String,
+    #[serde(default)]
+    qty_all_ord_yn: String,
+}
+
+/// Resolve QTY_ALL_ORD_YN: empty keeps the legacy rule (qty 0 = all), explicit
+/// "Y"/"N" is honoured, "N" without a quantity and unknown values fail closed.
+fn resolve_qty_all_ord_yn(raw: &str, qty: u64) -> Result<String, &'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "" => Ok(if qty == 0 { "Y" } else { "N" }.to_string()),
+        "Y" => Ok("Y".to_string()),
+        "N" if qty > 0 => Ok("N".to_string()),
+        _ => Err("전량 취소·정정 구분 값이 올바르지 않습니다"),
+    }
 }
 
 fn default_rvse() -> String {
@@ -575,6 +588,10 @@ where
     } else {
         return Json(json!({"status":"error", "sent":false, "message":"원주문 종목코드 확인 실패"}));
     };
+    let qty_all_ord_yn = match resolve_qty_all_ord_yn(&req.qty_all_ord_yn, req.qty) {
+        Ok(v) => v,
+        Err(message) => return Json(json!({"status":"error", "sent": false, "message":message})),
+    };
     let now = clock();
     let authenticated_input = match req
         .order_input
@@ -591,7 +608,8 @@ where
     };
     // A signed registered-stop cancel carries the verified original venue and
     // division. The public request's venue is never evidence. Everything else
-    // uses the original fill or the gateway's pending rows.
+    // uses the original fill or the gateway's pending rows (and `req.venue`
+    // only selects or confirms an existing broker leg).
     let signed_cancel = authenticated_input.as_ref().filter(|input| {
         matches!(input.reason(), "dependent_stop_cancel" | "orphan_cancel")
     });
@@ -630,6 +648,7 @@ where
                     order_no,
                     org_no,
                     &stock_code,
+                    &req.venue,
                 )
                 .await
             {
@@ -670,11 +689,7 @@ where
         },
         ord_dvsn,
         rvse_cncl_dvsn_cd: req.rvse_cncl_dvsn_cd,
-        qty_all_ord_yn: if req.qty == 0 {
-            "Y".to_string()
-        } else {
-            "N".to_string()
-        },
+        qty_all_ord_yn,
         qty: req.qty,
         price: req.price,
     };
@@ -1001,6 +1016,21 @@ mod n18_order_intent_tests {
         assert!(stop_conflicts_with_price_intent(10_000, Some("limit_gtp")));
         assert!(!stop_conflicts_with_price_intent(10_000, Some("limit")));
         assert!(!stop_conflicts_with_price_intent(0, Some("limit_gtp")));
+    }
+}
+
+#[cfg(test)]
+mod qty_all_ord_yn_tests {
+    use super::resolve_qty_all_ord_yn;
+
+    #[test]
+    fn explicit_flag_is_honoured_and_invalid_combinations_fail_closed() {
+        assert_eq!(resolve_qty_all_ord_yn("", 0).unwrap(), "Y");
+        assert_eq!(resolve_qty_all_ord_yn("", 3).unwrap(), "N");
+        assert_eq!(resolve_qty_all_ord_yn(" y ", 3).unwrap(), "Y");
+        assert_eq!(resolve_qty_all_ord_yn("n", 3).unwrap(), "N");
+        assert!(resolve_qty_all_ord_yn("N", 0).is_err());
+        assert!(resolve_qty_all_ord_yn("X", 3).is_err());
     }
 }
 

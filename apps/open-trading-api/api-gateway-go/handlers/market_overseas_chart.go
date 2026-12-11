@@ -1038,6 +1038,14 @@ func overseasChartCandles(d *Deps) fiber.Handler {
 		period := normalizeOverseasChartPeriod(c.Query("period", "1m"))
 		session := normalizeOverseasChartSession(c.Query("session"))
 		minute := isOverseasChartMinutePeriod(period)
+		if view == "" && minute {
+			// K2-5: 폐지된 단일 세션 분봉 토큰은 코어엔진이 시간순 `"all"` 로
+			// 정규화한다. 캐시 키·코어 호출·실패 응답도 같은 문자열을 써야 동일
+			// 응답이 한 캐시 엔트리를 공유한다(`daytime`·`closed`·일봉 계열 불변).
+			if token, ok := normalizeUSMinuteSessionToken(c.Query("session")); ok {
+				session = token
+			}
+		}
 		if view == "desk_all_sessions_v1" {
 			if !minute {
 				return errJSON(c, fiber.StatusBadRequest, "전체 세션 차트는 분봉에서만 조회할 수 있습니다.")

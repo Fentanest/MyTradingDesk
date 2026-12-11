@@ -321,6 +321,8 @@ export type DeskTechnical = {
 };
 
 export type DeskOrder = {
+  /** KIS SOR 분할 주문 — 같은 주문번호가 거래소별 행으로 나뉜다 */
+  splitVenues?: boolean;
   requestedVenue?: string;
   orderVenue?: string;
   originalOrderNo?: string;

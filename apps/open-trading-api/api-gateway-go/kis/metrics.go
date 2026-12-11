@@ -183,13 +183,13 @@ func (m *metricsCollector) render() string {
 	out.WriteString("# TYPE open_trading_api_kis_request_duration_seconds histogram\n")
 	for _, key := range sortHistogramKeys(m.durations) {
 		histogram := m.durations[key]
-		var cumulative uint64
+		// observeDurationLocked already stores cumulative bucket counts; adding
+		// them again here would break bucket[i] <= bucket[i+1] <= count.
 		for index, bucket := range requestDurationBuckets {
-			cumulative += histogram.buckets[index]
 			fmt.Fprintf(
 				&out,
 				"open_trading_api_kis_request_duration_seconds_bucket{origin=%q,mode=%q,method=%q,category=%q,tr_id=%q,le=%q} %d\n",
-				key.origin, key.mode, key.method, key.category, key.trID, formatBucket(bucket), cumulative,
+				key.origin, key.mode, key.method, key.category, key.trID, formatBucket(bucket), histogram.buckets[index],
 			)
 		}
 		fmt.Fprintf(

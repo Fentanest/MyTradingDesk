@@ -44,7 +44,7 @@ fn observation_now_ts(symbol: &str) -> i64 {
 // Same single-send boundary as the existing KIS page reader; a redirect or
 // transparent protocol retry must not escape the recorded physical-call cap.
 pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    crate::net_egress::ipv4_client_builder()
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(0)
@@ -410,6 +410,7 @@ impl BrokerProvider {
         at: &str,
         calls: &mut usize,
         repair: bool,
+        background: bool,
     ) -> std::result::Result<Value, PageFailure> {
         reserve(calls)?;
         // The UTC anchor is captured first so conversion cannot extend the
@@ -455,6 +456,14 @@ impl BrokerProvider {
                 ])
                 .header(PAGE_DEADLINE_HEADER, deadline_ms.to_string())
                 .timeout(remaining);
+            // Only the after-hours U9 1m display read is background work. The
+            // gateway uses this to keep foreground chart/repair leasing ahead
+            // of it; absent header means foreground (rolling-upgrade safe).
+            let request = if background {
+                request.header("X-MTD-History-Class", "background")
+            } else {
+                request
+            };
             let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
             let response=request.send().await.map_err(|error| local_failure(error, Failure::query()))?;
             let bound_expiry = (consumer_limited
@@ -498,12 +507,13 @@ impl BrokerProvider {
         win: (&str, &str),
         calls: &mut usize,
     ) -> std::result::Result<(BTreeMap<i64, Candle>, bool, usize), Failure> {
-        let (batch, covered, unparsed) = self.kis_window_received(r, day, win, calls, false).await?;
+        let (batch, covered, unparsed) = self.kis_window_received(r, day, win, calls, false, true).await?;
         Ok((batch.bars, covered, unparsed))
     }
 
     async fn kis_window_received(
         &self, r: &Request, day: NaiveDate, win: (&str, &str), calls: &mut usize, repair: bool,
+        background: bool,
     ) -> std::result::Result<(Batch, bool, usize), Failure> {
         // (rows, covered, unparsed). covered is the walk's own coverage proof: a
         // successful page reached a row at or before the window start (or a previous
@@ -521,7 +531,7 @@ impl BrokerProvider {
             if self.page_deadline(r).is_some_and(|end| tokio::time::Instant::now() >= end) {
                 return Err(expired);
             }
-            let payload = match self.within_budget(r, self.kis_page(r, day, day, &at, calls, repair)).await {
+            let payload = match self.within_budget(r, self.kis_page(r, day, day, &at, calls, repair, background)).await {
                 Ok(Ok(payload)) => payload,
                 Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
                 Ok(Err(PageFailure::ConsumerExpired)) | Err(_) => return Err(expired),
@@ -596,7 +606,7 @@ impl BrokerProvider {
                 let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
                 if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
                 let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
-                    (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
+                    (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true, false).await?;
                 if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
                 rows
             }
@@ -699,7 +709,7 @@ impl BrokerProvider {
                 }
                 checkpoint(r, &mut batch, *calls).await?;
                 let payload = match self
-                    .within_budget(r, self.kis_page(r, supply_start, end, &at, calls, false))
+                    .within_budget(r, self.kis_page(r, supply_start, end, &at, calls, false, false))
                     .await
                 {
                     Ok(Ok(payload)) => payload,
