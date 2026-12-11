@@ -1302,3 +1302,63 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
     }
     server.abort();
 }
+
+// T18: only the explicitly linked execution child C is applied to the owned
+// quantity, once. A repeated parent roll-up adds nothing and an order that
+// belongs to someone else (U) is never touched or taken over by an ack.
+#[tokio::test]
+async fn t18_triggered_child_applies_once_and_foreign_order_is_untouched() {
+    let fixture = StopTestWorkspace::new();
+    let root_path = fixture.root.to_str().unwrap().to_string();
+    let state = crate::series_fetch::tests::n7f_test_state(&fixture.root, "http://127.0.0.1:1");
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+    let cycle = Cycle {
+        gateway: StopGateway {
+            state: &state, user_id: "stop-fixture", mode: "prod", provider: "kiwoom",
+            profile: "prod", account: "1234567890", job_id: "job",
+        },
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        money: WatchBotMoney::KRW,
+        costs: &costs,
+    };
+    let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","enabled":false,"dry_run":false,
+            "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J","signal_timeframe":"1m",
+            "stocks":[{"code":"005930"}]},
+        "stocks":[{"code":"005930","broker_stop_order_no":"1234567"}],
+        "fills":[
+          {"id":"owned","timestamp":"2026-11-12T00:01:00Z","stock_code":"005930","side":"BUY",
+           "provider":"kiwoom","profile":"prod","account":"1234567890","order_id":"4567890",
+           "submitted_quantity":10,"quantity":10,"price":100,"gross_amount":1000,"amount":1000,
+           "remaining_quantity":0,"reconciliation_status":"filled"},
+          {"id":"foreign","timestamp":"2026-11-12T00:02:00Z","stock_code":"005930","side":"SELL",
+           "provider":"kiwoom","profile":"prod","account":"1234567890","order_id":"5550001",
+           "submitted_quantity":2,"quantity":0,"price":0,"remaining_quantity":2,
+           "reconciliation_status":"submitted"}]
+    })).unwrap();
+    ownership::ensure_job_ownership(&mut job, &root_path, WatchBotMoney::KRW);
+    let mut row = job.stocks[0].clone();
+    let chain = pending();
+    let owned = |job: &WatchBotPersistedJob| ownership::owned_quantity_for_symbol(job, "005930", WatchBotMoney::KRW);
+    // position_qty_after is a derived projection; U's own order facts must not move.
+    let facts = |job: &WatchBotPersistedJob| {
+        let u = job.fills.iter().find(|f| f.id == "foreign").unwrap();
+        (u.quantity, u.order_id.clone(), u.remaining_quantity, u.reconciliation_status.clone(), u.gross_amount)
+    };
+    let foreign_before = facts(&job);
+    let child = OwnerAck {
+        order_no: "7654321".into(), cumulative_cursor: 3, cumulative_amount: 300,
+        cancelled_quantity: None, owner_accounting_revision: 10,
+    };
+    cycle.apply_accounting(&mut job, &mut row, &chain, &child, 7).unwrap();
+    assert_eq!(owned(&job), 7);
+    // The same parent roll-up reported again: no second deduction.
+    cycle.apply_accounting(&mut job, &mut row, &chain, &child, 7).unwrap();
+    assert_eq!(owned(&job), 7);
+    assert_eq!(job.fills.iter().filter(|f| f.is_broker_stop_ledger).count(), 1);
+    // An ack that names U's order number is refused; ownership and U stay.
+    let hijack = OwnerAck { order_no: "5550001".into(), cumulative_cursor: 5, cumulative_amount: 500, ..child.clone() };
+    assert!(cycle.apply_accounting(&mut job, &mut row, &chain, &hijack, 5).is_err());
+    assert_eq!(owned(&job), 7);
+    assert_eq!(foreign_before, facts(&job));
+}

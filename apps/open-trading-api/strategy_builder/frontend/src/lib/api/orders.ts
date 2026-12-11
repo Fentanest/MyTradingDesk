@@ -92,6 +92,8 @@ export interface PendingOrder {
   filled_qty: number;
   unfilled_qty: number;
   order_time: string;
+  /** KIS SOR 분할 주문 — 같은 주문번호가 거래소별 여러 행으로 온다 */
+  split_venues?: boolean;
 }
 
 export interface PendingOrdersResponse {
@@ -111,6 +113,7 @@ export interface CancelOrderRequest {
   org_no: string;
   stock_code: string;
   qty: number;
+  qty_all_ord_yn?: "Y" | "N";
 }
 
 export interface ModifyOrderRequest extends CancelOrderRequest {

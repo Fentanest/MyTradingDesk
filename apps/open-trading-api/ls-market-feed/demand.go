@@ -280,6 +280,28 @@ type botDemandFile struct {
 	} `json:"symbols"`
 }
 
+// demandRowSymbol resolves a demand row's symbol for both markets. `symbol`
+// is the shared key; a "kr" row from the older schema carries only `code`, which
+// is accepted when `symbol` is empty. A "kr" row whose `symbol` and `code`
+// disagree is contradictory input and is rejected, never guessed.
+func demandRowSymbol(market, code, symbol string) (string, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if market != "kr" {
+		return sym, nil
+	}
+	legacy := strings.ToUpper(strings.TrimSpace(code))
+	if sym == "" {
+		return legacy, nil
+	}
+	if legacy != "" && sym != legacy {
+		a, b := normalizeDomesticCode(sym), normalizeDomesticCode(legacy)
+		if a == "" || a != b {
+			return "", fmt.Errorf("bot demand kr row has conflicting symbol %q and code %q", symbol, code)
+		}
+	}
+	return sym, nil
+}
+
 var usListingExchange = map[string]string{"us-nasdaq": "NAS", "us-nyse": "NYS", "us-amex": "AMS"}
 
 // ReadBotDemand parses the bot demand file. Every way the file cannot be
@@ -320,10 +342,14 @@ func ReadBotDemand(path string) (botDemand, error) {
 	for _, item := range file.Symbols {
 		switch strings.ToLower(strings.TrimSpace(item.Market)) {
 		case "kr":
-			if strings.HasPrefix(strings.TrimSpace(item.Code), "@") {
+			raw, err := demandRowSymbol("kr", item.Code, item.Symbol)
+			if err != nil {
+				return botDemand{Live: map[string]bool{}}, err
+			}
+			if strings.HasPrefix(raw, "@") {
 				continue
 			}
-			code := normalizeDomesticCode(item.Code)
+			code := normalizeDomesticCode(raw)
 			if code == "" {
 				continue
 			}
@@ -334,7 +360,7 @@ func ReadBotDemand(path string) (botDemand, error) {
 			}
 			demand.Live[key] = demand.Live[key] || item.Live
 		case "us":
-			symbol := strings.ToUpper(strings.TrimSpace(item.Symbol))
+			symbol, _ := demandRowSymbol("us", item.Code, item.Symbol)
 			if symbol == "" || strings.HasPrefix(symbol, "@") {
 				continue
 			}
@@ -370,7 +396,10 @@ func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
 		var valid bool
 		switch market {
 		case "kr":
-			code := strings.ToUpper(strings.TrimSpace(item.Code))
+			code, err := demandRowSymbol("kr", item.Code, item.Symbol)
+			if err != nil {
+				return botDemand{Live: map[string]bool{}}, err
+			}
 			if strings.HasPrefix(code, "@") {
 				continue
 			}
@@ -380,7 +409,7 @@ func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
 			row = demandRow{ID: "kr:" + code, Entry: code,
 				Tuple: demandTuple{Market: "kr", Listing: listing, Symbol: code, Session: session, Tier: tier}}
 		case "us":
-			symbol := strings.ToUpper(strings.TrimSpace(item.Symbol))
+			symbol, _ := demandRowSymbol("us", item.Code, item.Symbol)
 			if strings.HasPrefix(symbol, "@") {
 				continue
 			}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type Account struct {
@@ -90,7 +91,7 @@ func NewClientWithTokenCache(cfg *config.Config, cacheDir string) *Client {
 	return &Client{
 		OrderGuard:       orderguard.NewGate(),
 		cfg:              cfg,
-		http:             &http.Client{Timeout: 20 * time.Second},
+		http:             &http.Client{Timeout: 20 * time.Second, Transport: netdial.NewTransport()},
 		cache:            brokerauth.NewTokenCache(cacheDir, "toss-prod.json"),
 		rateNext:         make(map[string]time.Time),
 		rateBlockedUntil: make(map[string]time.Time),
@@ -234,6 +235,22 @@ func (c *Client) invalidateTokenIf(profile, token string) error {
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
 	return c.cache.InvalidateIf(token)
+}
+
+// CachedAccountRef returns the non-secret account scope from the cached
+// brokerage account without any network call; "" when nothing is cached. The
+// raw account string is only handed to hashFn and never leaves this package.
+func (c *Client) CachedAccountRef(profile string, hashFn func(rawAccount string) string) string {
+	if c == nil || hashFn == nil {
+		return ""
+	}
+	c.mu.Lock()
+	account := c.account.Account
+	c.mu.Unlock()
+	if account.AccountSeq == 0 || account.AccountNo == "" {
+		return ""
+	}
+	return hashFn(account.AccountNo + "|" + strconv.FormatInt(account.AccountSeq, 10))
 }
 
 func (c *Client) Account(ctx context.Context, profile string) (Account, error) {

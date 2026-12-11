@@ -195,7 +195,12 @@ func applyCurrentMinuteFacts(facts *ChartSeriesFacts, current *minuteOutCandle) 
 type minuteSeriesLeg struct {
 	Rows                               []minuteOutCandle
 	Available, Required, RepairPartial bool
-	Source, Failure                    string
+	// FinalAuthority: 이 레그의 `Finality == "final"` 행은 같은 Ts 에 대해 뒤
+	// 레그가 덮지 않는다. 직접 조회한 확정 N분봉이 1분 피드 집계·보정 봉으로
+	// 바뀌지 않게 하려는 것이며, 형성 중 버킷은 권위가 없어 그대로 오버레이된다.
+	// 권위 레그는 뒤 레그보다 먼저 와야 한다(현재 store→correction→feed 순서).
+	FinalAuthority  bool
+	Source, Failure string
 }
 type minuteSeriesWindow struct {
 	Limit          int
@@ -212,6 +217,7 @@ type minuteSeriesProjection struct {
 
 func projectMinuteSeries(legs []minuteSeriesLeg, window minuteSeriesWindow) minuteSeriesProjection {
 	merged := make(map[int64]minuteOutCandle)
+	finalBars := make(map[int64]bool)
 	sources := []string{}
 	required, available := 0, 0
 	view := minuteSeriesProjection{}
@@ -230,12 +236,22 @@ func projectMinuteSeries(legs []minuteSeriesLeg, window minuteSeriesWindow) minu
 		if leg.Available && leg.Source != "" {
 			sources = append(sources, leg.Source)
 		}
+		legFinal := make(map[int64]bool)
 		for _, row := range leg.Rows {
+			if finalBars[row.Ts] {
+				continue
+			}
 			if leg.RepairPartial {
 				prior, found := merged[row.Ts]
 				row = feedMinuteBarWithProviderCorrection(prior, row, found)
 			}
 			merged[row.Ts] = row
+			if leg.FinalAuthority && row.Finality == "final" {
+				legFinal[row.Ts] = true
+			}
+		}
+		for ts := range legFinal {
+			finalBars[ts] = true
 		}
 	}
 	view.Failed = required > 0 && available == 0

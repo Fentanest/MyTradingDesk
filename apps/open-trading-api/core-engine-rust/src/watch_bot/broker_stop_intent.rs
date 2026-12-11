@@ -60,6 +60,10 @@ pub(super) fn add_accepted_sell_ledger(
         remaining_quantity: Some(child.quantity),
         reconciliation_status: Some("submitted".into()),
         is_broker_stop_ledger: true,
+        // §7.2: the existing fill/dedupe path matches on the broker order id.
+        // The stop number is the accounting identity until a separate executed
+        // child is proven; `parent_stop_order_id` keeps that link explicit.
+        order_id: child.order_id.clone(),
         parent_stop_order_id: child.order_id.clone(),
         broker_org_no: child.broker_org_no.clone(),
         ..Default::default()
@@ -68,6 +72,117 @@ pub(super) fn add_accepted_sell_ledger(
 }
 
 impl WatchBotManager {
+    /// T8: an unresolved initial stop submission is never followed by a second
+    /// stop. The gateway reconcile observation is re-decided by the Rust
+    /// contract; a broker-side normal-limit acceptance is exposed as a type
+    /// mismatch instead of being promoted to protection.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_submission_observation(
+        job: &mut WatchBotPersistedJob,
+        row: &mut WatchBotStockRuntime,
+        parent_intent_id: &str,
+        operation: &str,
+        scope: &str,
+        observation: &super::model::broker_stop::Observation,
+        money: WatchBotMoney,
+        costs: &super::cost_schedule::JobCostPolicy,
+    ) -> Result<bool, String> {
+        if observation.input.operation_id != operation
+            || observation.input.expected_scope != scope
+            || observation.input.operation != "stop_new"
+            || observation.symbol != row.code
+        {
+            return Ok(false);
+        }
+        let path = crate::calendar_contract::contract_dir().join("order-reconcile-v1.json");
+        let raw = std::fs::read(path).map_err(|_| "주문 대사 계약을 읽을 수 없습니다".to_string())?;
+        let contract: core_engine_rust::order_reconcile::Contract =
+            serde_json::from_slice(&raw).map_err(|_| "주문 대사 계약 형식 오류".to_string())?;
+        if core_engine_rust::order_reconcile::decide(&contract, &observation.input)
+            != observation.decision
+        {
+            return Err("보호 주문 판정 불일치 · 적용 거부".into());
+        }
+        let Some(parent_index) = job
+            .fills
+            .iter()
+            .position(|fill| fill.client_intent_id.as_deref() == Some(parent_intent_id))
+        else {
+            return Ok(false);
+        };
+        let Some(child) = job.fills[parent_index]
+            .broker_stop_intent
+            .clone()
+            .filter(|child| child.unresolved())
+        else {
+            return Ok(false);
+        };
+        if child.id != operation {
+            return Ok(false);
+        }
+        if observation.decision.status != "confirmed" {
+            // A normal/limit acceptance or other unproven type is a mismatch,
+            // not protection. The intent stays unresolved and no resend occurs.
+            if observation.decision.reason == "stop_type_unverified" {
+                let changed = row.last_order_status.as_deref() != Some("broker_stop_type_mismatch");
+                row.last_order_status = Some("broker_stop_type_mismatch".into());
+                row.last_order_message = Some("보호 주문 유형 불일치 · 확인 필요".into());
+                return Ok(changed);
+            }
+            return Ok(false);
+        }
+        if !observation.input.stop_verified {
+            return Ok(false);
+        }
+        let order_no = observation.order_no.trim();
+        if order_no.is_empty() || child.state == State::Submitted {
+            return Ok(false);
+        }
+        let mut submitted = child.clone();
+        submitted.state = State::Submitted;
+        submitted.order_id = Some(order_no.to_string());
+        submitted.broker_org_no = (!observation.organization_no.trim().is_empty())
+            .then(|| observation.organization_no.clone());
+        let parent = job.fills[parent_index].clone();
+        project(row, &submitted);
+        job.fills[parent_index].broker_stop_intent = Some(submitted.clone());
+        add_accepted_sell_ledger(&mut job.fills, parent_intent_id, &submitted);
+        // A fill already reported by the observation is applied once through
+        // the existing cumulative dedupe; a repeat is a no-op.
+        if let Some(filled) = observation.filled_qty.filter(|quantity| *quantity > 0) {
+            if let Some(gross) = observation.cumulative_amount.filter(|amount| *amount > 0) {
+                let mut event = super::WatchBotRuntimeEventEnvelope {
+                    kind: "order_fill".into(),
+                    provider: parent.provider.clone(),
+                    profile: parent.profile.clone(),
+                    account: parent.account.clone(),
+                    market: if row.code.len() == 6 { "kr" } else { "us" }.into(),
+                    symbol: row.code.clone(),
+                    order_id: Some(order_no.to_string()),
+                    fill_id: Some(format!("reconcile:{order_no}:{filled}")),
+                    side: Some("SELL".into()),
+                    fill_qty: Some(filled),
+                    fill_price: Some(money.to_display(gross / filled)),
+                    event_at: super::lifecycle::now_rfc3339(),
+                    received_at: super::lifecycle::now_rfc3339(),
+                    source: "order-reconcile".into(),
+                    ..WatchBotRuntimeEventEnvelope::default()
+                };
+                event
+                    .data
+                    .insert("order_date".into(), serde_json::Value::from(observation.trading_date.clone()));
+                event
+                    .data
+                    .insert("cumulative_filled_qty".into(), serde_json::Value::from(filled));
+                event
+                    .data
+                    .insert("cumulative_filled_amount".into(), serde_json::Value::from(gross));
+                super::reconcile::apply_runtime_fill_event(&mut job.fills, &event, costs, money)?;
+            }
+        }
+        Ok(true)
+    }
+
     /// The production branch and fake-server test call this same send boundary.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn submit_broker_stop_child<F>(
@@ -77,6 +192,7 @@ impl WatchBotManager {
         row: &mut WatchBotStockRuntime,
         quantity: u64,
         price: u64,
+        venue: &str,
         send: F,
     ) -> Result<
         (
@@ -98,6 +214,7 @@ impl WatchBotManager {
             quantity,
             trigger_price: price,
             limit_price: price,
+            venue: venue.to_string(),
             state: State::Pending,
             order_id: None,
             broker_org_no: None,
@@ -178,7 +295,8 @@ impl WatchBotManager {
                     && previous.created_at == child.created_at
                     && previous.quantity == child.quantity
                     && previous.trigger_price == child.trigger_price
-                    && previous.limit_price == child.limit_price => {}
+                    && previous.limit_price == child.limit_price
+                    && previous.venue == child.venue => {}
             _ => return Err("이미 기록된 보호 주문 시도를 다시 전송하지 않습니다".into()),
         }
         fill.broker_stop_intent = Some(child.clone());

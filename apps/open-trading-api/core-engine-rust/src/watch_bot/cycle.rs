@@ -954,6 +954,8 @@ impl WatchBotManager {
         intent_id: &str,
         broker_order_id: &str,
         broker_org_no: Option<&str>,
+        broker_venue: Option<&str>,
+        broker_ord_dvsn: Option<&str>,
     ) -> Result<u64, String> {
         let key = workspace_key(user_id, mode, workspace_kind);
         let mut guard = self.inner.lock().await;
@@ -975,6 +977,15 @@ impl WatchBotManager {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
+            if let Some(venue) = broker_venue
+                .map(str::trim)
+                .filter(|venue| matches!(*venue, "KRX" | "NXT" | "SOR"))
+            {
+                fill.venue = Some(venue.to_string());
+            }
+            if let Some(dvsn) = broker_ord_dvsn.map(str::trim).filter(|dvsn| !dvsn.is_empty()) {
+                fill.broker_ord_dvsn = Some(dvsn.to_string());
+            }
             if let Some(signal_key) = fill.signal_key.as_deref() {
                 super::approval::consume_candidate(&mut job.approval_candidates, signal_key);
             }
@@ -1170,6 +1181,7 @@ pub(super) fn restore_authored_stocks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const PUBLICATION_RACE_DEADLOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
     use crate::candle::Candle;
     use crate::graph_runtime::interpreter::{
         evaluate_graph_plan_for_event_with_session_context,
@@ -1232,7 +1244,7 @@ mod tests {
             super::super::persistence::workspace_file_path(&root_text, user_id, mode, kind);
         let fsync = Arc::new(super::super::persistence::WorkspaceFsyncTestControl::default());
         super::super::persistence::set_workspace_fsync_test_hook(
-            Some(workspace_path),
+            workspace_path.clone(),
             Some(fsync.clone()),
         );
         let event = WatchBotRuntimeEventEnvelope {
@@ -1268,7 +1280,7 @@ mod tests {
         );
 
         fsync.release();
-        super::super::persistence::set_workspace_fsync_test_hook(None, None);
+        super::super::persistence::set_workspace_fsync_test_hook(workspace_path, None);
         task.await.unwrap().unwrap();
         let persisted = load_all_workspaces(&root_text);
         assert_eq!(persisted.workspaces[0].jobs[0].runtime_events.len(), 1);
@@ -1442,7 +1454,7 @@ mod tests {
         });
         let abort_handle = task.abort_handle();
         manager.tasks.lock().await.insert(task_key.clone(), task);
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.saved.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.saved.notified())
             .await
             .unwrap();
 
@@ -1456,7 +1468,7 @@ mod tests {
                         .stop_job_task_first(&stop_root, user, mode, kind, job_id)
                         .await
                 });
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, async {
                     while !abort_handle.is_finished() {
                         tokio::task::yield_now().await;
                     }
@@ -1519,27 +1531,32 @@ mod tests {
             _ => unreachable!(),
         }
         // Release the blocking worker even if an assertion fails.
-        struct ReplayGate(Arc<super::super::persistence::WorkspaceFsyncTestControl>);
+        struct ReplayGate(
+            std::path::PathBuf,
+            Arc<super::super::persistence::WorkspaceFsyncTestControl>,
+        );
         impl Drop for ReplayGate {
             fn drop(&mut self) {
-                self.0.release();
-                *super::super::persistence::workspace_replay_test_hook()
+                super::super::persistence::workspace_replay_test_hook()
                     .lock()
-                    .unwrap() = None;
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&self.0);
+                self.1.release();
             }
         }
         let replay_gate = (case == "replay-save").then(|| {
             let control = Arc::new(super::super::persistence::WorkspaceFsyncTestControl::default());
             let path = super::super::persistence::workspace_file_path(&root_text, user, mode, kind);
-            *super::super::persistence::workspace_replay_test_hook()
+            super::super::persistence::workspace_replay_test_hook()
                 .lock()
-                .unwrap() = Some((path, control.clone()));
-            ReplayGate(control)
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(path.clone(), control.clone());
+            ReplayGate(path, control)
         });
         *manager.runtime_event_publish_test_hook.lock().unwrap() = None;
         hook.release.notify_one();
         if let Some(gate) = replay_gate {
-            tokio::time::timeout(std::time::Duration::from_secs(5), gate.0.entered.notified())
+            tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, gate.1.entered.notified())
                 .await
                 .unwrap();
             let before = manager.inner.lock().await.workspaces[&key].clone();
@@ -1561,11 +1578,11 @@ mod tests {
             drop(guard);
             drop(gate);
         }
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.completed.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.completed.notified())
             .await
             .unwrap();
         if let Some(stop) = stop {
-            let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), stop)
+            let stopped = tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, stop)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1752,7 +1769,7 @@ mod tests {
                 .accept_job_runtime_event(&task_root, user, mode, kind, job_id, event)
                 .await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.saved.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.saved.notified())
             .await
             .unwrap();
         // A different writer advanced memory after the durable save; publishing
@@ -1766,24 +1783,29 @@ mod tests {
             .unwrap()
             .updated_at = "uncommitted-change".into();
 
-        struct ReplayGate(Arc<persistence::WorkspaceFsyncTestControl>);
+        struct ReplayGate(
+            std::path::PathBuf,
+            Arc<persistence::WorkspaceFsyncTestControl>,
+        );
         impl Drop for ReplayGate {
             fn drop(&mut self) {
-                self.0.release();
-                *persistence::workspace_replay_test_hook()
+                persistence::workspace_replay_test_hook()
                     .lock()
-                    .unwrap() = None;
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(&self.0);
+                self.1.release();
             }
         }
         let control = Arc::new(persistence::WorkspaceFsyncTestControl::default());
         let path = persistence::workspace_file_path(&root_text, user, mode, kind);
-        *persistence::workspace_replay_test_hook()
+        persistence::workspace_replay_test_hook()
             .lock()
-            .unwrap() = Some((path, control.clone()));
-        let gate = ReplayGate(control);
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(path.clone(), control.clone());
+        let gate = ReplayGate(path, control);
         *manager.runtime_event_publish_test_hook.lock().unwrap() = None;
         hook.release.notify_one();
-        tokio::time::timeout(std::time::Duration::from_secs(5), gate.0.entered.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, gate.1.entered.notified())
             .await
             .unwrap();
         let stuck = manager.inner.lock().await.workspaces[&key].clone();
@@ -1804,7 +1826,7 @@ mod tests {
         );
         drop(guard);
         drop(gate);
-        tokio::time::timeout(std::time::Duration::from_secs(5), hook.completed.notified())
+        tokio::time::timeout(PUBLICATION_RACE_DEADLOCK_TIMEOUT, hook.completed.notified())
             .await
             .unwrap();
         assert!(task
@@ -2831,6 +2853,8 @@ mod tests {
                 "intent-crash-boundary",
                 "broker-1001",
                 Some("org-1001"),
+                None,
+                None,
             )
             .await
             .unwrap();

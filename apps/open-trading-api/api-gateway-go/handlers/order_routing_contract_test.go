@@ -149,7 +149,7 @@ func TestOrderRoutingContractD1SuneungAndStopReconcile(t *testing.T) {
 		var captured *orderInputEnvelope
 		app := fiber.New()
 		app.Post("/forward", func(c *fiber.Ctx) error {
-			return ledger.forwardKiwoom(c, d, scope, cmd)
+			return ledger.forwardRegisteredStop(c, d, scope, cmd)
 		})
 		app.Post("/internal/watch-bot/order", func(c *fiber.Ctx) error {
 			var env orderInputEnvelope

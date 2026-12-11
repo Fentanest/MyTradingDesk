@@ -148,8 +148,18 @@ func n18LSActualCase(t *testing.T, late bool, unknownResponse ...bool) {
 		t.Fatalf("posts=%d winners=%d", posts.Load(), winners.Load())
 	}
 	if unknown {
-		if store.Available() {
-			t.Fatal("unknown physical response did not HALT supervisor")
+		// D2: complete evidence + outcome_unknown locks only this symbol scope;
+		// the connection stays available and other symbols/cancels are allowed.
+		if !store.Available() {
+			t.Fatal("complete-evidence unknown must not HALT the connection (D2)")
+		}
+		if !store.SymbolLocked(command) {
+			t.Fatal("unknown physical response did not lock its symbol scope")
+		}
+		other := command
+		other.Symbol = "000660"
+		if store.SymbolLocked(other) {
+			t.Fatal("other symbol must not be locked")
 		}
 		e.coordinator.mu.RLock()
 		unknownReports := e.coordinator.results[rateKey(e.pool.key.ID, "CSPAT00601")+"|outcome_unknown"]

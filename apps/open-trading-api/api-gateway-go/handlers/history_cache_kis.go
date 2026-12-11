@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -69,6 +70,12 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 			if errors.Is(context.Cause(callContext), historyPageExpired) {
 				return historyPageExpiry(c, value)
 			}
+		}
+		// Core's after-hours U9 1m display read marks itself background so the
+		// shared KIS collection lease can prefer foreground chart/repair waits.
+		// A missing header (older core during rollout) stays foreground.
+		if strings.EqualFold(strings.TrimSpace(c.Get("X-MTD-History-Class")), "background") {
+			callContext = kis.WithHistoryBackground(callContext)
 		}
 		symbol, axis, period := c.Params("symbol"), c.Query("axis"), c.Query("period")
 		from, to, at, adjusted := c.Query("from"), c.Query("to"), c.Query("time", "235959"), c.Query("adjusted")

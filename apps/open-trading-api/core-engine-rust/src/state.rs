@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+#[cfg(test)]
 use crate::candle::CandleStore;
 use crate::kis_auth::AuthManager;
 use crate::kis_config::KisConfig;
@@ -10,6 +11,7 @@ use crate::ws::RealtimeHub;
 
 pub struct EngineState {
     /// Per-stock historical candle cache used by strategy evaluation.
+    #[cfg(test)]
     pub candles: CandleStore,
     /// Per-symbol fundamentals cache (테마 E §1.5 Layer1), refreshed at most once
     /// per KST day from context-service for `fund.*` value/quality screens.
@@ -42,7 +44,7 @@ impl EngineState {
         if let Err(err) = crate::history_cache::reserve_observation_epoch(&data_root) {
             crate::history_cache::log_epoch_reservation_failure_once(&data_root, "startup", &err);
         }
-        let http = reqwest::Client::builder()
+        let http = crate::net_egress::ipv4_client_builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("reqwest client");
@@ -66,6 +68,7 @@ impl EngineState {
 
         Ok((
             Self {
+                #[cfg(test)]
                 candles: CandleStore::new(),
                 fundamentals: crate::fundamentals::FundamentalsStore::new(),
                 http,
@@ -197,6 +200,7 @@ fn acquire_state_owner(path: &Path) -> std::io::Result<std::fs::File> {
 impl Default for EngineState {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
             candles: CandleStore::new(),
             fundamentals: crate::fundamentals::FundamentalsStore::new(),
             http: reqwest::Client::new(),

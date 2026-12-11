@@ -41,6 +41,7 @@ import { assertWebSessionGeneration, webSessionGeneration } from "@/lib/api/web-
 
 import { RealtimeKeyPanel } from "./RealtimeKeyPanel";
 import { OfficialCalendarPanel } from "./OfficialCalendarPanel";
+import { OrderReconcilePanel } from "./OrderReconcilePanel";
 
 const messageOf = formatOperatorError;
 
@@ -273,6 +274,10 @@ export function SystemStatusPanel() {
         </section>
 
         {operatorNotice ? <p role="status">{operatorNotice}</p> : null}
+        </details>
+
+        <details className="ds-card" style={{ padding: 14, marginTop: 14 }}><summary>관리자 도구 · 주문 대사·종결·재개</summary>
+          <OrderReconcilePanel />
         </details>
       </div>
     </BoardShell>

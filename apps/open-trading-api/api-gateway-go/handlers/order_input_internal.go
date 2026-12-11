@@ -348,7 +348,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			_ = c.Status(422).JSON(fiber.Map{"status": "error", "blocked": true, "sent": false, "phase": "admission_rejected", "code": code, "message": message})
 			return finish()
 		}
-		if envelope.Version != 1 || envelope.Profile != "prod" || (envelope.Provider != "kiwoom" && envelope.Provider != "ls" && envelope.Provider != "toss" && !(envelope.Provider == "kis" && envelope.Market == "us")) || (envelope.Market != "kr" && envelope.Market != "us") || envelope.UserID == "" || len(envelope.UserID) > 128 || strings.ContainsAny(envelope.UserID, "\r\n\x00") {
+		if envelope.Version != 1 || envelope.Profile != "prod" || (envelope.Provider != "kis" && envelope.Provider != "kiwoom" && envelope.Provider != "ls" && envelope.Provider != "toss") || (envelope.Market != "kr" && envelope.Market != "us") || envelope.UserID == "" || len(envelope.UserID) > 128 || strings.ContainsAny(envelope.UserID, "\r\n\x00") {
 			return reject("order_input_invalid", "내부 주문 요청을 확인할 수 없어 전송하지 않았습니다")
 		}
 		if orderguard.StrictJSON(envelope.Order) != nil || !bytes.HasPrefix(bytes.TrimSpace(envelope.Order), []byte("{")) {
@@ -365,13 +365,13 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 				return inputUnknown(c, 503, "order_input_evidence_unavailable")
 			}
 		case orderguard.DependentStopCancel, "orphan_cancel":
-			if envelope.Provider != "kiwoom" || envelope.Market != "kr" || envelope.OperationID == "" ||
+			if !brokerStopSpecFor(envelope.Provider, envelope.Market).Supported || envelope.OperationID == "" ||
 				(envelope.Reason == orderguard.DependentStopCancel && envelope.InputEnd <= 0) ||
 				(envelope.Reason == "orphan_cancel" && envelope.InputEnd != 0) {
 				return reject("order_input_invalid", "보호 주문 취소 요청을 확인할 수 없어 전송하지 않았습니다")
 			}
 		case orderguard.StopRestore:
-			if envelope.Provider != "kiwoom" || envelope.Market != "kr" || envelope.OperationID == "" ||
+			if !brokerStopSpecFor(envelope.Provider, envelope.Market).Supported || envelope.OperationID == "" ||
 				envelope.InputEnd != 0 || envelope.SessionEnd <= 0 {
 				return reject("order_input_invalid", "보호 주문 복원 요청을 확인할 수 없어 전송하지 않았습니다")
 			}
@@ -385,12 +385,12 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 				return reject("stop_registration_unverified", "보호 주문의 등록 근거를 확인할 수 없어 전송하지 않았습니다")
 			}
 			owner, err := parseStopScope(scope)
-			if err != nil || !kiwoomStopAccountMatches(d, owner) {
+			if err != nil || !stopAccountMatches(d, owner) {
 				return reject("stop_account_unverified", "보호 주문의 실행 계좌를 확인할 수 없어 전송하지 않았습니다")
 			}
 			stopScope = scope
 			state.PersistAttempt = func() error {
-				if !kiwoomStopAccountMatches(d, owner) {
+				if !stopAccountMatches(d, owner) {
 					return orderguard.InputUnavailable()
 				}
 				return stops.claimAttempt(envelope.OperationID, stopScope, n18Now(d))
@@ -401,6 +401,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		ctx = orderguard.WithSubmissionID(ctx, "watchbot-"+orderguard.Digest([]byte(envelope.RequestID)))
 		c.SetUserContext(ctx)
 		c.Locals(orderInputKey{}, bounds)
+		c.Locals(watchBotOrderKey{}, watchBotOrder{UserID: envelope.UserID})
 		if envelope.Provider == "kis" {
 			c.Locals(orderInputRoundtripKey{}, orderInputRoundtrip{base64.StdEncoding.EncodeToString(raw), signature})
 		}
@@ -462,7 +463,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			status := c.Response().StatusCode()
 			_ = c.Status(status).JSON(body)
 		}
-		if stopScope != "" && json.Unmarshal(c.Response().Body(), &body) == nil {
+		if stopScope != "" && envelope.Provider == "kiwoom" && json.Unmarshal(c.Response().Body(), &body) == nil {
 			// Native cancellation bytes stay in the private N21 record.
 			if envelope.Reason == orderguard.DependentStopCancel || envelope.Reason == "orphan_cancel" {
 				if decision := stopReceiptDecision(c.Response().Body()); decision.Supported() {

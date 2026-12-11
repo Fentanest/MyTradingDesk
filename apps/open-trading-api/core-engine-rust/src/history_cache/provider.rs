@@ -9,6 +9,11 @@ use std::future::Future;
 pub(super) const LS_LANE: &str = "background-repair/backfill";
 pub(super) const MAX_CALLS: usize = 128;
 
+tokio::task_local! {
+    pub(super) static LS_CALL_LANE: Option<&'static str>;
+    pub(super) static MAX_PAGES: Option<usize>;
+}
+
 // The primary cache read may extend a KIS stock minute request to validate
 // saved overlap. The prefix outside the requested range needs only its anchors.
 tokio::task_local! {
@@ -44,7 +49,7 @@ fn observation_now_ts(symbol: &str) -> i64 {
 // Same single-send boundary as the existing KIS page reader; a redirect or
 // transparent protocol retry must not escape the recorded physical-call cap.
 pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    crate::net_egress::ipv4_client_builder()
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .pool_max_idle_per_host(0)
@@ -410,6 +415,7 @@ impl BrokerProvider {
         at: &str,
         calls: &mut usize,
         repair: bool,
+        background: bool,
     ) -> std::result::Result<Value, PageFailure> {
         reserve(calls)?;
         // The UTC anchor is captured first so conversion cannot extend the
@@ -455,6 +461,14 @@ impl BrokerProvider {
                 ])
                 .header(PAGE_DEADLINE_HEADER, deadline_ms.to_string())
                 .timeout(remaining);
+            // Only the after-hours U9 1m display read is background work. The
+            // gateway uses this to keep foreground chart/repair leasing ahead
+            // of it; absent header means foreground (rolling-upgrade safe).
+            let request = if background {
+                request.header("X-MTD-History-Class", "background")
+            } else {
+                request
+            };
             let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
             let response=request.send().await.map_err(|error| local_failure(error, Failure::query()))?;
             let bound_expiry = (consumer_limited
@@ -498,12 +512,13 @@ impl BrokerProvider {
         win: (&str, &str),
         calls: &mut usize,
     ) -> std::result::Result<(BTreeMap<i64, Candle>, bool, usize), Failure> {
-        let (batch, covered, unparsed) = self.kis_window_received(r, day, win, calls, false).await?;
+        let (batch, covered, unparsed) = self.kis_window_received(r, day, win, calls, false, true).await?;
         Ok((batch.bars, covered, unparsed))
     }
 
     async fn kis_window_received(
         &self, r: &Request, day: NaiveDate, win: (&str, &str), calls: &mut usize, repair: bool,
+        background: bool,
     ) -> std::result::Result<(Batch, bool, usize), Failure> {
         // (rows, covered, unparsed). covered is the walk's own coverage proof: a
         // successful page reached a row at or before the window start (or a previous
@@ -521,7 +536,7 @@ impl BrokerProvider {
             if self.page_deadline(r).is_some_and(|end| tokio::time::Instant::now() >= end) {
                 return Err(expired);
             }
-            let payload = match self.within_budget(r, self.kis_page(r, day, day, &at, calls, repair)).await {
+            let payload = match self.within_budget(r, self.kis_page(r, day, day, &at, calls, repair, background)).await {
                 Ok(Ok(payload)) => payload,
                 Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
                 Ok(Err(PageFailure::ConsumerExpired)) | Err(_) => return Err(expired),
@@ -596,7 +611,7 @@ impl BrokerProvider {
                 let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
                 if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
                 let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
-                    (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
+                    (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true, false).await?;
                 if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
                 rows
             }
@@ -699,7 +714,7 @@ impl BrokerProvider {
                 }
                 checkpoint(r, &mut batch, *calls).await?;
                 let payload = match self
-                    .within_budget(r, self.kis_page(r, supply_start, end, &at, calls, false))
+                    .within_budget(r, self.kis_page(r, supply_start, end, &at, calls, false, false))
                     .await
                 {
                     Ok(Ok(payload)) => payload,
@@ -962,7 +977,7 @@ impl BrokerProvider {
             let send = async {
                 coordinator.execute(ExecuteInput {
                 tr,
-                lane: LS_LANE,
+                lane: LS_CALL_LANE.try_with(|l| *l).ok().flatten().unwrap_or(LS_LANE),
                 cursor: &cts_date,
                 work_unit: &work,
                 body: &body,
@@ -1018,8 +1033,22 @@ impl BrokerProvider {
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
             // LS's documented no-data result is an empty completed query,
             // not a transport failure. It never establishes verified no-trade.
-            if !r.key.index() && payload["rsp_cd"] == "IGW40011" {
-                if payload[format!("{tr}OutBlock1")].as_array().is_some_and(|rows| !rows.is_empty()) {
+            // t3518 also reports unavailable series (e.g. SPX/DJI minutes) as
+            // rsp_cd=00000 + "자료가 존재하지 않습니다." without OutBlock1.
+            let t3518_no_data = tr == "t3518"
+                && payload
+                    .get("rsp_cd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| matches!(s, "00000" | "0000" | "00001" | "00136" | "00200"))
+                && payload
+                    .get("rsp_msg")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    == Some("자료가 존재하지 않습니다.");
+            if payload["rsp_cd"] == "IGW40011" || t3518_no_data {
+                let out1 = &payload[format!("{tr}OutBlock1")];
+                if !out1.is_null() && !out1.as_array().is_some_and(Vec::is_empty) {
                     return Err(Failure::invalid());
                 }
                 if let Some(observation) = batch.observation.as_mut() {
@@ -1201,6 +1230,13 @@ impl BrokerProvider {
             // Range coverage is a valid stopping boundary; no walk of irrelevant history.
             if date(&cts_date)? < source_start {
                 if let Some(observation) = batch.observation.as_mut() { observation.reached_floor = true; }
+                break;
+            }
+            // Caller-capped first screen: only when more pages are really needed
+            // (the requested range is not yet covered) keep what was received and
+            // report the unread rest.
+            if MAX_PAGES.try_with(|m| *m).ok().flatten().is_some_and(|m| *calls - initial_calls >= m) {
+                batch.pending_before = Some(end_of_received(r, &batch));
                 break;
             }
         }

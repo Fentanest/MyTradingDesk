@@ -48,6 +48,7 @@ mod calendar_contract;
 mod calendar_rules;
 mod candle;
 mod candlestick;
+#[cfg(test)]
 mod candle_cache_budget;
 pub mod candle_expectations;
 mod candle_time;
@@ -77,6 +78,7 @@ mod ls_overseas_chart;
 mod ls_rest;
 mod master;
 mod n16_writer_receipt_adapter;
+mod net_egress;
 mod n18_order_guard;
 mod order_response;
 mod order_routing_contract;

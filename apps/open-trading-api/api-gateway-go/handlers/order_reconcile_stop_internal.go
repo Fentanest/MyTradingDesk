@@ -1195,7 +1195,7 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 			if cmd.Endpoint != cmd.Purpose {
 				return inputUnknown(c, 422, "stop_input_invalid")
 			}
-			return s.forwardKiwoom(c, d, scope, cmd)
+			return s.forwardRegisteredStop(c, d, scope, cmd)
 		default:
 			return inputUnknown(c, 400, "stop_input_invalid")
 		}
@@ -1210,8 +1210,39 @@ type stopEgress struct {
 	Scope       string
 }
 
+// stopAccountMatches verifies the registered stop scope against the execution
+// account configured for the provider. Kiwoom and KIS share the same signed
+// stop ledger; only the configuration source differs.
+func stopAccountMatches(d *Deps, scope stopScope) bool {
+	switch scope.Provider {
+	case "kiwoom":
+		return kiwoomStopAccountMatches(d, scope)
+	case "kis":
+		if d.Auth == nil || d.Auth.Config() == nil {
+			return false
+		}
+		account, product := acctNumbers(d.Auth.Config(), "prod")
+		return validateConfiguredAccount("prod", account, product) == nil && account == scope.Account
+	default:
+		return false
+	}
+}
+
 func (cmd stopCommand) orderJSON() (json.RawMessage, error) {
+	return cmd.orderJSONFor("kiwoom")
+}
+
+func (cmd stopCommand) orderJSONFor(provider string) (json.RawMessage, error) {
 	if cmd.Stop != nil {
+		if provider == "kis" {
+			return json.Marshal(map[string]any{
+				"order_no": cmd.Stop.OrderNo, "orgn_odno": cmd.Stop.OrderNo,
+				"org_no": cmd.Stop.OrganizationNo, "krx_fwdg_ord_orgno": cmd.Stop.OrganizationNo,
+				"stock_code": cmd.Symbol, "venue": cmd.Stop.Venue,
+				"ord_dvsn": brokerStopSpecFor("kis", "kr").OrderTypeCode,
+				"qty":      0, "price": 0, "qty_all_ord_yn": "Y", "rvse_cncl_dvsn_cd": "02",
+			})
+		}
 		return json.Marshal(map[string]any{"order_no": cmd.Stop.OrderNo, "stock_code": cmd.Symbol,
 			"qty": 0, "rvse_cncl_dvsn_cd": "02"})
 	}
@@ -1219,12 +1250,16 @@ func (cmd stopCommand) orderJSON() (json.RawMessage, error) {
 	if cmd.TriggerPrice > 0 {
 		orderType, action = "limit", "SELL"
 	}
-	return json.Marshal(map[string]any{"stock_code": cmd.Symbol, "action": action, "order_type": orderType,
-		"quantity": cmd.Quantity, "price": cmd.LimitPrice, "venue": cmd.Venue, "stop_price": cmd.TriggerPrice})
+	order := map[string]any{"stock_code": cmd.Symbol, "action": action, "order_type": orderType,
+		"quantity": cmd.Quantity, "price": cmd.LimitPrice, "venue": cmd.Venue, "stop_price": cmd.TriggerPrice}
+	if provider == "kis" && cmd.OrderDivision != "" && cmd.TriggerPrice == 0 {
+		order["ord_dvsn"] = cmd.OrderDivision
+	}
+	return json.Marshal(order)
 }
 
 func (s stopLedger) verifyEnvelope(envelope orderInputEnvelope, now time.Time) (string, error) {
-	if envelope.Provider != "kiwoom" || envelope.Market != "kr" ||
+	if !brokerStopSpecFor(envelope.Provider, envelope.Market).Supported || envelope.Market != "kr" ||
 		envelope.RequestID != envelope.OperationID {
 		return "", errors.New("registered stop envelope has wrong scope")
 	}
@@ -1242,7 +1277,7 @@ func (s stopLedger) verifyEnvelope(envelope orderInputEnvelope, now time.Time) (
 	if cmd.InputEnd != nil {
 		inputEnd = *cmd.InputEnd
 	}
-	expected, err := cmd.orderJSON()
+	expected, err := cmd.orderJSONFor(envelope.Provider)
 	if err != nil || inputEnd != envelope.InputEnd {
 		return "", errors.New("registered stop envelope validity mismatch")
 	}
@@ -1257,15 +1292,15 @@ func (s stopLedger) verifyEnvelope(envelope orderInputEnvelope, now time.Time) (
 	return cmd.Scope, nil
 }
 
-func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, request stopCommand) error {
-	if !kiwoomStopAccountMatches(d, scope) {
+func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope, request stopCommand) error {
+	if !stopAccountMatches(d, scope) {
 		return inputUnknown(c, 409, "stop_account_unverified")
 	}
 	record, err := s.read(request.OperationID)
 	request.Endpoint = ""
-	if scope.Provider == "kiwoom" && request.Purpose == "orphan_cancel" && request.InputEnd == nil &&
+	if request.Purpose == "orphan_cancel" && request.InputEnd == nil &&
 		errors.Is(err, os.ErrNotExist) && s.verifiedCancellation(request) {
-		raw, encodeErr := request.orderJSON()
+		raw, encodeErr := request.orderJSONFor(scope.Provider)
 		if encodeErr != nil {
 			return inputUnknown(c, 422, "stop_input_invalid")
 		}
@@ -1273,13 +1308,13 @@ func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, reques
 		c.Request().Header.Del("Cookie")
 		c.Request().Header.Del("Origin")
 		c.Request().Header.Set("X-Confirm-Live", "yes")
-		c.Request().URI().SetQueryString("execution_provider=kiwoom&execution_profile=prod")
+		c.Request().URI().SetQueryString("execution_provider=" + scope.Provider + "&execution_profile=prod")
 		c.Request().SetBody(raw)
 		c.Path("/api/domestic-stock/order/cancel")
 		return c.RestartRouting()
 	}
 	same, compareErr := sameStopJSON(record.Command, request)
-	if err != nil || compareErr != nil || !same || scope.Provider != "kiwoom" {
+	if err != nil || compareErr != nil || !same {
 		return inputUnknown(c, 409, "stop_registration_unverified")
 	}
 	now := n18Now(d)
@@ -1292,33 +1327,52 @@ func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, reques
 	if request.Stop == nil {
 		var window *orderguard.ExecutionWindow
 		if d.OrderAuthority != nil {
-			projection := d.OrderAuthority.Session("kr", now)
-			venue := request.Venue
-			kind := ""
+			venue, kind := request.Venue, ""
 			blocked := false
-			if request.TriggerPrice == 0 {
-				// M4/D1: TriggerPrice==0 always resolves venue and trde_tp via calendar + shared
-				// routing contract even when request.Venue is explicitly specified (e.g. 15:45 KRX -> 81).
-				route := resolveKiwoomRoutingFromProjection(projection, request.OrderType, "", request.Venue)
-				if route.Block {
-					blocked = true
-				} else {
-					venue = route.DmstStex
-					kind = route.TrdeTp
+			if scope.Provider == "kis" {
+				switch {
+				case request.TriggerPrice > 0:
+					kind = brokerStopSpecFor("kis", "kr").OrderTypeCode
+				case request.OrderDivision != "":
+					kind = request.OrderDivision
+				case request.OrderType == "market":
+					kind = "01"
+				default:
+					kind = "00"
+				}
+				if venue == "" {
+					if request.TriggerPrice > 0 {
+						venue = brokerStopSpecFor("kis", "kr").InitialDefaultVenue
+					} else {
+						venue = d.OrderAuthority.Capability(scope.Provider, scope.Profile, "kr", request.Symbol, "SELL", "").DefaultVenue
+					}
 				}
 			} else {
-				kind = brokerStopSpecFor(scope.Provider, "kr").OrderTypeCode
-				if venue == "" {
-					route := resolveKiwoomRoutingFromProjection(projection, request.OrderType, "", "")
+				projection := d.OrderAuthority.Session("kr", now)
+				if request.TriggerPrice == 0 {
+					// M4/D1: TriggerPrice==0 always resolves venue and trde_tp via calendar + shared
+					// routing contract even when request.Venue is explicitly specified (e.g. 15:45 KRX -> 81).
+					route := resolveKiwoomRoutingFromProjection(projection, request.OrderType, "", request.Venue)
 					if route.Block {
 						blocked = true
 					} else {
 						venue = route.DmstStex
+						kind = route.TrdeTp
+					}
+				} else {
+					kind = brokerStopSpecFor(scope.Provider, "kr").OrderTypeCode
+					if venue == "" {
+						route := resolveKiwoomRoutingFromProjection(projection, request.OrderType, "", "")
+						if route.Block {
+							blocked = true
+						} else {
+							venue = route.DmstStex
+						}
 					}
 				}
 			}
 			if !blocked {
-				window, err = d.OrderAuthority.executionWindow("kiwoom", "kr", venue, kind, orderguard.New, now)
+				window, err = d.OrderAuthority.executionWindow(scope.Provider, "kr", venue, kind, orderguard.New, now)
 			}
 		}
 		if window == nil || err != nil {
@@ -1331,7 +1385,7 @@ func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, reques
 		}
 		envelope.SessionEnd = window.EndUTC
 	}
-	envelope.Order, err = request.orderJSON()
+	envelope.Order, err = request.orderJSONFor(scope.Provider)
 	if err != nil {
 		return inputUnknown(c, 422, "stop_input_invalid")
 	}

@@ -155,71 +155,127 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			return c.JSON(cloneMarketPayload(entry.payload))
 		}
-		generation := indexGeneration.Add(1)
-		path := "/api/ls/overseas-index-series/" + url.PathEscape(code) +
-			"?timeframe=" + url.QueryEscape(timeframe) + "&count=" + strconv.Itoa(count)
-		payload, err := fetchCoreLSPayload(d, c, path)
-		if err != nil || len(asArray(payload["candles"])) == 0 {
-			diagnostic := "empty_series"
-			if err != nil {
-				diagnostic = err.Error()
-			}
-			status := "query_failed"
-			if strings.Contains(diagnostic, "t3518 no_data:") {
-				status = "no_data"
-			}
-			result := fiber.Map{
-				"source": "ls-t3518", "candles": []any{}, "unavailable": true,
-				"unavailable_reason": "LS index series is unavailable",
-				"diagnostic":         diagnostic, "series_status": status,
-			}
-			// Display clients receive the last observation, while automatic readers
-			// still see unavailable + an empty candles input.
-			if kept, ok := withLastIndexObservation(cacheKey, result); ok {
-				return c.JSON(kept)
-			}
-			// A provider "no data" answer (e.g. no intraday bars for SPX/DJI) is an
-			// expected empty series, not a service outage: 200 keeps the browser
-			// console clean while unavailable + empty candles still tell readers.
-			if status == "no_data" {
-				return c.JSON(result)
-			}
-			return c.Status(fiber.StatusServiceUnavailable).JSON(result)
-		}
-		result := fiber.Map{
-			"source": "ls-t3518", "code": code, "timeframe": timeframe,
-			"candles": payload["candles"], "count": len(asArray(payload["candles"])),
-			"pages": payload["pages"], "truncated": payload["truncated"],
-		}
-		forming, hasForming := payload["forming_bars"]
-		if hasForming {
-			result["forming_bars"] = forming
-		}
-		candles := asArray(payload["candles"])
-		var evidence *indexEvidence
-		if received := asMap(payload["latest_received"]); received != nil {
-			evidence = parseIndexEvidence(int64(parseFloat64Loose(received["ts"])), asString(received["at"]))
-		}
-		// Every candle of this answer was delivered by the provider just now.
-		// Bind snapshot adoption and TTL cache publication to the same atomic decision
-		// so a delayed older response never overwrites a newer cached correction.
-		recordIndexObservationAndCache(
-			cacheKey,
-			"LS-index",
-			indexSnapshot{
-				candles:    payload["candles"],
-				forming:    forming,
-				latest:     indexCandleFromMap(asMap(candles[len(candles)-1])),
-				generation: generation,
-			},
-			evidence,
-			true,
-			result,
-			overseasIndexSeriesCacheTTL,
-			overseasIndexSeriesCacheStaleTTL,
-		)
-		return c.JSON(cloneMarketPayload(result))
+		return overseasIndexBoardFirstScreen(c, d, code, timeframe, count, cacheKey)
 	}
+}
+
+// overseasIndexBoardFirstScreen serves the board's first screen from the shared
+// stored history (core history-cache), on the interactive lane with a 3-page cap.
+// Lookback is calendar days from the New York date so holidays and half days
+// still yield the requested bar count. The observation key carries no from/to,
+// so a date change never hides the previous day's last observation.
+func overseasIndexBoardFirstScreen(c *fiber.Ctx, d *Deps, code, timeframe string, count int, cacheKey string) error {
+	symbol := map[string]string{"SPX": "SPI@SPX", "COMP": "NAS@IXIC", "IXIC": "NAS@IXIC", "DJI": "DJI@DJI", "SOXX": "USI@SOXX"}[code]
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return errJSON(c, fiber.StatusServiceUnavailable, "index timezone unavailable")
+	}
+	now := time.Now()
+	minute := strings.HasSuffix(timeframe, "m")
+	period := map[string]string{"1d": "D", "1w": "W", "1mo": "M"}[timeframe]
+	var calDays int
+	switch {
+	case minute:
+		minutes, _ := strconv.Atoi(strings.TrimSuffix(timeframe, "m"))
+		perDay := 390 / minutes
+		if perDay < 1 {
+			perDay = 1
+		}
+		calDays = ((count+perDay-1)/perDay)*7/5 + 14
+		period = timeframe
+	case timeframe == "1d":
+		calDays = count*7/5 + 21
+	case timeframe == "1w":
+		calDays = count*7 + 35
+	default:
+		calDays = count*32 + 65
+	}
+	nyNow := now.In(zone)
+	to := nyNow.Format("20060102")
+	from := nyNow.AddDate(0, 0, -calDays).Format("20060102")
+	cached, note := fetchIndexChartCacheWithOptions(c.UserContext(), d, symbol, period, from, to, now,
+		indexCacheOptions{CallLane: "interactive-market-data", MaxPages: 3})
+	bars, displayOnly := selectIndexHistoryBars(cached)
+	if note != "" || cached.Health == "query_failed" || len(bars) == 0 {
+		status := "no_data"
+		if note != "" || cached.Health == "query_failed" ||
+			strings.HasPrefix(cached.Reason, "provider_response_invalid") ||
+			strings.HasPrefix(cached.Reason, "provider_query_failed") ||
+			strings.HasPrefix(cached.Reason, "history_consumer_expired") {
+			status = "query_failed"
+		}
+		failure := fiber.Map{
+			"source": "history-cache:LS", "candles": []any{}, "unavailable": true,
+			"unavailable_reason": "LS index series is unavailable",
+			"diagnostic":         note, "series_status": status,
+			"cache_health": cached.Health, "cache_reason": cached.Reason,
+		}
+		if kept, ok := withLastIndexObservation(cacheKey, failure); ok {
+			return c.JSON(kept)
+		}
+		if status == "no_data" {
+			return c.JSON(failure)
+		}
+		return c.Status(fiber.StatusServiceUnavailable).JSON(failure)
+	}
+	if len(bars) > count {
+		bars = bars[len(bars)-count:]
+	}
+	candles := make([]any, 0, len(bars))
+	var forming any
+	formingBars := []any{}
+	for _, bar := range bars {
+		candles = append(candles, bar.Candle)
+		if bar.State == "Forming" {
+			formingBars = append(formingBars, bar.Candle)
+		}
+	}
+	if !minute {
+		forming = formingBars
+	}
+	last := time.Unix(bars[len(bars)-1].Candle.Ts, 0).UTC()
+	if minute {
+		last = last.In(zone)
+	}
+	result := fiber.Map{
+		"source": "history-cache:LS", "code": code, "timeframe": timeframe,
+		"candles": candles, "count": len(candles), "pages": cached.ProviderCalls,
+		"truncated":    cached.Reason == "history_backfill_in_progress",
+		"cache_health": cached.Health, "cache_verified": cached.Verified,
+		"display_only": true, "cache_reason": cached.Reason,
+		"data_as_of": last.Format("20060102"),
+	}
+	if forming != nil {
+		result["forming_bars"] = forming
+	}
+	if displayOnly {
+		result["candles"] = []any{}
+		result["display_bars"] = candles
+		result["stale"] = true
+		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
+	}
+	latestCandle := bars[len(bars)-1].Candle
+	snapshot := indexSnapshot{candles: candles, forming: forming, latest: indexCandle{Ts: latestCandle.Ts,
+		Open: latestCandle.Open, High: latestCandle.High, Low: latestCandle.Low, Close: latestCandle.Close, Volume: latestCandle.Volume}}
+	// Adoption of the snapshot and publication to the 60 s cache are one decision
+	// (lock order marketDataCache.mu -> indexObservations.Mutex): a delayed older
+	// response never overwrites a newer cached correction, and a replay of stored
+	// bars (no receipt in this call) is shown but never cached.
+	marketDataCache.mu.Lock()
+	outcome := recordHistoryIndexObservation(cacheKey, historyObservationInput{
+		snapshot: snapshot, bars: bars, displayOnly: displayOnly,
+		rawLatestReceived: cached.LatestReceived, rawRevision: cached.ObservationRevision,
+	})
+	if outcome.observedAt != "" {
+		result["observed_at"] = outcome.observedAt
+	}
+	if outcome.wrote && !displayOnly {
+		now := time.Now()
+		marketDataCache.items[cacheKey] = marketCacheEntry{trID: "LS-index", payload: cloneMarketPayload(result),
+			expiresAt: now.Add(overseasIndexSeriesCacheTTL), staleUntil: now.Add(overseasIndexSeriesCacheStaleTTL)}
+	}
+	marketDataCache.mu.Unlock()
+	return c.JSON(cloneMarketPayload(result))
 }
 
 // Every overseas index route keeps its last observation in one place: a refresh

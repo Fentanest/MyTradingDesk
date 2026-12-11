@@ -263,6 +263,10 @@ pub(crate) struct HttpRequest {
     pub desk: Option<crate::ls_overseas_chart::desk::DeskHistoryRequest>,
     #[serde(default)]
     pub display_acquisition: Option<super::display_acquisition::Input>,
+    #[serde(default)]
+    pub call_lane: Option<String>,
+    #[serde(default)]
+    pub max_pages: Option<usize>,
 }
 fn some_control<'de, D: serde::Deserializer<'de>>(
     d: D,

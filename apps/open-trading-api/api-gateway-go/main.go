@@ -13,6 +13,7 @@ package main
 
 import (
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/credentialstatus"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	lsbroker "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
@@ -37,6 +39,11 @@ import (
 )
 
 func main() {
+	// Deployed containers are IPv4-only. Pin the shared default transport too,
+	// so handlers that build ad-hoc clients from it never emit AAAA queries.
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		t.DialContext = netdial.WrapDialContext(t.DialContext)
+	}
 	if err := orderguard.CheckResponseContract(); err != nil {
 		log.Fatalf("order response contract startup validation failed: %v", err)
 	}
@@ -104,6 +111,9 @@ func main() {
 	wtsCalendar.Start(deps)
 	deps.OrderAuthority = &handlers.OrderAuthority{Calendar: wtsCalendar, Membership: &handlers.NxtOrderMembership{}}
 	deps.OrderAuthority.Membership.Start(deps)
+	deps.OrderAccountRef = handlers.DefaultOrderAccountRef(deps)
+	deps.OrderReconcile = handlers.NewOrderReconcileService(deps.DataRoot)
+	deps.OrderReconcile.SetPageSource(handlers.NewBrokerReconcileSource(deps, deps.OrderReconcile))
 
 	// Optional LS realtime market-data bus (Redis). Nil when REDIS_URL is unset so
 	// the gateway keeps working KIS-only.
@@ -138,6 +148,7 @@ func main() {
 	handlers.ConfigureFillStream(deps)
 	handlers.RegisterFillStreamInternal(app, deps)
 	handlers.RegisterOrderInputInternal(app, deps)
+	handlers.RegisterOrderReconcileInternal(app, deps)
 	handlers.RegisterHealth(app, deps, cfg != nil)
 	app.Get("/metrics", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
@@ -192,6 +203,7 @@ func main() {
 	// Authentication is installed on the entire operator group once. Handlers
 	// below it cannot accidentally expose a mutation or manual credential probe.
 	handlers.RegisterSystemOps(api.Group("/system/ops", deps.Operator.RequireOperator), deps)
+	handlers.RegisterOrderReconcilePublic(api.Group("/orders", handlers.RequireExecutionProvider(deps)), deps)
 
 	// Core-owned ingestion writer provider adapters. These are service-private
 	// read-only market-data routes and never live below /api.
