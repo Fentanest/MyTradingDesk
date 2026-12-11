@@ -572,3 +572,27 @@ func TestTossStopRequiresPositiveSellStopAndLimit(t *testing.T) {
 		t.Fatalf("invalid stops reached the wire: %v", h.mutations())
 	}
 }
+
+// B2: Toss ORDERING ("조건 충족 — 주문 생성 진행 중") or leg ORDERED without a
+// triggeredOrderId yet MUST stay unresolved with ChildrenComplete=false, NEVER
+// confirmed as an untriggered live stop with filled=0.
+func TestTossStopOrderingWithoutTriggeredChildStaysUnresolved(t *testing.T) {
+	place := stopCommand{
+		Scope: tossStopScopeFixture, OperationID: "op-ordering", Purpose: orderguard.DecisionInput,
+		Symbol: "005930", TradingDate: "20261211", Venue: "KRX", Side: "SELL",
+		Quantity: 10, TriggerPrice: 69000, LimitPrice: 68900,
+	}
+	for name, tc := range map[string]struct{ state, legState string }{
+		"group_ordering": {"ORDERING", "ORDERING"},
+		"leg_ordering":   {"WATCHING", "ORDERING"},
+		"leg_ordered":    {"WATCHING", "ORDERED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			obs := tossObservation(t, place, tossReceipt("CO-1"),
+				stopEvidencePage{"toss_conditional", tossConditionalPage(tossConditionalRow("CO-1", tc.state, tc.legState, "", ""))})
+			if obs.ChildrenComplete || obs.Decision.Status == "confirmed" || obs.Input.State == "live" {
+				t.Fatalf("%s must remain unresolved with ChildrenComplete=false: obs=%+v", name, obs)
+			}
+		})
+	}
+}

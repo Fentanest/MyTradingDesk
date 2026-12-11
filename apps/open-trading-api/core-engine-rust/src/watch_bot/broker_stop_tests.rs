@@ -1552,3 +1552,91 @@ async fn t18_triggered_child_applies_once_and_foreign_order_is_untouched() {
     assert_eq!(owned(&job), 7);
     assert_eq!(foreign_before, facts(&job));
 }
+
+// B3: US broker-stop reconciliation (both reconcile_resting during Toss US
+// daytime after 20:00 ET and resolve_unresolved_submission when ET is previous
+// day relative to KST) MUST use stop_trading_date_yyyymmdd, never KST or et_date.
+#[tokio::test]
+async fn b3_us_stop_reconcile_uses_broker_stop_trading_date_across_daytime_and_kst_rollover() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+    let _guard = crate::history_cache::lock_owner_tests();
+    let test_temp = crate::test_temp::TestTempDir::new("b3-us-stop-reconcile-date");
+    let key = test_temp.path().join("key");
+    std::fs::write(&key, vec![b'k'; 64]).unwrap();
+    struct RestoreKey(Option<std::ffi::OsString>);
+    impl Drop for RestoreKey {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("FILL_STREAM_SECRET_FILE", v),
+                None => std::env::remove_var("FILL_STREAM_SECRET_FILE"),
+            }
+        }
+    }
+    let _restore = RestoreKey(std::env::var_os("FILL_STREAM_SECRET_FILE"));
+    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = seen.clone();
+    let app = Router::new().route("/internal/watch-bot/stop/reconcile", post(move |Json(body): Json<Value>| {
+        let sink = sink.clone();
+        async move {
+            sink.lock().unwrap().push(body);
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"code":"stop_reconcile_unverified"})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+    let engine = crate::series_fetch::tests::n7f_test_state(test_temp.path(), &base);
+    let manager = WatchBotManager::default();
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+    let cycle = Cycle {
+        gateway: StopGateway {
+            state: &engine, user_id: "u", mode: "prod", provider: "toss",
+            profile: "prod", account: "TEST-ACCT", job_id: "job", market: "us",
+        },
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        money: WatchBotMoney::USD,
+        costs: &costs,
+    };
+
+    // (a) Toss US daytime at 2026-12-10 22:00 EST (ET date=20261210, trading_date=20261211).
+    let mut job_resting: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","execution_provider":"toss","stocks":[{"code":"AAPL","exchange":"NAS"}]},
+        "stocks":[{"code":"AAPL","broker_stop_order_no":"CO-1"}],
+        "fills":[
+          {"id":"stop-op-1","timestamp":"2026-12-10T22:00:00-05:00","stock_code":"AAPL","side":"SELL",
+           "provider":"toss","profile":"prod","account":"TEST-ACCT","order_id":"CO-1",
+           "parent_stop_order_id":"CO-1","is_broker_stop_ledger":true,
+           "submitted_quantity":5,"quantity":0,"price":0,"remaining_quantity":5,
+           "reconciliation_status":"submitted"}]
+    })).unwrap();
+    let mut row_resting = job_resting.stocks[0].clone();
+    let mut rev = 1;
+    let _ = cycle.reconcile_resting(&manager, &mut job_resting, &mut rev, &mut row_resting, false).await;
+
+    // (b) US regular at 2026-12-10 11:00 EST = 2026-12-11 01:00 KST (trading_date=20261210, NOT KST 20261211).
+    let mut job_unknown: WatchBotPersistedJob = serde_json::from_value(json!({
+        "config":{"id":"job","name":"job","strategy_name":"fixture","execution_provider":"toss","stocks":[{"code":"AAPL","exchange":"NAS"}]},
+        "stocks":[{"code":"AAPL"}],
+        "fills":[
+          {"id":"parent-buy","client_intent_id":"parent-buy","timestamp":"2026-12-10T11:00:00-05:00",
+           "stock_code":"AAPL","side":"BUY","provider":"toss","profile":"prod","account":"TEST-ACCT",
+           "order_id":"BUY-1","submitted_quantity":5,"quantity":5,"price":210.0,"gross_amount":10500000,"amount":10500000,
+           "remaining_quantity":0,"reconciliation_status":"filled",
+           "broker_stop_intent":{
+             "id":"parent-buy:broker-stop","state":"submission_unknown","created_at":"2026-12-10T11:00:00-05:00",
+             "venue":"NAS","quantity":5,"trigger_price":2000000,"limit_price":2000000
+           }}]
+    })).unwrap();
+    let mut row_unknown = job_unknown.stocks[0].clone();
+    let _ = cycle.resolve_unresolved_submission(&manager, &mut job_unknown, &mut rev, &mut row_unknown).await;
+
+    server.abort();
+    let reqs = seen.lock().unwrap();
+    assert_eq!(reqs.len(), 2, "expected 2 reconcile requests: {reqs:?}");
+    assert_eq!(reqs[0]["trading_date"], "20261211", "toss/us daytime 22:00 ET must query next US trading_date 20261211");
+    assert_eq!(reqs[1]["trading_date"], "20261210", "US regular 11:00 ET (=KST next day 01:00) must query 20261210, not KST 20261211");
+}

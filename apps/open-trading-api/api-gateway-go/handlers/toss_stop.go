@@ -152,11 +152,16 @@ func placeTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market, venue, exp
 	}
 	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, "/api/v1/conditional-orders", body, true)
 	if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" && len(responseRaw) > 0 {
-		status := fiber.StatusOK
-		if err != nil {
-			status = brokerErrorStatus(err)
+		var respErr *orderguard.ResponseError
+		if errors.As(err, &respErr) {
+			d.recordReconcileDecision(opID, respErr.Decision, responseRaw)
+		} else {
+			status := fiber.StatusOK
+			if err != nil {
+				status = brokerErrorStatus(err)
+			}
+			d.recordReconcileHttpOutcome(opID, "toss", "/api/v1/conditional-orders", "", status, responseRaw)
 		}
-		d.recordReconcileHttpOutcome(opID, "toss", "/api/v1/conditional-orders", "", status, responseRaw)
 		c.Locals(reconcileRecordedKey{}, true)
 	}
 	err = preserveCommonOrderResponse(d, responseRaw, err)
@@ -202,11 +207,16 @@ func cancelTossConditionalStop(c *fiber.Ctx, d *Deps, profile, market string, st
 	cancelPath := "/api/v1/conditional-orders/" + url.PathEscape(id)
 	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodDelete, cancelPath, nil, true)
 	if opID, _ := c.Locals(reconcileOpKey{}).(string); opID != "" && (err == nil || len(responseRaw) > 0) {
-		status := fiber.StatusNoContent
-		if err != nil {
-			status = brokerErrorStatus(err)
+		var respErr *orderguard.ResponseError
+		if errors.As(err, &respErr) {
+			d.recordReconcileDecision(opID, respErr.Decision, responseRaw)
+		} else {
+			status := fiber.StatusNoContent
+			if err != nil {
+				status = brokerErrorStatus(err)
+			}
+			d.recordReconcileDecision(opID, orderguard.ClassifyTossConditionalCancel(cancelPath, status, responseRaw, true), responseRaw)
 		}
-		d.recordReconcileDecision(opID, orderguard.ClassifyTossConditionalCancel(cancelPath, status, responseRaw, true), responseRaw)
 		c.Locals(reconcileRecordedKey{}, true)
 	}
 	err = preserveCommonOrderResponse(d, responseRaw, err)
@@ -477,11 +487,16 @@ func assembleTossStopObservation(contract reconcile.Contract, scope stopScope, r
 			// REJECTED, REPLACED, *_REJECTED or an unknown code is not proof.
 			result.ChildrenComplete = false
 		}
-	case state == "WATCHING" || state == "PAUSED" || state == "ORDERING":
+	case (state == "WATCHING" || state == "PAUSED") && (legState == "WATCHING" || legState == "PAUSED"):
 		if ordered != nil {
 			result.FilledQty, result.ChildRemaining = &zero, ordered
 			in.Filled, in.Remaining, in.State = "0", in.Ordered, "live"
 		}
+	case state == "ORDERING" || legState == "ORDERING" || legState == "ORDERED":
+		// docs/broker-apis/toss_openapi.json:12846: ORDERING = condition triggered,
+		// child order creation in progress (triggeredOrderId may still be null).
+		// Never confirm filled=0 / live until the child order is observed.
+		result.ChildrenComplete = false
 	case (state == "EXPIRED" || state == "COMPLETED") && (legState == "CANCELED" || legState == "EXPIRED"):
 		// Cancelled or expired before any trigger: no child order exists.
 		if ordered != nil {

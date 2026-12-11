@@ -822,6 +822,16 @@ pub(super) fn normalize_upsert_request(
                     .to_string(),
             );
         }
+        if money.is_us() {
+            if let Some(stop_price) = request.protective_stop_price {
+                if super::WatchBotMoney::to_ledger_usd4_exact(stop_price).is_none() {
+                    return Err(
+                        "미장 증권사 손절가는 $0.0001 이상 소수점 4자리 이하의 정확한 값으로 입력해야 합니다."
+                            .to_string(),
+                    );
+                }
+            }
+        }
     }
     request.interval_seconds = request.interval_seconds.max(MIN_INTERVAL_SECONDS);
     request.quantity_per_trade = request.quantity_per_trade.map(|value| value.max(1));
@@ -1537,6 +1547,22 @@ mod b4_tests {
             })).unwrap();
             let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
             assert_eq!(result.is_ok(), allowed, "{provider}/{symbol}: {result:?}");
+        }
+        // B1: US broker-stop price must be exact to 4 decimal places and >= $0.0001.
+        for (price, allowed) in [
+            (0.0001, true),
+            (100.0001, true),
+            (0.00004, false),
+            (100.00005, false),
+            (128.00005, false),
+        ] {
+            let mut request: UpsertWatchBotJobRequest = serde_json::from_value(serde_json::json!({
+                "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
+                "stocks":[{"code":"AAPL","exchange":"NAS"}], "market_session":"regular",
+                "execution_provider":"toss", "use_broker_stop":true, "protective_stop_price":price,
+            })).unwrap();
+            let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            assert_eq!(result.is_ok(), allowed, "price {price}: {result:?}");
         }
     }
 }

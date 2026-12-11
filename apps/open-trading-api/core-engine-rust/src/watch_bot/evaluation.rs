@@ -3592,7 +3592,16 @@ impl WatchBotManager {
                         .or_else(|| explicit_domestic_venue.as_ref().map(|choice| choice.0.as_str()))
                         .unwrap_or(us_exit_venue);
                     let exit_limit = if order_is_limit && !native_route.is_some_and(|route| route.1) {
-                        if money.is_us() { money.to_ledger(limit_price) } else { limit_price.round().max(1.0) as u64 }
+                        if money.is_us() {
+                            let Some(exact) = super::WatchBotMoney::to_ledger_usd4_exact(limit_price) else {
+                                broker_stop::record_symbol_failure(row, "미장 보호 청산 지정가가 소수점 4자리 범위를 벗어났습니다".into())?;
+                                stop_blocked.insert(row.code.to_uppercase());
+                                continue;
+                            };
+                            exact
+                        } else {
+                            limit_price.round().max(1.0) as u64
+                        }
                     } else { 0 };
                     let command = serde_json::json!({
                         "operation_id": intent_id, "scope": scope, "symbol": row.code,
@@ -3794,9 +3803,12 @@ impl WatchBotManager {
                         {
                             if let Some(stop) = broker_stop_price.filter(|p| p.is_finite() && *p > 0.0) {
                                 let stop_quantity = quantity;
-                                // KR: 정수 원, US: USD 10_000 고정소수점(money.to_ledger).
+                                // KR: 정수 원, US: exact USD×10_000 고정소수점(소수 4자리 초과·<$0.0001·오버플로우 차단).
                                 let stop_limit = if money.is_us() {
-                                    money.to_ledger(stop)
+                                    let Some(exact) = super::WatchBotMoney::to_ledger_usd4_exact(stop) else {
+                                        continue;
+                                    };
+                                    exact
                                 } else {
                                     stop.round().max(1.0) as u64
                                 };

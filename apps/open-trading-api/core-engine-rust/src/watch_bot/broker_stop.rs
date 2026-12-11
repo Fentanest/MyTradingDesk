@@ -380,14 +380,18 @@ pub(in crate::watch_bot) fn record_symbol_failure(row: &mut WatchBotStockRuntime
 }
 
 impl Cycle<'_> {
-    fn date(&self) -> String {
-        let now = super::super::order_candle_guard::now();
+    fn date_for(&self, at: chrono::DateTime<chrono::Utc>) -> String {
         if self.gateway.market == "us" {
-            // Kiwoom US broker business day (ET 20:30 rollover). Unknown → empty (fail-closed).
-            return crate::us_session::stop_trading_date_yyyymmdd(self.gateway.provider, now.timestamp())
+            // Broker-stop scope trading date (toss=US trading day, kiwoom=ET 20:30 rollover).
+            // Unknown → empty (fail-closed).
+            return crate::us_session::stop_trading_date_yyyymmdd(self.gateway.provider, at.timestamp())
                 .unwrap_or_default();
         }
-        now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
+        at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
+    }
+
+    fn date(&self) -> String {
+        self.date_for(super::super::order_candle_guard::now())
     }
 
     pub(in crate::watch_bot) async fn save(
@@ -805,12 +809,11 @@ impl Cycle<'_> {
             return Ok(());
         }
         let date = chrono::DateTime::parse_from_rfc3339(&created)
-            .map(|at| {
-                at.with_timezone(&chrono_tz::Asia::Seoul)
-                    .format("%Y%m%d")
-                    .to_string()
-            })
+            .map(|at| self.date_for(at.with_timezone(&chrono::Utc)))
             .unwrap_or_else(|_| self.date());
+        if date.is_empty() {
+            return Ok(());
+        }
         let scope = self.gateway.scope(&row.code, &date);
         // An unregistered legacy attempt or an unavailable query stays
         // unresolved: no second stop is ever sent.
@@ -1106,7 +1109,12 @@ impl Cycle<'_> {
         };
         let Some(ordered) = fill.submitted_quantity else { return Err("보호 주문 원수량 미확인".into()) };
         let operation = fill.id.clone();
-        let trading_date = super::super::reconcile::fill_order_date(fill);
+        let trading_date = chrono::DateTime::parse_from_rfc3339(&fill.timestamp)
+            .map(|at| self.date_for(at.with_timezone(&chrono::Utc)))
+            .unwrap_or_else(|_| super::super::reconcile::fill_order_date(fill));
+        if trading_date.is_empty() {
+            return Ok(());
+        }
         let scope = self.gateway.scope(&row.code, &trading_date);
         let observation: Observation = self
             .gateway

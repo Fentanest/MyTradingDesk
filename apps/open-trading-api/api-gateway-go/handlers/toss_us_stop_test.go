@@ -103,6 +103,15 @@ func TestTossUSStopSignedInitialStopOpensEverySessionAndNothingElse(t *testing.T
 		"weekend":       {"2026-12-12 11:00:00", n6Calendar{}},
 		"holiday":       {"2026-12-10 11:00:00", n6Calendar{state: map[string]string{"regular": "KnownClosed"}}},
 		"calendar gone": {"2026-12-10 11:00:00", n6Calendar{state: map[string]string{"regular": "Unknown"}}},
+		// O1: early-close day (Black Friday 2026-11-27, after closes 17:00 ET) at 17:30 ET must fail closed.
+		"after early close": {
+			"2026-11-27 17:30:00",
+			hotfixBSpecialEntry("us", "regular", "20261127", []boundaryWindow{
+				{"premarket", "04:00:00", "09:30:00"},
+				{"regular", "09:30:00", "13:00:00"},
+				{"after", "13:00:00", "17:00:00"},
+			}, nil),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := etInstant(t, tc.at)
@@ -418,5 +427,33 @@ func TestTossUSStopRestoreSendsStopInEveryOpenSessionOnly(t *testing.T) {
 				t.Fatalf("restore outside an open session sent: HTTP %d %s", status, body)
 			}
 		})
+	}
+}
+
+func TestTossUSStopOrderingWithoutTriggeredChildStaysUnresolved(t *testing.T) {
+	contract, err := readStopContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopeStr := tossUSScope("20261210")
+	scope, err := parseStopScope(scopeStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := stopRecord{
+		Command: stopCommand{
+			Scope: scopeStr, OperationID: "op-us-ordering", Purpose: orderguard.DecisionInput,
+			Symbol: "AAPL", TradingDate: "20261210", Venue: "NAS", Side: "SELL",
+			Quantity: 5, TriggerPrice: 2_100_500, LimitPrice: 2_099_500,
+		},
+		Attempted: true,
+		Receipt:   json.RawMessage(tossReceipt("CO-1")),
+	}
+	page := preserveStopFixture(t, contract, "toss_conditional", tossConditionalPage(tossUSRow("CO-1", "ORDERING", "ORDERING", "")))
+	obs := assembleTossStopObservation(contract, scope, record, stopEvidence{
+		Scope: scopeStr, Complete: true, QueryVenue: "NAS", Pages: []reconcile.Page{page},
+	})
+	if obs.ChildrenComplete || obs.Decision.Status == "confirmed" || obs.Input.State == "live" {
+		t.Fatalf("US ORDERING without triggeredOrderId must stay unresolved: obs=%+v", obs)
 	}
 }

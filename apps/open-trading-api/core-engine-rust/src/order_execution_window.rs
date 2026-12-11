@@ -781,6 +781,7 @@ mod tests {
         for time in [
             "2026-10-10T10:00:00-04:00", // 토요일
             "2026-10-11T12:00:00-04:00", // 일요일 낮
+            "2026-11-27T17:30:00-05:00", // O1: 조기 폐장일(Black Friday) 애프터 종료(17:00 ET) 이후
         ] {
             assert!(for_gateway(root, "us", "toss", &stop, at(time)).is_err(), "toss closed {time}");
         }
