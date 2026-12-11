@@ -946,6 +946,26 @@ impl RowIsolationStats {
     }
 }
 
+/// `ST_BOND_CODE` fixed-width CP949 row: the real `bond_code.mst` rows are 107 bytes
+/// (`[0..82]` parsed here, `[82..]` = sale_date/srfc_intrt/rdmt_rate blanks + a trailing
+/// `'N'` flag). Offsets are byte offsets; trailing blanks must never be trimmed away
+/// before slicing, because `F9MM` rows have blank dates and the tail is not name-relative.
+const KIS_BOND_MIN_BYTES: usize = 82;
+
+fn parse_kis_bond_row(line_bytes: &[u8]) -> Result<DomesticBondMasterRecord> {
+    const CTX: &str = "bond master";
+    Ok(DomesticBondMasterRecord {
+        bond_type: decode_cp949_slice(&line_bytes[0..2], CTX)?,
+        bond_class_code: decode_cp949_slice(&line_bytes[2..4], CTX)?,
+        code: decode_cp949_slice(&line_bytes[4..16], CTX)?.to_uppercase(),
+        name: decode_cp949_slice(&line_bytes[16..56], CTX)?,
+        interest_class_code: decode_cp949_slice(&line_bytes[56..58], CTX)?,
+        listed_date: decode_cp949_slice(&line_bytes[58..66], CTX)?,
+        issue_date: decode_cp949_slice(&line_bytes[66..74], CTX)?,
+        maturity_date: decode_cp949_slice(&line_bytes[74..82], CTX)?,
+    })
+}
+
 pub fn parse_kis_bond_master(bytes: &[u8]) -> Result<Vec<DomesticBondMasterRecord>> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -955,67 +975,25 @@ pub fn parse_kis_bond_master(bytes: &[u8]) -> Result<Vec<DomesticBondMasterRecor
         if line_bytes.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(line_bytes);
-        if errors {
-            stats.record_invalid_cp949("invalid CP949 bond master");
-            continue;
-        }
-        let trimmed = decoded.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let chars: Vec<char> = trimmed.chars().collect();
-        let len = chars.len();
-        if len < 42 {
+        if line_bytes.len() < KIS_BOND_MIN_BYTES {
             stats.record_truncated("truncated KIS bond master record");
             continue;
         }
-        let bond_type: String = chars[0..2].iter().collect::<String>().trim().to_string();
-        let bond_class_code: String = chars[2..4].iter().collect::<String>().trim().to_string();
-        let code: String = chars[4..16].iter().collect::<String>().trim().to_uppercase();
-        let name: String = chars[16..len - 26]
-            .iter()
-            .collect::<String>()
-            .trim_end()
-            .to_string();
-        let interest_class_code: String = chars[len - 26..len - 24]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_string();
-        let listed_date: String = chars[len - 24..len - 16]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_string();
-        let issue_date: String = chars[len - 16..len - 8]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_string();
-        let maturity_date: String = chars[len - 8..len]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_string();
-
-        if code.is_empty() || name.trim().is_empty() {
+        let record = match parse_kis_bond_row(line_bytes) {
+            Ok(record) => record,
+            Err(err) => {
+                stats.record_invalid_cp949(err.to_string());
+                continue;
+            }
+        };
+        if record.code.is_empty() || record.name.is_empty() {
             stats.record_empty_fields("empty KIS bond master code/name");
             continue;
         }
-        if !seen.insert(code.clone()) {
+        if !seen.insert(record.code.clone()) {
             continue;
         }
-        out.push(DomesticBondMasterRecord {
-            code,
-            name,
-            bond_type,
-            bond_class_code,
-            interest_class_code,
-            listed_date,
-            issue_date,
-            maturity_date,
-        });
+        out.push(record);
     }
     stats.finish("KIS bond master", out)
 }
@@ -1632,12 +1610,30 @@ mod stage2_master_tests {
         bytes
     }
 
+    /// Real `ST_BOND_CODE` layout: 107 bytes = 82 parsed + 24 blanks + `'N'` flag.
     fn bond_line(cols: [&str; 8]) -> Vec<u8> {
+        let mut row = bond_line_82(cols);
+        row.extend_from_slice(&[b' '; 24]);
+        row.push(b'N');
+        row.push(b'\n');
+        assert_eq!(row.len(), 108);
+        row
+    }
+
+    /// Minimal 82-byte row (no trailing 25 bytes).
+    fn bond_line_82(cols: [&str; 8]) -> Vec<u8> {
         let [bond_type, cls, code, name, int_cls, listed, issue, maturity] = cols;
-        let text = format!(
-            "{bond_type:2}{cls:2}{code:12}{name}  {int_cls:2}{listed:8}{issue:8}{maturity:8}\n"
-        );
-        encode_cp949(&text)
+        let mut row = Vec::with_capacity(108);
+        row.extend_from_slice(&pad_cp949(bond_type, 2));
+        row.extend_from_slice(&pad_cp949(cls, 2));
+        row.extend_from_slice(&pad_cp949(code, 12));
+        row.extend_from_slice(&pad_cp949(name, 40));
+        row.extend_from_slice(&pad_cp949(int_cls, 2));
+        row.extend_from_slice(&pad_cp949(listed, 8));
+        row.extend_from_slice(&pad_cp949(issue, 8));
+        row.extend_from_slice(&pad_cp949(maturity, 8));
+        assert_eq!(row.len(), 82);
+        row
     }
 
     fn commodity_line(cols: [&str; 10]) -> Vec<u8> {
@@ -1711,10 +1707,80 @@ mod stage2_master_tests {
             .unwrap_err()
             .to_string()
             .contains("truncated"));
-        assert!(parse_kis_bond_master(&[0xff, 0xfe])
+        let mut bom_row = vec![0xff, 0xfe];
+        bom_row.resize(107, b' ');
+        assert!(parse_kis_bond_master(&bom_row)
             .unwrap_err()
             .to_string()
             .contains("CP949"));
+    }
+
+    #[test]
+    fn bond_master_real_107_byte_rows_keep_dates_clear_of_trailing_flag() {
+        // Real rows end with 24 blanks + 'N' (107 bytes, no '\n' on the last one).
+        let mut a = bond_line(["F9", "02", "KR101701D716", "국민주택2종17-01", "12", "20170102", "20170131", "20270131"]);
+        a.pop(); // drop '\n' -> `'N'` is the last byte of the 107-byte row
+        let mut b = bond_line(["F9", "04", "KR6348371EB6", "엔켐14CB", "13", "20241202", "20241129", "20291129"]);
+        b.pop();
+        let bytes = [a, vec![b'\n'], b, vec![b'\n']].concat();
+        let rows = parse_kis_bond_master(&bytes).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].bond_type, "F9");
+        assert_eq!(rows[0].bond_class_code, "02");
+        assert_eq!(rows[0].code, "KR101701D716");
+        assert_eq!(rows[0].name, "국민주택2종17-01");
+        assert_eq!(rows[0].interest_class_code, "12");
+        assert_eq!(rows[0].listed_date, "20170102");
+        assert_eq!(rows[0].issue_date, "20170131");
+        assert_eq!(rows[0].maturity_date, "20270131");
+        assert_eq!(rows[1].code, "KR6348371EB6");
+        assert_eq!(rows[1].name, "엔켐14CB");
+        assert_eq!(rows[1].interest_class_code, "13");
+        assert_eq!(rows[1].listed_date, "20241202");
+        assert_eq!(rows[1].issue_date, "20241129");
+        assert_eq!(rows[1].maturity_date, "20291129");
+    }
+
+    #[test]
+    fn bond_master_f9mm_blank_date_row_is_not_truncated() {
+        // `F9MML11         서울도철등당월물` + blanks = 107 bytes; every field after name is blank.
+        let mut row = encode_cp949("F9MML11         서울도철등당월물");
+        assert!(row.len() < 107);
+        row.resize(107, b' ');
+        row.push(b'\n');
+        let rows = parse_kis_bond_master(&row).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bond_type, "F9");
+        assert_eq!(rows[0].bond_class_code, "MM");
+        assert_eq!(rows[0].code, "L11");
+        assert_eq!(rows[0].name, "서울도철등당월물");
+        assert_eq!(rows[0].interest_class_code, "");
+        assert_eq!(rows[0].listed_date, "");
+        assert_eq!(rows[0].issue_date, "");
+        assert_eq!(rows[0].maturity_date, "");
+    }
+
+    #[test]
+    fn bond_master_full_width_name_and_minimal_82_byte_row_keep_offsets() {
+        let full_name = "가나다라마바사아자차카타파하거너더러머버"; // 20 Hangul = 40 CP949 bytes
+        assert_eq!(encode_cp949(full_name).len(), 40);
+        let bytes = [
+            bond_line(["A0", "CA", "KR6005931D31", full_name, "13", "20230315", "20230316", "20280317"]),
+            bond_line_82(["C0", "GA", "KR2033022D33", "최소행", "03", "20190910", "20190911", "20390912"]),
+        ]
+        .concat();
+        let rows = parse_kis_bond_master(&bytes).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, full_name);
+        assert_eq!(rows[0].interest_class_code, "13");
+        assert_eq!(rows[0].listed_date, "20230315");
+        assert_eq!(rows[0].issue_date, "20230316");
+        assert_eq!(rows[0].maturity_date, "20280317");
+        assert_eq!(rows[1].name, "최소행");
+        assert_eq!(rows[1].interest_class_code, "03");
+        assert_eq!(rows[1].listed_date, "20190910");
+        assert_eq!(rows[1].issue_date, "20190911");
+        assert_eq!(rows[1].maturity_date, "20390912");
     }
 
     #[test]
@@ -1918,7 +1984,7 @@ mod stage2_master_tests {
 
     fn invalid_cp949_line() -> Vec<u8> {
         let mut row = vec![0xff, 0xfe];
-        row.extend_from_slice(&[b'x'; 60]);
+        row.extend_from_slice(&[b'x'; 105]);
         row.push(b'\n');
         row
     }
