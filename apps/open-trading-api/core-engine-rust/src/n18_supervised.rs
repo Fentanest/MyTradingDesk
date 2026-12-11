@@ -340,6 +340,12 @@ fn complete_evidence(dir: &Path) -> Result<()> {
     let sent = DateTime::parse_from_rfc3339(&observed.sent_at)?;
     let completed = DateTime::parse_from_rfc3339(&observed.completed_at)?;
     let expires = DateTime::parse_from_rfc3339(&command.expires_at)?;
+    let valid_status = if observed.outcome == "outcome_unknown" {
+        (observed.http_status == 0 && response.is_empty())
+            || (100..=599).contains(&observed.http_status)
+    } else {
+        (100..=599).contains(&observed.http_status)
+    };
     if command.id.len() != 64
         || !command
             .id
@@ -360,7 +366,7 @@ fn complete_evidence(dir: &Path) -> Result<()> {
         || observed.request_id != command.id
         || !observed.sent
         || (observed.outcome != "observed" && observed.outcome != "rejected" && observed.outcome != "outcome_unknown")
-        || !(100..=599).contains(&observed.http_status)
+        || !valid_status
         || observed.request_sha256 != command.body_digest
         || digest(&request) != command.body_digest
         || digest(&binding) != command.credential_digest

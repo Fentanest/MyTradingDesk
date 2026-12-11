@@ -182,6 +182,10 @@ func TestD1ResumeSystemHaltRequiresIntegrityAndAudits(t *testing.T) {
 	if err != nil || !json.Valid(firstJSONLine(raw)) {
 		t.Fatalf("recovery audit missing: %v", err)
 	}
+	restarted, err := NewEvidenceStore(root, nil)
+	if err != nil || !restarted.Available() {
+		t.Fatalf("resumed store must stay available across restart (metadata files intact): available=%v err=%v", restarted != nil && restarted.Available(), err)
+	}
 
 	// Damaged artifacts forbid a system-halt resume.
 	broken := filepath.Join(t.TempDir(), "evidence")

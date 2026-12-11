@@ -116,13 +116,32 @@ func NewEvidenceStore(root string, clock Clock) (*EvidenceStore, error) {
 		return nil, e
 	}
 	for _, entry := range entries {
-		if entry.Name() == "HALTED" {
+		name := entry.Name()
+		if name == "HALTED" {
 			s.halted = true
+			continue
 		}
-		if entry.Name() == "locks" || !entry.IsDir() {
-			if entry.Name() != "HALTED" && entry.Name() != "locks" && !entry.IsDir() {
+		if name == "locks" {
+			continue
+		}
+		if name == "halt.state.json" {
+			raw, err := privateRead(filepath.Join(root, name), MaxCommandBytes)
+			var state struct {
+				Generation int64 `json:"generation"`
+			}
+			if err != nil || StrictDecode(raw, &state) != nil || state.Generation <= 0 {
 				s.halted = true
 			}
+			continue
+		}
+		if name == "recovery.log.jsonl" {
+			if _, err := privateRead(filepath.Join(root, name), MaxResponseBytes); err != nil {
+				s.halted = true
+			}
+			continue
+		}
+		if !entry.IsDir() {
+			s.halted = true
 			continue
 		}
 		dir := filepath.Join(root, entry.Name())

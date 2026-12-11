@@ -1210,13 +1210,8 @@ func (s *OrderReconcileService) Resume(in ReconcileResumeInput) error {
 			if in.Generation != h.Generation {
 				return ErrReconcileConflict
 			}
-			for _, op := range s.ops {
-				if op.ConnectionKey() != in.ConnectionKey {
-					continue
-				}
-				if err := s.verifyOperationEvidenceLocked(op); err != nil {
-					return &ReconcileError{Code: "evidence_integrity_failed", Message: "증거 무결성 검사에 실패해 재개할 수 없습니다"}
-				}
+			if err := s.verifyConnectionEvidenceLocked(in.ConnectionKey); err != nil {
+				return err
 			}
 			h.Halted = false
 			h.Resumable = false
@@ -1228,6 +1223,29 @@ func (s *OrderReconcileService) Resume(in ReconcileResumeInput) error {
 		}
 		return &ReconcileError{Code: "resume_target_invalid", Message: "재개 대상이 올바르지 않습니다"}
 	})
+}
+
+func (s *OrderReconcileService) verifyConnectionEvidenceLocked(connectionKey string) error {
+	for _, op := range s.ops {
+		if op.ConnectionKey() != connectionKey {
+			continue
+		}
+		if op.RawEvidenceError != "" && op.ReconcileStatus() == reconcileStatusUnresolved {
+			return &ReconcileError{Code: "evidence_integrity_failed", Message: "증거 손상 건이 해소되지 않아 재개할 수 없습니다"}
+		}
+		if err := s.verifyOperationEvidenceLocked(op); err != nil {
+			return &ReconcileError{Code: "evidence_integrity_failed", Message: "증거 무결성 검사에 실패해 재개할 수 없습니다"}
+		}
+	}
+	return nil
+}
+
+func (s *OrderReconcileService) connectionHaltResumableLocked(connectionKey string) bool {
+	h := s.halts[connectionKey]
+	if h == nil || !h.Halted {
+		return false
+	}
+	return s.verifyConnectionEvidenceLocked(connectionKey) == nil
 }
 
 func (s *OrderReconcileService) verifyEvidenceLocked(scopeKey string) error {
@@ -1420,15 +1438,20 @@ func (s *OrderReconcileService) Status(provider, profile, accountRef, market str
 		if h.Halted {
 			reason = "증거 기록 손상 · 대사 확인 필요"
 		}
-		dto.ConnectionHalt = ReconcileConnectionHaltDTO{ConnectionKey: provider + "|" + profile, Provider: provider, Profile: profile, Halted: h.Halted, Generation: h.Generation, ReasonLabel: reason, Resumable: h.Resumable, HaltedAt: h.HaltedAt}
+		resumable := s.connectionHaltResumableLocked(provider + "|" + profile)
+		dto.ConnectionHalt = ReconcileConnectionHaltDTO{ConnectionKey: provider + "|" + profile, Provider: provider, Profile: profile, Halted: h.Halted, Generation: h.Generation, ReasonLabel: reason, Resumable: resumable, HaltedAt: h.HaltedAt}
 	}
 	for _, l := range s.locks {
 		if !l.Locked || l.Provider != provider || l.Profile != profile || l.Market != market || (accountRef != "" && l.AccountRef != accountRef) {
 			continue
 		}
+		lockLabel := "주문 결과 미확인"
+		if l.Resumable {
+			lockLabel = "확정 · 재개 가능"
+		}
 		dto.SymbolLocks = append(dto.SymbolLocks, ReconcileSymbolLockDTO{
 			ScopeKey: l.ScopeKey, Symbol: l.Symbol, Locked: l.Locked, Resumable: l.Resumable, Generation: l.Generation,
-			StatusLabel: "주문 결과 미확인", LockedAt: l.LockedAt, UnresolvedCount: s.unresolvedInScope(l.ScopeKey),
+			StatusLabel: lockLabel, LockedAt: l.LockedAt, UnresolvedCount: s.unresolvedInScope(l.ScopeKey),
 		})
 	}
 	sort.Slice(dto.SymbolLocks, func(i, j int) bool { return dto.SymbolLocks[i].ScopeKey < dto.SymbolLocks[j].ScopeKey })
@@ -1453,6 +1476,116 @@ func (s *OrderReconcileService) Status(provider, profile, accountRef, market str
 	}
 	sort.Slice(dto.Operations, func(i, j int) bool { return dto.Operations[i].CreatedAt < dto.Operations[j].CreatedAt })
 	return dto
+}
+
+type AdminReconcileClosureDTO struct {
+	Assertion      string `json:"assertion"`
+	Reason         string `json:"reason"`
+	EvidenceRef    string `json:"evidence_ref"`
+	EvidenceSHA256 string `json:"evidence_sha256"`
+	ClosedAt       string `json:"closed_at"`
+}
+
+type AdminReconcileReservationReleaseDTO struct {
+	StatusLabel string `json:"status_label"`
+	Released    bool   `json:"released"`
+	Reason      string `json:"reason"`
+}
+
+type AdminReconcileOperationDTO struct {
+	ReconcileOperationDTO
+	Provider             string                               `json:"provider"`
+	Profile              string                               `json:"profile"`
+	Market               string                               `json:"market"`
+	EvidenceRef          string                               `json:"evidence_ref,omitempty"`
+	EvidenceSHA256       string                               `json:"evidence_sha256,omitempty"`
+	Closures             []AdminReconcileClosureDTO           `json:"closures"`
+	V1ReservationRelease *AdminReconcileReservationReleaseDTO `json:"v1_reservation_release,omitempty"`
+}
+
+// AdminOperationsDTO projects the admin list into PLAN.md §3.3–3.4 wire DTOs
+// matching the frontend OrderReconcilePanel contract.
+func (s *OrderReconcileService) AdminOperationsDTO(filterProvider, filterProfile, filterMarket, filterStatus string) ([]AdminReconcileOperationDTO, []ReconcileSymbolLockDTO, []ReconcileConnectionHaltDTO) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ops := []AdminReconcileOperationDTO{}
+	for _, op := range s.ops {
+		if filterProvider != "" && op.Provider != filterProvider {
+			continue
+		}
+		if filterProfile != "" && op.Profile != filterProfile {
+			continue
+		}
+		if filterMarket != "" && op.Market != filterMarket {
+			continue
+		}
+		if filterStatus != "" && filterStatus != "all" && op.ReconcileStatus() != filterStatus {
+			continue
+		}
+		base := operationDTO(op)
+		if l := s.locks[op.ScopeKey()]; l != nil && l.Locked {
+			base.Resumable = l.Resumable && base.ReconcileStatus != reconcileStatusUnresolved
+		}
+		closures := make([]AdminReconcileClosureDTO, 0, len(op.Closures))
+		for _, cl := range op.Closures {
+			closures = append(closures, AdminReconcileClosureDTO{
+				Assertion: cl.Assertion, Reason: cl.Reason,
+				EvidenceRef: cl.EvidenceRef, EvidenceSHA256: cl.EvidenceSHA, ClosedAt: cl.At,
+			})
+		}
+		var v1 *AdminReconcileReservationReleaseDTO
+		if op.V1ReservationRelease != nil {
+			v1 = &AdminReconcileReservationReleaseDTO{
+				StatusLabel: op.V1ReservationRelease.StatusLabel,
+				Released:    op.V1ReservationRelease.Applied,
+				Reason:      op.V1ReservationRelease.Reason,
+			}
+		}
+		ops = append(ops, AdminReconcileOperationDTO{
+			ReconcileOperationDTO: base,
+			Provider:              op.Provider,
+			Profile:               op.Profile,
+			Market:                op.Market,
+			EvidenceRef:           op.EvidenceRef,
+			EvidenceSHA256:        op.EvidenceSHA256,
+			Closures:              closures,
+			V1ReservationRelease:  v1,
+		})
+	}
+	sort.Slice(ops, func(i, j int) bool { return ops[i].CreatedAt < ops[j].CreatedAt })
+	locks := []ReconcileSymbolLockDTO{}
+	for _, l := range s.locks {
+		if !l.Locked {
+			continue
+		}
+		lockLabel := "주문 결과 미확인"
+		if l.Resumable {
+			lockLabel = "확정 · 재개 가능"
+		}
+		locks = append(locks, ReconcileSymbolLockDTO{
+			ScopeKey: l.ScopeKey, Symbol: l.Symbol, Locked: l.Locked, Resumable: l.Resumable,
+			Generation: l.Generation, StatusLabel: lockLabel, LockedAt: l.LockedAt,
+			UnresolvedCount: s.unresolvedInScope(l.ScopeKey),
+		})
+	}
+	sort.Slice(locks, func(i, j int) bool { return locks[i].ScopeKey < locks[j].ScopeKey })
+	halts := []ReconcileConnectionHaltDTO{}
+	for _, h := range s.halts {
+		if !h.Halted {
+			continue
+		}
+		reason := h.Reason
+		if reason == "" {
+			reason = "증거 기록 손상 · 대사 확인 필요"
+		}
+		halts = append(halts, ReconcileConnectionHaltDTO{
+			ConnectionKey: h.ConnectionKey, Provider: h.Provider, Profile: h.Profile,
+			Halted: h.Halted, Generation: h.Generation, ReasonLabel: reason,
+			Resumable: s.connectionHaltResumableLocked(h.ConnectionKey), HaltedAt: h.HaltedAt,
+		})
+	}
+	sort.Slice(halts, func(i, j int) bool { return halts[i].ConnectionKey < halts[j].ConnectionKey })
+	return ops, locks, halts
 }
 
 func (s *OrderReconcileService) AdminOperations(filterProvider, filterProfile, filterMarket, filterStatus string) ([]ReconcileOperation, []ReconcileSymbolLock, []ReconcileConnectionHalt) {

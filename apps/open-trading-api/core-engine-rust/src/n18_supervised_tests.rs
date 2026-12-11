@@ -504,3 +504,77 @@ fn review_recovery_unresolved_control() {
     let halted = evidence_halted(&root).unwrap();
     assert!(halted);
 }
+
+#[test]
+fn d2_transport_timeout_unknown_survives_restart_as_symbol_lock() {
+    let test_temp = crate::test_temp::TestTempDir::new("n18-rust-d2-timeout");
+    let root = test_temp.path().to_path_buf();
+    private_dir(&root).unwrap();
+    let id = random_id().unwrap();
+    let dir = root.join(&id);
+    private_dir(&dir).unwrap();
+    let body = br#"{"PDNO":"005930"}"#;
+    let binding = br#"{"url":"https://fixture"}"#;
+    let now = Utc::now();
+    let cmd = Command {
+        id: id.clone(),
+        provider: "kis".into(),
+        profile: "prod".into(),
+        account: "acc|01".into(),
+        market: "kr".into(),
+        venue: "KRX".into(),
+        phase: "regular".into(),
+        symbol: "005930".into(),
+        side: "BUY".into(),
+        operation: "new".into(),
+        original_order: String::new(),
+        quantity: "1".into(),
+        price: "70000".into(),
+        order_type: "00".into(),
+        path: "/uapi/domestic-stock/v1/trading/order-cash".into(),
+        tr: "TTTC0012U".into(),
+        body_digest: digest(body),
+        credential_digest: digest(binding),
+        policy_revision: "rev".into(),
+        expires_at: (now + chrono::Duration::seconds(30)).to_rfc3339(),
+        issuer_boot: "issuer".into(),
+        egress: "core-engine".into(),
+        egress_boot: "egress".into(),
+        named_exemption: "n18_supervised_legacy_phase_only".into(),
+        execution_window: None,
+    };
+    exclusive(&dir.join("command.private.json"), &serde_json::to_vec(&cmd).unwrap()).unwrap();
+    exclusive(&dir.join("request.private.json"), body).unwrap();
+    exclusive(&dir.join("binding.private.json"), binding).unwrap();
+    exclusive(
+        &dir.join("attempt.json"),
+        &serde_json::to_vec(&json!({
+            "request_id": cmd.id, "digest": cmd.digest(), "issuer_boot": cmd.issuer_boot,
+            "egress_boot": cmd.egress_boot, "phase": "pre_send",
+            "attempt_at": (now - chrono::Duration::seconds(2)).to_rfc3339(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    exclusive(&dir.join("response.private.bin"), &[]).unwrap();
+    let obs = Observed {
+        order_response: None,
+        phase: "send_entered".into(),
+        code: "transport_unknown".into(),
+        message: "주문 결과 미확인".into(),
+        session: None,
+        request_id: cmd.id.clone(),
+        sent: true,
+        outcome: "outcome_unknown".into(),
+        http_status: 0,
+        request_sha256: cmd.body_digest.clone(),
+        response_sha256: digest(&[]),
+        sent_at: (now - chrono::Duration::seconds(1)).to_rfc3339(),
+        completed_at: now.to_rfc3339(),
+        evidence_persisted: false,
+    };
+    exclusive(&dir.join("result.json"), &serde_json::to_vec(&obs).unwrap()).unwrap();
+    assert!(!evidence_halted(&root).unwrap(), "complete timeout unknown must not HALT connection");
+    let locks = restore_symbol_locks(&root).unwrap();
+    assert!(locks.contains(&command_scope(&cmd)), "timeout unknown must restore D2 symbol lock");
+}

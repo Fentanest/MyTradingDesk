@@ -185,7 +185,7 @@ func RegisterOrderReconcileAdmin(g fiber.Router, d *Deps) {
 		if svc == nil || !svc.Writable() {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "code": "reconcile_unavailable"})
 		}
-		ops, locks, halts := svc.AdminOperations(c.Query("provider"), c.Query("profile"), c.Query("market"), c.Query("status"))
+		ops, locks, halts := svc.AdminOperationsDTO(c.Query("provider"), c.Query("profile"), c.Query("market"), c.Query("status"))
 		return c.JSON(fiber.Map{
 			"server_time":      time.Now().UTC().Format(time.RFC3339),
 			"connection_halts": halts,

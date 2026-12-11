@@ -300,6 +300,70 @@ func TestEvidenceSupportsRequiresQuantitiesAndF3RejectsExcess(t *testing.T) {
 	}
 }
 
+func TestAdminOperationsDTOContractAndConnectionHaltResumeGuard(t *testing.T) {
+	app, d, _ := reconcileHTTPFixture(t)
+	if err := reconcileReg(t, d.OrderReconcile, "op-bad", reconcileOperationNew, "005930"); err != nil {
+		t.Fatal(err)
+	}
+	// Damaged evidence halts the entire connection and blocks resume while unresolved.
+	if _, err := d.OrderReconcile.RecordResult(ReconcileResultInput{
+		OperationID: "op-bad", SendState: "unknown", C1Outcome: "unknown", RawEvidenceError: "evidence_write_failed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw := operatorJSONRequest(t, app, http.MethodGet, "/api/system/ops/order-reconcile/operations", map[string]any{}, "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("admin list -> %d", resp.StatusCode)
+	}
+	var listed struct {
+		ConnectionHalts []ReconcileConnectionHaltDTO `json:"connection_halts"`
+		SymbolLocks     []ReconcileSymbolLockDTO     `json:"symbol_locks"`
+		Operations      []AdminReconcileOperationDTO `json:"operations"`
+	}
+	rawBytes, _ := json.Marshal(raw)
+	if err := json.Unmarshal(rawBytes, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.ConnectionHalts) != 1 || listed.ConnectionHalts[0].Resumable || listed.ConnectionHalts[0].ReasonLabel == "" || listed.ConnectionHalts[0].ConnectionKey != "kis|prod" {
+		t.Fatalf("unresolved damaged-evidence halt must be non-resumable with DTO labels: %+v", listed.ConnectionHalts)
+	}
+	if len(listed.Operations) != 1 || listed.Operations[0].ReconcileStatus != reconcileStatusUnresolved || listed.Operations[0].StatusLabel == "" {
+		t.Fatalf("admin operation DTO missing projected status fields: %+v", listed.Operations)
+	}
+	if err := d.OrderReconcile.Resume(ReconcileResumeInput{
+		Target: "connection_halt", ConnectionKey: "kis|prod", Generation: listed.ConnectionHalts[0].Generation, Reason: "조기 재개 시도",
+	}); err == nil {
+		t.Fatal("connection halt must not resume while unresolved evidence-damage op exists")
+	}
+	// Close the damaged-evidence op with verified evidence; then halt becomes resumable.
+	evDir := filepath.Join(d.DataRoot, "order-reconcile-evidence")
+	_ = os.MkdirAll(evDir, 0700)
+	none := []byte(`{"complete":true,"candidates":0}`)
+	_ = os.WriteFile(filepath.Join(evDir, "none.json"), none, 0600)
+	if _, err := d.OrderReconcile.CloseOperation(d, "op-bad", ReconcileCloseInput{
+		Assertion: "no_such_order_confirmed", EvidenceRef: "gateway:none.json", EvidenceSHA256: reconcileDigest(none), Reason: "관리자 확인",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = operatorJSONRequest(t, app, http.MethodGet, "/api/system/ops/order-reconcile/operations", map[string]any{}, "")
+	listed.ConnectionHalts, listed.Operations = nil, nil
+	rawBytes, _ = json.Marshal(raw)
+	if err := json.Unmarshal(rawBytes, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.ConnectionHalts) != 1 || !listed.ConnectionHalts[0].Resumable {
+		t.Fatalf("resolved halt should become resumable: %+v", listed.ConnectionHalts)
+	}
+	if len(listed.Operations) != 1 || !listed.Operations[0].OperatorClosed || len(listed.Operations[0].Closures) != 1 || listed.Operations[0].Closures[0].ClosedAt == "" || listed.Operations[0].V1ReservationRelease == nil || listed.Operations[0].V1ReservationRelease.Released {
+		t.Fatalf("closed admin DTO missing closure/v1 projection: %+v", listed.Operations)
+	}
+	if err := d.OrderReconcile.Resume(ReconcileResumeInput{
+		Target: "connection_halt", ConnectionKey: "kis|prod", Generation: listed.ConnectionHalts[0].Generation, Reason: "원인 확인 뒤 재개",
+	}); err != nil {
+		t.Fatalf("explicit resume after evidence closure failed: %v", err)
+	}
+}
+
 func TestNormalizeReconcileStateDoesNotTreatCodeAsReplacement(t *testing.T) {
 	if got := normalizeReconcileState("02"); got == "replaced" {
 		t.Fatal("02 is a cancel code, never a replacement")
