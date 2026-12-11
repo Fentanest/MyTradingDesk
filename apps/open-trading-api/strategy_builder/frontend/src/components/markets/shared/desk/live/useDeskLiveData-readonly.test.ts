@@ -139,3 +139,41 @@ test("모바일 셸은 조회 전용으로 확정되면 주식 탭을 정보 탭
   assert.deepEqual(next(true, "account"), []);
   assert.deepEqual(next(false, "orderbook"), []);
 });
+
+test("product_type 없는 직접 URL 진입 시 context 4패널을 기다리지 않고 ELW 판정을 즉시 반영한다", async () => {
+  const start = source.indexOf("  useEffect(() => {\n    if (!ready || readOnlyProduct || productType) return;");
+  const endMarker = "}, [ready, readOnlyProduct, productType, market, code]);";
+  const end = source.indexOf(endMarker, start) + endMarker.length;
+  assert.ok(start >= 0 && end > start, "fast read-only discovery probe effect must be found");
+  const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
+  const create = new Function(
+    "useEffect", "ready", "readOnlyProduct", "productType", "market", "code",
+    "getDeskProductInfo", "resolveDiscoveredReadOnlyProductType", "setOverlay", js,
+  );
+  const runProbe = async (
+    opts: { readOnlyProduct: boolean; productType?: string; code: string },
+    response: unknown,
+  ) => {
+    let calls = 0;
+    let overlay: { stockInfo?: { productInfo?: unknown } } = {};
+    create(
+      (effect: () => (() => void) | void) => { effect(); },
+      true, opts.readOnlyProduct, opts.productType, "kr", opts.code,
+      async () => { calls += 1; return response; },
+      resolveDiscoveredReadOnlyProductType,
+      (updater: (prev: typeof overlay) => typeof overlay) => { overlay = updater(overlay); },
+    );
+    await flush();
+    return { calls, overlay };
+  };
+  const elw = { market: "kr", symbol: "57JBHH", productType: "elw", orderSupported: false };
+  const discovered = await runProbe({ readOnlyProduct: false, code: "57JBHH" }, elw);
+  assert.equal(discovered.calls, 1);
+  assert.deepEqual(discovered.overlay.stockInfo?.productInfo, elw);
+  // 일반 주식은 overlay 를 건드리지 않고, 이미 productType 이 확정된 호출은 프로브를 생략한다.
+  const stock = await runProbe({ readOnlyProduct: false, code: "005930" }, { market: "kr", symbol: "005930", productType: "stock", orderSupported: true });
+  assert.equal(stock.calls, 1);
+  assert.equal(stock.overlay.stockInfo, undefined);
+  const explicit = await runProbe({ readOnlyProduct: false, productType: "stock", code: "005930" }, elw);
+  assert.equal(explicit.calls, 0);
+});
