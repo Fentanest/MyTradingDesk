@@ -1,13 +1,13 @@
 package handlers
 
-// SPLIT-P3D: series and current quotes use core LS paths; errors stay unavailable.
+// 미장 지수 보드 첫 화면: 코어 저장 이력(history-cache)에서 읽고, 현재 시세는 LS 경로를 쓴다.
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,211 +15,262 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-func TestMarketOverseasIndexSeriesUsesLS(t *testing.T) {
-	var calls atomic.Int32
+type boardCore struct {
+	mu       sync.Mutex
+	requests []map[string]any
+	calls    atomic.Int32
+}
+
+var boardRevision atomic.Uint64
+
+func (b *boardCore) last() map[string]any {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.requests[len(b.requests)-1]
+}
+
+// boardServer answers /api/history-cache with whatever handle returns (status 0 = 200).
+func boardServer(t *testing.T, handle func(req map[string]any, n int) (int, map[string]any)) (*httptest.Server, *boardCore) {
+	t.Helper()
+	core := &boardCore{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.URL.Path != "/api/ls/overseas-index-series/SPX" ||
-			r.URL.Query().Get("timeframe") != "15m" || r.URL.Query().Get("count") != "50" {
-			t.Errorf("unexpected store request: %s", r.URL.String())
-			http.Error(w, "unexpected store request", http.StatusBadRequest)
+		if r.URL.Path != "/api/history-cache" {
+			t.Errorf("unexpected core request: %s", r.URL)
+			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"source": "ls-t3518",
-			"candles": []any{
-				map[string]any{"ts": 1_787_616_000, "open": 6500, "high": 6520, "low": 6490, "close": 6510, "volume": 10},
-			},
-		})
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		n := int(core.calls.Add(1))
+		core.mu.Lock()
+		core.requests = append(core.requests, req)
+		core.mu.Unlock()
+		status, body := handle(req, n)
+		if status == 0 {
+			status = 200
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server, core
+}
 
-	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "15m", "50")
-	marketDataCache.mu.Lock()
-	delete(marketDataCache.items, cacheKey)
-	indexObservations.Lock()
-	delete(indexObservations.items, cacheKey)
-	indexObservations.Unlock()
-	marketDataCache.mu.Unlock()
-	defer func() {
+func nyMidnightUTC(daysBack int) int64 {
+	zone, _ := time.LoadLocation("America/New_York")
+	n := time.Now().In(zone).AddDate(0, 0, -daysBack)
+	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC).Unix()
+}
+
+func boardBar(ts int64, close float64, forming, received bool) map[string]any {
+	state, settlement := "Closed", ts
+	if forming {
+		state, settlement = "Forming", time.Now().Add(time.Hour).Unix()
+	}
+	return map[string]any{
+		"candle": map[string]any{"ts": ts, "open": close - 1, "high": close + 2, "low": close - 2, "close": close, "volume": 10},
+		"state":  state, "settlement_at": settlement, "provider_received": received,
+	}
+}
+
+// boardBody builds a healthy core answer. received=true carries the receipt evidence the
+// gateway needs before a response may write the observation snapshot / 60 s cache.
+func boardBody(req map[string]any, bars []map[string]any, health string, received bool) map[string]any {
+	asAny := make([]any, 0, len(bars))
+	for _, b := range bars {
+		asAny = append(asAny, b)
+	}
+	body := map[string]any{"key": req["key"], "as_of": req["as_of"], "source": "LS", "health": health,
+		"verified": health == "healthy", "bars": asAny, "reason": "", "provider_calls": 2}
+	if received && len(bars) > 0 {
+		last := bars[len(bars)-1]["candle"].(map[string]any)["ts"]
+		body["latest_received"] = map[string]any{"ts": last, "at": time.Now().UTC().Format(time.RFC3339Nano)}
+		body["observation_revision"] = map[string]any{"core_epoch": 1, "serial": boardRevision.Add(1)}
+	}
+	return body
+}
+
+func clearBoardKey(t *testing.T, code, timeframe, count string) string {
+	t.Helper()
+	key := marketCacheKey("overseas-index-ls", code, timeframe, count)
+	clear := func() {
 		marketDataCache.mu.Lock()
-		delete(marketDataCache.items, cacheKey)
+		defer marketDataCache.mu.Unlock()
+		delete(marketDataCache.items, key)
 		indexObservations.Lock()
-		delete(indexObservations.items, cacheKey)
-		indexObservations.Unlock()
-		marketDataCache.mu.Unlock()
-	}()
+		defer indexObservations.Unlock()
+		delete(indexObservations.items, key)
+	}
+	clear()
+	t.Cleanup(clear)
+	return key
+}
 
-	app := fiber.New()
-	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=15m&count=50", nil), testWaitLimitMS(t))
+func boardGet(t *testing.T, app *fiber.App, url string) (int, map[string]any) {
+	t.Helper()
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, url, nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != fiber.StatusOK {
-		t.Fatalf("status=%d", response.StatusCode)
-	}
 	var body map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["source"] != "ls-t3518" || len(asArray(body["candles"])) != 1 {
-		t.Fatalf("unexpected response: %#v", body)
+	return response.StatusCode, body
+}
+
+func boardApp(url string) *fiber.App {
+	app := fiber.New()
+	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: url}))
+	return app
+}
+
+// 첫 화면은 history-cache 를 interactive 레인·3페이지 상한으로 부르고, 분봉 응답에는
+// forming_bars 키가 없으며, 60초 안 두 번째 요청은 코어를 부르지 않는다.
+func TestIndexBoardMinuteInteractiveLaneNoFormingKeyAndCore60s(t *testing.T) {
+	clearBoardKey(t, "SPX", "15m", "50")
+	server, core := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
+		return 0, boardBody(req, []map[string]any{boardBar(time.Now().Add(-time.Hour).Unix()/900*900, 6510, false, true)}, "healthy", true)
+	})
+	app := boardApp(server.URL)
+	for i := 0; i < 2; i++ {
+		status, body := boardGet(t, app, "/index/SPX?timeframe=15m&count=50")
+		if status != 200 || body["source"] != "history-cache:LS" || len(asArray(body["candles"])) != 1 {
+			t.Fatalf("status=%d body=%v", status, body)
+		}
+		if _, exists := body["forming_bars"]; exists {
+			t.Fatalf("minute response must not carry forming_bars: %v", body)
+		}
 	}
-	if _, exists := body["forming_bars"]; exists {
-		t.Fatalf("unexpected forming_bars in legacy intraday response: %#v", body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("store calls=%d, want 1", calls.Load())
+	req := core.last()
+	key := asMap(req["key"])
+	if core.calls.Load() != 1 || req["call_lane"] != "interactive-market-data" || req["max_pages"] != 3.0 ||
+		key["symbol"] != "SPI@SPX" || key["timeframe"] != "15m" {
+		t.Fatalf("calls=%d req=%v", core.calls.Load(), req)
 	}
 }
 
-func TestMarketOverseasIndexSeriesPreservesFormingBars(t *testing.T) {
-	candles := []any{
-		map[string]any{"ts": 1780272000.0, "open": 6500.0, "high": 6520.0, "low": 6490.0, "close": 6510.25, "volume": 10.0},
-		map[string]any{"ts": 1780617600.0, "open": 6510.25, "high": 6540.0, "low": 6500.0, "close": 6530.5, "volume": 12.0},
+// 휴장·반일장이 섞여도 15m×500 이 500봉을 확보하도록 달력일 lookback 이 넉넉하다.
+func TestIndexBoard15m500HolidayLookback(t *testing.T) {
+	clearBoardKey(t, "SPX", "15m", "500")
+	server, core := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
+		base := time.Now().Add(-time.Hour).Unix() / 900 * 900
+		bars := make([]map[string]any, 0, 520)
+		for i := 519; i >= 0; i-- {
+			bars = append(bars, boardBar(base-int64(i)*900, 6500, false, true))
+		}
+		return 0, boardBody(req, bars, "healthy", true)
+	})
+	status, body := boardGet(t, boardApp(server.URL), "/index/SPX?timeframe=15m&count=500")
+	if status != 200 || len(asArray(body["candles"])) != 500 {
+		t.Fatalf("status=%d candles=%d", status, len(asArray(body["candles"])))
 	}
-	const observedAt = "2026-06-05T19:40:51Z"
-	for _, tc := range []struct {
-		timeframe string
-		forming   []any
-	}{
-		{"1d", candles[1:]},
-		{"1w", candles[1:]},
-		{"1mo", []any{}},
-	} {
-		t.Run(tc.timeframe, func(t *testing.T) {
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/ls/overseas-index-series/IXIC" ||
-					r.URL.Query().Get("timeframe") != tc.timeframe || r.URL.Query().Get("count") != "2" {
-					t.Errorf("unexpected core request: %s", r.URL)
-					http.Error(w, "unexpected core request", http.StatusBadRequest)
-					return
-				}
-				if calls.Add(1) > 1 {
-					http.Error(w, "rate limited", http.StatusServiceUnavailable)
-					return
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"candles": candles, "forming_bars": tc.forming, "pages": 1, "truncated": false,
-					"latest_received": map[string]any{"ts": 1780617600, "at": "2026-06-05T19:40:51.123456789Z"},
-				})
-			}))
-			defer server.Close()
+	req := core.last()
+	from, _ := time.Parse("2006-01-02", asString(req["from"]))
+	to, _ := time.Parse("2006-01-02", asString(req["to"]))
+	// 500/26 → 20 거래일 → 20*7/5+14 = 42 달력일.
+	if got := int(to.Sub(from).Hours() / 24); got < 42 {
+		t.Fatalf("lookback %d calendar days < 42: %v", got, req)
+	}
+}
 
-			cacheKey := marketCacheKey("overseas-index-ls", "IXIC", tc.timeframe, "2")
-			clear := func() {
-				marketDataCache.mu.Lock()
-				defer marketDataCache.mu.Unlock()
-				delete(marketDataCache.items, cacheKey)
-				indexObservations.Lock()
-				defer indexObservations.Unlock()
-				delete(indexObservations.items, cacheKey)
+func TestIndexBoardDWMFirstScreenFormingBarsAndStaleReplay(t *testing.T) {
+	for _, tc := range []struct {
+		timeframe, period string
+		lastForming       bool
+	}{{"1d", "D", true}, {"1w", "W", true}, {"1mo", "M", false}} {
+		t.Run(tc.timeframe, func(t *testing.T) {
+			clearBoardKey(t, "IXIC", tc.timeframe, "100")
+			server, core := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
+				if n > 1 {
+					return 503, map[string]any{"error": "rate limited"}
+				}
+				return 0, boardBody(req, []map[string]any{
+					boardBar(nyMidnightUTC(40), 6500, false, true),
+					boardBar(nyMidnightUTC(0), 6530, tc.lastForming, true),
+				}, "healthy", true)
+			})
+			app := boardApp(server.URL)
+			status, body := boardGet(t, app, "/index/IXIC?timeframe="+tc.timeframe+"&count=100")
+			wantForming := 0
+			if tc.lastForming {
+				wantForming = 1
 			}
-			clear()
-			t.Cleanup(clear)
-			app := fiber.New()
-			app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-			query := func(phase string) map[string]any {
-				t.Helper()
-				response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/IXIC?timeframe="+tc.timeframe+"&count=2", nil), testWaitLimitMS(t))
-				if err != nil {
-					t.Fatalf("%s: %v", phase, err)
-				}
-				defer response.Body.Close()
-				var body map[string]any
-				if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-					t.Fatalf("%s: %v", phase, err)
-				}
-				if response.StatusCode != http.StatusOK || !reflect.DeepEqual(body["forming_bars"], tc.forming) || body["observed_at"] != observedAt {
-					t.Fatalf("%s: status=%d, response=%#v, want forming_bars=%#v", phase, response.StatusCode, body, tc.forming)
-				}
-				return body
+			if status != 200 || len(asArray(body["candles"])) != 2 || len(asArray(body["forming_bars"])) != wantForming || body["observed_at"] == nil || body["pages"] != 2.0 {
+				t.Fatalf("status=%d body=%v", status, body)
 			}
-			for _, phase := range []string{"cold reply", "cache hit"} {
-				body := query(phase)
-				if !reflect.DeepEqual(body["candles"], candles) || body["pages"] != 1.0 || body["truncated"] != false || calls.Load() != 1 {
-					t.Fatalf("%s: calls=%d, response=%#v", phase, calls.Load(), body)
-				}
+			req := core.last()
+			if asMap(req["key"])["symbol"] != "NAS@IXIC" || asMap(req["key"])["timeframe"] != tc.period || req["call_lane"] != "interactive-market-data" {
+				t.Fatalf("req=%v", req)
 			}
-			// Evict the cache to require the next request to exercise the separate observation snapshot.
+			// 60초 신선 캐시를 비우면 코어 실패가 와도 마지막 관측이 stale 로 다시 보인다.
 			marketDataCache.mu.Lock()
-			delete(marketDataCache.items, cacheKey)
+			delete(marketDataCache.items, marketCacheKey("overseas-index-ls", "IXIC", tc.timeframe, "100"))
 			marketDataCache.mu.Unlock()
-			body := query("core failure")
-			if calls.Load() != 2 || !reflect.DeepEqual(body["display_bars"], candles) || !reflect.DeepEqual(body["candles"], []any{}) ||
-				body["unavailable"] != true || body["stale"] != true || body["series_status"] != "query_failed" ||
+			status, body = boardGet(t, app, "/index/IXIC?timeframe="+tc.timeframe+"&count=100")
+			if status != 200 || body["stale"] != true || body["series_status"] != "query_failed" ||
+				len(asArray(body["display_bars"])) != 2 || len(asArray(body["candles"])) != 0 ||
 				!strings.Contains(asString(body["diagnostic"]), "HTTP 503") {
-				t.Fatalf("core failure: calls=%d, response=%#v", calls.Load(), body)
+				t.Fatalf("core failure: status=%d body=%v", status, body)
 			}
 		})
 	}
 }
 
-func TestMarketOverseasIndexSeriesLSFailureRetainsDisplayOnly(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"code":"candle_store_miss","message":"coverage unavailable"}`))
-	}))
-	defer server.Close()
-
-	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "15m", "50")
-	marketDataCache.mu.Lock()
-	delete(marketDataCache.items, cacheKey)
-	indexObservations.Lock()
-	delete(indexObservations.items, cacheKey)
-	indexObservations.Unlock()
-	marketDataCache.mu.Unlock()
-	storeMarketCache(cacheKey, "LS-t3518", fiber.Map{"candles": []any{fiber.Map{"ts": 1, "close": 100}}}, -time.Second, time.Hour)
-
-	app := fiber.New()
-	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=15m&count=50", nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
+// 순수 저장분 replay(수신 근거 없음)는 보이되 60초 신선 캐시에 들어가지 않는다.
+func TestIndexBoardStoredReplayNotCached(t *testing.T) {
+	clearBoardKey(t, "DJI", "1d", "30")
+	server, core := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
+		return 0, boardBody(req, []map[string]any{boardBar(nyMidnightUTC(3), 40000, false, false)}, "healthy", false)
+	})
+	app := boardApp(server.URL)
+	for i := 0; i < 2; i++ {
+		if status, body := boardGet(t, app, "/index/DJI?timeframe=1d&count=30"); status != 200 || len(asArray(body["candles"])) != 1 {
+			t.Fatalf("status=%d body=%v", status, body)
+		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode != fiber.StatusOK {
-		t.Fatalf("status=%d, want display response", response.StatusCode)
-	}
-	var body map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
-	if body["source"] != "ls-t3518" || body["unavailable"] != true || body["stale"] != true || len(asArray(body["candles"])) != 0 || len(asArray(body["display_bars"])) != 1 {
-		t.Fatalf("unexpected miss response: %#v", body)
-	}
-	if body["diagnostic"] != "ls upstream HTTP 503: coverage unavailable" {
-		t.Fatalf("upstream failure was hidden: %#v", body)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("upstream calls=%d, want one core LS request", calls.Load())
+	if core.calls.Load() != 2 {
+		t.Fatalf("stored replay was served from the 60 s cache: core calls=%d", core.calls.Load())
 	}
 }
 
-func TestMarketOverseasIndexSeriesEmptyDiagnostic(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"candles":[]}`))
-	}))
-	defer server.Close()
-	app := fiber.New()
-	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/DJI?timeframe=1m&count=2", nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
+// 날짜가 바뀐 뒤(요청 from/to 가 달라진 뒤)에도 전날 관측이 stale 로 남는다: 키에 날짜가 없다.
+func TestIndexBoardStaleKeyHasNoFromTo(t *testing.T) {
+	key := clearBoardKey(t, "SPX", "1d", "100")
+	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{fiber.Map{"ts": 86400, "close": 100}}, "observed_at": "2026-12-09T20:00:00Z"}, -time.Second, time.Hour)
+	server, _ := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
+		return 500, map[string]any{"error": "core down"}
+	})
+	status, body := boardGet(t, boardApp(server.URL), "/index/SPX?timeframe=1d&count=100")
+	if status != 200 || body["stale"] != true || len(asArray(body["display_bars"])) != 1 || len(asArray(body["candles"])) != 0 ||
+		body["observed_at"] != "2026-12-09T20:00:00Z" || !strings.HasPrefix(asString(body["stale_reason"]), "조회 실패 · 마지막 확인 ") {
+		t.Fatalf("status=%d body=%v", status, body)
 	}
-	defer response.Body.Close()
-	var body map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != 503 || body["diagnostic"] != "empty_series" {
-		t.Fatalf("empty series confused with upstream error: %#v", body)
+}
+
+// 진짜 빈 결과는 200 no_data(가짜 봉 0건), 실패는 503 이다.
+func TestIndexBoardNoDataIs200FailureIs503(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       func(req map[string]any) map[string]any
+		wantStatus int
+		wantSeries string
+	}{
+		{"healthy-empty", 0, func(req map[string]any) map[string]any { return boardBody(req, nil, "healthy", false) }, 200, "no_data"},
+		{"gap-empty", 0, func(req map[string]any) map[string]any { return boardBody(req, nil, "gap", false) }, 200, "no_data"},
+		{"query_failed", 0, func(req map[string]any) map[string]any { return boardBody(req, nil, "query_failed", false) }, 503, "query_failed"},
+		{"http500", 500, func(req map[string]any) map[string]any { return map[string]any{"error": "x"} }, 503, "query_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearBoardKey(t, "DJI", "3m", "2")
+			server, _ := boardServer(t, func(req map[string]any, n int) (int, map[string]any) { return tc.status, tc.body(req) })
+			status, body := boardGet(t, boardApp(server.URL), "/index/DJI?timeframe=3m&count=2")
+			if status != tc.wantStatus || body["series_status"] != tc.wantSeries || len(asArray(body["candles"])) != 0 || body["unavailable"] != true {
+				t.Fatalf("status=%d body=%v", status, body)
+			}
+		})
 	}
 }
 
@@ -249,87 +300,5 @@ func TestMarketOverseasIndexQuoteUsesLSForSupportedCodes(t *testing.T) {
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("quote calls=%d", calls.Load())
-	}
-}
-
-func TestSWP14OverseasNoDataIs200QueryFailedRemains503(t *testing.T) {
-	for _, diagnostic := range []string{"ls t3518 no_data: rsp_cd=00000, rsp_msg=자료가 존재하지 않습니다.", "ls t3518 response missing expected block"} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(503)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": diagnostic})
-		}))
-		app := fiber.New()
-		app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-		resp, err := app.Test(httptest.NewRequest("GET", "/index/DJI?timeframe=3m&count=2", nil), testWaitLimitMS(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var body map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&body)
-		resp.Body.Close()
-		server.Close()
-		want, wantStatus := "query_failed", 503
-		if strings.Contains(diagnostic, "no_data:") {
-			want, wantStatus = "no_data", 200
-		}
-		if resp.StatusCode != wantStatus || body["series_status"] != want || len(asArray(body["candles"])) != 0 {
-			t.Fatalf("%#v status=%d", body, resp.StatusCode)
-		}
-	}
-}
-
-// 감사 N1(나): 마지막으로 확인한 지수 봉(형성 중 포함)은 캐시 보관 한도(12시간)가 지난 뒤
-// 공급자 조회가 실패해도 화면에서 사라지면 안 된다. 값은 지어내지 않고 마지막 확인 시각과
-// 「조회 실패」 고정 문구로 밝힌다.
-func TestMarketOverseasIndexSeriesFailureAfterStaleLimitKeepsLastObservedBar(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"code":"provider_throttled","message":"rate limited"}`))
-	}))
-	defer server.Close()
-
-	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "1d", "50")
-	observed := time.Now().Add(-30 * time.Hour)
-	marketDataCache.mu.Lock()
-	delete(marketDataCache.items, cacheKey)
-	indexObservations.Lock()
-	delete(indexObservations.items, cacheKey)
-	indexObservations.Unlock()
-	marketDataCache.items[cacheKey] = marketCacheEntry{
-		trID:       "LS-t3518",
-		payload:    fiber.Map{"candles": []any{fiber.Map{"ts": 86400, "close": 100}}, "observed_at": observed.UTC().Format(time.RFC3339)},
-		expiresAt:  observed.Add(time.Minute),
-		staleUntil: observed.Add(12 * time.Hour),
-	}
-	marketDataCache.mu.Unlock()
-	defer func() {
-		marketDataCache.mu.Lock()
-		delete(marketDataCache.items, cacheKey)
-		indexObservations.Lock()
-		delete(indexObservations.items, cacheKey)
-		indexObservations.Unlock()
-		marketDataCache.mu.Unlock()
-	}()
-
-	app := fiber.New()
-	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=1d&count=50", nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var body map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != fiber.StatusOK || len(asArray(body["candles"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["stale"] != true {
-		t.Fatalf("last observed bar vanished after the stale limit: status=%d %#v", response.StatusCode, body)
-	}
-	if body["observed_at"] != observed.UTC().Format(time.RFC3339) || !strings.HasPrefix(asString(body["stale_reason"]), "조회 실패 · 마지막 확인 ") {
-		t.Fatalf("failure notice or last-observed time missing: %#v", body)
-	}
-	if !strings.Contains(asString(body["diagnostic"]), "rate limited") {
-		t.Fatalf("upstream failure was hidden: %#v", body)
 	}
 }

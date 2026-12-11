@@ -1445,7 +1445,9 @@ async fn read_owned<P: provider::Provider>(
         let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
         let mut coverage = Some(coverage);
-        if filter_unsettled_us_stock_storage(request, &mut received, &mut coverage)? {
+        if filter_unsettled_us_stock_storage(request, &mut received, &mut coverage)?
+            || filter_forming_us_index_storage(request, &mut received, &mut coverage)?
+        {
             if period {
                 response.period_observation = batch.observation.clone();
             }
@@ -1535,10 +1537,47 @@ fn filter_unsettled_us_stock_storage(
     Ok(batch.bars.is_empty())
 }
 
+/// 미장 지수의 형성 중 봉(수신 시각이 봉 종료 이전)은 저장하지 않는다. 장중 값이
+/// 바뀌어 다음 요청의 겹침 대조가 실패하고 전체 재조회가 반복되는 것을 막는다.
+/// 응답에는 호출자가 받은 형성 봉이 그대로 남는다. 저장분만 걸러 `coverage.to`를
+/// 마지막 닫힌 봉 날짜로 절단한다(페이지 도중 체크포인트는 coverage 가 없다).
+fn filter_forming_us_index_storage(
+    request: &Request,
+    batch: &mut provider::Batch,
+    coverage: &mut Option<segments::Coverage>,
+) -> Result<bool> {
+    if request.key.market != "us" || !request.key.index() {
+        return Ok(false);
+    }
+    let before = batch.bars.len();
+    let mut last_closed = None;
+    let fallback = if batch.row_received.is_empty() { batch.received_at } else { None };
+    batch.bars.retain(|ts, _| {
+        let closed = match (bar_timing(&request.key, *ts), batch.row_received.get(ts).copied().or(fallback)) {
+            (Ok((_, end)), Some(at)) => at.timestamp() >= end,
+            _ => false,
+        };
+        if closed {
+            last_closed = provider::bar_date(&request.key, *ts).ok().or(last_closed);
+        }
+        closed
+    });
+    batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
+    batch.absences.retain(|ts, _| batch.bars.contains_key(ts));
+    if batch.bars.len() != before {
+        if let (Some(cov), Some(last)) = (coverage.as_mut(), last_closed) {
+            cov.to = cov.to.min(last);
+        }
+    }
+    Ok(batch.bars.is_empty())
+}
+
 fn write_minute_received(root: &str, request: &Request, batch: &provider::Batch, coverage: Option<segments::Coverage>) -> Result<()> {
     let mut batch = batch.clone();
     let mut coverage = coverage;
-    if filter_unsettled_us_stock_storage(request, &mut batch, &mut coverage)? {
+    if filter_unsettled_us_stock_storage(request, &mut batch, &mut coverage)?
+        || filter_forming_us_index_storage(request, &mut batch, &mut coverage)?
+    {
         return Ok(());
     }
     if planning::uses_direct_v2(&request.key) {
@@ -1569,6 +1608,13 @@ pub async fn api(
         return Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"authenticated HTTP mode required"}))));
     }
     let mut request=input.request();
+    if input.call_lane.as_deref().is_some_and(|l| !matches!(l, "interactive-market-data" | "background-repair/backfill"))
+        || input.max_pages.is_some_and(|n| !(1..=provider::MAX_CALLS).contains(&n))
+    {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid history-cache options"}))));
+    }
+    let call_lane: Option<&'static str> = input.call_lane.as_deref().map(|l| if l == "interactive-market-data" { "interactive-market-data" } else { provider::LS_LANE });
+    let max_pages = input.max_pages;
     if input.desk.is_some() && !request.key.all_sessions() {
         return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request requires all sessions"}))));
     }
@@ -1591,7 +1637,8 @@ pub async fn api(
         if input.control.is_some() && !request.key.timeframe.ends_with('m') { bail!("control requires minute"); }
         let periodic = input.desk.as_ref().is_some_and(|d| d.validation.as_deref() == Some("periodic"));
         let validation = input.desk.as_ref().is_some_and(|d| matches!(d.validation.as_deref(), Some("periodic" | "reconnect" | "session_transition")));
-        let mut response = crate::us_chart_lane::VALIDATION.scope(validation, Box::pin(fetch_chart(&state, &request, periodic))).await?;
+        let mut response = provider::LS_CALL_LANE.scope(call_lane, provider::MAX_PAGES.scope(max_pages,
+            crate::us_chart_lane::VALIDATION.scope(validation, Box::pin(fetch_chart(&state, &request, periodic))))).await?;
         if let (Some(desk), Some(acquisition)) = (input.desk.clone(), response.observation.take()) {
             response.desk_chart_response = Some(crate::ls_overseas_chart::desk::render_history_observation(&state, &request, desk, acquisition, response.observation_check.take()).await);
         }
