@@ -67,10 +67,7 @@ pub(super) async fn checkpoint(
     if let Some(page) = page {
         let (root, request) = (gate.root.clone(), request.clone());
         let saved = match prepare_partial(&root, &request, page) {
-            Ok(Some(prepared)) => tokio::task::spawn_blocking(move || store_partial(&root, &request, &prepared))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|saved| saved),
+            Ok(Some(prepared)) => super::blocking(move || store_partial(&root, &request, &prepared)).await,
             Ok(None) => Ok(()),
             Err(error) => Err(error),
         };
@@ -161,16 +158,18 @@ pub(super) fn store_received(root: &str, request: &Request, normalized: &provide
         .unwrap_or_default();
     bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
-    let mut bars = bars.into_values().collect::<Vec<_>>();
+    // The caller's response keeps every merged bar; only the stored copy takes the legacy cap.
+    let all = bars.into_values().collect::<Vec<_>>();
+    let mut bars = all.clone();
     cap_stored_bars(&request.key, &mut bars);
     if !bars.is_empty() {
         for ts in normalized.bars.keys() { received_at.remove(ts); }
         received_at.extend(normalized.row_received.clone());
         received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
-        save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
-            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at, })?;
+        save(&dir, &path, &Saved { key: request.key.clone(), bars, pending_before: pending,
+            covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at, })?;
     }
-    Ok(bars)
+    Ok(all)
 }
 // Both adapters cap the response stream before JSON expansion. The LS RPC
 // envelope allowance is separate from the 2 MiB provider payload allowance.

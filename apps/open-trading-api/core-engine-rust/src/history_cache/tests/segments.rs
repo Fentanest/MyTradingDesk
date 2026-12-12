@@ -2590,6 +2590,29 @@ fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
     }
 }
 
+fn repair_request() -> Request {
+    let at: DateTime<Utc> = "2026-11-12T15:30:00Z".parse().unwrap();
+    Request {
+        key: Key { market: "us".into(), axis: "NAS".into(), symbol: "AAPL".into(), timeframe: "1m".into(),
+            session: "regular".into(), adjusted: false },
+        from: at.date_naive(), to: at.date_naive(), as_of: at, min_bars: 1,
+    }
+}
+// Coordinator mock returning the two minute rows used by the repair tests.
+async fn repair_mock() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{routing::post, Json, Router};
+    let app = Router::new().route("/v2/execute", post(|Json(_): Json<serde_json::Value>| async {
+        Json(serde_json::json!({"status":200,"headers":{"tr_cont":"N"},"payload":{
+            "rsp_cd":"00000","g3203OutBlock":{"cts_date":""},"g3203OutBlock1":[
+                {"date":"20261112","loctime":"100200","open":104,"high":105,"low":103,"close":104,"exevol":11},
+                {"date":"20261112","loctime":"100100","open":100,"high":101,"low":99,"close":100,"exevol":10}
+            ]},"sent_at":"fixture","attempts":1,"result":"success","outcome_unknown":false,"error":null}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (url, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers() {
     let root = Root::new();
@@ -2626,18 +2649,31 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     stop.store(true, Ordering::Relaxed);
     let control_jitter = task.await.unwrap();
+    let (url, server) = repair_mock().await;
+    let client = crate::ls_coordinator::Client::test_fixture(url);
+    let repair_request = repair_request();
+    // Rows in the mock are 10:01 and 10:02 New York time (15:01Z, 15:02Z).
+    let (repair_from, repair_until) = ("2026-11-12T15:01:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(), "2026-11-12T15:02:00Z".parse::<DateTime<Utc>>().unwrap().timestamp());
+    // One untimed call first: the shared HTTP client and the TLS roots build lazily
+    // on first use, which is one-time process start-up work, not cache I/O.
+    {
+        let state = crate::state::EngineState { data_root: root.0.clone(), ..Default::default() };
+        provider::TEST_COORDINATOR
+            .scope(client.clone(), super::super::repair_watch_minutes(&state, &repair_request, repair_from, repair_until,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(20)))
+            .await
+            .unwrap();
+    }
     let (stop, beat) = heartbeat();
     let mut times = vec![];
-    for i in 0..40 {
-        let (root_s, r2) = (root.0.clone(), r.clone());
-        let page = batch_from(
-            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261105", "100000") + (i + 1) * 3600,
-            30,
-        );
+    for _ in 0..40 {
         let t = std::time::Instant::now();
-        tokio::task::spawn_blocking(move || segments::write_received(&root_s, &r2, &page, None))
+        // The production async entry the watch bot uses: it offloads the store write itself.
+        let state = crate::state::EngineState { data_root: root.0.clone(), ..Default::default() };
+        provider::TEST_COORDINATOR
+            .scope(client.clone(), super::super::repair_watch_minutes(&state, &repair_request, repair_from, repair_until,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(20)))
             .await
-            .unwrap()
             .unwrap();
         times.push(t.elapsed());
     }
@@ -2645,6 +2681,7 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     let jitter = beat.await.unwrap();
     times.sort();
     let p95 = times[times.len() * 95 / 100];
+    server.abort();
     eprintln!("L14B perf: jitter_max={jitter:?} write_p95={p95:?} full_scans_during_writes={}", scans_of() - scans);
     assert_eq!(scans_of(), scans, "page writes must not rescan the cache");
     eprintln!("L14B perf: control jitter={control_jitter:?}");
@@ -2679,6 +2716,128 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     let full_p50 = full[full.len() / 2];
     eprintln!("L14B perf: capacity upkeep p50={upkeep_p50:?} p95={upkeep_p95:?}; full scan p50={full_p50:?}");
     assert!(upkeep_p50 < full_p50, "cached upkeep {upkeep_p50:?} not cheaper than a full scan {full_p50:?}");
+}
+
+#[test]
+fn our_own_mutations_never_trigger_a_full_rescan() {
+    let root = Root::new();
+    let keys = (0..1200).map(|i| request(&format!("MIX{i}")).key).collect::<Vec<_>>();
+    for key in &keys {
+        sparse_legacy(&root, key, 1024);
+    }
+    let r = request("MIXPAGE");
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    let scans = || FULL_SCANS.lock().unwrap().get(&root.0).copied().unwrap_or(0);
+    let base_scans = scans();
+    for round in 0..6 {
+        segments::write_received(&root.0, &r, &batch(40 + round), None).unwrap();
+        let key = &keys[round];
+        let path = Path::new(&root.0).join("history-cache").join(format!("{}.json", key.file_id().unwrap()));
+        segments::touch_legacy(&path, key).unwrap();
+        segments::write_received(&root.0, &request(&format!("MIXNEW{round}")), &batch(10), None).unwrap();
+        segments::write_received(&root.0, &r, &batch(30), None).unwrap();
+    }
+    assert_eq!(scans(), base_scans, "own page/legacy-touch/new-coordinate writes must not rescan");
+}
+
+#[test]
+fn crashed_temp_files_are_removed_by_the_next_scan_and_own_ones_are_kept() {
+    let root = Root::new();
+    let usage = Path::new(&root.0).join("history-cache/usage-v1");
+    std::fs::create_dir_all(&usage).unwrap();
+    let stale = usage.join(format!(".x.tmp-{}-1", std::process::id().wrapping_add(7)));
+    let live = usage.join(format!(".y.tmp-{}-1", std::process::id()));
+    std::fs::write(&stale, b"1").unwrap();
+    std::fs::write(&live, b"1").unwrap();
+    scan_full(&root.0).unwrap();
+    assert!(!stale.exists() && live.exists());
+}
+
+#[test]
+fn a_failed_commit_resyncs_the_capacity_index() {
+    let root = Root::new();
+    let r = request("FAILSYNC");
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    FAIL_WRITE.lock().unwrap().push(index_at(&dir));
+    assert!(segments::write_received(&root.0, &r, &batch(9), None).is_err());
+    FAIL_WRITE.lock().unwrap().clear();
+    let indexed = scan_protected(&root.0, &BTreeSet::new()).unwrap();
+    let truth = scan_full(&root.0).unwrap();
+    let sum = |v: &mut dyn Iterator<Item = u64>| v.sum::<u64>();
+    assert_eq!(sum(&mut indexed.iter().map(|c| c.bytes)), sum(&mut truth.values().map(|c| c.bytes)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_it() {
+    let root = Root::new();
+    let r = request("CANCELHOLD");
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    *HOLD_WRITE.lock().unwrap() = Some((r.key.file_id().unwrap(), entered_tx, release.clone()));
+    let now = Utc::now().timestamp_millis();
+    let c = super::super::control::Control {
+        request_id: "cancel-hold".into(), owner_id: "cancel-hold-owner".into(),
+        started_at_ms: now, deadline_ms: now + 20_000,
+    };
+    let owner = ownership::owner(&root.0, &r.key).unwrap();
+    let lease = Arc::new(ownership::Lease::new(owner.clone(), Arc::new(ownership::Timing::default())));
+    lease.acquire(None).await.unwrap();
+    let work = ownership::LEASE.scope(lease.clone(), {
+        let (root_s, r2) = (root.0.clone(), r.clone());
+        async move {
+            let respond = Response::new(&r2);
+            super::super::blocking(move || segments::write_received(&root_s, &r2, &batch(9), None)).await?;
+            Ok(respond)
+        }
+    });
+    let running = tokio::spawn(super::super::control::controlled(c.clone(), work));
+    let entered = tokio::task::spawn_blocking(move || entered_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+    assert!(entered.await.unwrap(), "write never started");
+    let before = std::fs::read(index_at(&dir)).unwrap();
+    let cancel = tokio::spawn(super::super::control::cancel(Json(c.clone())));
+    // Cancel makes the request future drop; the write is still running.
+    let _ = running.await;
+    drop(lease);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!cancel.is_finished(), "cancel ACK returned while a store write was still running");
+    assert!(owner.try_lock().is_err(), "coordinate lease released while a store write was still running");
+    assert_eq!(std::fs::read(index_at(&dir)).unwrap(), before);
+    *HOLD_WRITE.lock().unwrap() = None;
+    {
+        let (open, cv) = &*release;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    cancel.await.unwrap().unwrap();
+    // ACK is final: the write finished first, the next owner enters, and nothing lands later.
+    let at_ack = std::fs::read(index_at(&dir)).unwrap();
+    let _next = owner.try_lock().expect("lease must be free once the write ended");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read(index_at(&dir)).unwrap(), at_ack, "a detached write landed after the cancel ACK");
+}
+
+#[test]
+fn a_legacy_store_caps_the_stored_copy_but_the_response_keeps_every_received_bar() {
+    let root = Root::new();
+    let mut r = request("RESPALL");
+    r.key.timeframe = "1d".into();
+    let n = MAX_BARS + 100;
+    let mut b = provider::Batch::default();
+    for i in 0..n as i64 {
+        b.bars.insert(i * 86_400, Candle::new(i * 86_400, 1., 2., 1., 1., 1.));
+    }
+    let returned = super::super::display_acquisition::store_received(&root.0, &r, &b, None).unwrap();
+    assert_eq!(returned.len(), n, "response bars must not be cut by the stored-copy cap");
+    let path = Path::new(&root.0).join("history-cache").join(format!("{}.json", r.key.file_id().unwrap()));
+    let stored = super::super::load_request(&path, &r).unwrap().unwrap();
+    assert_eq!((stored.bars.len(), stored.bars[0].ts), (MAX_BARS, 100 * 86_400));
 }
 
 #[test]

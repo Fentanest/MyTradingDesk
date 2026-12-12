@@ -512,9 +512,10 @@ fn recoverable_index(root: &str, dir: &Path, key: &Key) -> Result<Option<Index>>
                 },
                 &error,
             );
+            // Capacity accounting must see the damage found here (it is not a
+            // change of the directories the guard watches).
+            sync_coordinate(root, &before(root), dir);
             if error.is::<Corrupt>() {
-                // Capacity accounting must see the damage found here.
-                sync_coordinate(root, &before(root), dir);
                 Ok(None)
             } else {
                 Err(error)
@@ -677,6 +678,12 @@ fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(test)]
     {
         anyhow::ensure!(!FAIL_WRITE.lock().unwrap().iter().any(|p| p == path), "injected write failure");
+        let hold = HOLD_WRITE.lock().unwrap().clone();
+        if let Some((_marker, entered, release)) = hold.filter(|h| path.to_string_lossy().contains(&h.0)) {
+            let _ = entered.send(());
+            let (open, cv) = &*release;
+            let _open = cv.wait_while(open.lock().unwrap(), |open| !*open).unwrap();
+        }
     }
     let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().context("invalid cache file name")?.to_string_lossy();
@@ -992,6 +999,13 @@ struct Candidate {
     pinned: bool,
     quarantined: bool,
     reclaimable: bool,
+    // (mtime, len) of the file whose content decided this entry: the legacy price
+    // file or a coordinate's index.json. A stat per entry notices an in-place
+    // rewrite the directory mtimes cannot see, without parsing anything.
+    stamp: Option<(SystemTime, u64)>,
+}
+fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
+    std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
 }
 
 // In-memory capacity index. A cold root is scanned once; later commits update
@@ -1016,6 +1030,12 @@ pub(super) static FULL_SCANS: std::sync::Mutex<BTreeMap<String, usize>> = std::s
 #[cfg(test)]
 pub(super) static FAIL_WRITE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+// Test-only: a write whose destination path contains the marker reports it
+// entered, then blocks (on its blocking thread) until released.
+#[cfg(test)]
+pub(super) static HOLD_WRITE: std::sync::Mutex<Option<(String, std::sync::mpsc::Sender<()>, std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>)>> =
+    std::sync::Mutex::new(None);
+
 fn guard_now(root: &str) -> Guard {
     let cache = Path::new(root).join("history-cache");
     let dirs = [cache.clone(), base(root), base_v2(root), cache.join("usage-v1")];
@@ -1031,18 +1051,23 @@ fn guard_now(root: &str) -> Guard {
 }
 /// Snapshot taken before a cache mutation; `Guard` equality proves nobody else
 /// changed the tree in between.
-pub(super) struct Before(Guard);
+pub(super) struct Before(std::cell::RefCell<Guard>);
 pub(super) fn before(root: &str) -> Before {
-    Before(guard_now(root))
+    Before(std::cell::RefCell::new(guard_now(root)))
 }
 fn disk_apply(root: &str, before: &Before, f: impl FnOnce(&mut BTreeMap<PathBuf, Candidate>) -> Result<()>) {
     let mut all = DISK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(idx) = all.get_mut(root) else { return };
-    if before.0.racy || idx.guard != before.0 || f(&mut idx.entries).is_err() {
+    // `idx.guard.racy` is only set by a scan taken while a directory was too fresh
+    // to trust. Our own earlier mutations leave fresh mtimes but are known state.
+    if idx.guard.racy || idx.guard.mtimes != before.0.borrow().mtimes || f(&mut idx.entries).is_err() {
         all.remove(root);
         return;
     }
-    idx.guard = guard_now(root);
+    // The change just made is ours and already applied to `entries`: record its mtimes as known.
+    idx.guard = Guard { racy: false, ..guard_now(root) };
+    // Several syncs may share one snapshot; the next one starts from our own result.
+    *before.0.borrow_mut() = idx.guard.clone();
 }
 fn sync_coordinate(root: &str, before: &Before, dir: &Path) {
     let scanned = (|| -> Result<Option<Candidate>> {
@@ -1084,6 +1109,7 @@ fn scan_legacy_file(root: &str, path: &Path, m: &std::fs::Metadata) -> Result<Ca
         pinned: false,
         quarantined: false,
         reclaimable: true,
+        stamp: Some((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())),
     };
     // The legacy price file has its own usage clock. Damage to
     // the native index cannot promote this healthy file to bad data.
@@ -1151,7 +1177,22 @@ fn scan_coordinate(root: &str, path: &Path) -> Result<Candidate> {
         pinned: false,
         quarantined,
         reclaimable,
+        stamp: stamp_of(&index_at(path)),
     })
+}
+// A temp name is `.{file}.tmp-{pid}-{seq}`. A temp from another process id is a
+// crash leftover (this process unlinks its own on failure), so it is removed
+// instead of lingering outside every capacity count.
+fn remove_crashed_temps(dir: &Path) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let own = std::process::id().to_string();
+    for e in read.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((_, tail)) = name.starts_with('.').then(|| name.rsplit_once(".tmp-")).flatten() else { continue };
+        if tail.split('-').next() != Some(own.as_str()) && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 fn scan_full(root: &str) -> Result<BTreeMap<PathBuf, Candidate>> {
     #[cfg(test)]
@@ -1160,6 +1201,8 @@ fn scan_full(root: &str) -> Result<BTreeMap<PathBuf, Candidate>> {
     }
     let mut entries = BTreeMap::new();
     let legacy = Path::new(root).join("history-cache");
+    remove_crashed_temps(&legacy);
+    remove_crashed_temps(&legacy.join("usage-v1"));
     if legacy.exists() {
         for e in std::fs::read_dir(&legacy)? {
             let e = e?;
@@ -1190,9 +1233,30 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
 fn scan_protected(root: &str, protected: &BTreeSet<String>) -> Result<Vec<Candidate>> {
     let guard = guard_now(root);
     let mut all = DISK.lock().unwrap_or_else(|e| e.into_inner());
-    if all.get(root).is_none_or(|idx| guard.racy || idx.guard != guard) {
+    if all.get(root).is_none_or(|idx| idx.guard.racy || idx.guard.mtimes != guard.mtimes) {
         let entries = scan_full(root)?;
         all.insert(root.into(), DiskIndex { guard, entries });
+    } else if let Some(idx) = all.get_mut(root) {
+        // Same directories, but an entry's own file may have been rewritten in place.
+        let changed = idx.entries.iter()
+            .filter(|(path, c)| {
+                let legacy = path.extension().is_some_and(|e| e == "json");
+                let now = if legacy { stamp_of(path) } else { stamp_of(&index_at(path)) };
+                now != c.stamp
+            })
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        for path in changed {
+            let fresh = match std::fs::symlink_metadata(&path) {
+                Err(_) => None,
+                Ok(m) if m.is_dir() => Some(scan_coordinate(root, &path)?),
+                Ok(m) => Some(scan_legacy_file(root, &path, &m)?),
+            };
+            match fresh {
+                Some(c) => idx.entries.insert(path, c),
+                None => idx.entries.remove(&path),
+            };
+        }
     }
     Ok(all[root]
         .entries
@@ -1537,28 +1601,38 @@ fn write_locked(
         pending.iter().map(|(_, v)| v.len() as u64).sum::<u64>() + raw_index.len() as u64;
     make_room(root, incoming, limit)?;
     let guard = before(root);
-    std::fs::create_dir_all(&dir)?;
-    // Every file is flushed, then one directory sync makes the renames durable.
-    for (path, raw) in pending {
-        write_durable(&path, &raw)?;
-    }
-    write_durable(&index_at(&dir), &raw_index)?;
-    sync_dir_entry(&dir)?;
-    index_outcome(root, &index_at(&dir), "recovered_index");
-    let referenced = index
-        .parts
-        .values()
-        .map(|part| part.file.as_str())
-        .collect::<BTreeSet<_>>();
-    for file in std::fs::read_dir(&dir)? {
-        let file = file?;
-        let name = file.file_name().to_string_lossy().into_owned();
-        if name != "index.json" && !referenced.contains(name.as_str()) {
-            std::fs::remove_file(file.path())?;
-            clear_issue(root, &file.path());
+    // Durability scope: file contents and the coordinate directory entries are
+    // fsynced; the new coordinate directory's own entry in its segments-v1/v2
+    // parent is NOT fsynced. After a crash a brand-new coordinate may vanish
+    // (a cache miss, refetched), never a torn or half-visible one.
+    // A failure part-way leaves some files written: the capacity index must
+    // still be re-synced from disk, or its byte total drifts from reality.
+    let written = (|| -> Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        // Every file is flushed, then one directory sync makes the renames durable.
+        for (path, raw) in pending {
+            write_durable(&path, &raw)?;
         }
-    }
+        write_durable(&index_at(&dir), &raw_index)?;
+        sync_dir_entry(&dir)?;
+        index_outcome(root, &index_at(&dir), "recovered_index");
+        let referenced = index
+            .parts
+            .values()
+            .map(|part| part.file.as_str())
+            .collect::<BTreeSet<_>>();
+        for file in std::fs::read_dir(&dir)? {
+            let file = file?;
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name != "index.json" && !referenced.contains(name.as_str()) {
+                std::fs::remove_file(file.path())?;
+                clear_issue(root, &file.path());
+            }
+        }
+        Ok(())
+    })();
     sync_coordinate(root, &guard, &dir);
+    written?;
     make_room(root, 0, limit)?;
     Ok(())
 }
@@ -1582,10 +1656,10 @@ pub(super) fn discard_locked(path: &Path) -> Result<()> {
         Err(e) => return Err(e.into()),
     }
     let dir = base(&root_str).join(id);
-    discard_directory(&dir)?;
+    let discarded = discard_directory(&dir);
     sync_legacy(&root_str, &guard, &id.to_string_lossy());
     sync_coordinate(&root_str, &guard, &dir);
-    Ok(())
+    discarded
 }
 
 pub(super) fn discard_v2(root: &str, key: &Key) -> Result<()> {
@@ -1596,8 +1670,9 @@ pub(super) fn discard_v2(root: &str, key: &Key) -> Result<()> {
     anyhow::ensure!(base.symlink_metadata()?.is_dir(), "invalid v2 cache directory");
     let dir = base.join(key.file_id()?);
     let guard = before(root);
-    discard_directory(&dir)?;
+    let discarded = discard_directory(&dir);
     sync_coordinate(root, &guard, &dir);
+    discarded?;
     if let Some(status) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(root) {
         status.issues.retain(|issue| !Path::new(&issue.path).starts_with(&dir));
     }

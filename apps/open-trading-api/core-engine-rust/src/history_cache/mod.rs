@@ -479,7 +479,7 @@ pub(crate) async fn repair_watch_minutes(
     bounded.from = provider::bar_date(&request.key, from)?;
     bounded.to = provider::bar_date(&request.key, until)?;
     let owner = ownership::owner(&state.data_root, &request.key)?;
-    let _guard = tokio::time::timeout_at(deadline, owner.lock()).await
+    let guard = tokio::time::timeout_at(deadline, owner.lock_owned()).await
         .context("history_cycle_budget_exhausted")?;
     let reader = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(), gateway: state.gateway_internal_url.clone(),
@@ -489,7 +489,8 @@ pub(crate) async fn repair_watch_minutes(
     let batch = reader.repair_minutes(&bounded, from, until).await.map_err(|failure| anyhow::anyhow!("{}", failure.reason))?;
     if !batch.bars.is_empty() {
         let (root, bounded) = (state.data_root.clone(), bounded.clone());
-        blocking(move || segments::write_received(&root, &bounded, &batch, None)).await?;
+        // The owner permit moves into the write: it is held until the write ends even if this future is dropped.
+        blocking(move || { let _guard = guard; segments::write_received(&root, &bounded, &batch, None) }).await?;
     }
     Ok(until)
 }
@@ -1609,8 +1610,21 @@ fn filter_forming_us_index_storage(
 }
 
 /// Runs store I/O (global STORE lock, fsync) off the async workers.
+///
+/// The blocking closure owns an in-flight token: if the caller future is dropped
+/// (cancel/expiry) the write still finishes before the cancel ACK and before the
+/// coordinate lease are released, and a write that has not started when the
+/// request was cancelled does not start at all.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work).await.context("history cache I/O task failed")?
+    let hold = control::InFlight::enter();
+    tokio::task::spawn_blocking(move || {
+        anyhow::ensure!(!hold.cancelled(), "minute cancelled");
+        let out = work();
+        drop(hold);
+        out
+    })
+    .await
+    .context("history cache I/O task failed")?
 }
 
 /// Assembled/legacy frames keep a bounded newest-bars file. The cut is never
