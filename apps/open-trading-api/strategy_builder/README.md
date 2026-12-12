@@ -114,7 +114,6 @@ builder/export .kis.yaml
 | `frontend/src/lib/builder/indicatorGuides.ts` | 위키/편집 UI 공용 지표 설명 |
 | `frontend/src/components/markets/shared/desk/` | 국장/미장 공용 시장 데스크 |
 | `frontend/src/components/board/watch-bot/` | watch-bot UI |
-| `strategy_core/`, `core/`, `strategy/` | Python reference/support layer. 현재 compose 독립 서비스 아님 |
 
 ## 문서 기준
 

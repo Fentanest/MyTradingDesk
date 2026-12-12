@@ -1,0 +1,512 @@
+{
+ "metadata": {
+  "id": "volatility_breakout",
+  "name": "변동성 축소 후 확장",
+  "description": "평균 변동 폭(10일 정규화 ATR, 종가 대비 %)이 3% 이하로 줄어든 상태에서 하루 3% 넘게 오르면 매수, 하락으로 돌아서면 매도 (손절 5%)",
+  "category": "volatility",
+  "tags": [
+   "변동성",
+   "평균 변동 폭",
+   "돌파",
+   "수렴"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "natr_1797095107317_0",
+   "indicatorId": "natr",
+   "alias": "natr",
+   "params": {
+    "period": "$atr_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "roc_1797095107317_1",
+   "indicatorId": "roc",
+   "alias": "daily_return",
+   "params": {
+    "period": 1
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107317_0",
+    "operator": "less_equal",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "natr",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": "$max_natr"
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   },
+   {
+    "id": "cond_1797095107317_1",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "daily_return",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": "$breakout_pct"
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107317_0",
+    "operator": "less_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "daily_return",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": 0
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": false,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "atr_period",
+    "name": "atr_period",
+    "type": "int",
+    "defaultValue": 10,
+    "description": "정규화 ATR 기간",
+    "min": 5,
+    "max": 20
+   },
+   {
+    "id": "max_natr",
+    "name": "max_natr",
+    "type": "float",
+    "defaultValue": 3,
+    "description": "변동성 축소 기준 (정규화 ATR %, 이하)",
+    "min": 1,
+    "max": 10
+   },
+   {
+    "id": "breakout_pct",
+    "name": "breakout_pct",
+    "type": "float",
+    "defaultValue": 3,
+    "description": "돌파 기준 %",
+    "min": 1,
+    "max": 10
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_natr",
+     "kind": "indicator",
+     "title": "natr",
+     "subtitle": "natr · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "natr",
+      "indicator_id": "natr",
+      "params": {
+       "period": "$atr_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_daily_return",
+     "kind": "indicator",
+     "title": "daily_return",
+     "subtitle": "roc · value",
+     "position": {
+      "x": 510,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "daily_return",
+      "indicator_id": "roc",
+      "params": {
+       "period": 1
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 2 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 2
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107317_0",
+     "kind": "condition",
+     "title": "natr.value ≤ $max_natr",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "natr",
+      "left_output": "value",
+      "operator": "less_equal",
+      "right_type": "value",
+      "right_value": "$max_natr"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107317_1",
+     "kind": "condition",
+     "title": "daily_return.value > $breakout_pct",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 150
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "daily_return",
+      "left_output": "value",
+      "operator": "greater_than",
+      "right_type": "value",
+      "right_value": "$breakout_pct"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107317_0",
+     "kind": "condition",
+     "title": "daily_return.value < 0",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "daily_return",
+      "left_output": "value",
+      "operator": "less_than",
+      "right_type": "value",
+      "right_value": 0
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 5%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_natr",
+     "source": "trigger_bar_close",
+     "target": "indicator_natr",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_daily_return",
+     "source": "trigger_bar_close",
+     "target": "indicator_daily_return",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107317_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107317_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_natr_entry_condition_cond_1797095107317_0",
+     "source": "indicator_natr",
+     "target": "entry_condition_cond_1797095107317_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107317_1_condition_entry_group",
+     "source": "entry_condition_cond_1797095107317_1",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_daily_return_entry_condition_cond_1797095107317_1",
+     "source": "indicator_daily_return",
+     "target": "entry_condition_cond_1797095107317_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107317_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107317_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_daily_return_exit_condition_cond_1797095107317_0",
+     "source": "indicator_daily_return",
+     "target": "exit_condition_cond_1797095107317_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "metadataExtras": {
+  "name": "변동성 축소 후 확장",
+  "description": "평균 변동 폭(10일 정규화 ATR, 종가 대비 %)이 3% 이하로 줄어든 상태에서 하루 3% 넘게 오르면 매수, 하락으로 돌아서면 매도 (손절 5%)",
+  "author": "기본 제공",
+  "tags": [
+   "변동성",
+   "평균 변동 폭",
+   "돌파",
+   "수렴"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ]
+ }
+}

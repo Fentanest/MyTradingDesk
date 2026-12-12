@@ -452,9 +452,13 @@ func postRustValidate(d *Deps, body fiber.Map) (rustValidationResponse, error) {
 	}
 	defer resp.Body.Close()
 
-	body2, err := io.ReadAll(resp.Body)
+	const maxValidateResponse = 4 << 20
+	body2, err := io.ReadAll(io.LimitReader(resp.Body, maxValidateResponse+1))
 	if err != nil {
 		return rustValidationResponse{}, err
+	}
+	if len(body2) > maxValidateResponse {
+		return rustValidationResponse{}, fmt.Errorf("validate response exceeds %d bytes", maxValidateResponse)
 	}
 	var decoded rustValidationResponse
 	if err := json.Unmarshal(body2, &decoded); err != nil {

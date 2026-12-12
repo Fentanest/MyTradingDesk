@@ -1,0 +1,413 @@
+{
+ "metadata": {
+  "id": "false_breakout",
+  "name": "추세 돌파 후 이탈",
+  "description": "종가가 직전 20일 최고가(고가 기준)를 상향 돌파하면 매수, 다시 그 아래로 내려오면 매도 (손절 3%)",
+  "category": "trend",
+  "tags": [
+   "추세",
+   "돌파",
+   "돌파 실패",
+   "반전"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "highest_high_1797095107279_0",
+   "indicatorId": "highest_high",
+   "alias": "prev_high",
+   "params": {
+    "lookback_bars": "$lookback",
+    "offset_bars": 1
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107279_0",
+    "operator": "cross_above",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "prev_high",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107279_0",
+    "operator": "less_than",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "prev_high",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 3,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": false,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "lookback",
+    "name": "lookback",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "전고점 계산 기간",
+    "min": 10,
+    "max": 60
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_prev_high",
+     "kind": "indicator",
+     "title": "prev_high",
+     "subtitle": "highest_high · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "prev_high",
+      "indicator_id": "highest_high",
+      "params": {
+       "lookback_bars": "$lookback",
+       "offset_bars": 1
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107279_0",
+     "kind": "condition",
+     "title": "close 상향돌파 prev_high.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "cross_above",
+      "right_type": "indicator",
+      "right_indicator_alias": "prev_high",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107279_0",
+     "kind": "condition",
+     "title": "close < prev_high.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "less_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "prev_high",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 3%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_prev_high",
+     "source": "trigger_bar_close",
+     "target": "indicator_prev_high",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107279_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107279_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_prev_high_entry_condition_cond_1797095107279_0",
+     "source": "indicator_prev_high",
+     "target": "entry_condition_cond_1797095107279_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107279_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107279_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_prev_high_exit_condition_cond_1797095107279_0",
+     "source": "indicator_prev_high",
+     "target": "exit_condition_cond_1797095107279_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "metadataExtras": {
+  "name": "추세 돌파 후 이탈",
+  "description": "종가가 직전 20일 최고가(고가 기준)를 상향 돌파하면 매수, 다시 그 아래로 내려오면 매도 (손절 3%)",
+  "author": "기본 제공",
+  "tags": [
+   "추세",
+   "돌파",
+   "돌파 실패",
+   "반전"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ]
+ }
+}

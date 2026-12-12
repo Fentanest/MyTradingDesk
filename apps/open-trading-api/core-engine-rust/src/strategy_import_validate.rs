@@ -237,30 +237,62 @@ strategy:
         assert!(effective.validate(true).unwrap_err().starts_with("RISK_POLICY_UNRESOLVED"));
     }
 
+    const CONFLICT: &str = "전략의 리스크 관리 값과 워치봇 기본값이 다릅니다";
+
     #[test]
     fn yaml_and_builder_state_dedupe_warnings() {
         let yaml = with(
             "risk:\n  entry_window:\n    enabled: true\n    allow_entry_after_hhmm: \"09:30\"\nwatch_bot:\n  time_window:\n    allow_entry_after_hhmm: \"10:00\"\n",
         );
         let single = validate_import_yaml(&yaml);
+        assert_eq!(single.warnings.iter().filter(|w| w.contains(CONFLICT)).count(), 1, "{:?}", single.warnings);
+        // 같은 전략의 builder_state (frontend 가 만든 모양: camelCase risk + watch_bot).
         let state = json!({
             "risk": {"entryWindow": {"enabled": true, "allow_entry_after_hhmm": "09:30"}},
-            "watch_bot": {"time_window": {"allow_entry_after_hhmm": "10:00"}},
+            "watchBot": {"time_window": {"allow_entry_after_hhmm": "10:00"}},
         });
-        let body = json!({"yaml": yaml, "builder_state": state}).to_string();
-        let both = validate_request_body(&body);
-        let conflicts = both.warnings.iter().filter(|w| w.contains("작업에서")).count();
-        assert!(conflicts <= single.warnings.iter().filter(|w| w.contains("작업에서")).count().max(1));
+        let state_only = validate_import_builder_state(&state);
+        assert_eq!(state_only.warnings.iter().filter(|w| w.contains(CONFLICT)).count(), 1, "{:?}", state_only.warnings);
+        let both = validate_request_body(&json!({"yaml": yaml, "builder_state": state}).to_string());
+        assert_eq!(both.warnings.iter().filter(|w| w.contains(CONFLICT)).count(), 1, "{:?}", both.warnings);
+        assert_eq!(both.warnings.len(), single.warnings.len().max(state_only.warnings.len()));
         let unique: std::collections::BTreeSet<_> = both.warnings.iter().collect();
         assert_eq!(unique.len(), both.warnings.len());
     }
 
     #[test]
     fn builder_state_only_does_not_use_extract_yaml() {
-        let body = json!({"builder_state": {"algorithm": {"graph": {"nodes": [], "edges": []}}}}).to_string();
-        let report = validate_request_body(&body);
-        // No panic / no YAML parse error text: the body was routed to builder_state validation.
-        assert!(report.errors.iter().all(|e| !e.contains("yaml") || e.contains("graph")), "{:?}", report.errors);
+        let valid = json!({"builder_state": {"algorithm": {"graph": {"entryTrigger": "bar_close", "nodes": [], "edges": []}}}});
+        let report = validate_request_body(&valid.to_string());
+        assert!(report.valid, "{:?}", report.errors);
+        // 잘못된 builder_state 는 YAML 파싱 오류가 아니라 builder_state 오류로 거부된다.
+        let bad = json!({"builder_state": {"maxPositionSize": 5}});
+        let report = validate_request_body(&bad.to_string());
+        assert!(!report.valid);
+        assert!(report.errors.iter().any(|e| e.contains("max_position_size")), "{:?}", report.errors);
+        assert!(report.errors.iter().all(|e| !e.contains("yaml") && !e.contains("did not find")), "{:?}", report.errors);
+    }
+
+    /// 공식 템플릿 14종을 frontend `parseYamlToBuilderState` 로 만든 builder_state 도 통과해야 한다.
+    /// 픽스처: contracts/fixtures/builder-state-templates (frontend 변환 결과를 그대로 보관).
+    #[test]
+    fn all_official_templates_are_valid_as_builder_state() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../contracts/fixtures/builder-state-templates");
+        let mut count = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.to_string_lossy().ends_with(".builder.json") {
+                continue;
+            }
+            let state: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let report = validate_import_builder_state(&state);
+            assert!(report.valid, "{}: {:?}", path.display(), report.errors);
+            let body = json!({"yaml": null, "builder_state": state}).to_string();
+            assert!(validate_request_body(&body).valid, "{}", path.display());
+            count += 1;
+        }
+        assert_eq!(count, 14);
     }
 
     #[test]

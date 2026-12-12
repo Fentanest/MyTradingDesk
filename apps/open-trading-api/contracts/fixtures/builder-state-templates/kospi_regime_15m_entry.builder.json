@@ -1,0 +1,560 @@
+{
+ "metadata": {
+  "id": "kospi_regime_15m_entry",
+  "name": "코스피 일봉 레짐 + 15분봉 진입",
+  "description": "코스피 일봉이 20이평 위에 있을 때만 종목 15분봉 5/20 골든크로스로 진입하고, 15분봉 데드크로스로 청산하는 전략",
+  "category": "intraday",
+  "tags": [
+   "다중 주기"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "sma_1797095107290_0",
+   "indicatorId": "sma",
+   "alias": "kospi_day_ma",
+   "params": {
+    "period": "$kospi_ma_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "sma_1797095107290_1",
+   "indicatorId": "sma",
+   "alias": "ma_fast",
+   "params": {
+    "period": "$fast_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "sma_1797095107290_2",
+   "indicatorId": "sma",
+   "alias": "ma_slow",
+   "params": {
+    "period": "$slow_period"
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107290_0",
+    "operator": "greater_than",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "kospi_day_ma",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "kospi",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   },
+   {
+    "id": "cond_1797095107290_1",
+    "operator": "cross_above",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "ma_fast",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "ma_slow",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "OR",
+  "conditions": [
+   {
+    "id": "cond_1797095107290_0",
+    "operator": "cross_below",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "ma_fast",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "ma_slow",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": false,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": false,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "kospi_ma_period",
+    "name": "kospi_ma_period",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "코스피 일봉 레짐 이평 기간",
+    "min": 1,
+    "max": 240
+   },
+   {
+    "id": "fast_period",
+    "name": "fast_period",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "종목 15분봉 단기 이평",
+    "min": 1,
+    "max": 120
+   },
+   {
+    "id": "slow_period",
+    "name": "slow_period",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "종목 15분봉 장기 이평",
+    "min": 1,
+    "max": 240
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_kospi_day_ma",
+     "kind": "indicator",
+     "title": "kospi_day_ma",
+     "subtitle": "sma · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "kospi_day_ma",
+      "indicator_id": "sma",
+      "params": {
+       "period": "$kospi_ma_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_ma_fast",
+     "kind": "indicator",
+     "title": "ma_fast",
+     "subtitle": "sma · value",
+     "position": {
+      "x": 510,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "ma_fast",
+      "indicator_id": "sma",
+      "params": {
+       "period": "$fast_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_ma_slow",
+     "kind": "indicator",
+     "title": "ma_slow",
+     "subtitle": "sma · value",
+     "position": {
+      "x": 280,
+      "y": 190
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "ma_slow",
+      "indicator_id": "sma",
+      "params": {
+       "period": "$slow_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 2 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 2
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107290_0",
+     "kind": "condition",
+     "title": "close > kospi_day_ma.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "greater_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "kospi_day_ma",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107290_1",
+     "kind": "condition",
+     "title": "ma_fast.value 상향돌파 ma_slow.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 150
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "ma_fast",
+      "left_output": "value",
+      "operator": "cross_above",
+      "right_type": "indicator",
+      "right_indicator_alias": "ma_slow",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "OR · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "OR",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107290_0",
+     "kind": "condition",
+     "title": "ma_fast.value 하향돌파 ma_slow.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "ma_fast",
+      "left_output": "value",
+      "operator": "cross_below",
+      "right_type": "indicator",
+      "right_indicator_alias": "ma_slow",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "활성 리스크 규칙 없음",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_kospi_day_ma",
+     "source": "trigger_bar_close",
+     "target": "indicator_kospi_day_ma",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_ma_fast",
+     "source": "trigger_bar_close",
+     "target": "indicator_ma_fast",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_ma_slow",
+     "source": "trigger_bar_close",
+     "target": "indicator_ma_slow",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107290_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107290_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_kospi_day_ma_entry_condition_cond_1797095107290_0",
+     "source": "indicator_kospi_day_ma",
+     "target": "entry_condition_cond_1797095107290_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107290_1_condition_entry_group",
+     "source": "entry_condition_cond_1797095107290_1",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_ma_fast_entry_condition_cond_1797095107290_1",
+     "source": "indicator_ma_fast",
+     "target": "entry_condition_cond_1797095107290_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_ma_slow_entry_condition_cond_1797095107290_1",
+     "source": "indicator_ma_slow",
+     "target": "entry_condition_cond_1797095107290_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107290_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107290_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_ma_fast_exit_condition_cond_1797095107290_0",
+     "source": "indicator_ma_fast",
+     "target": "exit_condition_cond_1797095107290_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_ma_slow_exit_condition_cond_1797095107290_0",
+     "source": "indicator_ma_slow",
+     "target": "exit_condition_cond_1797095107290_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "strategyVersion": 1,
+ "metadataExtras": {
+  "name": "코스피 일봉 레짐 + 15분봉 진입",
+  "description": "코스피 일봉이 20이평 위에 있을 때만 종목 15분봉 5/20 골든크로스로 진입하고, 15분봉 데드크로스로 청산하는 전략",
+  "author": "기본 제공",
+  "tags": [
+   "다중 주기"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {}
+}

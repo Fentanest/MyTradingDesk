@@ -1,0 +1,480 @@
+{
+ "metadata": {
+  "id": "sma_crossover",
+  "name": "이동평균 골든/데드 크로스",
+  "description": "단기 이동평균이 장기 이동평균을 상향 돌파하면 매수(골든크로스), 하향 돌파하면 매도(데드크로스)",
+  "category": "trend",
+  "tags": [
+   "추세",
+   "이동평균",
+   "교차",
+   "골든크로스"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "sma_1797095107309_0",
+   "indicatorId": "sma",
+   "alias": "fast",
+   "params": {
+    "period": "$fast_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "sma_1797095107309_1",
+   "indicatorId": "sma",
+   "alias": "slow",
+   "params": {
+    "period": "$slow_period"
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107309_0",
+    "operator": "cross_above",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "fast",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "slow",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "OR",
+  "conditions": [
+   {
+    "id": "cond_1797095107309_0",
+    "operator": "cross_below",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "fast",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "slow",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": true,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "fast_period",
+    "name": "fast_period",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "단기 SMA 기간",
+    "min": 2,
+    "max": 50
+   },
+   {
+    "id": "slow_period",
+    "name": "slow_period",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "장기 SMA 기간",
+    "min": 10,
+    "max": 200
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_fast",
+     "kind": "indicator",
+     "title": "fast",
+     "subtitle": "sma · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "fast",
+      "indicator_id": "sma",
+      "params": {
+       "period": "$fast_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_slow",
+     "kind": "indicator",
+     "title": "slow",
+     "subtitle": "sma · value",
+     "position": {
+      "x": 510,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "slow",
+      "indicator_id": "sma",
+      "params": {
+       "period": "$slow_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107309_0",
+     "kind": "condition",
+     "title": "fast.value 상향돌파 slow.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "fast",
+      "left_output": "value",
+      "operator": "cross_above",
+      "right_type": "indicator",
+      "right_indicator_alias": "slow",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "OR · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "OR",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107309_0",
+     "kind": "condition",
+     "title": "fast.value 하향돌파 slow.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "fast",
+      "left_output": "value",
+      "operator": "cross_below",
+      "right_type": "indicator",
+      "right_indicator_alias": "slow",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 5% · 익절 10%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_fast",
+     "source": "trigger_bar_close",
+     "target": "indicator_fast",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_slow",
+     "source": "trigger_bar_close",
+     "target": "indicator_slow",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107309_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107309_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_fast_entry_condition_cond_1797095107309_0",
+     "source": "indicator_fast",
+     "target": "entry_condition_cond_1797095107309_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_slow_entry_condition_cond_1797095107309_0",
+     "source": "indicator_slow",
+     "target": "entry_condition_cond_1797095107309_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107309_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107309_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_fast_exit_condition_cond_1797095107309_0",
+     "source": "indicator_fast",
+     "target": "exit_condition_cond_1797095107309_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_slow_exit_condition_cond_1797095107309_0",
+     "source": "indicator_slow",
+     "target": "exit_condition_cond_1797095107309_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "metadataExtras": {
+  "name": "이동평균 골든/데드 크로스",
+  "description": "단기 이동평균이 장기 이동평균을 상향 돌파하면 매수(골든크로스), 하향 돌파하면 매도(데드크로스)",
+  "author": "기본 제공",
+  "tags": [
+   "추세",
+   "이동평균",
+   "교차",
+   "골든크로스"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ],
+  "take_profit": [
+   "enabled",
+   "percent"
+  ],
+  "trailing_stop": [
+   "enabled"
+  ]
+ }
+}
