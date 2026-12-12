@@ -324,8 +324,10 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		bodyBytes = buf
 	}
 	httpClient := c.http
-	if collection != nil {
+	if history {
 		httpClient = collectionHTTP(c.http)
+	} else if haltStatus {
+		httpClient = haltStatusHTTP(c.http)
 	}
 	if origin == "calendar" && path == "/uapi/domestic-stock/v1/quotations/chk-holiday" && trID == "CTCA0903R" {
 		httpClient = c.calendarHTTP

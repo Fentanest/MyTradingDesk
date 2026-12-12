@@ -291,3 +291,24 @@ func collectionHTTP(client *http.Client) *http.Client {
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &copy
 }
+
+// haltStatusHTTP keeps the fresh-connection (Connection: close) boundary for
+// entry-safety VI/halt-status checks so they never inherit keep-alive pool
+// state from bulk chart history pagination.
+func haltStatusHTTP(client *http.Client) *http.Client {
+	copy := *client
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if t, ok := transport.(*http.Transport); ok {
+		t = t.Clone()
+		t.DialContext = netdial.WrapDialContext(t.DialContext)
+		t.DisableKeepAlives = true
+		t.ForceAttemptHTTP2 = false
+		t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		copy.Transport = t
+	}
+	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &copy
+}
