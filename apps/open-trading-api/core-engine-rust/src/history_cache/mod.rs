@@ -488,7 +488,8 @@ pub(crate) async fn repair_watch_minutes(
     };
     let batch = reader.repair_minutes(&bounded, from, until).await.map_err(|failure| anyhow::anyhow!("{}", failure.reason))?;
     if !batch.bars.is_empty() {
-        segments::write_received(&state.data_root, &bounded, &batch, None)?;
+        let (root, bounded) = (state.data_root.clone(), bounded.clone());
+        blocking(move || segments::write_received(&root, &bounded, &batch, None)).await?;
     }
     Ok(until)
 }
@@ -921,6 +922,7 @@ fn save(dir: &Path, path: &Path, saved: &Saved) -> Result<()> {
 }
 fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::SystemTime>)->Result<()> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = segments::before(root_of(dir));
     std::fs::create_dir_all(dir)?;
     let mut files = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())
@@ -942,20 +944,42 @@ fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::Sy
     if raw.len() as u64 > MAX_BYTES {
         bail!("cache byte limit");
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, raw)?;
-    if let Some(observed)=observed {std::fs::File::open(&tmp)?.set_modified(observed)?;}
-    std::fs::rename(tmp, path)?;
+    let name = path.file_name().context("invalid cache file name")?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let written = (|| -> Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&raw)?;
+        if let Some(observed)=observed {file.set_modified(observed)?;}
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if written.is_err() { let _ = std::fs::remove_file(&tmp); }
+    written?;
+    if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
+        segments::sync_legacy(root_of(dir), &guard, id);
+    }
     Ok(())
+}
+fn root_of(dir: &Path) -> &str {
+    dir.parent().and_then(Path::to_str).unwrap_or_default()
 }
 fn discard(path: &Path) -> Result<()> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     segments::discard_locked(path)?;
-    match std::fs::remove_file(path) {
+    let root = path.parent().and_then(Path::parent).and_then(Path::to_str).unwrap_or_default();
+    let guard = segments::before(root);
+    let removed = match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
+    };
+    if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
+        segments::sync_legacy(root, &guard, id);
     }
+    removed
 }
 
 #[cfg(test)]
@@ -1047,9 +1071,17 @@ async fn read_owned<P: provider::Provider>(
             Ok(value) => value,
             Err(e) => return Ok(response.fail(e.health, e.reason)),
         };
-        let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
-        let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
-        let clocks = load_request(&path, request)?.map(|saved| saved.received_at).unwrap_or_default();
+        let (bars, clocks) = {
+            let normalized = display_acquisition::prepare_received(root, request, &batch, batch.pending_before)?;
+            let pending = batch.pending_before;
+            let (root, request) = (root.to_owned(), request.clone());
+            blocking(move || {
+                let bars = display_acquisition::store_received(&root, &request, &normalized, pending)?;
+                let path = Path::new(&root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
+                let clocks = load_request(&path, &request)?.map(|saved| saved.received_at).unwrap_or_default();
+                Ok((bars, clocks))
+            }).await?
+        };
         response.bars = bars.into_iter().filter(|c| provider::in_minute_window(request, c.ts))
             .map(|c| {
                 let clock = clocks.get(&c.ts);
@@ -1113,8 +1145,11 @@ async fn read_owned<P: provider::Provider>(
     let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
     // Read I/O is never evidence that received prices are corrupt. In
     // particular a failed LRU update must not invalidate either store.
-    let (mut saved, missing_ranges) = load_report(&path, &request.key, storage_limit,
-        (!watch_bot).then_some((request.from,request.to)),false,!watch_bot)?;
+    let (mut saved, missing_ranges) = {
+        let (path, key) = (path.clone(), request.key.clone());
+        let range = (!watch_bot).then_some((request.from, request.to));
+        blocking(move || load_report(&path, &key, storage_limit, range, false, !watch_bot)).await?
+    };
     // Storage now retains the requested source window. Trading still uses
     // its existing bounded input and must freshly validate its tail below.
     if watch_bot && request.key.timeframe.ends_with('m') {
@@ -1453,16 +1488,17 @@ async fn read_owned<P: provider::Provider>(
             }
             return Ok(response);
         }
-        write_minute_received(root, request, &received, coverage)?;
+        {
+            let (root, request) = (root.to_owned(), request.clone());
+            blocking(move || write_minute_received(&root, &request, &received, coverage)).await?;
+        }
         if period {
             response.period_observation = batch.observation.clone();
         }
         return Ok(response);
     }
     let mut bars = merged.into_values().collect::<Vec<_>>();
-    if bars.len() > MAX_BARS {
-        bars.drain(..bars.len() - MAX_BARS);
-    }
+    cap_stored_bars(&request.key, &mut bars);
     received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
     if finality::is_us_stock_period(&request.key) {
         bars.retain(|c| {
@@ -1570,6 +1606,23 @@ fn filter_forming_us_index_storage(
         }
     }
     Ok(batch.bars.is_empty())
+}
+
+/// Runs store I/O (global STORE lock, fsync) off the async workers.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(work).await.context("history cache I/O task failed")?
+}
+
+/// Assembled/legacy frames keep a bounded newest-bars file. The cut is never
+/// silent: callers are told how many oldest rows left the stored copy.
+fn cap_stored_bars(key: &Key, bars: &mut Vec<Candle>) -> usize {
+    let dropped = bars.len().saturating_sub(MAX_BARS);
+    if dropped > 0 {
+        tracing::warn!(market = %key.market, symbol = %key.symbol, timeframe = %key.timeframe,
+            dropped, kept = MAX_BARS, "legacy history cache keeps only the newest MAX_BARS rows");
+        bars.drain(..dropped);
+    }
+    dropped
 }
 
 fn write_minute_received(root: &str, request: &Request, batch: &provider::Batch, coverage: Option<segments::Coverage>) -> Result<()> {

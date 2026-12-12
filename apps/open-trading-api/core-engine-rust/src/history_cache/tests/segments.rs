@@ -1275,8 +1275,8 @@ fn segment_store_failed_index_commit_keeps_old_rows_and_clock() {
         row.close = 101.5;
     }
     let dir = directory(&root.0, &r.key).unwrap();
-    let blocked = index_at(&dir).with_extension("tmp");
-    std::fs::create_dir(&blocked).unwrap();
+    let blocked = index_at(&dir);
+    FAIL_WRITE.lock().unwrap().push(blocked.clone());
     assert!(write_received(&root.0, &r, &changed, None).is_err());
     let old = load_native(&root.0, &r.key, false).unwrap().unwrap();
     assert_eq!(
@@ -1284,7 +1284,7 @@ fn segment_store_failed_index_commit_keeps_old_rows_and_clock() {
         source.bars.values().copied().collect::<Vec<_>>()
     );
     assert_eq!(old.observed_at, source.received_at);
-    std::fs::remove_dir(blocked).unwrap();
+    FAIL_WRITE.lock().unwrap().retain(|p| p != &blocked);
     write_received(&root.0, &r, &changed, None).unwrap();
     let new = load_native(&root.0, &r.key, false).unwrap().unwrap();
     assert_eq!(
@@ -1349,7 +1349,7 @@ fn rv_p2_touch_failure_returns_rows_and_reports_io_without_deletion() {
     write_received(&root.0, &r, &source, None).unwrap();
     let dir = directory(&root.0, &r.key).unwrap();
     let before = std::fs::read(index_at(&dir)).unwrap();
-    std::fs::create_dir(index_at(&dir).with_extension("tmp")).unwrap();
+    FAIL_WRITE.lock().unwrap().push(index_at(&dir));
     let value = load_native(&root.0, &r.key, true).unwrap().unwrap();
     assert_eq!(
         value.saved.bars,
@@ -2588,6 +2588,118 @@ fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
         assert_eq!(prefix, before[..needed]);
         assert!(saved.bars.len() <= 2);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers() {
+    let root = Root::new();
+    for i in 0..1200 {
+        sparse_legacy(&root, &request(&format!("OLD{i}")).key, 1024);
+    }
+    let r = request("PERF");
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    // Let the directory mtimes age past the racy window; the first make_room
+    // after that builds the index and later writes must only update entries.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    let scans_of = || FULL_SCANS.lock().unwrap().get(&root.0).copied().unwrap_or(0);
+    let scans = scans_of();
+    let heartbeat = || {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut worst = std::time::Duration::ZERO;
+                while !stop.load(Ordering::Relaxed) {
+                    let t = std::time::Instant::now();
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    worst = worst.max(t.elapsed().saturating_sub(std::time::Duration::from_millis(5)));
+                }
+                worst
+            })
+        };
+        (stop, task)
+    };
+    // Control: the same heartbeat with no cache writes shows how much jitter this
+    // loaded host adds by itself (parallel test threads, nice 15).
+    let (stop, task) = heartbeat();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    stop.store(true, Ordering::Relaxed);
+    let control_jitter = task.await.unwrap();
+    let (stop, beat) = heartbeat();
+    let mut times = vec![];
+    for i in 0..40 {
+        let (root_s, r2) = (root.0.clone(), r.clone());
+        let page = batch_from(
+            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261105", "100000") + (i + 1) * 3600,
+            30,
+        );
+        let t = std::time::Instant::now();
+        tokio::task::spawn_blocking(move || segments::write_received(&root_s, &r2, &page, None))
+            .await
+            .unwrap()
+            .unwrap();
+        times.push(t.elapsed());
+    }
+    stop.store(true, Ordering::Relaxed);
+    let jitter = beat.await.unwrap();
+    times.sort();
+    let p95 = times[times.len() * 95 / 100];
+    eprintln!("L14B perf: jitter_max={jitter:?} write_p95={p95:?} full_scans_during_writes={}", scans_of() - scans);
+    assert_eq!(scans_of(), scans, "page writes must not rescan the cache");
+    eprintln!("L14B perf: control jitter={control_jitter:?}");
+    assert!(
+        jitter < std::time::Duration::from_millis(50) + control_jitter,
+        "async heartbeat stalled: {jitter:?} (idle control {control_jitter:?})"
+    );
+    // Page write cost is dominated by rewriting the date bucket part (debug build,
+    // shared host), so p95 is reported, not asserted. What this change owns is
+    // capacity upkeep: with 1200 indexed entries it must stay cheap per call.
+    let mut upkeep = (0..40)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            make_room(&root.0, 0, MAX_DISK_BYTES).unwrap();
+            t.elapsed()
+        })
+        .collect::<Vec<_>>();
+    upkeep.sort();
+    let upkeep_p95 = upkeep[upkeep.len() * 95 / 100];
+    let upkeep_p50 = upkeep[upkeep.len() / 2];
+    assert_eq!(scans_of(), scans, "capacity upkeep must not rescan the cache");
+    // Wall-clock limits are meaningless on a shared host, so compare against the
+    // cost of the full scan every write used to pay twice, taken in this run.
+    let mut full = (0..5)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            scan_full(&root.0).unwrap();
+            t.elapsed()
+        })
+        .collect::<Vec<_>>();
+    full.sort();
+    let full_p50 = full[full.len() / 2];
+    eprintln!("L14B perf: capacity upkeep p50={upkeep_p50:?} p95={upkeep_p95:?}; full scan p50={full_p50:?}");
+    assert!(upkeep_p50 < full_p50, "cached upkeep {upkeep_p50:?} not cheaper than a full scan {full_p50:?}");
+}
+
+#[test]
+fn legacy_bar_cap_reports_every_dropped_row_and_keeps_the_newest() {
+    let key = request("CAP").key;
+    let mut bars = (0..MAX_BARS as i64 + 5).map(|i| Candle::new(i * 60, 1., 2., 1., 1., 1.)).collect::<Vec<_>>();
+    assert_eq!(super::super::cap_stored_bars(&key, &mut bars), 5);
+    assert_eq!((bars.len(), bars[0].ts), (MAX_BARS, 5 * 60));
+    assert_eq!(super::super::cap_stored_bars(&key, &mut bars), 0);
+}
+
+#[test]
+fn atomic_write_leaves_no_unique_temp_file_and_a_new_empty_coordinate_is_not_created() {
+    let root = Root::new();
+    let r = request("TMPCHK");
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp-")));
+    let empty = request("EMPTYCHK");
+    segments::write_received(&root.0, &empty, &provider::Batch::default(), None).unwrap();
+    assert!(!segments::base(&root.0).join(empty.key.file_id().unwrap()).exists());
 }
 
 #[path = "segments_finality.rs"]
