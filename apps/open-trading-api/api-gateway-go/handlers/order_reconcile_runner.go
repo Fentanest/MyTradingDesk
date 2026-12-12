@@ -44,6 +44,8 @@ type OrderReconcileRunner struct {
 	mu      sync.Mutex
 	source  ReconcilePageSource
 	flights map[string]*reconcileFlight
+	closed  bool
+	wg      sync.WaitGroup
 }
 
 func NewOrderReconcileRunner(svc *OrderReconcileService) *OrderReconcileRunner {
@@ -83,10 +85,16 @@ func (r *OrderReconcileRunner) Trigger(ctx context.Context, provider, profile, a
 			return ctx.Err()
 		}
 	}
+	if r.closed {
+		r.mu.Unlock()
+		return errReconcileRunnerClosed
+	}
 	f := &reconcileFlight{done: make(chan struct{})}
 	r.flights[key] = f
+	r.wg.Add(1)
 	r.mu.Unlock()
 	go func() {
+		defer r.wg.Done()
 		f.err = r.run(context.Background(), provider, profile, accountRef, market)
 		r.mu.Lock()
 		delete(r.flights, key)
@@ -105,20 +113,36 @@ func (r *OrderReconcileRunner) Trigger(ctx context.Context, provider, profile, a
 func (r *OrderReconcileRunner) TriggerAsync(provider, profile, accountRef, market string) {
 	r.mu.Lock()
 	key := reconcileFlightKey(provider, profile, accountRef, market)
-	if r.flights[key] != nil {
+	if r.closed || r.flights[key] != nil {
 		r.mu.Unlock()
 		return
 	}
 	f := &reconcileFlight{done: make(chan struct{})}
 	r.flights[key] = f
+	r.wg.Add(1)
 	r.mu.Unlock()
 	go func() {
+		defer r.wg.Done()
 		f.err = r.run(context.Background(), provider, profile, accountRef, market)
 		r.mu.Lock()
 		delete(r.flights, key)
 		r.mu.Unlock()
 		close(f.done)
 	}()
+}
+
+var errReconcileRunnerClosed = errors.New("reconcile runner closed")
+
+// Close stops accepting new rounds and waits for in-flight rounds (and their
+// ledger writes) to finish. Idempotent and nil-safe.
+func (r *OrderReconcileRunner) Close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	r.wg.Wait()
 }
 
 func (r *OrderReconcileRunner) run(ctx context.Context, provider, profile, accountRef, market string) error {
