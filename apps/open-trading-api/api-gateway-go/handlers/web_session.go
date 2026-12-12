@@ -15,7 +15,6 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -26,7 +25,8 @@ import (
 )
 
 const (
-	WebSessionCookie        = "__Host-wts-session"
+	WebSessionCookie        = "__Host-wts-session" // domain (HTTPS) mode
+	WebSessionLANCookie     = "wts-lan-session"    // lan (plain HTTP) mode
 	webSessionTTL           = 24 * time.Hour
 	webSessionAbsoluteTTL   = 30 * 24 * time.Hour
 	webSessionLimit         = 16
@@ -49,6 +49,7 @@ type WebSession struct {
 type WebSessions struct {
 	operator     *OperatorControl
 	origin       string
+	mode         string // "lan" | "domain"; empty while unconfigured
 	now          func() time.Time
 	random       io.Reader
 	mu           sync.Mutex
@@ -70,39 +71,159 @@ func (s *WebSession) expiry() time.Time {
 	return expires
 }
 
+// NewWebSessions keeps the original two-argument form: domain (HTTPS) mode only.
 func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
-	s := &WebSessions{operator: operator, now: time.Now, random: rand.Reader, sessions: make(map[[32]byte]*WebSession)}
-	u, err := url.Parse(origin)
-	if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
-		u.Path == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" &&
-		origin == "https://"+u.Host && !strings.HasSuffix(u.Host, ":") {
-		// Accept only an already serialized browser origin. In particular,
-		// Unicode/escaped hosts and noncanonical IP spellings need correction
-		// in configuration, not a different CSRF comparison at request time.
-		host := u.Hostname()
-		hostOK := strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
-		lastLabel := host[strings.LastIndex(host, ".")+1:]
-		if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") || strings.Trim(lastLabel, "0123456789") == "" || strings.HasPrefix(lastLabel, "0x") {
-			ip, err := netip.ParseAddr(host)
-			hostOK = err == nil && ip.Zone() == "" && !ip.Is4In6() && ip.String() == host
+	return NewWebSessionsForMode(operator, "domain", origin)
+}
+
+var (
+	lanPrefixes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("100.64.0.0/10")}
+	lanULA = netip.MustParsePrefix("fc00::/7")
+	lanGUA = netip.MustParsePrefix("2000::/3")
+	docV6  = netip.MustParsePrefix("2001:db8::/32")
+	cgnat  = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+// validWebOrigin accepts only an already serialized browser origin for the mode.
+// Corrections belong in configuration, not in a looser comparison per request.
+func validWebOrigin(mode, origin string) bool {
+	scheme, defaultPort := "https", 443
+	if mode == "lan" {
+		scheme, defaultPort = "http", 80
+	} else if mode != "domain" {
+		return false
+	}
+	authority, ok := strings.CutPrefix(origin, scheme+"://")
+	if !ok || authority == "" || authority != strings.ToLower(authority) ||
+		strings.ContainsAny(authority, "/?#@%\\*, \t\r\n") {
+		return false
+	}
+	host, port, bracket := authority, "", false
+	if strings.HasPrefix(authority, "[") {
+		end := strings.Index(authority, "]")
+		if end < 0 {
+			return false
 		}
-		portOK := true
-		if u.Port() != "" {
-			port, err := strconv.Atoi(u.Port())
-			portOK = err == nil && port > 0 && port <= 65535 && port != 443 && u.Port() == strconv.Itoa(port)
+		host, bracket = authority[1:end], true
+		if rest := authority[end+1:]; rest != "" {
+			if rest[0] != ':' || len(rest) == 1 {
+				return false
+			}
+			port = rest[1:]
 		}
-		if hostOK && portOK {
-			s.origin = origin
+	} else if i := strings.LastIndex(authority, ":"); i >= 0 {
+		host, port = authority[:i], authority[i+1:]
+		if port == "" || strings.Contains(host, ":") {
+			return false
 		}
 	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || n == defaultPort || strconv.Itoa(n) != port {
+			return false
+		}
+	}
+	if bracket {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" || ip.Is4In6() || ip.String() != host {
+			return false
+		}
+		if mode == "lan" {
+			return (lanULA.Contains(ip) || lanGUA.Contains(ip)) && !docV6.Contains(ip)
+		}
+		return true
+	}
+	if mode == "lan" {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is4() || ip.String() != host {
+			return false
+		}
+		for _, prefix := range lanPrefixes {
+			if prefix.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	hostOK := host != "" && strings.Trim(host, "abcdefghijklmnopqrstuvwxyz0123456789.-") == ""
+	lastLabel := host[strings.LastIndex(host, ".")+1:]
+	if strings.Trim(lastLabel, "0123456789") == "" || strings.HasPrefix(lastLabel, "0x") {
+		ip, err := netip.ParseAddr(host)
+		hostOK = err == nil && ip.String() == host
+	}
+	return hostOK
+}
+
+// authDisabledForbidden reports where WTS_AUTH_DISABLED=true must never take
+// effect: every domain, unset or unknown mode and any lan address that is reachable
+// beyond a private LAN (IPv6 GUA, 100.64.0.0/10).
+func authDisabledForbidden(mode, origin string) bool {
+	switch mode {
+	case "":
+		// access.conf missing: web access is unconfigured and must stay closed.
+		return true
+	case "lan":
+		if !validWebOrigin("lan", origin) {
+			return true
+		}
+		authority := strings.TrimPrefix(origin, "http://")
+		if i := strings.LastIndex(authority, "]"); i >= 0 {
+			authority = authority[:i+1]
+		} else if i := strings.LastIndex(authority, ":"); i >= 0 {
+			authority = authority[:i]
+		}
+		ip, err := netip.ParseAddr(strings.Trim(authority, "[]"))
+		return err == nil && (lanGUA.Contains(ip) || cgnat.Contains(ip))
+	default:
+		return true
+	}
+}
+
+func NewWebSessionsForMode(operator *OperatorControl, mode, origin string) *WebSessions {
+	s := &WebSessions{operator: operator, now: time.Now, random: rand.Reader, sessions: make(map[[32]byte]*WebSession)}
+	if validWebOrigin(mode, origin) {
+		s.origin, s.mode = origin, mode
+	}
 	if os.Getenv("WTS_AUTH_DISABLED") == "true" {
-		s.disabled = true
-		log.Printf("WARNING: WTS_AUTH_DISABLED=true — web login, Origin and CSRF checks are OFF")
+		if authDisabledForbidden(mode, origin) {
+			// Fail closed: no web access is configured at all.
+			s.origin, s.mode = "", ""
+			log.Printf("ERROR: WTS_AUTH_DISABLED=true is refused for access mode %q; web access stays unconfigured", mode)
+		} else {
+			s.disabled = true
+			log.Printf("WARNING: WTS_AUTH_DISABLED=true — web login and CSRF checks are OFF (Host check stays ON). 인증 끄기는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM(1:1 NAT 포함)에서는 금지입니다.")
+		}
 	}
 	if operator != nil {
 		operator.webSessions = s
 	}
 	return s
+}
+
+func (s *WebSessions) cookieName() string {
+	if s.mode == "lan" {
+		return WebSessionLANCookie
+	}
+	return WebSessionCookie
+}
+
+func (s *WebSessions) otherCookieName() string {
+	if s.mode == "lan" {
+		return WebSessionCookie
+	}
+	return WebSessionLANCookie
+}
+
+// expectedHost is the authority the browser must have used (the origin's).
+func (s *WebSessions) expectedHost() string {
+	_, host, _ := strings.Cut(s.origin, "://")
+	return host
+}
+
+// hostOK compares the raw Host header, or nginx's X-WTS-Host for verify.
+func (s *WebSessions) hostOK(value string) bool {
+	return value == s.expectedHost()
 }
 
 // devSessionLocked is the one shared administrator session used while web auth
@@ -127,11 +248,11 @@ func (s *WebSessions) SetOnSessionEnd(callback func(string)) {
 
 // Parse the raw cookie list: Fiber's single-value Cookies accessor cannot
 // establish uniqueness. Never accept quoted, truncated or duplicate IDs.
-func webSessionID(c *fiber.Ctx) (id string, present, valid bool) {
+func webSessionID(c *fiber.Ctx, cookieName string) (id string, present, valid bool) {
 	valid = true
 	for _, part := range strings.Split(c.Get(fiber.HeaderCookie), ";") {
 		name, value, hasValue := strings.Cut(strings.TrimSpace(part), "=")
-		if strings.TrimSpace(name) != WebSessionCookie {
+		if strings.TrimSpace(name) != cookieName {
 			continue
 		}
 		if present {
@@ -146,6 +267,19 @@ func webSessionID(c *fiber.Ctx) (id string, present, valid bool) {
 	return
 }
 
+// anyWebSessionCookiePresent is true for either mode's cookie, so an old-mode
+// cookie never makes a request look cookie-less (no Bearer bypass).
+func anyWebSessionCookiePresent(c *fiber.Ctx) bool {
+	_, a, _ := webSessionID(c, WebSessionCookie)
+	_, b, _ := webSessionID(c, WebSessionLANCookie)
+	return a || b
+}
+
+func isWebSessionCookieName(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == WebSessionCookie || name == WebSessionLANCookie
+}
+
 func webSessionError(c *fiber.Ctx, status int, code string) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	message := publicErrorLabels[status]
@@ -153,6 +287,10 @@ func webSessionError(c *fiber.Ctx, status int, code string) error {
 		message = "요청 확인 필요"
 	}
 	return c.Status(status).JSON(httpErrorEnvelope{Code: code, Message: message, Details: nil})
+}
+
+func (s *WebSessions) sessionID(c *fiber.Ctx) (string, bool, bool) {
+	return webSessionID(c, s.cookieName())
 }
 
 func (s *WebSessions) csrf(c *fiber.Ctx, method, upgrade string) bool {
@@ -215,7 +353,7 @@ func (s *WebSessions) renewCookie(c *fiber.Ctx, id string, session *WebSession) 
 	session.cookieRenewedAt = s.now()
 	renewal := webSessionRenewal{strings.Clone(id), expires, s.now()}
 	c.Locals("wts.cookie-renewal", renewal)
-	setWebSessionCookie(c, renewal.id, renewal.expires)
+	s.setCookie(c, renewal.id, renewal.expires)
 }
 
 // Validate is also used at the operator mutation boundary, not merely during
@@ -231,7 +369,7 @@ func (s *WebSessions) Validate(c *fiber.Ctx, method, upgrade string) (*WebSessio
 	if !s.Configured() {
 		return nil, webSessionError(c, 503, "web_auth_unavailable")
 	}
-	id, present, valid := webSessionID(c)
+	id, present, valid := s.sessionID(c)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -272,14 +410,18 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 	// This service-private route returns only 204/401/403/503; never a principal.
 	app.Get("/internal/web-session/verify", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
+		// X-WTS-Host is overwritten by nginx from the browser's Host header and is
+		// trusted only here (never in the generic middleware or Validate).
+		if (s.Configured() || s.disabled) && !s.hostOK(c.Get("X-WTS-Host")) {
+			return webSessionError(c, 403, "csrf_rejected")
+		}
 		if session, err := s.Validate(c, c.Get("X-WTS-Method"), c.Get("X-WTS-Upgrade")); session == nil {
 			return err
 		}
 		return c.SendStatus(fiber.StatusNoContent)
 	})
 	app.Use(func(c *fiber.Ctx) error {
-		_, present, _ := webSessionID(c)
-		if !present || s.disabled {
+		if !anyWebSessionCookiePresent(c) || s.disabled {
 			return c.Next()
 		}
 		c.Set(fiber.HeaderCacheControl, "no-store")
@@ -292,7 +434,7 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 		// Forwarders replace response headers and strip downstream session cookies.
 		// Restore only this store's renewal after they finish.
 		if renewal, ok := c.Locals("wts.cookie-renewal").(webSessionRenewal); ok {
-			setWebSessionCookie(c, renewal.id, renewal.expires)
+			s.setCookie(c, renewal.id, renewal.expires)
 		}
 		if c.GetRespHeader(fiber.HeaderCacheControl) != "no-store, no-transform" {
 			c.Set(fiber.HeaderCacheControl, "no-store")
@@ -301,7 +443,7 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 	})
 }
 
-func setWebSessionCookie(c *fiber.Ctx, id string, expires time.Time) {
+func (s *WebSessions) setCookie(c *fiber.Ctx, id string, expires time.Time) {
 	maxAge := int(webSessionTTL.Seconds())
 	if renewal, ok := c.Locals("wts.cookie-renewal").(webSessionRenewal); ok && id != "" {
 		maxAge = int(renewal.expires.Sub(renewal.now).Seconds())
@@ -310,17 +452,34 @@ func setWebSessionCookie(c *fiber.Ctx, id string, expires time.Time) {
 		maxAge = -1
 		expires = time.Unix(1, 0)
 	}
-	// Fiber/fasthttp serializes only Max-Age when it is positive. Preserve both
-	// expiry attributes in the raw header, with exactly one cookie of this name.
-	cookie := &http.Cookie{Name: WebSessionCookie, Value: id, Path: "/", Secure: true,
+	writeSessionCookie(c, s.cookieName(), s.mode != "lan", id, expires, maxAge)
+}
+
+// Fiber/fasthttp serializes only Max-Age when it is positive. Preserve both
+// expiry attributes in the raw header, with exactly one cookie of this name.
+func writeSessionCookie(c *fiber.Ctx, name string, secure bool, id string, expires time.Time, maxAge int) {
+	cookie := &http.Cookie{Name: name, Value: id, Path: "/", Secure: secure,
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: maxAge}
-	c.Response().Header.DelCookie(WebSessionCookie)
+	c.Response().Header.DelCookie(name)
 	c.Response().Header.Add(fiber.HeaderSetCookie, cookie.String())
+}
+
+// clearOtherModeCookie deletes the other mode's cookie. Only /auth/* direct
+// responses call it; the verify subrequest returns at most one Set-Cookie.
+func (s *WebSessions) clearOtherModeCookie(c *fiber.Ctx) {
+	if _, present, _ := webSessionID(c, s.otherCookieName()); present {
+		writeSessionCookie(c, s.otherCookieName(), s.otherCookieName() == WebSessionCookie, "", time.Unix(1, 0), -1)
+	}
 }
 
 func (s *WebSessions) status(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	result := fiber.Map{"configured": s.Configured(), "authenticated": false}
+	result := fiber.Map{"configured": s.Configured(), "authenticated": false, "access_mode": s.mode, "public_origin": s.origin}
+	// A wrong Host still gets the public metadata so the login page can lock its
+	// input, but never authenticates or touches cookies (also when auth is off).
+	if (s.Configured() || s.disabled) && !s.hostOK(string(c.Context().Host())) {
+		return c.JSON(result)
+	}
 	if s.disabled {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -330,9 +489,10 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 		result["expires_at"] = now.Add(webSessionTTL).UTC().Format(time.RFC3339)
 		return c.JSON(result)
 	}
-	id, present, valid := webSessionID(c)
+	s.clearOtherModeCookie(c)
+	id, present, valid := s.sessionID(c)
 	if !valid {
-		setWebSessionCookie(c, "", time.Time{})
+		s.setCookie(c, "", time.Time{})
 		return webSessionError(c, 401, "session_required")
 	}
 	if s.Configured() {
@@ -353,13 +513,18 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 		}
 	}
 	if present {
-		setWebSessionCookie(c, "", time.Time{})
+		s.setCookie(c, "", time.Time{})
 	}
 	return c.JSON(result)
 }
 
 func (s *WebSessions) login(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
+	// Host and CSRF are checked before the attempt budget, which a foreign page
+	// or a wrong-address request must not be able to consume.
+	if (s.Configured() || s.disabled) && !s.hostOK(string(c.Context().Host())) {
+		return webSessionError(c, 403, "csrf_rejected")
+	}
 	if !s.Configured() {
 		return webSessionError(c, 503, "web_auth_unavailable")
 	}
@@ -369,11 +534,11 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
-	oldID, present, valid := webSessionID(c)
+	oldID, present, valid := s.sessionID(c)
 	oldKey := sha256.Sum256([]byte(oldID))
 	// Clear stale cookies on failure; successful login replaces this cookie.
 	if present && (!valid || s.sessions[oldKey] == nil) {
-		setWebSessionCookie(c, "", time.Time{})
+		s.setCookie(c, "", time.Time{})
 	}
 	// Cross-site requests are rejected before they reach the attempt budget: a
 	// foreign page must not be able to exhaust the global limit and lock the
@@ -381,6 +546,7 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if !s.csrf(c, c.Method(), "") {
 		return webSessionError(c, 403, "csrf_rejected")
 	}
+	s.clearOtherModeCookie(c)
 	kept := s.attempts[:0]
 	minuteCount := 0
 	for _, at := range s.attempts {
@@ -459,17 +625,20 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	done := make(chan struct{})
 	session := &WebSession{ExpiresAt: now.Add(webSessionTTL), lastUsed: now, createdAt: now, cookieRenewedAt: now, Done: done, done: done}
 	s.sessions[keyHash] = session
-	setWebSessionCookie(c, id, session.ExpiresAt)
+	s.setCookie(c, id, session.ExpiresAt)
 	return c.JSON(fiber.Map{"authenticated": true, "expires_at": session.ExpiresAt.UTC().Format(time.RFC3339)})
 }
 
 func (s *WebSessions) logout(all bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
+		if (s.Configured() || s.disabled) && !s.hostOK(string(c.Context().Host())) {
+			return webSessionError(c, 403, "csrf_rejected")
+		}
 		if !s.Configured() {
 			return webSessionError(c, 503, "web_auth_unavailable")
 		}
-		id, present, valid := webSessionID(c)
+		id, present, valid := s.sessionID(c)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.prune(s.now())
@@ -480,6 +649,7 @@ func (s *WebSessions) logout(all bool) fiber.Handler {
 		if !s.csrf(c, c.Method(), "") {
 			return webSessionError(c, 403, "csrf_rejected")
 		}
+		s.clearOtherModeCookie(c)
 		if all {
 			for key := range s.sessions {
 				s.remove(key)
@@ -487,7 +657,7 @@ func (s *WebSessions) logout(all bool) fiber.Handler {
 		} else {
 			s.remove(key)
 		}
-		setWebSessionCookie(c, "", time.Time{})
+		s.setCookie(c, "", time.Time{})
 		return c.SendStatus(fiber.StatusNoContent)
 	}
 }

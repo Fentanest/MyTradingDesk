@@ -28,8 +28,8 @@ const fakeCookie = "__Host-wts-session=fixture"
 var client = &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 type seen struct {
-	Path, Cookie, Method, Upgrade, Origin, Marker string
-	Bytes                                         int
+	Path, Cookie, Method, Upgrade, Origin, Marker, Host string
+	Bytes                                               int
 }
 type fixture struct {
 	mu           sync.Mutex
@@ -42,7 +42,7 @@ func (f *fixture) record(r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, seen{r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("X-WTS-Method"), r.Header.Get("X-WTS-Upgrade"), r.Header.Get("Origin"), r.Header.Get("X-WTS-Request"), len(b)})
+	f.calls = append(f.calls, seen{r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("X-WTS-Method"), r.Header.Get("X-WTS-Upgrade"), r.Header.Get("Origin"), r.Header.Get("X-WTS-Request"), r.Header.Get("X-WTS-Host"), len(b)})
 }
 func (f *fixture) snapshot() []seen {
 	f.mu.Lock()
@@ -131,6 +131,10 @@ func request(t *testing.T, method, path, cookie, body string, headers map[string
 		r.Header.Set("Cookie", cookie)
 	}
 	for k, v := range headers {
+		if k == "Host" {
+			r.Host = v
+			continue
+		}
 		r.Header.Set(k, v)
 	}
 	resp, err := client.Do(r)
@@ -348,6 +352,38 @@ func TestVerificationUnavailable(t *testing.T) {
 	}
 	t.Log("verify 503 navigation -> /login; unexpected verify status Next data -> 503 envelope; business calls=0, retries=0")
 }
+
+// Plain-HTTP (LAN) browsers may omit Sec-Fetch-*; nginx forwards the browser Host
+// to verify, and a verify 403 sends a document navigation to /login.
+func TestHTTPNavigationHostAndForbidden(t *testing.T) {
+	f := &fixture{}
+	for _, port := range []string{"2997", "8003", "3000", "3001"} {
+		serve(t, port, http.HandlerFunc(f.serve))
+	}
+	nginx(t)
+	html := map[string]string{"Accept": "text/html,application/xhtml+xml"}
+	if resp := request(t, "GET", "/trading", "", "", html, 302); resp.Header.Get("Location") != "/login" {
+		t.Fatal("Sec-Fetch-less HTML navigation must go to /login")
+	}
+	request(t, "GET", "/api/fixture", "", "", html, 401)
+	request(t, "GET", "/auth/other", "", "", html, 401)
+	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "text/html", "Next-Router-Prefetch": "1"}, 401)
+	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "application/json"}, 401)
+	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "text/html", "Sec-Fetch-Mode": "cors"}, 401)
+	before := len(f.snapshot())
+	request(t, "GET", "/api/fixture", "", "", map[string]string{"Host": "lan.example:8080", "X-WTS-Host": "forged"}, 401)
+	if got := f.snapshot()[before].Host; got != "lan.example:8080" {
+		t.Fatalf("verify X-WTS-Host=%q", got)
+	}
+	f.mu.Lock()
+	f.verifyStatus = 403
+	f.mu.Unlock()
+	if resp := request(t, "GET", "/trading", fakeCookie, "", html, 302); resp.Header.Get("Location") != "/login" {
+		t.Fatal("verify 403 navigation must go to /login")
+	}
+	envelope(t, request(t, "GET", "/api/fixture", fakeCookie, "", html, 403), "csrf_rejected", "권한 없음")
+}
+
 func TestRealGoVerifyToStub(t *testing.T) {
 	// Synthetic secret, in the isolated fixture mount only; never read operator files.
 	secret := strings.Repeat("a", 64)
@@ -362,7 +398,7 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	app.All("/api/fixture", op.RequireOperator, func(c *fiber.Ctx) error { calls++; return c.SendStatus(204) })
 	serve(t, "2997", adaptor.FiberApp(app))
 	nginx(t)
-	headers := map[string]string{"Content-Type": "application/json", "Origin": origin, "X-WTS-Request": "1"}
+	headers := map[string]string{"Content-Type": "application/json", "Origin": origin, "X-WTS-Request": "1", "Host": "wts.example"}
 	envelope(t, request(t, "POST", "/api/fixture", "", "{}", headers, 401), "session_required", "인증 필요")
 	login := request(t, "POST", "/auth/login", "", `{"password":"`+secret+`"}`, headers, 200)
 	cookies := login.Cookies()
@@ -371,7 +407,7 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	}
 	cookie := cookies[0].Name + "=" + cookies[0].Value
 	request(t, "POST", "/api/fixture", cookie, "{}", headers, 204)
-	forged := map[string]string{"Content-Type": "application/json", "Origin": "https://other.example", "X-WTS-Request": "1", "X-WTS-Method": "GET", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "wts.example"}
+	forged := map[string]string{"Content-Type": "application/json", "Origin": "https://other.example", "X-WTS-Request": "1", "X-WTS-Method": "GET", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "wts.example", "Host": "wts.example"}
 	envelope(t, request(t, "POST", "/api/fixture", cookie, "{}", forged, 403), "csrf_rejected", "권한 없음")
 	request(t, "POST", "/auth/logout", cookie, "{}", headers, 204)
 	request(t, "POST", "/api/fixture", cookie, "{}", headers, 401)
@@ -379,6 +415,33 @@ func TestRealGoVerifyToStub(t *testing.T) {
 		t.Fatalf("business calls=%d want=1", calls)
 	}
 	t.Log("real Go login -> nginx verify -> RequireOperator stub=1; rejected/forged/revoked requests consume zero business calls")
+}
+
+// U-1: WTS_AUTH_DISABLED keeps the Host check at the nginx verify boundary.
+func TestAuthDisabledKeepsHostCheck(t *testing.T) {
+	t.Setenv("WTS_AUTH_DISABLED", "true")
+	secret := strings.Repeat("a", 64)
+	if err := os.WriteFile("/fixture/operator-fixture", []byte(secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	op := handlers.NewOperatorControl("/fixture/operator-fixture", "/fixture/data")
+	sessions := handlers.NewWebSessionsForMode(op, "lan", "http://192.168.0.10:8080")
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	handlers.RegisterWebSessions(app, &handlers.Deps{Operator: op, WebSessions: sessions})
+	calls := 0
+	app.All("/api/fixture", op.RequireOperator, func(c *fiber.Ctx) error { calls++; return c.SendStatus(204) })
+	serve(t, "2997", adaptor.FiberApp(app))
+	nginx(t)
+	good := map[string]string{"Host": "192.168.0.10:8080"}
+	bad := map[string]string{"Host": "rebind.evil:8080"}
+	request(t, "GET", "/api/fixture", "", "", good, 204)
+	envelope(t, request(t, "GET", "/api/fixture", "", "", bad, 403), "csrf_rejected", "권한 없음")
+	if resp := request(t, "GET", "/trading", "", "", map[string]string{"Host": "rebind.evil:8080", "Accept": "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, 302); resp.Header.Get("Location") != "/login" {
+		t.Fatal("wrong Host navigation must go to /login")
+	}
+	if calls != 1 {
+		t.Fatalf("business calls=%d want=1", calls)
+	}
 }
 
 func TestMain(m *testing.M) {

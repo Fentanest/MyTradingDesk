@@ -167,7 +167,7 @@ func authorizeOperatorOperation(
 	}
 	// Recheck immediately before consuming the challenge. Admission may have
 	// preceded logout/expiry; rejection here must leave challenge/ledger intact.
-	if _, present, _ := webSessionID(c); present {
+	if anyWebSessionCookiePresent(c) {
 		if session, _ := d.Operator.webSessions.Validate(c, c.Method(), c.Get(fiber.HeaderUpgrade)); session == nil {
 			return "", nil, false
 		}

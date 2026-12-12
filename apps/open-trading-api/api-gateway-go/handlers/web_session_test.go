@@ -20,9 +20,13 @@ import (
 const webTestOrigin = "https://wts.example:8443"
 
 func webSessionFixture(t *testing.T) (*fiber.App, *WebSessions, *time.Time) {
+	return webSessionFixtureMode(t, "domain", webTestOrigin)
+}
+
+func webSessionFixtureMode(t *testing.T, mode, origin string) (*fiber.App, *WebSessions, *time.Time) {
 	t.Helper()
 	o, _ := newTestOperatorControl(t)
-	s := NewWebSessions(o, webTestOrigin)
+	s := NewWebSessionsForMode(o, mode, origin)
 	now := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	o.now = s.now
@@ -43,6 +47,8 @@ func webRequest(method, path, body, cookie string) *http.Request {
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", webTestOrigin)
 	r.Header.Set("X-WTS-Request", "1")
+	r.Host = "wts.example:8443"
+	r.Header.Set("X-WTS-Host", r.Host)
 	if cookie != "" {
 		r.Header.Set("Cookie", cookie)
 	}
@@ -84,7 +90,7 @@ func TestWebSessionLifecycle(t *testing.T) {
 	status := func(want bool) {
 		resp := webDo(t, app, webRequest("GET", "/auth/status", "", ""), 200)
 		var body map[string]any
-		if json.NewDecoder(resp.Body).Decode(&body) != nil || body["configured"] != true || body["authenticated"] != want || len(body) != 2 {
+		if json.NewDecoder(resp.Body).Decode(&body) != nil || body["configured"] != true || body["authenticated"] != want || len(body) != 4 {
 			t.Fatal("anonymous status contract")
 		}
 	}
@@ -95,7 +101,7 @@ func TestWebSessionLifecycle(t *testing.T) {
 	resp := webDo(t, app, webRequest("GET", "/auth/status", "", first), 200)
 	var body map[string]any
 	json.NewDecoder(resp.Body).Decode(&body)
-	if body["authenticated"] != true || body["expires_at"] != firstExpiry.Format(time.RFC3339) || len(body) != 3 {
+	if body["authenticated"] != true || body["expires_at"] != firstExpiry.Format(time.RFC3339) || len(body) != 5 {
 		t.Fatal("idle status must not count as use")
 	}
 	if _, ok := body["time_anchor"]; ok {
@@ -208,7 +214,7 @@ func TestWebSessionUnconfigured(t *testing.T) {
 		resp := webDo(t, app, webRequest("GET", "/auth/status", "", ""), 200)
 		var body map[string]any
 		json.NewDecoder(resp.Body).Decode(&body)
-		if body["configured"] != false || body["authenticated"] != false || len(body) != 2 {
+		if body["configured"] != false || body["authenticated"] != false || len(body) != 4 {
 			t.Fatal("unconfigured status")
 		}
 	}
@@ -651,4 +657,105 @@ func TestWebSessionInternalHMACWithoutCookie(t *testing.T) {
 	r.Header.Set(fillTimestampHeader, "1800000000")
 	r.Header.Set(fillSignatureHeader, FillStreamSign(key, "GET", fillStreamPath, query, "1800000000"))
 	webDo(t, app, r, 400)
+}
+
+func TestWebSessionOriginCanonicalForms(t *testing.T) {
+	cases := []struct {
+		mode, origin string
+		ok           bool
+	}{
+		{"lan", "http://192.168.0.10:8080", true}, {"lan", "http://10.0.0.1:8080", true},
+		{"lan", "http://172.16.0.1", true}, {"lan", "http://100.64.0.1:3000", true},
+		{"lan", "http://[fd00::1]:8080", true}, {"lan", "http://[2400:1::1]", true},
+		{"lan", "http://192.168.0.10:80", false}, {"lan", "http://192.168.0.10:080", false},
+		{"lan", "http://192.168.0.10:08080", false}, {"lan", "http://192.168.0.10/", false},
+		{"lan", "https://192.168.0.10:8080", false}, {"lan", "http://wts.example:8080", false},
+		{"lan", "http://8.8.8.8:8080", false}, {"lan", "http://127.0.0.1:8080", false},
+		{"lan", "http://169.254.1.1:8080", false}, {"lan", "http://0.0.0.0:8080", false},
+		{"lan", "http://224.0.0.1:8080", false}, {"lan", "http://192.168.000.010:8080", false},
+		{"lan", "http://[::]:8080", false}, {"lan", "http://[::1]:8080", false},
+		{"lan", "http://[fe80::1]:8080", false}, {"lan", "http://[fe80::1%25eth0]:8080", false},
+		{"lan", "http://[::ffff:192.168.0.1]:8080", false}, {"lan", "http://[2001:db8::1]:8080", false},
+		{"lan", "http://[ff02::1]:8080", false}, {"lan", "http://[FD00::1]:8080", false},
+		{"domain", "https://wts.example", true}, {"domain", "https://wts.example:8443", true},
+		{"domain", "https://wts.example:443", false}, {"domain", "https://wts.example:0443", false},
+		{"domain", "https://WTS.example", false}, {"domain", "http://wts.example", false},
+		{"domain", "https://u@wts.example", false}, {"domain", "https://wts.example/", false},
+		{"", "https://wts.example", false}, {"other", "https://wts.example", false},
+	}
+	for _, c := range cases {
+		if got := validWebOrigin(c.mode, c.origin); got != c.ok {
+			t.Errorf("%s %s: got %v want %v", c.mode, c.origin, got, c.ok)
+		}
+	}
+	if s := NewWebSessionsForMode(nil, "", "https://wts.example"); s.Configured() {
+		t.Fatal("empty mode must stay closed even with an https origin")
+	}
+}
+
+func lanRequest(method, path, body, cookie string) *http.Request {
+	r := webRequest(method, path, body, cookie)
+	r.Header.Set("Origin", "http://192.168.0.10:8080")
+	r.Host = "192.168.0.10:8080"
+	r.Header.Set("X-WTS-Host", r.Host)
+	return r
+}
+
+func TestWebSessionLANCookieAndModeIsolation(t *testing.T) {
+	app, s, _ := webSessionFixtureMode(t, "lan", "http://192.168.0.10:8080")
+	resp := webDo(t, app, lanRequest("POST", "/auth/login", `{"password":"`+strings.Repeat("a", 64)+`"}`, ""), 200)
+	cs := resp.Cookies()
+	if len(cs) != 1 || cs[0].Name != WebSessionLANCookie || cs[0].Secure || !cs[0].HttpOnly || cs[0].Path != "/" ||
+		cs[0].Domain != "" || cs[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("lan cookie %+v", cs)
+	}
+	lan := WebSessionLANCookie + "=" + cs[0].Value
+	webDo(t, app, lanRequest("GET", "/fixture", "", lan), 204)
+	// A domain-mode cookie value never authenticates in lan mode, and must not
+	// make the request look cookie-less (Bearer bypass).
+	old := WebSessionCookie + "=" + cs[0].Value
+	webDo(t, app, lanRequest("GET", "/internal/web-session/verify", "", old), 401)
+	r := lanRequest("GET", "/fixture", "", old)
+	r.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 64))
+	webDo(t, app, r, 401)
+	// Current + old cookie: authenticates; verify emits no deletion cookie, /auth/status does.
+	both := lan + "; " + old
+	vr := lanRequest("GET", "/internal/web-session/verify", "", both)
+	vr.Header.Set("X-WTS-Method", "GET")
+	if r := webDo(t, app, vr, 204); len(r.Header.Values("Set-Cookie")) > 1 {
+		t.Fatal("verify must emit at most one Set-Cookie")
+	}
+	st := webDo(t, app, lanRequest("GET", "/auth/status", "", both), 200)
+	var cleared bool
+	for _, c := range st.Cookies() {
+		cleared = cleared || (c.Name == WebSessionCookie && c.Value == "" && c.MaxAge < 0)
+	}
+	if !cleared || len(s.sessions) != 1 {
+		t.Fatal("old-mode cookie must be deleted by /auth/status")
+	}
+}
+
+func TestWebSessionHostBoundary(t *testing.T) {
+	app, s, _ := webSessionFixture(t)
+	cookie := webLogin(t, app, "")
+	bad := func(r *http.Request) *http.Request { r.Host = "evil.example"; return r }
+	badVerify := webRequest("GET", "/internal/web-session/verify", "", cookie)
+	badVerify.Header.Set("X-WTS-Method", "GET")
+	badVerify.Header.Set("X-WTS-Host", "evil.example")
+	webDo(t, app, badVerify, 403)
+	before := len(s.attempts)
+	webDo(t, app, bad(webRequest("POST", "/auth/login", `{"password":"x"}`, "")), 403)
+	webDo(t, app, bad(webRequest("POST", "/auth/logout", "", cookie)), 403)
+	webDo(t, app, bad(webRequest("POST", "/auth/logout-all", "", cookie)), 403)
+	if len(s.attempts) != before || len(s.sessions) != 1 {
+		t.Fatal("wrong Host consumed attempts or ended the session")
+	}
+	resp := webDo(t, app, bad(webRequest("GET", "/auth/status", "", cookie)), 200)
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if body["authenticated"] != false || body["access_mode"] != "domain" || body["public_origin"] != webTestOrigin || len(resp.Cookies()) != 0 {
+		t.Fatalf("status with wrong Host: %v", body)
+	}
+	// Business routes (Next /trading/api/* path) are not subject to raw Host.
+	webDo(t, app, bad(webRequest("GET", "/fixture", "", cookie)), 204)
 }

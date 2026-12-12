@@ -16,13 +16,18 @@
   <div class="ds-root lg-root" data-theme="light" data-market="kr">
     <main class="ds-card lg-card">
       <h1 class="ds-prose-title lg-title">MyTradingDesk 로그인</h1>
+      <section class="lg-mode" id="access-mode" hidden>
+        <span class="ds-badge lg-mode-badge" id="access-mode-badge"></span>
+        <p class="ds-hint lg-mode-summary" id="access-mode-summary"></p>
+        <ul class="ds-caption lg-mode-risks" id="access-risk-details" hidden></ul>
+      </section>
       <p class="ds-hint lg-notice" id="notice" role="alert" hidden></p>
       <form class="ds-stack lg-form" id="form" novalidate hidden>
         <label class="ds-field">
           <span class="ds-label">운영자 비밀</span>
-          <input class="ds-input" id="password" name="password" type="password" autocomplete="current-password" required />
+          <input class="ds-input" id="password" name="password" type="password" autocomplete="current-password" required disabled />
         </label>
-        <button class="ds-btn ds-btn--primary" id="submit" type="submit">로그인</button>
+        <button class="ds-btn ds-btn--primary" id="submit" type="submit" disabled>로그인</button>
       </form>
       <p class="ds-caption">로그인은 마지막 사용부터 24시간 유지되며, 로그인 후 30일이 되면 사용 중이어도 다시 로그인해야 합니다.</p>
       <p class="ds-caption lg-setup" id="setup" hidden>설정 방법: docs/open-trading-api/system-status-operator-runbook.md</p>

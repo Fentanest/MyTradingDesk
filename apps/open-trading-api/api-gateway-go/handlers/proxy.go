@@ -394,10 +394,12 @@ func forwardWithTimeoutAndRetries(
 	// Override method on the outgoing request.
 	// The gateway session is never a downstream service credential.
 	c.Request().Header.DelCookie(WebSessionCookie)
+	c.Request().Header.DelCookie(WebSessionLANCookie)
 	c.Request().Header.SetMethod(method)
 	var err error
 	err = proxy.Do(c, url)
 	c.Response().Header.DelCookie(WebSessionCookie)
+	c.Response().Header.DelCookie(WebSessionLANCookie)
 	if err != nil {
 		if hint != "" {
 			return errJSON(c, fiber.StatusBadGateway, hint)
@@ -431,7 +433,7 @@ func forwardWithHTTPClientRetries(
 				for _, value := range values {
 					if strings.EqualFold(key, fiber.HeaderSetCookie) {
 						name, _, _ := strings.Cut(value, "=")
-						if strings.TrimSpace(name) == WebSessionCookie {
+						if isWebSessionCookieName(name) {
 							continue
 						}
 						c.Response().Header.Add(key, value)
@@ -487,7 +489,7 @@ func doForwardWithHTTPClient(
 			for _, value := range values {
 				for _, part := range strings.Split(value, ";") {
 					name, _, _ := strings.Cut(strings.TrimSpace(part), "=")
-					if strings.TrimSpace(name) != WebSessionCookie && strings.TrimSpace(part) != "" {
+					if !isWebSessionCookieName(name) && strings.TrimSpace(part) != "" {
 						cookies = append(cookies, strings.TrimSpace(part))
 					}
 				}

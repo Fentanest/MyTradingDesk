@@ -52,6 +52,27 @@ def test_deploy_path_rejects_an_external_revision_before_compose_build():
 
 
 
+ACCESS_CONF = "# synthetic\nACCESS_MODE=domain\nPUBLIC_ORIGIN=https://wts.example\n"
+
+
+def _install_web_access(root, *, conf=ACCESS_CONF):
+    """Synthetic access.conf + the real configure-web-access.py inside a fixture checkout."""
+    script = root / "scripts/configure-web-access.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "scripts/configure-web-access.py", script)
+    if conf is not None:
+        (root / "data/web-access").mkdir(parents=True, exist_ok=True)
+        (root / "data/web-access/access.conf").write_text(conf, encoding="utf-8")
+
+
+def _docker_network_stub(bin_dir):
+    """Pass everything to the real docker except the proxy-network probe (no daemon in tests)."""
+    real = shutil.which("docker")
+    stub = bin_dir / "docker"
+    stub.write_text(f'#!/usr/bin/env bash\n[[ "$1 $2" == "network inspect" ]] && exit 0\nexec {real} "$@"\n')
+    stub.chmod(0o755)
+
+
 def test_image_overrides_are_cli_only_and_preserve_10_service_9_image_contract(tmp_path):
     # SPLIT-INTEG6: --check renders real Compose config without a daemon. A
     # linked worktree need not contain the operator's .env; never copy secrets.
@@ -61,11 +82,15 @@ def test_image_overrides_are_cli_only_and_preserve_10_service_9_image_contract(t
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
+    _install_web_access(tmp_path)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "fixture")
     (tmp_path / ".env").write_text("# synthetic contract environment\n", encoding="utf-8")
+    (tmp_path / "bin").mkdir()
+    _docker_network_stub(tmp_path / "bin")
     env = _git_env()
+    env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
     script = tmp_path / "scripts/deploy-compose.sh"
     result = subprocess.run(
         [
@@ -295,7 +320,10 @@ with open(os.environ["MOCK_CALL_LOG"], "a") as log:
 revision = os.environ.get("IMAGE_REVISION") or os.environ["MOCK_REVISION"]
 rows = list(csv.reader(open(os.environ["MOCK_TSV"]), delimiter="\t"))
 if args[0] == "compose":
-    tail = args[args.index("docker-compose.yml") + 1:]
+    start = args.index("docker-compose.yml") + 1
+    while args[start] == "-f":
+        start += 2  # image override and generated web-access files
+    tail = args[start:]
     if tail[:1] == ["build"] and os.environ.get("MOCK_EDIT_DURING_BUILD"):
         open(os.environ["MOCK_EDIT_DURING_BUILD"], "a").close()  # source changes while building
     fail_once = os.environ["MOCK_FAIL_WAIT"]
@@ -417,6 +445,7 @@ def _deploy_harness(tmp_path):
                 shutil.copy2(ROOT / relative, tmp_path / relative)
     (tmp_path / ".gitignore").write_text((ROOT / ".gitignore").read_text(encoding="utf-8")
                                          + "\n/bin/\n/calls.jsonl\n/fail-wait-once\n", encoding="utf-8")
+    _install_web_access(tmp_path)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "fixture")
@@ -523,7 +552,14 @@ def _run_script(tmp_path, env, script, *args):
 
 
 def _compose_tail(records, verb):
-    return [r for r in records if r[0] == "compose" and r[r.index("docker-compose.yml") + 1:][:1] == [verb]]
+    return [r for r in records if r[0] == "compose" and _tail_after_files(r)[:1] == [verb]]
+
+
+def _tail_after_files(record):
+    i = record.index("docker-compose.yml") + 1
+    while record[i] == "-f":
+        i += 2
+    return record[i:]
 
 
 def test_go_build_dependencies_are_in_each_service_context(tmp_path):
@@ -1140,7 +1176,7 @@ def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
     assert services["core-engine"]["ports"] == ["127.0.0.1:2998:2998"]
     assert services["redis"]["ports"] == ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
     assert services["postgres"]["ports"] == ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
-    assert services["web-gateway"]["ports"] == ["127.0.0.1:${WEB_GATEWAY_PORT:-8080}:8080"]
+    assert "ports" not in services["web-gateway"]
     web_deps = services["web-gateway"]["depends_on"]
     assert "workspace-ui" in web_deps
     assert "watch-bot-live-ui" in web_deps
@@ -1261,3 +1297,76 @@ def test_web_gateway_denies_core_direct_access():
     # ^~ keeps regex locations from taking over; disallow exact child exceptions.
     assert core_locations == [["=", "/core"], ["^~", "/core/"]]
     assert not any("core-engine" in token or ":2998" in token for token in tokens)
+
+
+def test_deploy_check_fails_closed_without_access_conf_but_build_and_list_do_not_need_it(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    (tmp_path / "data/web-access/access.conf").unlink()
+    refused, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--check")
+    assert refused.returncode != 0 and "fail-closed" in refused.stderr
+    assert not _compose_tail(records, "up") and not _compose_tail(records, "build")
+    refused, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh")
+    assert refused.returncode != 0 and not _compose_tail(records, "up")
+    for mode in ("--build-only", "--list-images"):
+        ok, _ = _run_script(tmp_path, deploy.env, "deploy-compose.sh", mode)
+        assert ok.returncode == 0, ok.stderr
+
+
+def test_apply_access_recreates_api_then_web_without_rebuild_and_keeps_fingerprints(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    first = deploy()
+    for extra in ([], ["--dev"], ["--tag", "t1", "--namespace", "ns/x"]):
+        done, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--apply-access", *extra)
+        assert done.returncode == 0, done.stderr
+        tails = [_tail_after_files(r) for r in records if r[0] == "compose"]
+        assert not _compose_tail(records, "build")
+        ordered = [t for t in tails if t[:1] in (["stop"], ["up"])]
+        wait = ["--force-recreate", "--wait", "--wait-timeout", "600"]
+        assert ordered == [["stop", "web-gateway"],
+                           ["up", "-d", "--no-deps", *wait, "api-gateway"],
+                           ["up", "-d", "--no-deps", *wait, "web-gateway"]]
+        assert any(r[:1] == ["compose"] and "compose.generated.json" in " ".join(r) for r in records)
+        stop_at = next(i for i, r in enumerate(records) if r[0] == "compose" and _tail_after_files(r)[:2] == ["stop", "web-gateway"])
+        assert any(r[:2] == ["image", "inspect"] for r in records[:stop_at]), "이미지 검사는 web-gateway 정지 앞이어야 한다"
+        calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+        assert all(c["fingerprints"] == first for c in calls if "up" in c["args"])
+    # configure-web-access.py --apply delegates to the same single path.
+    (tmp_path / "calls.jsonl").write_text("")
+    env = dict(deploy.env, PYTHONDONTWRITEBYTECODE="1")
+    done = subprocess.run([sys.executable, str(tmp_path / "scripts/configure-web-access.py"), "--apply", "--dev"],
+                          cwd=tmp_path, env=env, text=True, capture_output=True, check=False)
+    assert done.returncode == 0, done.stderr
+    delegated = [json.loads(l)["args"] for l in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    assert any(r[0] == "compose" and _tail_after_files(r)[:2] == ["stop", "web-gateway"] for r in delegated)
+    for mode in ("--no-cache", "--multi-arch"):
+        bad, _ = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--apply-access", mode)
+        assert bad.returncode == 2
+    clash, _ = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--apply-access", "--check")
+    assert clash.returncode == 2
+
+
+def test_generated_web_access_override_shapes_publish_and_proxy_network(tmp_path):
+    spec = importlib.util.spec_from_file_location("cwa_for_compose", ROOT / "scripts/configure-web-access.py")
+    cwa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cwa)
+
+    def config(mode, origin):
+        out = tmp_path / f"{mode}.json"
+        cwa.write_generated(cwa.render_compose_override(cwa.validate_origin(mode, origin)), out)
+        done = subprocess.run(["docker", "compose", "--project-directory", str(ROOT), "-f", str(ROOT / "docker-compose.yml"),
+                               "-f", str(out), "--profile", "*", "config", "--format", "json"],
+                              capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+    lan = config("lan", "http://192.168.10.20:8080")
+    web = lan["services"]["web-gateway"]
+    assert [(p["host_ip"], int(p["published"]), p["target"]) for p in web["ports"]] == [("192.168.10.20", 8080, 8080)]
+    assert "mtd-wts-web-proxy" not in json.dumps(lan.get("networks", {}))
+    assert lan["services"]["api-gateway"]["environment"]["WTS_ACCESS_MODE"] == "lan"
+    domain = config("domain", "https://wts.example")
+    web = domain["services"]["web-gateway"]
+    assert not web.get("ports")
+    assert domain["networks"]["wts_web_proxy"]["name"] == "mtd-wts-web-proxy"
+    assert domain["networks"]["wts_web_proxy"]["external"] is True
+    assert domain["services"]["api-gateway"]["environment"]["WTS_PUBLIC_ORIGIN"] == "https://wts.example"

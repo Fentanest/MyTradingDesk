@@ -103,11 +103,19 @@ def test_wts_rejects_numbered_broker_key_without_echoing_value(verifier):
     assert "obsolete-fixture" not in str(exc.value)
 
 
-def test_web_public_origin_is_one_operator_setting(verifier):
+def test_legacy_web_access_keys_are_gone_and_fail_closed_without_value(verifier):
     documents = documents_with_f2_values(verifier, "socket", "legacy")
-    assert documents[verifier.ROOT_EXAMPLE][1]["WTS_PUBLIC_ORIGIN"] == ""
-    documents[verifier.ROOT_ENV][1]["WTS_PUBLIC_ORIGIN"] = "https://wts.example:8443"
-    verifier.verify_inventories(documents)
+    example_keys, example_values = documents[verifier.ROOT_EXAMPLE]
+    assert not {"WTS_PUBLIC_ORIGIN", "WEB_GATEWAY_PORT"} & set(example_keys)
+    assert len(example_keys) == 129
+    for legacy in ("WTS_PUBLIC_ORIGIN", "WEB_GATEWAY_PORT"):
+        documents = documents_with_f2_values(verifier, "socket", "legacy")
+        keys, values = documents[verifier.ROOT_ENV]
+        documents[verifier.ROOT_ENV] = ((*keys, legacy), {**values, legacy: "fake-secret-value-zzz"})
+        with pytest.raises(verifier.ContractError, match="access.conf") as exc:
+            verifier.verify_inventories(documents)
+        assert legacy in str(exc.value)
+        assert "fake-secret-value-zzz" not in str(exc.value)
 
 
 def test_live_order_operator_opt_in(verifier):
