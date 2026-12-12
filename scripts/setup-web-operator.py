@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Prepare the startup-loaded WTS operator secret locally, without displaying it.
 
-TLS belongs to the external reverse proxy. This tool does not read .env, inspect
-existing secret contents, configure Docker, or restart services.
+Access mode (lan/domain) is configured separately in data/web-access/access.conf.
+This tool does not read .env, inspect existing secret contents, configure Docker,
+or restart services.
 """
 from __future__ import annotations
 
@@ -71,10 +72,9 @@ def prepare(target: Path, *, reset: bool = False) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Create a CSPRNG 32-byte hex operator secret (never printed).",
-        epilog=("Before Docker starts: configure WTS_PUBLIC_ORIGIN as a canonical HTTPS "
-                "browser origin and prepare a trusted certificate at the external reverse "
-                "proxy (including mobile trust). WTS receives HTTP; no WTS TLS mount. "
-                "See docs/open-trading-api/system-status-operator-runbook.md."),
+        epilog=("Before Docker starts: write data/web-access/access.conf (ACCESS_MODE=lan|domain, "
+                "PUBLIC_ORIGIN) and run python3 scripts/configure-web-access.py --check, then --apply. "
+                "See docs/wts-web-access.md."),
     )
     parser.add_argument("--file", type=Path, default=DEFAULT_FILE, help="local secret file path")
     parser.add_argument("--reset", action="store_true", help="explicitly replace an existing secret")
@@ -93,7 +93,8 @@ def main() -> int:
     print("operator secret file ready (value not displayed; directory 0700 / file 0600)")
     if args.reset:
         print("Restart api-gateway through the approved runbook; all sessions will end.")
-    print("Before startup: configure WTS_PUBLIC_ORIGIN and external HTTPS proxy/certificate trust.")
+    print("Before startup: set ACCESS_MODE and PUBLIC_ORIGIN in data/web-access/access.conf, then run "
+          "python3 scripts/configure-web-access.py --check and --apply (see docs/wts-web-access.md).")
     return 0
 
 
