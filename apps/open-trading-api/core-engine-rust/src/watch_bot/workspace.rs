@@ -194,7 +194,15 @@ pub(super) fn effective_policy_view(
             config.buy_sizing_value.unwrap_or_default()
         };
         (Some(basis), Some(value), "request")
-    } else if let Some(rule) = crate::graph_runtime::model::collect_position_sizing(&doc) {
+    } else if let Some(rule) = match crate::graph_runtime::model::validate_position_sizing(&doc) {
+        Ok(rule) => rule,
+        Err(error) => {
+            return WatchBotEffectivePolicyView {
+                error: Some(error),
+                ..WatchBotEffectivePolicyView::default()
+            }
+        }
+    } {
         use crate::graph_runtime::model::PositionSizingRule;
         let (basis, value) = match rule {
             PositionSizingRule::FixedQty(v) => ("fixed_quantity", v),

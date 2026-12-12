@@ -198,7 +198,7 @@ pub(super) fn resolve_job_runtime(
         builder["risk"] = serde_json::to_value(&doc.risk).map_err(|e| e.to_string())?;
         if let Some(mut plan) = build_plan_from_builder_state(&builder, &config.params)? {
             plan.risk.policy = policy;
-            plan.position_sizing = crate::graph_runtime::model::collect_position_sizing(&doc);
+            plan.position_sizing = crate::graph_runtime::model::validate_position_sizing(&doc)?;
             return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
         }
         strategy::ensure_builder_state_runtime_supported(&builder)?;
@@ -207,7 +207,7 @@ pub(super) fn resolve_job_runtime(
         risk.policy = policy;
         return Ok(ResolvedJobRuntime::Legacy {
             entry, trading, exit, risk,
-            position_sizing: crate::graph_runtime::model::collect_position_sizing(&doc),
+            position_sizing: crate::graph_runtime::model::validate_position_sizing(&doc)?,
         });
     }
     if !config.strategy_id.trim().is_empty() {
@@ -229,7 +229,7 @@ pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &W
     risk.policy = policy;
     Ok(ResolvedJobRuntime::Legacy {
         entry, trading, exit, risk,
-        position_sizing: crate::graph_runtime::model::collect_position_sizing(&doc),
+        position_sizing: crate::graph_runtime::model::validate_position_sizing(&doc)?,
     })
 }
 
