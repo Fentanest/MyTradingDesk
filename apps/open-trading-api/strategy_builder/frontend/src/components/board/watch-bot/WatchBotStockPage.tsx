@@ -22,7 +22,7 @@ import { WATCH_BOT_WORKSPACE_KIND } from "@/lib/watch-bot-profile";
 import type { WatchBotStockDetailData } from "@/types/watch-bot";
 import { WatchBotStockChart } from "./WatchBotStockChart";
 import { useVisiblePolling } from "./useVisiblePolling";
-import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotErrorText, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
 function Metric({
   label,
@@ -256,7 +256,13 @@ function StockDetail({
       {detail?.job_last_error ? (
         <div className="ds-card" style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}>
           <strong>작업 실행 오류</strong>
-          <p className="ds-caption">{watchBotMessage(detail.job_last_error)}</p>
+          <p className="ds-caption">{watchBotErrorText(detail.job_last_error)}</p>
+          {detail.job_last_error !== watchBotErrorText(detail.job_last_error) ? (
+              <details>
+                <summary>오류 원문</summary>
+                <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.job_last_error}</pre>
+              </details>
+            ) : null}
         </div>
       ) : null}
       {detail?.job_buy_halt ? (

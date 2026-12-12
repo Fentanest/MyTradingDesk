@@ -93,3 +93,29 @@ export function validWatchBotPriceLines(lines: Array<{ price?: number | null; la
   return lines.flatMap(line => line.price != null && Number.isFinite(line.price) && line.price > 0
     ? [{ price: line.price, label: line.label, kind: line.kind }] : []);
 }
+
+function zonedParts(seconds: number, zone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone, hourCycle: "h23", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  }).formatToParts(new Date(seconds * 1000));
+  const get = (type: string) => parts.find(part => part.type === type)?.value ?? "";
+  return { date: `${get("month")}/${get("day")}`, clock: `${get("hour")}:${get("minute")}` };
+}
+
+/** Crosshair label. Minute bars (numeric time) use the market zone; daily strings pass through. */
+export function watchBotChartTimeFormatter(zone: string) {
+  return (time: unknown): string => {
+    if (typeof time !== "number") return String(time);
+    const { date, clock } = zonedParts(time, zone);
+    return `${date} ${clock}`;
+  };
+}
+
+/** Axis tick. TickMarkType 0..2 (year/month/day) → date; otherwise clock. Daily strings → null (library default). */
+export function watchBotChartTickFormatter(zone: string) {
+  return (time: unknown, tickMarkType: number): string | null => {
+    if (typeof time !== "number") return null;
+    const { date, clock } = zonedParts(time, zone);
+    return tickMarkType <= 2 ? date : clock;
+  };
+}

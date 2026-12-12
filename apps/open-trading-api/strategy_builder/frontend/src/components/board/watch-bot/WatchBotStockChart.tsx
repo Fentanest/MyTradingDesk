@@ -28,6 +28,8 @@ import {
   WATCH_BOT_CHART_INPUTS,
   filterWatchBotChartCandles,
   normalizeWatchBotChartPeriod,
+  watchBotChartTickFormatter,
+  watchBotChartTimeFormatter,
   watchBotFillMarkers,
   watchBotPeriodMinutes,
   type WatchBotChartPeriod,
@@ -83,6 +85,7 @@ export function WatchBotStockChart({
   const usSessionRef = useRef("all");
   const [usSession, setUsSession] = useState("all");
   const [showLines, setShowLines] = useState(true);
+  const showLinesRef = useRef(true);
   const [excluded, setExcluded] = useState(0);
   const minuteMode = watchBotPeriodMinutes(period) > 0;
   const [loading, setLoading] = useState(false);
@@ -109,7 +112,7 @@ export function WatchBotStockChart({
       try { series?.removePriceLine(line); } catch { /* series already replaced */ }
     }
     priceLineRefs.current = [];
-    if (!series || !showLines) return;
+    if (!series || !showLinesRef.current) return;
     priceLineRefs.current = priceLinesRef.current.map(line => series.createPriceLine({
       price: line.price,
       title: line.label,
@@ -119,7 +122,7 @@ export function WatchBotStockChart({
       lineStyle: line.kind === "avg" ? LineStyle.Solid : LineStyle.Dashed,
       axisLabelVisible: true,
     }));
-  }, [market, showLines, theme]);
+  }, [market, theme]);
 
   /** Filters by US session, draws bars/volume in the market zone, then markers and base lines. Returns bars shown. */
   const applyCandles = useCallback((candles: DeskCandle[]) => {
@@ -128,14 +131,9 @@ export function WatchBotStockChart({
     setExcluded(filtered.excludedUnconfirmed);
     const minute = watchBotPeriodMinutes(period) > 0;
     const zone = WATCH_BOT_CHART_INPUTS[market].zone;
-    const fmt = (time: Time, options: Intl.DateTimeFormatOptions) =>
-      typeof time === "number" ? new Intl.DateTimeFormat("ko-KR", { timeZone: zone, hour12: false, ...options }).format(new Date(time * 1000)) : String(time);
     chartRef.current?.applyOptions({
-      localization: minute ? { timeFormatter: (time: Time) => fmt(time, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) } : {},
-      timeScale: {
-        timeVisible: minute,
-        tickMarkFormatter: minute ? (time: Time) => fmt(time, { hour: "2-digit", minute: "2-digit" }) : undefined,
-      },
+      localization: { timeFormatter: watchBotChartTimeFormatter(zone) },
+      timeScale: { timeVisible: minute, tickMarkFormatter: watchBotChartTickFormatter(zone) },
     });
     const colors = directionColors(theme, market);
     const at = (row: DeskCandle) => (minute ? row.time : new Date(row.time * 1000).toISOString().slice(0, 10)) as Time;
@@ -152,8 +150,9 @@ export function WatchBotStockChart({
   }, [applyMarkers, applyPriceLines, market, period, theme]);
 
   useEffect(() => {
+    showLinesRef.current = showLines;
     applyPriceLines();
-  }, [applyPriceLines, lineKey]);
+  }, [showLines, applyPriceLines, lineKey]);
 
   useEffect(() => {
     fillsRef.current = fills;

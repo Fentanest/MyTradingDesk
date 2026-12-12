@@ -44,7 +44,7 @@ import type {
 } from "@/types/watch-bot";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
-import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { watchBotErrorText, watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 
@@ -894,7 +894,7 @@ export function WatchBotWorkspacePage({
                           ) : null}
                           {job.last_error ? (
                             <div className="ds-caption" style={{ color: "var(--ds-danger)", overflowWrap: "anywhere" }}>
-                              실행 오류 · {watchBotMessage(job.last_error)}
+                              실행 오류 · {watchBotErrorText(job.last_error)}
                             </div>
                           ) : null}
                           {sessionBlockReason ? (

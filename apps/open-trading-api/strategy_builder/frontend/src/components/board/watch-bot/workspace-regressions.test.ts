@@ -72,6 +72,13 @@ test("종목 차트의 끝나지 않는 요청은 실패 표시로 끝나고 화
   await flush();
   assert.equal(error, null, "이전 요청과 화면 이탈 뒤 응답은 상태를 바꾸지 않는다");
 });
+test("기준선 토글은 차트 조회 effect를 다시 돌리지 않는다", () => {
+  const text = source("WatchBotStockChart.tsx").getText();
+  const load = /\}, \[(applyCandles[^\]]*)\]\);/.exec(text);
+  assert.ok(load && !load[1].includes("showLines"));
+  assert.match(text, /\}, \[market, theme\]\);\n\n  \/\*\* Filters/);
+  assert.match(text, /showLinesRef\.current = showLines;/);
+});
 function controller(initialJobId: string, read: () => Promise<Value>) {
   const tree = source("useWatchBotWorkspaceController.ts");
   const reducer = tree.statements.filter((node) => ts.isFunctionDeclaration(node) && ["reducer", "initialState"].includes(node.name?.text ?? "")).map(node => node.getText(tree)).join("\n");

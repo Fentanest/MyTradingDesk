@@ -218,6 +218,14 @@ export function watchBotMessage(message?: string | null): string {
   return koreanOnlyText(replaced) ?? WATCH_BOT_MESSAGE_OMITTED;
 }
 
+export const WATCH_BOT_ERROR_FALLBACK = "실행 오류가 발생했습니다";
+
+/** Korean-only error text; an English-only raw error becomes a fixed notice, never blank. */
+export function watchBotErrorText(raw?: string | null): string {
+  const shown = watchBotMessage(raw);
+  return shown === WATCH_BOT_MESSAGE_OMITTED || shown === "—" ? WATCH_BOT_ERROR_FALLBACK : shown;
+}
+
 export { searchResultNotice as watchBotSearchNotice } from "@/lib/api/search-results";
 
 export function watchBotFormMessage(message: string): string {

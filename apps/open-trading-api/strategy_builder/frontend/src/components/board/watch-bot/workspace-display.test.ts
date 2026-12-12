@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computeWorkspaceRisk } from "@/lib/watch-bot/risk";
 import type { WatchBotDashboardData } from "@/types/watch-bot";
-import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage, watchBotMessage, formatCycleLatencyMs, watchBotStatusLabel } from "./workspace-display";
+import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage, watchBotMessage, watchBotErrorText, formatCycleLatencyMs, watchBotStatusLabel } from "./workspace-display";
 import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { systemStateLabel } from "../../system/status-display";
 
@@ -191,4 +191,10 @@ test("new block status codes never leak as raw English", () => {
   for (const code of ["stale_candles", "stale_quote", "buy_halted", "cash_blocked", "limit_blocked", "overseas_equity_unconfirmed", "cost_unconfirmed", "account_unconfirmed", "rejected", "not_sent", "submission_unknown", "broker_stop_protection_gap", "broker_stop_rejected"]) {
     assert.notEqual(watchBotStatusLabel(code), "기타", code);
   }
+});
+
+test("English-only last_error never renders blank", () => {
+  assert.equal(watchBotErrorText("dial tcp 10.0.0.1: connection refused"), "실행 오류가 발생했습니다");
+  assert.equal(watchBotErrorText(null), "실행 오류가 발생했습니다");
+  assert.equal(watchBotErrorText("낡은 봉이라 주문을 보류했습니다"), "낡은 봉이라 주문을 보류했습니다");
 });

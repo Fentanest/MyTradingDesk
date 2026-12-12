@@ -2,7 +2,7 @@ import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
-import { WATCH_BOT_CHART_INPUTS, filterWatchBotChartCandles, normalizeWatchBotChartPeriod, validWatchBotPriceLines, watchBotFillMarkers, watchBotMarket } from "./stock-chart";
+import { WATCH_BOT_CHART_INPUTS, watchBotChartTickFormatter, watchBotChartTimeFormatter, filterWatchBotChartCandles, normalizeWatchBotChartPeriod, validWatchBotPriceLines, watchBotFillMarkers, watchBotMarket } from "./stock-chart";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import type { WatchBotFill } from "@/types/watch-bot";
 
@@ -63,4 +63,14 @@ test("watch-bot chart periods, US session filter and minute fill mapping", () =>
   const markers = watchBotFillMarkers([at(1_000_400), at(1_000_010)], bars, "us", "5m");
   assert.deepEqual(markers.map(row => row.time), [1_000_000, 1_000_300]);
   assert.deepEqual(validWatchBotPriceLines([{ price: 10, label: "a", kind: "avg" }, { price: 0, label: "b", kind: "stop" }, { price: null, label: "c", kind: "take" }, { price: Number.NaN, label: "d", kind: "trail" }]).map(row => row.label), ["a"]);
+});
+
+test("chart time formatters use the market zone for minute bars and defer for daily strings", () => {
+  const utc = Date.parse("2026-11-04T00:30:00Z") / 1000; // 09:30 KST = 19:30 EST (DST ended 11/01)
+  assert.equal(watchBotChartTimeFormatter("Asia/Seoul")(utc), "11/04 09:30");
+  assert.equal(watchBotChartTimeFormatter("America/New_York")(utc), "11/03 19:30");
+  assert.equal(watchBotChartTickFormatter("Asia/Seoul")(utc, 3), "09:30");
+  assert.equal(watchBotChartTickFormatter("Asia/Seoul")(utc, 2), "11/04");
+  assert.equal(watchBotChartTickFormatter("Asia/Seoul")("2026-11-04", 2), null);
+  assert.equal(watchBotChartTimeFormatter("Asia/Seoul")("2026-11-04"), "2026-11-04");
 });

@@ -2,7 +2,7 @@
 import { WatchBotBrokerStopProtection } from "./WatchBotBrokerStopProtection";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
-import { formatCycleLatencyMs, watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { formatCycleLatencyMs, watchBotErrorText, watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
 // N7-F renders persisted quote protection in the existing status area.
 // A candle-backed last_price is not evidence that software protection is active.
@@ -160,9 +160,17 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
             />
           </div>
           {job.runtime.last_error ? (
+            <>
             <p className="ds-caption" style={{ marginTop: 8, color: "var(--ds-danger)", overflowWrap: "anywhere" }}>
-              실행 오류 · {watchBotMessage(job.runtime.last_error)}
+              실행 오류 · {watchBotErrorText(job.runtime.last_error)}
             </p>
+            {job.runtime.last_error !== watchBotErrorText(job.runtime.last_error) ? (
+              <details>
+                <summary>오류 원문</summary>
+                <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{job.runtime.last_error}</pre>
+              </details>
+            ) : null}
+            </>
           ) : null}
           {job.runtime.buy_halt ? (
             <p className="ds-caption" style={{ marginTop: 8, color: "var(--ds-danger)" }}>

@@ -161,7 +161,13 @@ pub(super) fn record_stock_block_transition(
     }
     let signal_label = next.last_order_action.as_deref().unwrap_or("");
     let message = next.last_order_message.as_deref().unwrap_or("");
-    let ts = next.last_attempt_at.clone().unwrap_or_else(now_rfc3339);
+    // Broker-stop paths never refresh last_attempt_at; an unchanged (old) attempt
+    // time is not when this block happened.
+    let attempt_changed = prev.and_then(|p| p.last_attempt_at.as_deref()) != next.last_attempt_at.as_deref();
+    let ts = match (&next.last_attempt_at, attempt_changed) {
+        (Some(at), true) => at.clone(),
+        _ => now_rfc3339(),
+    };
     let entries = map.entry(key).or_default();
     match entries.first_mut() {
         Some(first) if first.signal_label == signal_label && first.status == status => {
@@ -316,6 +322,48 @@ mod block_history_tests {
         assert_eq!(map["005930"].len(), 1);
         assert_eq!(map["005930"][0].count, 1);
         assert!(!map.contains_key("GONE"));
+    }
+
+    #[test]
+    fn unchanged_old_attempt_time_is_not_used_as_block_time() {
+        let old = "2026-01-01T00:00:00Z";
+        let prev = row("005930", "approval_pending", old, "m");
+        let next = row("005930", "broker_stop_protection_gap", old, "공백");
+        let mut map = BTreeMap::new();
+        record_stock_block_transition(&mut map, Some(&prev), &next);
+        let first = map["005930"][0].clone();
+        assert_ne!(first.timestamp, old);
+        assert_ne!(first.first_seen_at, old);
+        let changed = row("005930", "broker_stop_protection_gap", old, "공백 변경");
+        record_stock_block_transition(&mut map, Some(&next), &changed);
+        let e = &map["005930"][0];
+        assert_eq!(e.count, 2);
+        assert!(e.timestamp >= e.first_seen_at);
+        assert_ne!(e.timestamp, old);
+    }
+
+    #[test]
+    fn every_last_order_status_literal_is_recorded_or_explicitly_non_blocking() {
+        const NON_BLOCKING: [&str; 8] = ["submitted", "filled", "simulated_fill", "approval_pending", "broker_stop_submission_pending", "retry_ready", "canceled", "cancelled"];
+        let sources = [
+            include_str!("broker_stop.rs"),
+            include_str!("broker_stop_intent.rs"),
+            include_str!("protect_ledger.rs"),
+            include_str!("evaluation.rs"),
+            include_str!("lifecycle.rs"),
+        ];
+        let mut checked = 0;
+        for source in sources {
+            for (start, _) in source.match_indices("last_order_status = Some(\"") {
+                let rest = &source[start + "last_order_status = Some(\"".len()..];
+                let literal = &rest[..rest.find('"').unwrap()];
+                let recorded = is_recorded_block_status(literal);
+                let non_blocking = NON_BLOCKING.contains(&literal);
+                assert!(recorded != non_blocking, "status literal not in exactly one list: {literal}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3, "too few literals scanned: {checked}");
     }
 
     #[test]
