@@ -245,8 +245,17 @@ func (s *Shard) observeReadGap(d time.Duration) {
 	}
 }
 
-// 재접속 백오프 상한. 여기까지 커진 뒤에도 지터로 흩어진다.
-const maxReconnectBackoff = 30 * time.Second
+// 재접속 백오프 상한. 여기까지 커진 뒤에도 지터로 흩어진다(상한 구간 2분30초~5분).
+//
+// 1s→…→16s 초기 5회와 안정 연결 리셋(reconnectStableAfter)은 그대로고, 그 뒤만
+// 32s→64s→128s→256s→5m 으로 늘린다. 근거:
+//   - LS 계좌(앱키)당 동시 웹소켓 3세션 유량제어(명세 §8.1)와 트래픽 급증 시 호출 횟수
+//     제한 약관(§8.4, 2026-12-28 시행) — 장기 무응답에 짧은 주기로 두드리지 않는다.
+//   - 2026-08-18 실측: LS 는 IP 단위 신규 연결을 막고 4분 30초간 단일 연결도 거절했다.
+//     30초 상한의 15~30초 재시도는 그 차단을 연장하고, 5분 상한은 창을 덮는다.
+//   - 2026-09-19 W-N9I: LS 무응답 2시간 동안 약 5,000회 재시도. 4시간 점검 때 30초
+//     상한이면 샤드당 ~640회 dial(+coordinator 예약/반납·저널·로그)이 쌓인다.
+const maxReconnectBackoff = 5 * time.Minute
 
 // A stable socket starts a fresh retry sequence after its next disconnect.
 const reconnectStableAfter = 30 * time.Second
@@ -307,7 +316,7 @@ var shardsDown atomic.Int64
 //
 // 그렇다고 혼자 끊긴 경우까지 넓게 흩으면 그 샤드의 종목 1,500개가 장중에 몇 초를
 // 통째로 잃는다. 그래서 **동시에 끊긴 샤드 수에 비례해서만** 창을 넓힌다 — 혼자면
-// 종전 그대로 0.5~1.0초, 24개면 기동과 같은 페이싱(connectStagger×24 = 7.2초)에
+// 종전 그대로 0.5~1.0초, 24개면 기동과 같은 페이싱(reconnectStagger×24 = 7.2초)에
 // 균등 분포한다.
 func reconnectWait(backoff time.Duration, peersDown int64) time.Duration {
 	wait := jitteredBackoff(backoff)
@@ -318,7 +327,12 @@ func reconnectWait(backoff time.Duration, peersDown int64) time.Duration {
 	if spread <= wait {
 		return wait
 	}
-	return time.Duration(rand.Int63n(int64(spread) + 1))
+	// 이미 넓어진 백오프(연속 실패)의 하한 backoff/2 를 분산 창이 깨지 않는다.
+	half := backoff / 2
+	if half < 0 {
+		half = 0
+	}
+	return half + time.Duration(rand.Int63n(int64(spread-half)+1))
 }
 
 // registerInterval clamps the configured pacing to the socket-safe minimum.
