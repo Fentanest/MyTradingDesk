@@ -138,6 +138,35 @@ else
   echo "⏭️ ls-coordinator-shared-contract cross-repo drift: 형제 BT 계약 파일 없음 — 건너뜀"
 fi
 
+# #146: Go 시험(TestIndexObservationV2RealRustCoreAndGatewayRelay)·tz-matrix·
+# test-wts-startup.py 가 각자 core-engine-rust 를 cargo build 하던 것을 한 번으로 줄인다.
+# 호출자가 MTD_CORE_BIN 을 넘기면 검증만 하고, 아니면 여기서 한 번 빌드한다.
+if [[ -n "${MTD_CORE_BIN:-}" ]]; then
+  case "${MTD_CORE_BIN}" in
+  /*) ;;
+  *) MTD_CORE_BIN="${PWD}/${MTD_CORE_BIN}" ;;
+  esac
+  if [[ ! -f "${MTD_CORE_BIN}" || ! -x "${MTD_CORE_BIN}" ]]; then
+    echo "MTD_CORE_BIN 이 유효한 실행 파일이 아닙니다: ${MTD_CORE_BIN}" >&2
+    exit 2
+  fi
+else
+  core_dir="${ROOT}/apps/open-trading-api/core-engine-rust"
+  core_target="${CARGO_TARGET_DIR:-target}"
+  case "${core_target}" in
+  /*) ;;
+  *) core_target="${core_dir}/${core_target}" ;;
+  esac
+  run_in_dir "Core engine binary prebuild (MTD_CORE_BIN)" apps/open-trading-api/core-engine-rust \
+    cargo build --offline --locked -j 4 --target-dir "${core_target}" --bin core-engine-rust
+  MTD_CORE_BIN="${core_target}/debug/core-engine-rust"
+  if [[ ! -f "${MTD_CORE_BIN}" || ! -x "${MTD_CORE_BIN}" ]]; then
+    echo "프리빌드 산출물이 없습니다: ${MTD_CORE_BIN}" >&2
+    exit 2
+  fi
+fi
+export MTD_CORE_BIN
+
 # 시간대 행렬의 칸별 원출력을 남긴다. 운영 데이터·비밀값이 마운트되는 `data/` 와
 # 분리된 검사 전용 숨김 폴더다. `.gitignore` 대상이라 작업트리를 더럽히지 않고,
 # /tmp 와 달리 검사 뒤에도 남는다. 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.

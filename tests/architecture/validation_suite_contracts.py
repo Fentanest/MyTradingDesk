@@ -679,6 +679,83 @@ def test_tz_matrix_writes_each_cell_output_to_evidence_dir(tmp_path: Path) -> No
     assert "증거:" not in plain.stdout
 
 
+def _run_gateway_corebin(
+    tmp_path: Path, core_bin: str | None,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path, Path]:
+    """Run `tz-matrix-test.sh gateway --strict` with fake cargo/go and log their use."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True)
+    cargo_log, go_log = tmp_path / "cargo.log", tmp_path / "go.log"
+    target = tmp_path / "target"
+    fake_root = tmp_path / "repo"
+    core_dir = fake_root / "apps/open-trading-api/core-engine-rust"
+    core_dir.mkdir(parents=True)
+    (fake_root / "apps/open-trading-api/api-gateway-go").mkdir(parents=True)
+    (core_dir / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+    (fake_bin / "cargo").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{cargo_log}"\n'
+        f'mkdir -p "{target}/debug" && printf "#!/bin/sh\\n" > "{target}/debug/core-engine-rust" '
+        f'&& chmod 755 "{target}/debug/core-engine-rust"\n',
+        encoding="utf-8",
+    )
+    (fake_bin / "go").write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "${{MTD_CORE_BIN-unset}}" >> "{go_log}"\n'
+        "printf -- '--- PASS: TestUnit (0.00s)\\nPASS\\nok  \\tgithub.com/x/gw\\t0.1s\\n'\n",
+        encoding="utf-8",
+    )
+    for tool in ("cargo", "go"):
+        (fake_bin / tool).chmod(0o755)
+    extra = {"CARGO_TARGET_DIR": os.fspath(target), "MTD_CORE_BIN": core_bin or ""}
+    env = os.environ.copy()
+    env.update(
+        TZ_MATRIX_ROOT=os.fspath(fake_root),
+        TZ_MATRIX_GO_CACHE=os.fspath(tmp_path / "gocache"),
+        REDIS_TEST_URL="redis://127.0.0.1:6416/15",
+        PATH=f"{fake_bin}:{env['PATH']}",
+        **extra,
+    )
+    result = subprocess.run(
+        ["bash", os.fspath(ROOT / "scripts/tz-matrix-test.sh"), "gateway", "--strict"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+    )
+    return result, cargo_log, go_log, target
+
+
+def test_tz_matrix_gateway_passes_valid_prebuilt_core_bin_without_cargo(tmp_path: Path) -> None:
+    prebuilt = tmp_path / "prebuilt-core"
+    prebuilt.write_text("#!/bin/sh\n", encoding="utf-8")
+    prebuilt.chmod(0o755)
+    result, cargo_log, go_log, _ = _run_gateway_corebin(tmp_path / "run", os.fspath(prebuilt))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not cargo_log.exists()
+    assert go_log.read_text(encoding="utf-8").split() == [os.fspath(prebuilt)] * 5
+
+
+def test_tz_matrix_gateway_builds_once_and_passes_artifact_when_core_bin_unset(tmp_path: Path) -> None:
+    result, cargo_log, go_log, target = _run_gateway_corebin(tmp_path / "run", None)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(cargo_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert go_log.read_text(encoding="utf-8").split() == [f"{target}/debug/core-engine-rust"] * 5
+
+
+def test_tz_matrix_gateway_invalid_core_bin_fails_strict(tmp_path: Path) -> None:
+    result, cargo_log, go_log, _ = _run_gateway_corebin(tmp_path / "run", os.fspath(tmp_path / "missing"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "MTD_CORE_BIN 이 유효한 실행 파일이 아닙니다" in result.stderr
+    assert not cargo_log.exists() and not go_log.exists()
+
+
+def test_validate_all_prebuilds_and_exports_core_bin_before_consumers() -> None:
+    text = (ROOT / "scripts/validate-all.sh").read_text(encoding="utf-8")
+    prebuild = text.index("Core engine binary prebuild (MTD_CORE_BIN)")
+    export = text.index("export MTD_CORE_BIN")
+    assert prebuild < export < text.index('"${ROOT}/scripts/tz-matrix-test.sh"')
+    assert export < text.index("${ROOT}/scripts/test-wts-startup.py")
+    assert export < text.index('go test ./...')
+
+
 def test_tz_matrix_timeout_names_go_tests_in_zone_and_control_summary(
     tmp_path: Path,
 ) -> None:

@@ -106,7 +106,7 @@ run_suite() {
 	# 수리 전 부하 측정 419.5s, #92 보고 350~440s. 10m=600s 는 워밍의 1.6배·부하
 	# 최대의 1.43배다. 콜드 cargo 빌드는 프리롤로 존 밖에 있으므로 이 한도는 시험
 	# 자체의 변동만 덮는다(숨기기용 증가 아님).
-	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -timeout 10m -v ./... ) ;;
+	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" MTD_CORE_BIN="$gateway_core_bin" go test -count=1 -timeout 10m -v ./... ) ;;
 	engine)    (cd "$ROOT/apps/open-trading-api/core-engine-rust" && cargo test --locked -j 4 -q -- --test-threads=4 ) ;;
 	# 국장 시계 계약만 의존 없이 고정한 것. 전체 pytest 스위트는 외부 의존이 무거워
 	# 이 환경에서 수집되지 않으므로(requests 등), 계약 자체를 unittest 로 분리했다.
@@ -340,20 +340,40 @@ for suite in "${SUITES[@]}"; do
 	# #92: handlers 의 TestIndexObservationV2RealRustCoreAndGatewayRelay 는 시험 안에서
 	# core-engine-rust 를 cargo build 한다. 새 워크트리의 첫 존(UTC)은 그 콜드 빌드
 	# 약 197s 까지 go test 시간에 넣어 기본 한도(600s)를 넘겼다. 시험 코드의 빌드는
-	# 단독 실행 보호를 위해 그대로 두고, 존 루프 전에 시험과 같은 target·같은 인자로
-	# 한 번만 빌드해 콜드 비용을 존 밖으로 뺀다. 빌드 실패는 통과로 읽지 않는다.
+	# 단독 실행 보호를 위해 MTD_CORE_BIN 이 비었을 때만 남기고, 존 루프 전에 한 번만
+	# 빌드(또는 호출자가 넘긴 MTD_CORE_BIN 사용)해 그 경로를 MTD_CORE_BIN 으로 모든 존·대조군에 전달한다. 빌드 실패는 통과로 읽지 않는다.
+	gateway_core_bin="${MTD_CORE_BIN:-}"
 	if [ "$suite" = gateway ] && [ $no_redis -eq 0 ]; then
-		core_dir="$ROOT/apps/open-trading-api/core-engine-rust"
-		if [ -f "$core_dir/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-			core_target="${CARGO_TARGET_DIR:-target}"
-			case "$core_target" in
+		if [ -n "$gateway_core_bin" ]; then
+			# 호출자가 넘긴 프리빌드. 잘못된 값은 건너뛰지 않고 미실행(strict 실패)이다.
+			case "$gateway_core_bin" in
 			/*) ;;
-			*) core_target="$core_dir/$core_target" ;;
+			*) gateway_core_bin="$PWD/$gateway_core_bin" ;;
 			esac
-			if ! (cd "$core_dir" && cargo build --offline --locked -j 4 --target-dir "$core_target" --bin core-engine-rust); then
-				echo "   ⏭  미실행 — handlers 프리롤 core-engine-rust 빌드 실패" >&2
+			if ! [ -f "$gateway_core_bin" ] || ! [ -x "$gateway_core_bin" ]; then
+				echo "   ⏭  미실행 — MTD_CORE_BIN 이 유효한 실행 파일이 아닙니다: $gateway_core_bin" >&2
 				skip=1
 				continue
+			fi
+		else
+			core_dir="$ROOT/apps/open-trading-api/core-engine-rust"
+			if [ -f "$core_dir/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+				core_target="${CARGO_TARGET_DIR:-target}"
+				case "$core_target" in
+				/*) ;;
+				*) core_target="$core_dir/$core_target" ;;
+				esac
+				if ! (cd "$core_dir" && cargo build --offline --locked -j 4 --target-dir "$core_target" --bin core-engine-rust); then
+					echo "   ⏭  미실행 — handlers 프리롤 core-engine-rust 빌드 실패" >&2
+					skip=1
+					continue
+				fi
+				gateway_core_bin="$core_target/debug/core-engine-rust"
+				if ! [ -f "$gateway_core_bin" ] || ! [ -x "$gateway_core_bin" ]; then
+					echo "   ⏭  미실행 — 프리롤 산출물이 없습니다: $gateway_core_bin" >&2
+					skip=1
+					continue
+				fi
 			fi
 		fi
 	fi

@@ -1199,26 +1199,22 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Use the same artifact directory as an isolated prebuild. Cargo still
-	// checks freshness before the test starts the real core binary.
-	target := os.Getenv("CARGO_TARGET_DIR")
-	if !filepath.IsAbs(target) {
-		if target == "" {
-			target = "target"
+	binPath, skipReason, err := resolveCoreEngineBinary(rustDir, os.Getenv("MTD_CORE_BIN"), os.Getenv("CARGO_TARGET_DIR"), func(target string) ([]byte, error) {
+		cargo, lookErr := exec.LookPath("cargo")
+		if lookErr != nil {
+			return nil, lookErr
 		}
-		target = filepath.Join(rustDir, target)
-	}
-	binPath := filepath.Join(target, "debug", "core-engine-rust")
-	if cargo, lookErr := exec.LookPath("cargo"); lookErr == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 		defer cancel()
 		cmd := exec.CommandContext(ctx, cargo, "build", "--offline", "--locked", "-j", "4", "--target-dir", target, "--bin", "core-engine-rust")
 		cmd.Dir = rustDir
-		if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
-			t.Fatalf("cargo build core-engine-rust failed: %v\n%s", buildErr, out)
-		}
-	} else if _, statErr := os.Stat(binPath); statErr != nil {
-		t.Skip("core-engine-rust binary and cargo unavailable in this environment")
+		return cmd.CombinedOutput()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipReason != "" {
+		t.Skip(skipReason)
 	}
 
 	tmpDir := t.TempDir()
