@@ -12,7 +12,7 @@
 
 - 작성: Codx(Sol), 작업 ID `WTS-US-FIRST-MINUTE-PLAN`. 사용자 결정의 날짜 표기는 작업서·팀 정본의 2026-11-10을 따른다.
 - 상위 요청 모드: `plan-and-implement`(`!계획!`). **이번 발주는 Astra 지적을 반영한 계획 r2 수정·새 보존 커밋까지만 허가**했다. 상태: Astra 재검토·총괄 정본화 대기. 제품 구현 허가: 없음, 별도 구현 발주 필요.
-- 기준: 브랜치 `wts-us-first-minute-plan`, worktree `/home/better0101/projects/mytradingdesk/mytradingdesk/.worktrees/wts-us-first-minute-plan`, 초안 기반 `7f16b5da5a91f6014a31f511fe889df6d17c0797`, r2 시작 HEAD `654c1de2d1d6d4b03b7f4068568914bc8901b0f9`. r2 시작 시 staged·unstaged·일반 untracked 출력은 비어 있었다.
+- 기준: 브랜치 `wts-us-first-minute-plan`, worktree `<repo>/.worktrees/wts-us-first-minute-plan`, 초안 기반 `7f16b5da5a91f6014a31f511fe889df6d17c0797`, r2 시작 HEAD `654c1de2d1d6d4b03b7f4068568914bc8901b0f9`. r2 시작 시 staged·unstaged·일반 untracked 출력은 비어 있었다.
 - 이번 소유 파일: 이 문서 하나. 제품·시험·설정·`.team` 수정, 공급자 조회, 서비스 변경, push·통합·배포는 수행하지 않는다. 총괄이 r2를 회수한 뒤 Astra 재검토를 발주한다. 기존 커밋은 amend하지 않는다.
 - 별칭: `CORE=apps/open-trading-api/core-engine-rust/src`, `GW=apps/open-trading-api/api-gateway-go`, `FE=apps/open-trading-api/strategy_builder/frontend/src`, `LIVE=FE/components/markets/shared/desk/live`.
 
@@ -74,7 +74,7 @@
 
 `docs/jobs/todo/wts-service-inventory-20261103/release-k6-r2-evidence/review-FIRSTWIN.md`는 1680행·재귀 seed 설계와 과거 prepend 보존을 통과시켰으나 지연 단축 자체는 미입증으로 구분한다. 같은 폴더 `review-TTFB.md`는 공통 캐시로 반복 요청을 줄였고 최초 공급자 획득은 잔존한다고 명시한다. 기존 검수 통과를 이번 점진 표시 승인으로 확대하지 않는다.
 
-주의: 이 worktree에는 기존 gitignored `docs/jobs/todo`가 없었다. 위 과거 문서는 주 작업본 절대 경로 `/home/better0101/projects/mytradingdesk/mytradingdesk/docs/jobs/todo/`에서 읽었다. `.qa-walk`는 이 작업본 및 주 작업본에서 확인하지 못했고, 이름을 추정해 명령을 만들지 않는다. 대량 출력 일부는 잘렸으므로 필요한 계약·차단 표·직접 소비자는 좁은 범위로 다시 읽었다. 보관물 전체 조사나 원시 측정 증거의 전수 확인을 주장하지 않는다.
+주의: 이 worktree에는 기존 gitignored `docs/jobs/todo`가 없었다. 위 과거 문서는 주 작업본 경로 `<repo>/docs/jobs/todo/`에서 읽었다. `.qa-walk`는 이 작업본 및 주 작업본에서 확인하지 못했고, 이름을 추정해 명령을 만들지 않는다. 대량 출력 일부는 잘렸으므로 필요한 계약·차단 표·직접 소비자는 좁은 범위로 다시 읽었다. 보관물 전체 조사나 원시 측정 증거의 전수 확인을 주장하지 않는다.
 
 ## 3. 공통 API와 획득 수명
 
