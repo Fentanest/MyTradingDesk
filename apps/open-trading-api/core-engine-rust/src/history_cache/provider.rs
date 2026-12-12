@@ -152,7 +152,12 @@ impl BrokerProvider {
             // The cursor may outlive the request pin. Reacquire if the durable
             // prefix was evicted or damaged since the intervening checkpoint.
             let present = super::ownership::CACHE_ROOT.with(|(root, _)| {
-                super::segments::load_window(root, &r.key, r.from, r.to, false)
+                // Direct-source keys (US 3m..240m) are written to the v2 directory only.
+                if super::planning::uses_direct_v2(&r.key) {
+                    super::segments::load_v2_window(root, &r.key, r.from, r.to, false)
+                } else {
+                    super::segments::load_window(root, &r.key, r.from, r.to, false)
+                }
             }).map_err(|error| {
                 tracing::warn!(%error, "minute continuation storage read failed");
                 Failure::query()

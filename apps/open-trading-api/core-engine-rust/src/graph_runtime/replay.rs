@@ -3,7 +3,7 @@ use crate::{
     graph_runtime::{
         interpreter::{
             build_replay_indicator_cache_with_visibility,
-            evaluate_graph_plan_with_prepared_cache, evaluate_graph_plan_with_visibility, GraphOrderSize, ReplayAlignment,
+            evaluate_graph_plan_with_prepared_cache_and_session, evaluate_graph_plan_with_visibility_and_session, GraphOrderSize, ReplayAlignment,
             RuntimeGraphSignal,
         },
         model::{RuntimeGraphPlan, RuntimeSeriesContext},
@@ -174,9 +174,6 @@ pub(crate) fn replay_execute_preview_with_session(
                     config.data_root, config.market_session, bar_end, candle.ts, config.timeframe_minutes,
                 )?
                 .scoped("preview", symbol);
-                // `session.*` and the #133 `opening_range_*` aliases read the session
-                // from the expression state.
-                context.apply_expression_state(&mut row.graph_state);
                 Some(context)
             }
             None => None,
@@ -194,17 +191,19 @@ pub(crate) fn replay_execute_preview_with_session(
                     last_signal.reason = warning.into();
                     continue;
                 };
-                evaluate_forming_preview(plan, &row, history, decisions, original, visible, &partials)?
+                evaluate_forming_preview(plan, &row, history, decisions, original, visible, &partials, session_context.as_ref())?
             } else {
                 let cache = indicator_cache.for_visible_prefix(
                     plan, history, Some(original), Some(ReplayAlignment { context: visible, base: decisions, output: decisions }),
                 );
-                evaluate_graph_plan_with_visibility(plan, &row, decisions, (history, original), visible, cache)?
+                evaluate_graph_plan_with_visibility_and_session(
+                    plan, &row, decisions, (history, original), visible, cache, session_context.as_ref(),
+                )?
             }
         } else {
-            evaluate_graph_plan_with_prepared_cache(
+            evaluate_graph_plan_with_prepared_cache_and_session(
                 plan, &row, history, series_context, &std::collections::BTreeMap::new(),
-                indicator_cache.for_prefix(plan, history, series_context),
+                indicator_cache.for_prefix(plan, history, series_context), session_context.as_ref(),
             )?
         };
         if let (Some(config), Some(context)) = (replay_session, &session_context) {
@@ -250,10 +249,12 @@ pub(crate) fn replay_execute_preview_with_session(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // the forming evaluation plus the bar's session context
 fn evaluate_forming_preview(
     plan: &RuntimeGraphPlan, row: &WatchBotStockRuntime, history: &[Candle], decisions: &[Candle],
     original: &RuntimeSeriesContext, visible: &RuntimeSeriesContext,
     partials: &[(&super::model::RuntimeSeriesRef, &Candle)],
+    session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
 ) -> Result<RuntimeGraphSignal, String> {
     let mut original = original.clone();
     let mut visible = visible.clone();
@@ -281,7 +282,7 @@ fn evaluate_forming_preview(
     let alignment = ReplayAlignment { context: &visible, base: &decisions, output: &decisions };
     let mut cache = build_replay_indicator_cache_with_visibility(plan, &history, Some(&original), Some(alignment));
     let cache = cache.for_visible_prefix(plan, &history, Some(&original), Some(alignment));
-    evaluate_graph_plan_with_visibility(plan, row, &decisions, (&history, &original), &visible, cache)
+    evaluate_graph_plan_with_visibility_and_session(plan, row, &decisions, (&history, &original), &visible, cache, session_context)
 }
 
 #[cfg(test)]
@@ -298,7 +299,7 @@ mod tests {
     use serde_json::{Map, Value};
 
     use super::*;
-    use crate::graph_runtime::interpreter::build_replay_indicator_cache;
+    use crate::graph_runtime::interpreter::{build_replay_indicator_cache, evaluate_graph_plan_with_prepared_cache};
     use crate::graph_runtime::model::{build_plan, RuntimeGraphEdge, RuntimeGraphNode};
 
     fn sample_candle(ts: i64, close: f64) -> Candle {
@@ -817,6 +818,120 @@ mod tests {
         // 21 premarket bars (volume 210): fires in `premarket`, and `regular` sees none of it.
         assert_eq!(replay_in(&root, "premarket", &plan, &bars).simulated_orders, 1);
         assert_eq!(replay_in(&root, "regular", &plan, &bars).simulated_orders, 0);
+    }
+
+    // ---- WTS #125 U3 / N-c: session boundary triggers and opening_range in the preview ----
+
+    fn gnode(id: &str, kind: &str, data: Vec<(&str, Value)>) -> RuntimeGraphNode {
+        RuntimeGraphNode {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            title: id.to_string(),
+            data: Map::from_iter(data.into_iter().map(|(k, v)| (k.to_string(), v))),
+        }
+    }
+
+    fn gedge(source: &str, target: &str, branch: Option<&str>) -> RuntimeGraphEdge {
+        RuntimeGraphEdge { source: source.into(), target: target.into(), branch: branch.map(str::to_string) }
+    }
+
+    fn trigger(id: &str, kind: &str) -> RuntimeGraphNode {
+        gnode(id, "trigger", vec![("trigger", Value::String(kind.into()))])
+    }
+
+    fn action(id: &str, kind: &str) -> RuntimeGraphNode {
+        gnode(id, "action", vec![("action", Value::String(kind.into()))])
+    }
+
+    /// The boundary trigger buys (exits are never gated by it) and an open position is closed
+    /// on the next bar: the order count shows how often the boundary fired over the replay.
+    fn boundary_plan(kind: &str) -> RuntimeGraphPlan {
+        build_plan(
+            kind.to_string(), Default::default(), Default::default(), Default::default(),
+            vec![
+                trigger("boundary", kind), action("buy", "buy"),
+                gnode("held", "condition", vec![
+                    ("mode", Value::String("expression".into())),
+                    ("expression", Value::String("state.position_state == \"in_position\"".into())),
+                ]),
+                action("sell", "sell"),
+            ],
+            vec![
+                gedge("boundary", "buy", None),
+                gedge("boundary", "held", None),
+                gedge("held", "sell", Some("true")),
+            ],
+        )
+        .expect("plan")
+    }
+
+    #[test]
+    fn u3_preview_fires_session_open_once_on_the_open_bar_and_never_retroactively() {
+        let root = us_calendar_root(&["2026-11-12"], &["2026-11-13"]);
+        let plan = boundary_plan("session_open");
+        let orders = |date: &str, to: (u32, u32)| {
+            replay_in(&root, "regular", &plan, &five_minute_bars(date, (4, 0), to)).simulated_orders
+        };
+        assert_eq!(orders("2026-11-12", (9, 30)), 0, "premarket bars never fire the regular open");
+        assert_eq!(orders("2026-11-12", (9, 35)), 1, "the 09:30 bar fires the open: buy");
+        assert_eq!(orders("2026-11-12", (9, 40)), 2, "next bar: the bar_close sell closes it");
+        // The rest of the day: no later bar fires the open again (no retroactive firing).
+        assert_eq!(orders("2026-11-12", (20, 0)), 2);
+        // Known holiday: the open never fires.
+        let holiday = five_minute_bars("2026-11-13", (4, 0), (20, 0));
+        assert_eq!(replay_in(&root, "regular", &plan, &holiday).simulated_orders, 0);
+        // Premarket selection opens at 04:00 and fires exactly once, too.
+        let day = five_minute_bars("2026-11-12", (4, 0), (20, 0));
+        assert_eq!(replay_in(&root, "premarket", &plan, &day).simulated_orders, 2);
+    }
+
+    #[test]
+    fn u3_preview_fires_session_close_once_on_the_closing_bar() {
+        let root = us_calendar_root(&["2026-11-12"], &[]);
+        let plan = boundary_plan("session_close");
+        let orders = |to: (u32, u32)| {
+            replay_in(&root, "regular", &plan, &five_minute_bars("2026-11-12", (4, 0), to)).simulated_orders
+        };
+        assert_eq!(orders((15, 55)), 0, "the 15:50 bar is not the close yet");
+        // The 15:55 bar completes at 16:00: the close fires and buys, once.
+        assert_eq!(orders((16, 0)), 1);
+        assert_eq!(orders((16, 5)), 2, "the next bar closes it again");
+        assert_eq!(orders((20, 0)), 2, "after-hours bars never re-fire the regular close");
+    }
+
+    /// `opening_range` follows the selected session's window on the chronological line: the
+    /// regular range (high ~102) rather than the pre-market fold (high ~502).
+    #[test]
+    fn b3_replay_opening_range_scopes_to_the_selected_regular_session() {
+        let root = us_calendar_root(&["2026-11-12"], &[]);
+        let start = et_epoch("2026-11-12", 4, 0);
+        let mut candles: Vec<Candle> = (0..66)
+            .map(|i| Candle::new(start + 300 * i, 1.0, 500.0 + i as f64, 400.0, 1.0, 1.0))
+            .collect();
+        let open = et_epoch("2026-11-12", 9, 30);
+        candles.extend((0..6).map(|i| Candle::new(open + 300 * i, 1.0, 100.0 + i as f64, 90.0 + i as f64, 1.0, 1.0)));
+        let plan = build_plan(
+            "bar_close".to_string(), Default::default(), Default::default(), Default::default(),
+            vec![
+                trigger("bar", "bar_close"),
+                gnode("n1", "indicator", vec![
+                    ("alias", Value::String("orb".into())),
+                    ("indicator_id", Value::String("opening_range".into())),
+                    ("output", Value::String("high".into())),
+                    ("params", serde_json::json!({"opening_bars": 3})),
+                ]),
+                gnode("cond", "condition", vec![
+                    ("mode", Value::String("expression".into())),
+                    ("expression", Value::String("orb < 200 && state.position_state == \"flat\"".into())),
+                ]),
+                action("buy", "buy"),
+            ],
+            vec![gedge("bar", "cond", None), gedge("cond", "buy", Some("true"))],
+        )
+        .expect("plan");
+        assert_eq!(replay_in(&root, "regular", &plan, &candles).simulated_orders, 1);
+        // The premarket selection's range is the 04:00 fold (high 502): the condition stays false.
+        assert_eq!(replay_in(&root, "premarket", &plan, &candles[..66]).simulated_orders, 0);
     }
 }
 

@@ -12,6 +12,7 @@ import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
 import { buildInitialFormState } from "@/components/board/watch-bot/useWatchBotJobFormState";
 import {
   watchBotEventSourceDescriptions,
+  watchBotDaytimeMinuteNotice,
   watchBotMinuteInputNotice,
   eventSourceDisplayName,
   watchBotFillOnlyDeadStart,
@@ -219,4 +220,17 @@ test("watchBotMinuteInputNotice: 미장 분봉만 세션별 고정 안내, 국�
   assert.equal(watchBotMinuteInputNotice("us", "1w", "daytime"), null);
   assert.equal(watchBotMinuteInputNotice("us", "5m", ""), null);
   assert.equal(watchBotMinuteInputNotice("mixed", "5m", "regular"), null);
+});
+
+test("watchBotDaytimeMinuteNotice: 목록·상세에는 주간거래 미장 분봉만, 같은 공용 문구", () => {
+  const form = watchBotMinuteInputNotice("us", "5m", "daytime");
+  assert.ok(form);
+  assert.equal(watchBotDaytimeMinuteNotice("daytime", "5m"), form);
+  assert.equal(watchBotDaytimeMinuteNotice("daytime", "15m"), watchBotMinuteInputNotice("us", "15m", "daytime"));
+  for (const session of ["premarket", "regular", "after", "J", "NX", "UN", "", null, undefined]) {
+    assert.equal(watchBotDaytimeMinuteNotice(session, "5m"), null, String(session));
+  }
+  for (const timeframe of ["1d", "1w", "1mo", "", null, undefined]) {
+    assert.equal(watchBotDaytimeMinuteNotice("daytime", timeframe), null, String(timeframe));
+  }
 });

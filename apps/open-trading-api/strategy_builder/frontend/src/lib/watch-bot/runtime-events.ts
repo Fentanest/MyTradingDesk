@@ -102,6 +102,18 @@ export function watchBotMinuteInputNotice(
   }
 }
 
+/** 저장된 작업(목록·상세)용: 주간거래 미장 분봉 작업일 때만 고정 안내, 그 밖은 null. */
+export function watchBotDaytimeMinuteNotice(
+  marketSession: string | null | undefined,
+  timeframe: string | null | undefined,
+): string | null {
+  const session = marketSession?.trim() ?? "";
+  // `daytime` 은 미장에만 있는 세션이다.
+  return session === "daytime"
+    ? watchBotMinuteInputNotice("us", timeframe ?? "", session)
+    : null;
+}
+
 export function watchBotPersistedSessionBlockReason(
   marketSession: string | null | undefined,
 ): string | null {

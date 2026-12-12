@@ -879,6 +879,20 @@ pub(super) fn load_window_edges(
     load_selected(root, key, directory(root, key)?, true, None, Some((from, to)), true)
 }
 
+/// The windowed read of the v2 directory, with the same contract as [`load_window`]. Keys that
+/// `planning::uses_direct_v2` writes live only there, so a v1 window read never sees them.
+pub(super) fn load_v2_window(
+    root: &str,
+    key: &Key,
+    from: NaiveDate,
+    to: NaiveDate,
+    touch: bool,
+) -> Result<Option<Snapshot>> {
+    anyhow::ensure!(from <= to, "invalid cache read range");
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    load_selected(root, key, base_v2(root).join(key.file_id()?), touch, None, Some((from, to)), false)
+}
+
 // DirectNativeV1 selection is physically isolated from v1 and legacy JSON.
 #[allow(dead_code)] // M1 connects the direct-source reader.
 pub(super) fn load_v2(

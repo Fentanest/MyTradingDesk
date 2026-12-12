@@ -309,6 +309,68 @@ fn r2_the_warmed_shortcut_never_serves_the_all_line() {
     assert!(warmed_shortcut_allowed(&kr));
 }
 
+/// R2 end to end: with a warm, complete-looking `"all"` file and a readiness proof, the shortcut
+/// would return the stale rows without any provider call; the chronological line must instead
+/// read the provider and come back with the newest bar.
+#[tokio::test]
+async fn r2_the_all_line_with_readiness_reads_the_provider_not_the_warmed_file() {
+    use crate::history_cache::test_ls::{et_epoch, model, serve, TEST_COORDINATOR};
+    let _owner = crate::history_cache::lock_owner_tests();
+    let day = NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+    let mut open = Vec::new();
+    let mut d = NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
+    while d <= day {
+        if chrono::Datelike::weekday(&d).num_days_from_monday() < 5 {
+            open.push(d.format("%Y-%m-%d").to_string());
+        }
+        d = d.succ_opt().unwrap();
+    }
+    let open_refs: Vec<&str> = open.iter().map(String::as_str).collect();
+    let dir = fixture("w125-r2", &open_refs, &[]);
+    let state = state(dir.path());
+    let now = et_epoch(day, 11, 0) + 30;
+    let model = model(day - chrono::Duration::days(25), day, now, 60);
+    let (base, server) = serve(model.clone()).await;
+    let client = crate::ls_coordinator::Client::test_fixture(base);
+    let _clock = crate::test_chart_clock::Enabled::freeze(now, "AAPL");
+    let readiness = MinuteReadiness { no_trade: None };
+    let read = |when: i64| {
+        let state = &state;
+        let client = client.clone();
+        async move {
+            TEST_COORDINATOR
+                .scope(client, async move {
+                    fetch_for_minute_input(
+                        state, "AAPL", "self", "1m", "regular", at(when),
+                        MinuteInput { minimum_bars: 100, deadline: None, readiness: Some(readiness) },
+                    )
+                    .await
+                })
+                .await
+        }
+    };
+    let cold = read(now).await.unwrap();
+    assert!(entry_health(&cold).is_ok(), "cold read is healthy: {:?}", cold.reason);
+    model.hits.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    // Ten minutes later the stored file is complete-looking but stale.
+    let later = now + 600;
+    model.now.store(later, std::sync::atomic::Ordering::SeqCst);
+    let request = watch_input_request(&state, "AAPL", "self", "1m", "regular", at(later), 100).unwrap();
+    assert!(request.key.all_sessions());
+    let warmed = crate::history_cache::warmed_watch_minute_history(dir.path().to_str().unwrap(), &request)
+        .expect("the warmed file exists and is complete-looking");
+    assert!(entry_health(&warmed).is_ok(), "the shortcut would have accepted the stale file");
+    let newest = later.div_euclid(60) * 60;
+    assert!(warmed.bars.iter().all(|b| b.candle.ts < newest), "and it lacks the current minute");
+
+    let _clock = crate::test_chart_clock::Enabled::freeze(later, "AAPL");
+    let response = read(later).await.unwrap();
+    assert!(model.hits.load(std::sync::atomic::Ordering::SeqCst) >= 1, "the provider was read");
+    assert!(response.bars.iter().any(|b| b.candle.ts == newest), "the current minute arrived");
+    server.abort();
+}
+
 fn job_config(session: &str, timeframe: &str, code: &str, exchange: &str) -> WatchBotJobConfig {
     let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
         "id": "w125", "name": "w125", "strategy_name": "s", "dry_run": true,

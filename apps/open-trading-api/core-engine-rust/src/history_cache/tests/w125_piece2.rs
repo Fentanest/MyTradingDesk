@@ -2,105 +2,9 @@
 //! with `Tail` revalidation. A fake LS coordinator serves 5m g3203 pages from an
 //! in-memory model of 04:00~20:00 ET bars; no real broker is contacted.
 use super::*;
-use axum::{routing::post, Router};
-use serde_json::{json, Value};
-use std::sync::Mutex;
+use super::super::test_ls::{et_epoch, model, serve};
 
 const STEP: i64 = 300;
-
-struct Model {
-    /// (bar start epoch, close). Visible rows are the ones with `start <= now`.
-    rows: Mutex<Vec<(i64, f64)>>,
-    now: std::sync::atomic::AtomicI64,
-    hits: AtomicUsize,
-    delay_ms: std::sync::atomic::AtomicU64,
-}
-
-fn et_epoch(day: NaiveDate, hour: u32, minute: u32) -> i64 {
-    crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, 0).unwrap())
-}
-
-fn model(first: NaiveDate, last: NaiveDate, now: i64) -> Arc<Model> {
-    let mut rows = Vec::new();
-    let mut day = first;
-    while day <= last {
-        if day.weekday().num_days_from_monday() < 5 {
-            let mut start = et_epoch(day, 4, 0);
-            let end = et_epoch(day, 20, 0);
-            while start < end {
-                rows.push((start, 100.0 + (rows.len() % 7) as f64));
-                start += STEP;
-            }
-        }
-        day = day.succ_opt().unwrap();
-    }
-    Arc::new(Model {
-        rows: Mutex::new(rows),
-        now: std::sync::atomic::AtomicI64::new(now),
-        hits: AtomicUsize::new(0),
-        delay_ms: std::sync::atomic::AtomicU64::new(0),
-    })
-}
-
-fn label(start: i64) -> (String, String) {
-    let end = crate::us_session::local_naive_from_epoch(start + STEP);
-    (end.format("%Y%m%d").to_string(), end.format("%H%M%S").to_string())
-}
-
-async fn serve(model: Arc<Model>) -> (String, tokio::task::JoinHandle<()>) {
-    let app = Router::new().route(
-        "/v2/execute",
-        post(move |Json(request): Json<Value>| {
-            let model = model.clone();
-            async move {
-                model.hits.fetch_add(1, Ordering::SeqCst);
-                let delay = model.delay_ms.load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
-                let block = &request["body"]["g3203InBlock"];
-                let text = |name: &str| block[name].as_str().unwrap_or("").to_string();
-                let (sdate, edate, cts_date, cts_time) = (text("sdate"), text("edate"), text("cts_date"), text("cts_time"));
-                let now = model.now.load(Ordering::SeqCst);
-                let mut visible: Vec<(i64, f64, (String, String))> = model
-                    .rows
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(start, _)| *start <= now)
-                    .map(|&(start, close)| (start, close, label(start)))
-                    .filter(|(_, _, (date, time))| {
-                        *date >= sdate && *date <= edate
-                            && (cts_date.is_empty() || (date.clone(), time.clone()) < (cts_date.clone(), cts_time.clone()))
-                    })
-                    .collect();
-                visible.reverse();
-                let more = visible.len() > 500;
-                visible.truncate(500);
-                let next = visible.last().filter(|_| more).map(|(_, _, label)| label.clone());
-                Json(json!({
-                    "status": 200,
-                    "headers": {"tr_cont": if next.is_some() {"Y"} else {"N"}, "tr_cont_key": "w125"},
-                    "payload": {
-                        "rsp_cd": "00000",
-                        "g3203OutBlock": {
-                            "cts_date": next.as_ref().map_or("", |(date, _)| date.as_str()),
-                            "cts_time": next.as_ref().map_or("", |(_, time)| time.as_str()),
-                        },
-                        "g3203OutBlock1": visible.iter().map(|(_, close, (date, time))| json!({
-                            "date": date, "loctime": time, "open": close, "high": close + 1.0,
-                            "low": close - 1.0, "close": close, "exevol": 10
-                        })).collect::<Vec<_>>(),
-                    },
-                    "attempts": 1, "result": "success", "outcome_unknown": false, "error": null
-                }))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    (base, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
-}
 
 fn all_request(symbol: &str, to: NaiveDate, as_of: i64, min_bars: usize) -> Request {
     Request {
@@ -141,7 +45,7 @@ async fn watch_bot_tail_revalidates_the_all_line_in_one_or_two_pages() {
     let root = FixtureRoot::new();
     let day = thursday();
     let now = et_epoch(day, 15, 0) + 30;
-    let model = model(day - chrono::Duration::days(20), day, now);
+    let model = model(day - chrono::Duration::days(20), day, now, STEP);
     let (base, server) = serve(model.clone()).await;
     let clock = crate::test_chart_clock::Enabled::freeze(now, "TAILW");
     let mut p = provider(&base, None);
@@ -205,7 +109,7 @@ async fn watch_bot_tail_call_count_scales_with_symbols_not_with_window() {
     let root = FixtureRoot::new();
     let day = thursday();
     let now = et_epoch(day, 11, 0) + 30;
-    let model = model(day - chrono::Duration::days(20), day, now);
+    let model = model(day - chrono::Duration::days(20), day, now, STEP);
     let (base, server) = serve(model.clone()).await;
     let symbols = ["V3A", "V3B", "V3C"];
     let read_all = |as_of: i64| {
@@ -245,7 +149,7 @@ async fn v1_cold_start_needs_the_progress_cursor_to_finish() {
     let root = FixtureRoot::new();
     let day = thursday();
     let now = et_epoch(day, 15, 0) + 30;
-    let model = model(day - chrono::Duration::days(45), day, now);
+    let model = model(day - chrono::Duration::days(45), day, now, STEP);
     model.delay_ms.store(500, Ordering::SeqCst);
     let (base, server) = serve(model.clone()).await;
     let _clock = crate::test_chart_clock::Enabled::freeze(now, "V1COLD");
@@ -273,6 +177,9 @@ async fn v1_cold_start_needs_the_progress_cursor_to_finish() {
                 response.bars.first().map(|b| b.candle.ts));
             if response.health == Health::Healthy || cycles >= 8 {
                 eprintln!("V1 {case}: {cycles} cycles, pages per cycle {pages:?}, final {:?}", response.health);
+                if pause == 0 {
+                    assert_eq!(response.health, Health::Healthy, "a cold start finishes through the progress cursor");
+                }
                 break;
             }
             if pause > 0 {
@@ -280,5 +187,138 @@ async fn v1_cold_start_needs_the_progress_cursor_to_finish() {
             }
         }
     }
+    server.abort();
+}
+
+/// Adjacent bars are one step apart, or the gap is the overnight/weekend closure
+/// (19:55 ET -> 04:00 ET): the stored line has no hole inside a trading day.
+fn assert_contiguous(response: &Response, step: i64) {
+    use chrono::Timelike;
+    assert!(!response.bars.is_empty());
+    for pair in response.bars.windows(2) {
+        let (a, b) = (pair[0].candle.ts, pair[1].candle.ts);
+        if b - a == step {
+            continue;
+        }
+        let end = crate::us_session::local_naive_from_epoch(a + step);
+        let next = crate::us_session::local_naive_from_epoch(b);
+        assert!(
+            end.time().hour() == 20 && end.time().minute() == 0 && next.time().hour() == 4 && next.time().minute() == 0,
+            "hole between {a} and {b}"
+        );
+    }
+}
+
+/// Run budget-limited watch-bot cycles until `Healthy`; returns (cycles, pages per cycle, last response).
+async fn cold_start_cycles(
+    root: &str, base: &str, model: &Arc<crate::history_cache::test_ls::Model>, r: &Request,
+    budget_ms: u64, max_cycles: usize, mut between: impl FnMut(usize),
+) -> (usize, Vec<usize>, Response) {
+    let mut pages = Vec::new();
+    loop {
+        let budget = tokio::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+        let mut p = provider(base, Some(budget));
+        let before = model.hits.load(Ordering::SeqCst);
+        let response = read_for_consumer(root, r, &mut p, true).await.unwrap();
+        pages.push(model.hits.load(Ordering::SeqCst) - before);
+        if response.health == Health::Healthy || pages.len() >= max_cycles {
+            return (pages.len(), pages, response);
+        }
+        between(pages.len());
+    }
+}
+
+/// V1 regression: the progress cursor of a v2-stored US minute key survives the storage check,
+/// so a budget-limited cold start finishes within a few cycles instead of never.
+#[tokio::test]
+async fn v1_budget_limited_cold_start_resumes_through_the_v2_store() {
+    let root = FixtureRoot::new();
+    let day = thursday();
+    let now = et_epoch(day, 15, 0) + 30;
+    let model = model(day - chrono::Duration::days(20), day, now, STEP);
+    model.delay_ms.store(200, Ordering::SeqCst);
+    let (base, server) = serve(model.clone()).await;
+    let _clock = crate::test_chart_clock::Enabled::freeze(now, "V1FAST");
+    let r = all_request("V1FAST", day, now, 100);
+    let (cycles, pages, response) = cold_start_cycles(root.root(), &base, &model, &r, 1100, 8, |_| {}).await;
+    eprintln!("V1 fast regression: {cycles} cycles, pages per cycle {pages:?}");
+    assert_eq!(response.health, Health::Healthy);
+    assert!((2..=4).contains(&cycles), "resumed over {cycles} cycles {pages:?}");
+    assert_contiguous(&response, STEP);
+    server.abort();
+}
+
+/// A damaged v2 part between cycles voids the cursor: the walk starts over and the final line
+/// is still complete (fail-closed), never stitched across the hole.
+#[tokio::test]
+async fn v1_damaged_v2_part_discards_the_cursor_and_recollects_safely() {
+    let root = FixtureRoot::new();
+    let day = thursday();
+    let now = et_epoch(day, 15, 0) + 30;
+    let model = model(day - chrono::Duration::days(20), day, now, STEP);
+    model.delay_ms.store(200, Ordering::SeqCst);
+    let (base, server) = serve(model.clone()).await;
+    let _clock = crate::test_chart_clock::Enabled::freeze(now, "V1DMG");
+    let r = all_request("V1DMG", day, now, 100);
+    let dir = std::path::Path::new(root.root())
+        .join("history-cache/segments-v2")
+        .join(r.key.file_id().unwrap());
+    let mut damaged = false;
+    let (cycles, pages, response) = cold_start_cycles(root.root(), &base, &model, &r, 1100, 10, |cycle| {
+        if cycle == 1 && !damaged {
+            let part = std::fs::read_dir(&dir).expect("v2 store exists after the first cycle")
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .find(|p| p.file_name().is_some_and(|n| n != "index.json"))
+                .expect("a stored v2 part");
+            std::fs::remove_file(part).unwrap();
+            damaged = true;
+        }
+    })
+    .await;
+    eprintln!("V1 damaged part: {cycles} cycles, pages per cycle {pages:?}");
+    assert!(damaged, "the first cycle must stay partial for the damage to matter");
+    assert_eq!(response.health, Health::Healthy);
+    assert_contiguous(&response, STEP);
+    server.abort();
+}
+
+/// Case C: an older `"all"` cache that still holds a daytime (ET 21:00) row. The watch bot's
+/// `Tail` read returns only pre/regular/after rows and stays `Healthy`.
+#[tokio::test]
+async fn case_c_daytime_rows_in_an_old_all_cache_never_reach_the_watch_bot() {
+    let root = FixtureRoot::new();
+    let day = thursday();
+    let now = et_epoch(day, 15, 0) + 30;
+    let model = model(day - chrono::Duration::days(20), day, now, STEP);
+    let (base, server) = serve(model.clone()).await;
+    let _clock = crate::test_chart_clock::Enabled::freeze(now, "CASEC");
+    let mut p = provider(&base, None);
+    let r = all_request("CASEC", day, now, 100);
+    let cold = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    assert_eq!(cold.health, Health::Healthy);
+    // An old cache wrote the previous evening's daytime bar next to the chronological rows.
+    let daytime_ts = et_epoch(day.pred_opt().unwrap(), 21, 0);
+    assert_eq!(crate::us_session::at(daytime_ts).code, crate::us_session::DAYTIME);
+    let received = DateTime::from_timestamp(now, 0).unwrap();
+    let batch = provider::Batch {
+        bars: [(daytime_ts, candle(daytime_ts, 150.0))].into(),
+        row_received: [(daytime_ts, received)].into(),
+        received_at: Some(received),
+        ..Default::default()
+    };
+    segments::write_received_v2(root.root(), &r, &batch, None).unwrap();
+    let stored = segments::load_v2(root.root(), &r.key, None, None).unwrap().unwrap();
+    assert!(stored.saved.bars.iter().any(|c| c.ts == daytime_ts), "the daytime row is really on disk");
+
+    model.now.store(now + 300, Ordering::SeqCst);
+    let mut later = r.clone();
+    later.as_of = DateTime::from_timestamp(now + 300, 0).unwrap();
+    let _clock = crate::test_chart_clock::Enabled::freeze(now + 300, "CASEC");
+    model.hits.store(0, Ordering::SeqCst);
+    let watch = read_for_consumer(root.root(), &later, &mut p, true).await.unwrap();
+    eprintln!("Case C: {} pages, health {:?}, {} bars", model.hits.load(Ordering::SeqCst), watch.health, watch.bars.len());
+    assert_eq!(watch.health, Health::Healthy);
+    assert!(watch.bars.iter().all(|b| b.candle.ts != daytime_ts), "the stored daytime row is filtered");
+    assert!(watch.bars.iter().all(|b| crate::us_minute::is_us_chronological_minute_bar(b.candle.ts, 5)));
     server.abort();
 }

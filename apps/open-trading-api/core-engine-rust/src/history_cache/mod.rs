@@ -23,6 +23,8 @@ pub(crate) use finality::us_stock_storage_settled_at;
 pub(crate) mod display_acquisition;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod test_ls;
 
 use crate::candle::Candle;
 use crate::candle_expectations::{

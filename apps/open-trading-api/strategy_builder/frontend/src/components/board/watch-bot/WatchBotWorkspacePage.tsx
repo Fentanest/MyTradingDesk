@@ -29,7 +29,10 @@ import {
   getPromotableDryJobs,
 } from "@/lib/api/watch-bot";
 import { computeWorkspaceRisk } from "@/lib/watch-bot/risk";
-import { watchBotPersistedSessionBlockReason } from "@/lib/watch-bot/runtime-events";
+import {
+  watchBotDaytimeMinuteNotice,
+  watchBotPersistedSessionBlockReason,
+} from "@/lib/watch-bot/runtime-events";
 import { fetchRealtimeFeedStatus, type RealtimeFeedStatus } from "@/lib/api/market";
 import {
   formatCount,
@@ -859,6 +862,10 @@ export function WatchBotWorkspacePage({
                       controller.state.busy?.endsWith(`:${job.id}`) ?? false;
                     const sessionBlockReason =
                       watchBotPersistedSessionBlockReason(job.market_session);
+                    const daytimeNotice = watchBotDaytimeMinuteNotice(
+                      job.market_session,
+                      job.signal_timeframe,
+                    );
                     const requireConfirm = isLive;
                     const rowConfirmed =
                       controller.liveConfirmed && confirmedJobId === job.id;
@@ -890,6 +897,11 @@ export function WatchBotWorkspacePage({
                           {sessionBlockReason ? (
                             <div className="ds-caption" style={{ color: "var(--ds-danger)" }}>
                               수정 필요 · {sessionBlockReason}
+                            </div>
+                          ) : null}
+                          {daytimeNotice ? (
+                            <div className="ds-caption" role="note" data-testid="watch-bot-daytime-notice">
+                              {daytimeNotice}
                             </div>
                           ) : null}
                         </td>
