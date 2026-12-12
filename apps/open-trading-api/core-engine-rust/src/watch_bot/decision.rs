@@ -203,6 +203,7 @@ pub(super) fn resolve_job_runtime(
         }
         strategy::ensure_builder_state_runtime_supported(&builder)?;
         let (entry, trading, exit) = strategy::conditions_from_builder_state_staged(&builder)?;
+        crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
         let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
         risk.policy = policy;
         return Ok(ResolvedJobRuntime::Legacy {
@@ -219,12 +220,14 @@ pub(super) fn resolve_job_runtime(
 
 pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &WatchBotJobConfig) -> Result<ResolvedJobRuntime, String> {
     let (doc, policy) = super::effective_policy::resolve(doc, config)?;
+    crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     if let Some(mut plan) = build_plan_from_strategy(&doc, &config.params)? {
         plan.risk.policy = policy;
         return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
     }
     strategy::ensure_strategy_runtime_supported(&doc)?;
     let (entry, trading, exit) = strategy::conditions_from_strategy_staged_with_params(&doc, &config.params)?;
+    crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
     risk.policy = policy;
     Ok(ResolvedJobRuntime::Legacy {

@@ -676,6 +676,32 @@ fn collect_builder_risk_settings(state: &Value) -> Result<RuntimeRiskSettings, S
     Ok(collect_strategy_risk_settings(&builder_policy_document(state)?))
 }
 
+/// #127×#130: 파서를 거치지 않은 구조체도 `enabled` 손절·익절·트레일링·본전 블록의
+/// `percent` 누락/비정상, `basis` 오타를 조용한 `None`/`EntryPct` 로 흘리지 않게 거절한다
+/// (그러면 `requires_account_equity()` 가 꺼져 계좌 평가액 차단 게이트가 풀린다).
+pub(crate) fn validate_strategy_risk_configs(strategy: &KisStrategy) -> Result<(), String> {
+    let Some(risk) = strategy.risk.as_ref() else {
+        return Ok(());
+    };
+    for (block, config) in [
+        ("stop_loss", risk.stop_loss.as_ref()),
+        ("take_profit", risk.take_profit.as_ref()),
+        ("trailing_stop", risk.trailing_stop.as_ref()),
+        ("break_even", risk.break_even.as_ref()),
+    ] {
+        let Some(config) = config else { continue };
+        if config.enabled && !config.percent.is_some_and(|p| p.is_finite() && p >= 0.0) {
+            return Err(format!("RISK_FIELD_INVALID: risk.{block}.percent"));
+        }
+        if let Some(raw) = config.basis.as_deref() {
+            if crate::parser::normalization::canonical_stop_loss_basis(raw).is_none() {
+                return Err(format!("RISK_FIELD_INVALID: risk.{block}.basis"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> RuntimeRiskSettings {
     let Some(risk) = strategy.risk.as_ref() else {
         return RuntimeRiskSettings::default();
@@ -2168,6 +2194,7 @@ pub fn build_plan_from_strategy(
 ) -> Result<Option<RuntimeGraphPlan>, String> {
     let validated = crate::parser::parse_yaml_str(&serde_yaml::to_string(strategy).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let strategy = &validated;
+    validate_strategy_risk_configs(strategy)?;
     if let Some(graph) = &strategy.strategy.graph {
         for (i, node) in graph.nodes.iter().enumerate() {
             validate_node_data_keys(&node.kind, node.data.keys(), &format!("strategy.graph.nodes[{i}]"))?;

@@ -220,21 +220,18 @@ pub(super) fn effective_policy_view(
         )
     };
     sources.insert("buy_sizing".to_string(), source.to_string());
-    let stop = doc
-        .risk
-        .as_ref()
-        .and_then(|risk| risk.stop_loss.as_ref())
-        .filter(|stop| stop.enabled);
-    let stop_loss_basis = stop.map(|stop| {
-        match crate::graph_runtime::model::StopLossBasis::parse(stop.basis.as_deref()) {
-            crate::graph_runtime::model::StopLossBasis::EquityPct => "equity_pct",
-            crate::graph_runtime::model::StopLossBasis::EntryPct => "entry_pct",
+    let (stop_loss_basis, stop_loss_pct) = match effective_stop_loss_policy(&doc) {
+        Ok(view) => view,
+        Err(error) => {
+            return WatchBotEffectivePolicyView {
+                error: Some(error),
+                ..WatchBotEffectivePolicyView::default()
+            }
         }
-        .to_string()
-    });
+    };
     WatchBotEffectivePolicyView {
         stop_loss_basis,
-        stop_loss_pct: stop.map(|stop| stop.percent),
+        stop_loss_pct,
         allow_overnight: policy.allow_overnight,
         entry_allowed_after_hhmm: hhmm(policy.entry_after),
         entry_allowed_before_hhmm: hhmm(policy.entry_before),
@@ -243,6 +240,29 @@ pub(super) fn effective_policy_view(
         buy_sizing_value: value,
         sources,
         error: None,
+    }
+}
+
+/// 손절 정책 보기. #127 `equity_pct` 게이트가 조용히 풀리지 않도록 누락·오타는 거절한다.
+fn effective_stop_loss_policy(
+    doc: &crate::parser::KisStrategy,
+) -> Result<(Option<String>, Option<f64>), String> {
+    let Some(stop) = doc
+        .risk
+        .as_ref()
+        .and_then(|risk| risk.stop_loss.as_ref())
+        .filter(|stop| stop.enabled)
+    else {
+        return Ok((None, None));
+    };
+    let basis = match stop.basis.as_deref() {
+        None => "entry_pct",
+        Some(raw) => crate::parser::normalization::canonical_stop_loss_basis(raw)
+            .ok_or_else(|| "RISK_FIELD_INVALID: risk.stop_loss.basis".to_string())?,
+    };
+    match stop.percent {
+        Some(p) if p.is_finite() && p >= 0.0 => Ok((Some(basis.to_string()), Some(p))),
+        _ => Err("RISK_FIELD_INVALID: risk.stop_loss.percent".to_string()),
     }
 }
 
@@ -843,5 +863,49 @@ watch_bot:
         let job: WatchBotPersistedJob = serde_json::from_value(json!({"config": {"id": "j", "name": "j", "strategy_id": "s8ui", "strategy_name": "s8ui"}})).unwrap();
         let summary = job_summary(&job);
         assert_eq!((summary.quantity_per_trade, summary.allow_overnight), (None, None));
+    }
+
+    fn direct_doc(percent: Option<f64>, basis: Option<&str>) -> crate::parser::KisStrategy {
+        let doc = json!({
+            "metadata": {"name": "t127x130"},
+            "strategy": {"id": "t127x130", "indicators": [],
+                "entry": {"logic": "AND", "conditions": [{"indicator": "close", "operator": "greater_than", "value": 0}]}},
+            "risk": {"stop_loss": {"enabled": true, "percent": 2.0, "basis": "equity_pct"}}
+        });
+        let mut strategy = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap();
+        let stop = strategy.risk.as_mut().unwrap().stop_loss.as_mut().unwrap();
+        stop.percent = percent;
+        stop.basis = basis.map(str::to_string);
+        strategy
+    }
+
+    #[test]
+    fn effective_stop_loss_policy_is_fail_closed_for_127_x_130() {
+        assert_eq!(
+            effective_stop_loss_policy(&direct_doc(None, Some("equity_pct"))),
+            Err("RISK_FIELD_INVALID: risk.stop_loss.percent".to_string())
+        );
+        assert_eq!(
+            effective_stop_loss_policy(&direct_doc(Some(f64::NAN), None)),
+            Err("RISK_FIELD_INVALID: risk.stop_loss.percent".to_string())
+        );
+        assert_eq!(
+            effective_stop_loss_policy(&direct_doc(Some(2.0), Some("equity_percent"))),
+            Err("RISK_FIELD_INVALID: risk.stop_loss.basis".to_string())
+        );
+        for alias in ["equity_pct", "capital_pct", "account_pct"] {
+            assert_eq!(
+                effective_stop_loss_policy(&direct_doc(Some(2.0), Some(alias))),
+                Ok((Some("equity_pct".to_string()), Some(2.0))),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            effective_stop_loss_policy(&direct_doc(Some(2.0), None)),
+            Ok((Some("entry_pct".to_string()), Some(2.0)))
+        );
+        let mut off = direct_doc(None, None);
+        off.risk.as_mut().unwrap().stop_loss.as_mut().unwrap().enabled = false;
+        assert_eq!(effective_stop_loss_policy(&off), Ok((None, None)));
     }
 }

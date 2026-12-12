@@ -220,3 +220,29 @@ fn us_live_account_equity_from_gateway_output2_fires_stop_on_same_bar_as_bt() {
     assert_eq!(wts_first_sell("not-a-time".into(), "complete"), None);
     assert_eq!(wts_first_sell(now.to_rfc3339(), "partial"), None);
 }
+
+fn direct_stop_doc(percent: Option<f64>, basis: Option<&str>) -> crate::parser::KisStrategy {
+    let doc = json!({
+        "metadata": {"name": "t127x130"},
+        "strategy": {"id": "t127x130", "indicators": [],
+            "entry": {"logic": "AND", "conditions": [{"indicator": "close", "operator": "greater_than", "value": 0}]}},
+        "risk": {"stop_loss": {"enabled": true, "percent": 2.0, "basis": "equity_pct"}}
+    });
+    let mut strategy = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap();
+    let stop = strategy.risk.as_mut().unwrap().stop_loss.as_mut().unwrap();
+    stop.percent = percent;
+    stop.basis = basis.map(str::to_string);
+    strategy
+}
+
+/// #127×#130: 파서를 거치지 않은 구조체의 percent 누락·basis 오타가 조용히 게이트를 풀지 않는다.
+#[test]
+fn direct_struct_risk_gaps_fail_closed_instead_of_disabling_equity_gate() {
+    let err = |s: &crate::parser::KisStrategy| build_plan_from_strategy(s, &BTreeMap::new()).err();
+    assert_eq!(err(&direct_stop_doc(None, Some("equity_pct"))).as_deref(), Some("RISK_FIELD_INVALID: risk.stop_loss.percent"));
+    assert_eq!(err(&direct_stop_doc(Some(2.0), Some("equity_percent"))).as_deref(), Some("RISK_FIELD_INVALID: risk.stop_loss.basis"));
+    for alias in ["equity_pct", "capital_pct", "account_pct"] {
+        let plan = build_plan_from_strategy(&direct_stop_doc(Some(2.0), Some(alias)), &BTreeMap::new()).unwrap().unwrap();
+        assert!(plan.requires_account_equity(), "{alias}");
+    }
+}
