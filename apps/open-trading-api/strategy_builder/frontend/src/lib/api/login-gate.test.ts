@@ -57,14 +57,14 @@ test("초기 상태는 폼 잠금, 응답 전에는 열리지 않는다", async 
   await settle();
 });
 
-test("lan 일치: 폼 활성 + 평문 고지 4항목 + 정상 제출 1회", async () => {
+test("lan 일치: 폼 활성 + 평문 고지 5항목 + 정상 제출 1회", async () => {
   const { els, calls } = boot(lanLoc, [{ status: 200, body: LAN }, { status: 200, body: { ...LAN, authenticated: true } }]);
   await settle();
   assert.equal(els.form.hidden, false);
   assert.equal(els.password.disabled, false);
   assert.equal(els["access-mode-badge"].textContent, "LAN 모드 · 암호화되지 않은 연결");
   assert.equal(els["access-mode-summary"].textContent, "비밀번호·세션·화면 데이터가 평문으로 전송됩니다.");
-  assert.equal(els["access-risk-details"].children.length, 4);
+  assert.equal(els["access-risk-details"].children.length, 5);
   assert.equal(els["access-risk-details"].hidden, false);
   els.password.value = "secret";
   els.form.listeners.submit({ preventDefault() {} });
@@ -177,4 +177,8 @@ test("로그인 503 에서 status 가 configured:true 가 아니면 접속 설�
   await settle();
   assert.equal(els["access-mode-badge"].textContent, "접속 설정 필요");
   assert.equal(els.form.hidden, true);
+});
+
+test("LAN 위험 목록에 인증 끄기 LAN 전용·클라우드 VM 금지 경고가 있다", () => {
+  assert.match(SOURCE, /인증 끄기\(WTS_AUTH_DISABLED=true\)는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM\(1:1 NAT 포함\)에서는 금지입니다/);
 });

@@ -217,7 +217,7 @@ def check_auth_disabled_guard(v: Verified) -> None:
     ip = ipaddress.ip_address(v.host_ip)
     if ip in TAILSCALE_NET or (v.is_ipv6 and ip in V6_GUA):
         raise ConfigError("WTS_AUTH_DISABLED=true 상태에서는 Tailscale(100.64/10)·IPv6 GUA 주소의 LAN 모드를 쓸 수 없습니다.")
-    print("경고: WTS_AUTH_DISABLED=true — 로그인 없이 이 사설 주소로 접속이 열립니다.", file=sys.stderr)
+    print("경고: WTS_AUTH_DISABLED=true — 로그인 없이 이 사설 주소로 접속이 열립니다. 인증 끄기는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM(1:1 NAT 포함)에서는 금지입니다.", file=sys.stderr)
 
 
 def check_local_interface(v: Verified, probes) -> None:

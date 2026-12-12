@@ -192,7 +192,7 @@ func NewWebSessionsForMode(operator *OperatorControl, mode, origin string) *WebS
 			log.Printf("ERROR: WTS_AUTH_DISABLED=true is refused for access mode %q; web access stays unconfigured", mode)
 		} else {
 			s.disabled = true
-			log.Printf("WARNING: WTS_AUTH_DISABLED=true — web login, Origin and CSRF checks are OFF")
+			log.Printf("WARNING: WTS_AUTH_DISABLED=true — web login and CSRF checks are OFF (Host check stays ON). 인증 끄기는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM(1:1 NAT 포함)에서는 금지입니다.")
 		}
 	}
 	if operator != nil {
@@ -223,7 +223,7 @@ func (s *WebSessions) expectedHost() string {
 
 // hostOK compares the raw Host header, or nginx's X-WTS-Host for verify.
 func (s *WebSessions) hostOK(value string) bool {
-	return s.disabled || value == s.expectedHost()
+	return value == s.expectedHost()
 }
 
 // devSessionLocked is the one shared administrator session used while web auth
@@ -412,7 +412,7 @@ func RegisterWebSessions(app *fiber.App, d *Deps) {
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		// X-WTS-Host is overwritten by nginx from the browser's Host header and is
 		// trusted only here (never in the generic middleware or Validate).
-		if s.Configured() && !s.hostOK(c.Get("X-WTS-Host")) {
+		if (s.Configured() || s.disabled) && !s.hostOK(c.Get("X-WTS-Host")) {
 			return webSessionError(c, 403, "csrf_rejected")
 		}
 		if session, err := s.Validate(c, c.Get("X-WTS-Method"), c.Get("X-WTS-Upgrade")); session == nil {
@@ -475,6 +475,11 @@ func (s *WebSessions) clearOtherModeCookie(c *fiber.Ctx) {
 func (s *WebSessions) status(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	result := fiber.Map{"configured": s.Configured(), "authenticated": false, "access_mode": s.mode, "public_origin": s.origin}
+	// A wrong Host still gets the public metadata so the login page can lock its
+	// input, but never authenticates or touches cookies (also when auth is off).
+	if (s.Configured() || s.disabled) && !s.hostOK(string(c.Context().Host())) {
+		return c.JSON(result)
+	}
 	if s.disabled {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -482,11 +487,6 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 		s.devSessionLocked()
 		result["configured"], result["authenticated"] = true, true
 		result["expires_at"] = now.Add(webSessionTTL).UTC().Format(time.RFC3339)
-		return c.JSON(result)
-	}
-	// A wrong Host still gets the public metadata so the login page can lock its
-	// input, but never authenticates or touches cookies.
-	if s.Configured() && !s.hostOK(string(c.Context().Host())) {
 		return c.JSON(result)
 	}
 	s.clearOtherModeCookie(c)
@@ -520,13 +520,13 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 
 func (s *WebSessions) login(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	if !s.Configured() {
-		return webSessionError(c, 503, "web_auth_unavailable")
-	}
 	// Host and CSRF are checked before the attempt budget, which a foreign page
 	// or a wrong-address request must not be able to consume.
-	if !s.hostOK(string(c.Context().Host())) {
+	if (s.Configured() || s.disabled) && !s.hostOK(string(c.Context().Host())) {
 		return webSessionError(c, 403, "csrf_rejected")
+	}
+	if !s.Configured() {
+		return webSessionError(c, 503, "web_auth_unavailable")
 	}
 	// Include parsing, verification and issuance in the same critical section
 	// as logout-all: an earlier verified login cannot resurrect a revoked store.
@@ -632,11 +632,11 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 func (s *WebSessions) logout(all bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")
+		if (s.Configured() || s.disabled) && !s.hostOK(string(c.Context().Host())) {
+			return webSessionError(c, 403, "csrf_rejected")
+		}
 		if !s.Configured() {
 			return webSessionError(c, 503, "web_auth_unavailable")
-		}
-		if !s.hostOK(string(c.Context().Host())) {
-			return webSessionError(c, 403, "csrf_rejected")
 		}
 		id, present, valid := s.sessionID(c)
 		s.mu.Lock()

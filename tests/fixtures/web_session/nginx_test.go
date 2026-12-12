@@ -417,6 +417,33 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	t.Log("real Go login -> nginx verify -> RequireOperator stub=1; rejected/forged/revoked requests consume zero business calls")
 }
 
+// U-1: WTS_AUTH_DISABLED keeps the Host check at the nginx verify boundary.
+func TestAuthDisabledKeepsHostCheck(t *testing.T) {
+	t.Setenv("WTS_AUTH_DISABLED", "true")
+	secret := strings.Repeat("a", 64)
+	if err := os.WriteFile("/fixture/operator-fixture", []byte(secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	op := handlers.NewOperatorControl("/fixture/operator-fixture", "/fixture/data")
+	sessions := handlers.NewWebSessionsForMode(op, "lan", "http://192.168.0.10:8080")
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	handlers.RegisterWebSessions(app, &handlers.Deps{Operator: op, WebSessions: sessions})
+	calls := 0
+	app.All("/api/fixture", op.RequireOperator, func(c *fiber.Ctx) error { calls++; return c.SendStatus(204) })
+	serve(t, "2997", adaptor.FiberApp(app))
+	nginx(t)
+	good := map[string]string{"Host": "192.168.0.10:8080"}
+	bad := map[string]string{"Host": "rebind.evil:8080"}
+	request(t, "GET", "/api/fixture", "", "", good, 204)
+	envelope(t, request(t, "GET", "/api/fixture", "", "", bad, 403), "csrf_rejected", "권한 없음")
+	if resp := request(t, "GET", "/trading", "", "", map[string]string{"Host": "rebind.evil:8080", "Accept": "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}, 302); resp.Header.Get("Location") != "/login" {
+		t.Fatal("wrong Host navigation must go to /login")
+	}
+	if calls != 1 {
+		t.Fatalf("business calls=%d want=1", calls)
+	}
+}
+
 func TestMain(m *testing.M) {
 	// Print only configuration diagnostics; never request headers or session IDs.
 	for _, args := range [][]string{{"-V"}, {"-p", "/fixture/", "-c", "nginx.conf", "-t"}} {

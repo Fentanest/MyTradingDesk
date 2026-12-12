@@ -23,6 +23,7 @@ export const LAN_RISKS = [
   "공격자가 화면 코드를 바꾸면 운영자 확인과 실주문 확인을 통과시켜 실주문을 넣거나 바꿀 수 있습니다.",
   "같은 IP의 다른 포트 서비스에도 세션 쿠키가 전달될 수 있습니다.",
   "HTTP에서는 브라우저 암호 기능·자동 복사·데스크톱 알림이 제한될 수 있습니다.",
+  "인증 끄기(WTS_AUTH_DISABLED=true)는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM(1:1 NAT 포함)에서는 금지입니다.",
 ];
 
 const MODE_BADGE: Record<WebAccessMode, string> = { lan: "LAN · HTTP", domain: "도메인 · HTTPS" };

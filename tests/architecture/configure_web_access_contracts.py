@@ -152,7 +152,9 @@ def test_auth_disabled_guard_rejects_by_environ_and_env_file(tmp_path, capsys, f
 @pytest.mark.parametrize("mode,origin", GUARD_ALLOW)
 def test_auth_disabled_guard_warns_but_allows_private(tmp_path, capsys, flag, mode, origin):
     assert run(tmp_path, mode, origin, flag, env_text="WTS_AUTH_DISABLED=true\n") == 0
-    assert "WTS_AUTH_DISABLED" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "WTS_AUTH_DISABLED" in err
+    assert "신뢰하는 집·사무실 LAN 전용" in err and "클라우드 VM(1:1 NAT 포함)에서는 금지" in err
 
 
 def test_auth_disabled_value_never_printed(tmp_path, capsys):
