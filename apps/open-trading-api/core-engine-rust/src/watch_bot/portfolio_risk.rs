@@ -160,17 +160,11 @@ pub(super) struct VolatilitySizingDecision {
     pub(super) quantity: u64,
 }
 
-/// Annualisation factor for close-to-close returns. Intraday factors use the
-/// regular-session bar count, explicitly keyed by the stored timeframe instead
-/// of host time. Unknown/calendar frames fail closed when volatility targeting
-/// is enabled.
-fn bars_per_year(timeframe: &str) -> Option<f64> {
-    bars_per_year_for(timeframe, false)
-}
-
-/// `us_chronological_minute` counts the 04:00–20:00 ET line (960 minutes a day) instead of
-/// the 390-minute regular session. Wired for US chronological minutes in WTS #125 Piece 2.
-#[allow(dead_code)] // Wired for US chronological minutes in WTS #125 Piece 2
+/// Annualisation factor for close-to-close returns. Intraday factors are keyed by the
+/// stored timeframe instead of host time. `us_chronological_minute` counts the
+/// 04:00–20:00 ET line (960 minutes a day) that US stock minute bars now follow, instead
+/// of the 390-minute regular session. Unknown/calendar frames fail closed when volatility
+/// targeting is enabled.
 pub(super) fn bars_per_year_for(timeframe: &str, us_chronological_minute: bool) -> Option<f64> {
     let session_minutes = if us_chronological_minute { 960.0 } else { 390.0 };
     let minutes = match timeframe.trim().to_ascii_lowercase().as_str() {
@@ -181,6 +175,8 @@ pub(super) fn bars_per_year_for(timeframe: &str, us_chronological_minute: bool) 
         "15m" => 15.0,
         "30m" => 30.0,
         "60m" | "1h" => 60.0,
+        "120m" => 120.0,
+        "240m" => 240.0,
         "1d" | "d" | "day" => return Some(252.0),
         "1w" | "w" | "week" => return Some(52.0),
         "1mo" | "1month" | "month" => return Some(12.0),
@@ -200,8 +196,9 @@ pub(super) fn volatility_target_quantity(
     target_annual_pct: f64,
     lookback: usize,
     max_scale: f64,
+    us_chronological_minute: bool,
 ) -> Result<VolatilitySizingDecision, String> {
-    let annual_bars = bars_per_year(timeframe)
+    let annual_bars = bars_per_year_for(timeframe, us_chronological_minute)
         .ok_or_else(|| "이 전략 캔들 기준은 변동성 계산을 지원하지 않습니다".to_string())?;
     if !(target_annual_pct.is_finite() && target_annual_pct > 0.0) {
         return Err("변동성 목표가 유한한 양수여야 합니다".to_string());
@@ -966,13 +963,13 @@ mod tests {
     #[test]
     fn volatility_target_scales_and_fails_closed_on_bad_series() {
         let series = candles(&[100.0, 102.0, 101.0, 104.0, 103.0, 106.0]);
-        let decision = volatility_target_quantity(&series, 100, "1d", 15.0, 5, 1.0).unwrap();
+        let decision = volatility_target_quantity(&series, 100, "1d", 15.0, 5, 1.0, false).unwrap();
         assert!(decision.realised_annual_pct > 0.0);
         assert!(decision.scale > 0.0 && decision.scale <= 1.0);
         assert!(decision.quantity > 0 && decision.quantity <= 100);
-        assert!(volatility_target_quantity(&series[..3], 100, "1d", 15.0, 5, 1.0).is_err());
+        assert!(volatility_target_quantity(&series[..3], 100, "1d", 15.0, 5, 1.0, false).is_err());
         assert!(
-            volatility_target_quantity(&candles(&[100.0; 6]), 100, "1d", 15.0, 5, 1.0).is_err()
+            volatility_target_quantity(&candles(&[100.0; 6]), 100, "1d", 15.0, 5, 1.0, false).is_err()
         );
     }
 
@@ -1114,7 +1111,6 @@ mod tests {
         ] {
             assert_eq!(bars_per_year_for(tf, false), Some(252.0 * regular), "{tf} regular");
             assert_eq!(bars_per_year_for(tf, true), Some(252.0 * chronological), "{tf} chronological");
-            assert_eq!(bars_per_year(tf), bars_per_year_for(tf, false), "{tf} live wrapper");
         }
         assert_eq!(bars_per_year_for("5m", true), Some(252.0 * 192.0));
         assert_eq!(bars_per_year_for("5m", false), Some(252.0 * 78.0));
@@ -1122,9 +1118,10 @@ mod tests {
             assert_eq!(bars_per_year_for("1d", flag), Some(252.0));
             assert_eq!(bars_per_year_for("1w", flag), Some(52.0));
             assert_eq!(bars_per_year_for("1mo", flag), Some(12.0));
-            // 120m/240m join in Piece 2 together with the form and regime tables.
-            assert_eq!(bars_per_year_for("120m", flag), None);
-            assert_eq!(bars_per_year_for("240m", flag), None);
         }
+        assert_eq!(bars_per_year_for("120m", false), Some(252.0 * 3.25));
+        assert_eq!(bars_per_year_for("120m", true), Some(252.0 * 8.0));
+        assert_eq!(bars_per_year_for("240m", false), Some(252.0 * 1.625));
+        assert_eq!(bars_per_year_for("240m", true), Some(252.0 * 4.0));
     }
 }

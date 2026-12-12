@@ -755,7 +755,7 @@ async fn split_p3b_f3_minute_signal_tolerance() {
     let key = coordinate(root.to_str().unwrap(), "005930", "self", "1m", "J").unwrap();
     // The old reader requires physical coverage at the requested midnight.
     // Include the preceding trading day, as a real long store would.
-    let from = request_start(&key, now.date_naive()).pred_opt().unwrap();
+    let from = request_start(&key, now.date_naive(), 1).pred_opt().unwrap();
     let mut entries = Vec::new();
     let mut date = from;
     while date <= now.date_naive() {
@@ -881,7 +881,7 @@ async fn split_p3b_f3_minute_signal_tolerance() {
         .date_naive();
     assert_eq!(
         queried_dates.lock().unwrap().iter().min(),
-        Some(&request_start(&key, now.date_naive()))
+        Some(&request_start(&key, now.date_naive(), 1))
     );
     let ema = |input: &[Candle]| {
         *crate::indicators::ema(&input.iter().map(|c| c.close).collect::<Vec<_>>(), 200)

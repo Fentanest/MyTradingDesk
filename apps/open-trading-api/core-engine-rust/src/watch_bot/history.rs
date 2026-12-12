@@ -36,6 +36,8 @@ pub(crate) fn entry_health(response: &Response) -> Result<(), String> {
     Ok(())
 }
 
+/// The indicator-input history coordinate (WTS #125 B2). US stock minute bars read the
+/// chronological `"all"` line; every other input equals the order coordinate.
 pub(crate) fn coordinate(
     root: &str,
     symbol: &str,
@@ -43,7 +45,7 @@ pub(crate) fn coordinate(
     timeframe: &str,
     session: &str,
 ) -> Result<Key, String> {
-    order_coordinate(root, symbol, target, timeframe, session)
+    input_coordinate(root, symbol, target, timeframe, session)
 }
 
 /// Coordinate keyed by the selected session: order window, `1m` repair, readiness and
@@ -125,7 +127,6 @@ pub(crate) fn order_coordinate(
 /// Coordinate of the indicator input history. US stock minute bars read the chronological
 /// `"all"` line (pre/regular/after, daytime excluded); everything else equals
 /// `order_coordinate`.
-#[allow(dead_code)] // Wired in WTS #125 Piece 2
 pub(crate) fn input_coordinate(
     root: &str,
     symbol: &str,
@@ -155,12 +156,13 @@ pub(super) fn job_protection_keys(state: &EngineState, config: &WatchBotJobConfi
             vec![]
         }
     };
-    if refs.iter().any(|r| r.target == "self" && minute_ncnt(&r.timeframe).is_some()) {
-        // The repair reader still consumes its own 1m selected-session key.
-        refs.push(model::RuntimeSeriesRef::new("self", "1m"));
-    }
+    // The repair reader consumes its own 1m selected-session (order) key. The daytime
+    // selection never runs `minute_readiness` (no chronological input exists for it),
+    // so protecting that key would only pin an unused coordinate.
+    let repair_key = refs.iter().any(|r| r.target == "self" && minute_ncnt(&r.timeframe).is_some())
+        && session != crate::us_session::DAYTIME;
     let mut keys = Vec::new();
-    let mut add = |symbol: &str, target: &str, timeframe: &str| {
+    let add = |keys: &mut Vec<Key>, symbol: &str, target: &str, timeframe: &str| {
         match coordinate(&state.data_root, symbol, target, timeframe, session) {
             Ok(key) if !keys.contains(&key) => keys.push(key),
             Ok(_) => {}
@@ -170,13 +172,21 @@ pub(super) fn job_protection_keys(state: &EngineState, config: &WatchBotJobConfi
     };
     for stock in &config.stocks {
         for r in &refs {
-            add(&stock.code, &r.target, &r.timeframe);
+            add(&mut keys, &stock.code, &r.target, &r.timeframe);
+        }
+        if repair_key {
+            match order_coordinate(&state.data_root, &stock.code, "self", "1m", session) {
+                Ok(key) if !keys.contains(&key) => keys.push(key),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(job_id = %config.id, symbol = %stock.code, %error,
+                    "chart cache job repair coordinate unavailable"),
+            }
         }
         if !benchmarks.is_empty() {
             match series::benchmark_market_for_symbol(&state.data_root, &stock.code) {
                 Ok(market) => for request in &benchmarks {
                     if let Ok(target) = model::resolve_runtime_benchmark_target(&request.requested_target, market) {
-                        add(&stock.code, &target, &request.timeframe);
+                        add(&mut keys, &stock.code, &target, &request.timeframe);
                     }
                 },
                 Err(error) => tracing::warn!(job_id = %config.id, symbol = %stock.code, %error,
@@ -713,12 +723,19 @@ pub(crate) fn legacy_minimum<'a>(
 // F2: preserve the pre-split input span for recursive and finite indicators alike.
 // F3: the cache bounds minute requests to its newest MAX_BARS settled slots.
 // Source: series_fetch::{signal_timeframe_history_days, fetch_candles_for_session_tagged}.
-fn request_start(key: &Key, to: chrono::NaiveDate) -> chrono::NaiveDate {
+fn request_start(key: &Key, to: chrono::NaiveDate, min_bars: usize) -> chrono::NaiveDate {
     let days = match key.timeframe.as_str() {
         "W" => 1500,
         "M" | "Y" => 3650,
         tf if key.market == "kr" && key.symbol.len() == 6 && minute_ncnt(tf).is_some() => {
             (i64::from(minute_ncnt(tf).unwrap()) * 8).clamp(30, 400)
+        }
+        // The chronological US line holds 960 minutes per trading day; sizing the span
+        // from the strategy's bar need keeps a warm `Tail` read to a page or two instead
+        // of re-reading 400 days. x2 + 14 covers weekends and holidays.
+        tf if key.all_sessions() => {
+            let minutes = i64::from(minute_ncnt(tf).unwrap_or(1));
+            ((min_bars.max(1) as i64 * minutes) / 960 * 2 + 14).clamp(14, 400)
         }
         _ => 400,
     };
@@ -751,7 +768,7 @@ pub(super) async fn fetch_from(
     if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
         return Err("history_cycle_budget_exhausted".into());
     }
-    let mut request = watch_request(state, symbol, target, timeframe, session, now, minimum_bars)?;
+    let mut request = watch_input_request(state, symbol, target, timeframe, session, now, minimum_bars)?;
     if let Some(at) = cursor.and_then(|ts| chrono::DateTime::from_timestamp(ts, 0)) {
         let zone = if request.key.market == "us" { chrono_tz::America::New_York } else { chrono_tz::Asia::Seoul };
         request.from = request.from.min(at.with_timezone(&zone).date_naive());
@@ -759,8 +776,25 @@ pub(super) async fn fetch_from(
     crate::history_cache::fetch_for_watch_bot(state, &request, deadline).await.map_err(|e| e.to_string())
 }
 
-fn watch_request(
+/// Indicator-input history request: the input coordinate (`"all"` for US stock minutes).
+fn watch_input_request(
     state: &EngineState, symbol: &str, target: &str, timeframe: &str, session: &str,
+    now: chrono::DateTime<Utc>, minimum_bars: usize,
+) -> Result<Request, String> {
+    let key = input_coordinate(&state.data_root, symbol, target, timeframe, session)?;
+    watch_request_for(key, target, timeframe, session, now, minimum_bars)
+}
+
+/// `1m` continuity-repair request: the selected-session order coordinate, never `"all"`.
+fn watch_repair_request(
+    state: &EngineState, symbol: &str, session: &str, now: chrono::DateTime<Utc>,
+) -> Result<Request, String> {
+    let key = order_coordinate(&state.data_root, symbol, "self", "1m", session)?;
+    watch_request_for(key, "self", "1m", session, now, 1)
+}
+
+fn watch_request_for(
+    key: Key, target: &str, timeframe: &str, session: &str,
     now: chrono::DateTime<Utc>, minimum_bars: usize,
 ) -> Result<Request, String> {
     if minute_ncnt(timeframe).is_some() && minimum_bars > crate::history_cache::MAX_BARS {
@@ -769,7 +803,6 @@ fn watch_request(
             crate::history_cache::MAX_BARS
         ));
     }
-    let key = coordinate(&state.data_root, symbol, target, timeframe, session)?;
     if target != "self" {
         let market = if key.market == "us" {
             model::RuntimeBenchmarkMarket::Us
@@ -778,8 +811,15 @@ fn watch_request(
         };
         series::validate_benchmark_session(market, timeframe, Some(session))?;
     }
-    let to = series::freshness::trading_date(&key.session, now, minute_ncnt(timeframe).is_some())?;
-    let from = request_start(&key, to);
+    // The chronological line is keyed by the US trading date of `now`, not by a session
+    // name (`trading_date("all")` does not exist).
+    let to = if key.all_sessions() {
+        chrono::NaiveDate::parse_from_str(&crate::us_session::at(now.timestamp()).trading_date, "%Y-%m-%d")
+            .map_err(|e| e.to_string())?
+    } else {
+        series::freshness::trading_date(&key.session, now, minute_ncnt(timeframe).is_some())?
+    };
+    let from = request_start(&key, to, minimum_bars);
     Ok(Request { key, from, to, as_of: now, min_bars: minimum_bars.max(1) })
 }
 
@@ -802,16 +842,27 @@ pub(super) struct MinuteInput {
     pub readiness: Option<MinuteReadiness>,
 }
 
+/// R2: the warmed shortcut only proves the selected-session `1m` window the readiness proof
+/// covered. It is never a source for the chronological `"all"` line.
+fn warmed_shortcut_allowed(key: &Key) -> bool {
+    !key.all_sessions()
+}
+
 pub(super) async fn fetch_for_minute_input(
     state: &EngineState, symbol: &str, target: &str, timeframe: &str, session: &str,
     now: chrono::DateTime<Utc>, input: MinuteInput,
 ) -> Result<Response, String> {
     if input.readiness.is_some() && target == "self" && minute_ncnt(timeframe).is_some() {
-        let request = watch_request(state, symbol, target, timeframe, session, now, input.minimum_bars)?;
-        match crate::history_cache::warmed_watch_minute_history(&state.data_root, &request) {
-            Ok(rows) if entry_health(&rows).is_ok() => return Ok(rows),
-            Err(error) => tracing::debug!(%symbol, %timeframe, %error, "minute warmup requires provider read"),
-            _ => {}
+        let request = watch_input_request(state, symbol, target, timeframe, session, now, input.minimum_bars)?;
+        // R2: the warmed shortcut proves continuity only for the selected-session `1m`
+        // window. The chronological line spans sessions the readiness proof never saw, so
+        // it always reads through `fetch` (and its `Tail` revalidation).
+        if warmed_shortcut_allowed(&request.key) {
+            match crate::history_cache::warmed_watch_minute_history(&state.data_root, &request) {
+                Ok(rows) if entry_health(&rows).is_ok() => return Ok(rows),
+                Err(error) => tracing::debug!(%symbol, %timeframe, %error, "minute warmup requires provider read"),
+                _ => {}
+            }
         }
     }
     fetch(state, symbol, target, timeframe, session, now, input.minimum_bars, input.deadline).await
@@ -871,7 +922,7 @@ impl WatchBotManager {
     ) -> Result<Option<MinuteReadiness>, String> {
         let MinuteEvaluation { at, deadline, wake_on_repair } = evaluation;
         let Some((start, end)) = active_minute_window(&state.data_root, &coordinate.session, at)? else { return Ok(None); };
-        let request = watch_request(state, &coordinate.symbol, "self", "1m", &coordinate.session, at, 1)?;
+        let request = watch_repair_request(state, &coordinate.symbol, &coordinate.session, at)?;
         if request.key.market != coordinate.market || request.key.symbol != coordinate.symbol
             || (coordinate.market == "us" && super::realtime_demand::confirmed_listing(&request.key.axis, "", false) != Some(coordinate.listing))
         {
@@ -1051,21 +1102,75 @@ pub(super) fn merge_observed_minutes(
     store: Vec<Candle>, clocks: &mut RowClocks, minutes: &[Candle], timeframe: &str,
     feed: &series::CheckedCandleBatchSeries, session: &str, now: i64,
 ) -> Result<Vec<Candle>, String> {
-    let session = crate::candle_expectations::MarketSession::parse(session).map_err(|err| err.to_string())?;
+    let selected = crate::candle_expectations::MarketSession::parse(session).map_err(|err| err.to_string())?;
     let feed_clocks: RowClocks = feed.writer_receipts.iter().filter_map(|row| {
         let observed = chrono::DateTime::parse_from_rfc3339(row.observed_at.as_deref()?).ok()?;
         Some((row.ts, observed.timestamp_millis()))
     }).collect();
     let interval = minute_ncnt(timeframe).expect("minute feed uses a minute timeframe");
-    Ok(crate::merge_store_and_live_minute(store, minutes, interval, session, now, |ts, rows| {
+    let latest_clock = |rows: &[Candle]| rows.iter().try_fold(i64::MIN, |latest, bar| {
+        feed_clocks.get(&bar.ts).map(|at| latest.max(*at))
+    });
+    let adopted = |clocks: &mut RowClocks, ts: i64, rows: &[Candle]| {
         clocks.remove(&ts);
-        let at = rows.iter().try_fold(i64::MIN, |latest, bar| {
-            feed_clocks.get(&bar.ts).map(|at| latest.max(*at))
-        });
-        if let Some(at) = at {
+        if let Some(at) = latest_clock(rows) {
             clocks.insert(ts, at);
         }
-    }))
+    };
+    // KR sessions and every non-chronological input keep the original merge untouched.
+    let is_us_line = matches!(session, crate::us_session::DAYTIME | crate::us_session::PREMARKET
+        | crate::us_session::REGULAR | crate::us_session::AFTER);
+    if !is_us_line {
+        return Ok(crate::merge_store_and_live_minute(store, minutes, interval, selected, now, |ts, rows| {
+            adopted(clocks, ts, rows)
+        }));
+    }
+    // US stock minutes read the chronological pre/regular/after line. Daytime bars are
+    // not an input line: the realtime feed contributes nothing for the daytime selection.
+    if session == crate::us_session::DAYTIME {
+        return Ok(store);
+    }
+    let mut direct = Vec::new();
+    let mut crossing: Vec<(i64, Vec<Candle>)> = Vec::new();
+    for bar in minutes.iter().filter(|bar| crate::us_minute::is_us_chronological_minute_bar(bar.ts, 1)) {
+        let bucket = crate::us_minute::expected_minute_bucket(bar.ts, interval);
+        if interval > 1 && crate::us_session::at(bucket).code != session {
+            match crossing.last_mut() {
+                Some((start, rows)) if *start == bucket => rows.push(*bar),
+                _ => crossing.push((bucket, vec![*bar])),
+            }
+        } else {
+            direct.push(*bar);
+        }
+    }
+    let mut merged = crate::merge_store_and_live_minute(store, &direct, interval, selected, now, |ts, rows| {
+        adopted(clocks, ts, rows)
+    });
+    // A bucket that begins before the selected session (e.g. a `regular` 09:00 60m or
+    // 09:20 15m bar) is formed from the earlier session's history prefix plus this
+    // session's realtime minutes. Without a stored prefix row there is no honest
+    // formation: no fake bucket is made from the session's minutes alone. A settled
+    // direct bar is never overwritten.
+    for (bucket, rows) in crossing {
+        if crate::us_minute::chronological_minute_end(bucket, interval) <= now {
+            continue;
+        }
+        let Some(prefix) = merged.iter_mut().find(|bar| bar.ts == bucket) else { continue };
+        // Only whole feed minutes after the prefix's own receipt can add volume without
+        // counting a minute twice; a prefix without a receipt clock cannot be extended.
+        let Some(observed_at) = clocks.get(&bucket).copied() else { continue };
+        let cutoff = (observed_at.div_euclid(1000).div_euclid(60) + 1) * 60;
+        for bar in &rows {
+            prefix.high = prefix.high.max(bar.high);
+            prefix.low = prefix.low.min(bar.low);
+            if bar.ts >= cutoff {
+                prefix.volume += bar.volume;
+            }
+        }
+        prefix.close = rows.last().expect("crossing group is non-empty").close;
+        adopted(clocks, bucket, &rows);
+    }
+    Ok(merged)
 }
 
 fn primary_condition(node: &model::RuntimeGraphNode, timeframe: &str) -> bool {
@@ -1366,6 +1471,10 @@ pub(crate) async fn context(
 mod tests;
 
 #[cfg(test)]
+#[path = "w125_p2_tests.rs"]
+mod w125_p2_tests;
+
+#[cfg(test)]
 mod wb_base_tests {
     use super::*;
 
@@ -1503,7 +1612,8 @@ mod coordinate_split_tests {
                 let input = input_coordinate(root, "AAPL", "self", timeframe, session).unwrap();
                 let live = coordinate(root, "AAPL", "self", timeframe, session).unwrap();
                 assert_eq!(order.session, session, "{timeframe} {session}");
-                assert_eq!(live, order, "{timeframe} {session}");
+                // The live history coordinate is the indicator-input line (WTS #125 B2).
+                assert_eq!(live, input, "{timeframe} {session}");
                 assert_eq!(input.session, "all", "{timeframe} {session}");
                 assert!(input.all_sessions(), "{timeframe} {session}");
                 assert!(!order.all_sessions(), "{timeframe} {session}");

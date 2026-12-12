@@ -20,6 +20,7 @@ mod us_daily_settlement;
 mod after_window_read;
 mod provider_received;
 mod index_board;
+mod w125_piece2;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {

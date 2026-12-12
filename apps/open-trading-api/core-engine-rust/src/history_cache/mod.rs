@@ -1020,12 +1020,15 @@ async fn read_owned<P: provider::Provider>(
         let mut response = Response::new(request);
         // The existing multi-page display protocol keeps its own acquisition
         // intent and lifecycle. C1 applies to the common desk history read.
-        let planned = !watch_bot && !display_acquisition::active();
+        // The watch bot revalidates (`revalidate == true`): `Reuse` is structurally
+        // impossible, so only a proven `Tail` (anchors + complete coverage) or a full
+        // `Fetch` can be planned; any broken tail stays fail-closed (`Unverified`).
+        let planned = !display_acquisition::active();
         let tail = if planned {
             match planning::desk_minute(
                 root,
                 request,
-                periodic || crate::us_chart_lane::validation(),
+                watch_bot || periodic || crate::us_chart_lane::validation(),
                 request.as_of.timestamp(),
             )? {
                 planning::DeskMinutePlan::Reuse(snapshot) => {

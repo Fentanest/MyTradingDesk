@@ -1270,7 +1270,11 @@ impl WatchBotManager {
         .await;
         let scope = super::cycle::ObservationScope { data_root: &state.data_root, user_id, mode, workspace_kind, job_id };
         let minute_for = |code: &str, deadline| {
-            let coordinate = listings.get(code).and_then(|listing| crate::series_fetch::minute_coordinate(code, listing, candle_session));
+            // US `daytime` has no chronological minute input (WTS #125 piece 2): no `1m`
+            // continuity repair runs for it, mirroring `job_protection_keys`.
+            let coordinate = listings.get(code)
+                .filter(|_| candle_session != crate::us_session::DAYTIME)
+                .and_then(|listing| crate::series_fetch::minute_coordinate(code, listing, candle_session));
             let feed = feed_batch.get(code);
             let state = state.as_ref();
             let scope = &scope;
@@ -2271,6 +2275,11 @@ impl WatchBotManager {
                             policy.volatility_target_annual_pct.unwrap_or_default(),
                             policy.volatility_lookback_bars.unwrap_or(20) as usize,
                             policy.volatility_max_scale.unwrap_or(1.0),
+                            // US stock minute bars follow the 960-minute chronological line.
+                            super::history::input_coordinate(
+                                &state.data_root, &stock_code, "self",
+                                &updated.config.signal_timeframe, candle_session,
+                            ).is_ok_and(|key| key.all_sessions()),
                         ) {
                             Ok(decision) => {
                                 let volatility_note = format!(

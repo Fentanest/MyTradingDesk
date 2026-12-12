@@ -5,9 +5,12 @@ fn timeframe_seconds(timeframe: &str) -> Option<i64> {
         "1m" => Some(60),
         "3m" => Some(180),
         "5m" => Some(300),
+        "10m" => Some(600),
         "15m" => Some(900),
         "30m" => Some(1_800),
         "60m" | "1h" => Some(3_600),
+        "120m" => Some(7_200),
+        "240m" => Some(14_400),
         "1d" | "d" => Some(86_400),
         _ => None,
     }

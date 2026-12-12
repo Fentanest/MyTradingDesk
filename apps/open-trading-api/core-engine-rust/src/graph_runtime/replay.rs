@@ -78,6 +78,19 @@ pub fn replay_execute_preview_with_context(
     replay_execute_preview_with_visibility(plan, symbol, candles, series_context, None, None)
 }
 
+/// Selected-session replay of a US stock minute strategy: every bar is evaluated with
+/// the session context of its own completion time (WTS #125 B3).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReplaySessionConfig<'a> {
+    pub data_root: &'a str,
+    pub market_session: &'a str,
+    pub timeframe_minutes: u32,
+    /// Bars follow the US chronological pre/regular/after line (`"all"` key).
+    pub chronological: bool,
+}
+
+// Production calls `replay_execute_preview_with_session`; this thin form is the test entry point.
+#[cfg(test)]
 pub(crate) fn replay_execute_preview_with_visibility(
     plan: &RuntimeGraphPlan,
     symbol: &str,
@@ -85,6 +98,18 @@ pub(crate) fn replay_execute_preview_with_visibility(
     series_context: Option<&RuntimeSeriesContext>,
     visibility: Option<(&[Candle], &RuntimeSeriesContext)>,
     forming: Option<&crate::watch_bot::history::PreviewFormingRows>,
+) -> Result<ExecutePreviewOutcome, String> {
+    replay_execute_preview_with_session(plan, symbol, candles, series_context, visibility, forming, None)
+}
+
+pub(crate) fn replay_execute_preview_with_session(
+    plan: &RuntimeGraphPlan,
+    symbol: &str,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    visibility: Option<(&[Candle], &RuntimeSeriesContext)>,
+    forming: Option<&crate::watch_bot::history::PreviewFormingRows>,
+    replay_session: Option<ReplaySessionConfig<'_>>,
 ) -> Result<ExecutePreviewOutcome, String> {
     let mut row = WatchBotStockRuntime {
         code: symbol.to_string(),
@@ -136,7 +161,27 @@ pub(crate) fn replay_execute_preview_with_visibility(
             sync_builtin_state_from_price(&mut row, None);
         }
 
-        let signal = if let (Some(original), Some((decisions, visible))) = (series_context, visibility) {
+        // B3: the selected-session context of this bar's completion. The calendar is
+        // the live read-only official calendar; boundary evidence is the bar itself.
+        let session_context = match replay_session {
+            Some(config) => {
+                let bar_end = if config.chronological {
+                    crate::us_minute::chronological_minute_end(candle.ts, config.timeframe_minutes)
+                } else {
+                    candle.ts + i64::from(config.timeframe_minutes) * 60
+                };
+                let context = crate::session_evaluation::SessionEvaluationContext::for_replay(
+                    config.data_root, config.market_session, bar_end, candle.ts, config.timeframe_minutes,
+                )?
+                .scoped("preview", symbol);
+                // `session.*` and the #133 `opening_range_*` aliases read the session
+                // from the expression state.
+                context.apply_expression_state(&mut row.graph_state);
+                Some(context)
+            }
+            None => None,
+        };
+        let mut signal = if let (Some(original), Some((decisions, visible))) = (series_context, visibility) {
             let decisions = &decisions[..=index];
             if !forming_refs.is_empty() {
                 let partials = forming_refs.iter().map(|reference| {
@@ -162,6 +207,24 @@ pub(crate) fn replay_execute_preview_with_visibility(
                 indicator_cache.for_prefix(plan, history, series_context),
             )?
         };
+        if let (Some(config), Some(context)) = (replay_session, &session_context) {
+            if matches!(signal.action, Action::Buy) {
+                // Same entry gate as the live minute evaluation: official calendar and the
+                // selected session window. The daytime selection has no chronological
+                // input, so it never admits a new entry (matches the live order guard).
+                let blocked = if config.market_session == crate::us_session::DAYTIME {
+                    Some("주간거래 시간 · 시간순 분봉 입력 없음".to_string())
+                } else {
+                    context.entry_allowed_for_intraday_evaluation(true).err()
+                };
+                if let Some(reason) = blocked {
+                    signal.action = Action::Hold;
+                    signal.position_adjustment = false;
+                    signal.post_fill_state_updates = Default::default();
+                    signal.reason = format!("선택 세션 진입 불가 · {reason}");
+                }
+            }
+        }
         if !signal.immediate_state_updates.is_empty() {
             apply_graph_state_updates(&mut row, &signal.immediate_state_updates);
         }
@@ -649,6 +712,111 @@ mod tests {
         let (last_action, last_reason, ..) = legacy_trace.last().expect("trace");
         assert_eq!(&format!("{:?}", preview.action), last_action);
         assert_eq!(&preview.reason, last_reason);
+    }
+
+    // ---- WTS #125 B3 / N-c: selected-session replay of US chronological minute bars ----
+
+    fn us_calendar_root(open: &[&str], closed: &[&str]) -> crate::test_temp::TestTempDir {
+        let dir = crate::test_temp::TestTempDir::new("w125-replay");
+        let day = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        let mut entries: Vec<_> = open
+            .iter()
+            .map(|d| crate::candle_expectations::tests::ordinary("us", "regular", day(d)))
+            .collect();
+        entries.extend(closed.iter().map(|d| {
+            crate::candle_expectations::tests::entry(
+                "us", "regular", day(d), crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        }));
+        crate::wts_calendar::write_fixture(dir.path(), entries);
+        dir
+    }
+
+    fn et_epoch(date: &str, hour: u32, minute: u32) -> i64 {
+        let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+        crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, 0).unwrap())
+    }
+
+    /// 5m bars of one ET day from `from` (inclusive) to `to` (exclusive), volume 10 each.
+    fn five_minute_bars(date: &str, from: (u32, u32), to: (u32, u32)) -> Vec<Candle> {
+        let (start, end) = (et_epoch(date, from.0, from.1), et_epoch(date, to.0, to.1));
+        (0..(end - start) / 300)
+            .map(|i| Candle::new(start + i * 300, 100.0, 101.0, 99.0, 100.0, 10.0))
+            .collect()
+    }
+
+    fn buy_when(expression: &str) -> RuntimeGraphPlan {
+        let node = |id: &str, kind: &str, data: &[(&str, &str)]| RuntimeGraphNode {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            title: id.to_string(),
+            data: Map::from_iter(data.iter().map(|(k, v)| (k.to_string(), Value::String(v.to_string())))),
+        };
+        build_plan(
+            "bar_close".to_string(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            vec![
+                node("trigger", "trigger", &[("trigger", "bar_close")]),
+                node("gate", "condition", &[("mode", "expression"), ("expression", expression)]),
+                node("buy", "action", &[("action", "buy")]),
+            ],
+            vec![
+                RuntimeGraphEdge { source: "trigger".into(), target: "gate".into(), branch: None },
+                RuntimeGraphEdge { source: "gate".into(), target: "buy".into(), branch: Some("true".into()) },
+            ],
+        )
+        .expect("plan")
+    }
+
+    fn replay_in(
+        root: &crate::test_temp::TestTempDir, session: &str, plan: &RuntimeGraphPlan, candles: &[Candle],
+    ) -> ExecutePreviewOutcome {
+        replay_execute_preview_with_session(
+            plan, "AAPL", candles, None, None, None,
+            Some(ReplaySessionConfig {
+                data_root: root.path().to_str().unwrap(),
+                market_session: session,
+                timeframe_minutes: 5,
+                chronological: true,
+            }),
+        )
+        .expect("replay")
+    }
+
+    #[test]
+    fn b3_replay_admits_entries_only_inside_the_selected_session_and_open_calendar_day() {
+        let root = us_calendar_root(&["2026-11-12"], &["2026-11-13"]);
+        let always = buy_when("state.position_state == \"flat\"");
+        // Premarket-only history: a `regular` replay never enters, a `premarket` one does.
+        let premarket = five_minute_bars("2026-11-12", (4, 0), (9, 20));
+        assert_eq!(replay_in(&root, "regular", &always, &premarket).simulated_orders, 0);
+        assert_eq!(replay_in(&root, "premarket", &always, &premarket).simulated_orders, 1);
+        // The regular open: the first bar completes at/after 09:30, entries are admitted.
+        let through_open = five_minute_bars("2026-11-12", (4, 0), (10, 0));
+        assert_eq!(replay_in(&root, "regular", &always, &through_open).simulated_orders, 1);
+        // After-hours session on the same history only sees its own window.
+        assert_eq!(replay_in(&root, "after", &always, &through_open).simulated_orders, 0);
+        // Official holiday: known closed -> no entry.
+        let holiday = five_minute_bars("2026-11-13", (9, 30), (11, 0));
+        assert_eq!(replay_in(&root, "regular", &always, &holiday).simulated_orders, 0);
+        // The daytime selection has no chronological input and never admits an entry.
+        assert_eq!(replay_in(&root, "daytime", &always, &through_open).simulated_orders, 0);
+        // Without a session config the replay is untouched (KR and the unit-test default).
+        let plain = replay_execute_preview_with_session(&always, "AAPL", &premarket, None, None, None, None).unwrap();
+        assert_eq!(plain.simulated_orders, 1);
+    }
+
+    /// `session.*` follows the selected session's window on the chronological line.
+    #[test]
+    fn n_c_session_fields_aggregate_the_selected_window_only() {
+        let root = us_calendar_root(&["2026-11-12"], &[]);
+        let plan = buy_when("session.volume >= 50 && state.position_state == \"flat\"");
+        let bars = five_minute_bars("2026-11-12", (4, 0), (9, 25));
+        // 21 premarket bars (volume 210): fires in `premarket`, and `regular` sees none of it.
+        assert_eq!(replay_in(&root, "premarket", &plan, &bars).simulated_orders, 1);
+        assert_eq!(replay_in(&root, "regular", &plan, &bars).simulated_orders, 0);
     }
 }
 
