@@ -366,11 +366,12 @@ pub(super) async fn fetch_gateway_balance_summary(
         execution_provider,
         execution_profile,
     );
-    let parsed: GatewayBalanceSummaryResponse =
+    let mut parsed: GatewayBalanceSummaryResponse =
         match gateway_get_json(client, url, user_id, mode, "계좌 잔고").await {
             Ok(parsed) => parsed,
             Err(_) => return Ok(None),
         };
+    parsed.data.updated_at = parsed.data.updated_at.or(parsed.updated_at);
     Ok(parsed.data.confirmed_domestic(execution_provider))
 }
 

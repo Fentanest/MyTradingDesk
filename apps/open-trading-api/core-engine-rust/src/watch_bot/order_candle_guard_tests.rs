@@ -4,13 +4,13 @@ use std::sync::{
     Arc,
 };
 
-fn instant(value: &str) -> DateTime<Utc> {
+pub(super) fn instant(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
 }
 fn bar(value: &str) -> Candle {
     Candle::new(instant(value).timestamp(), 100.0, 101.0, 99.0, 100.0, 10.0)
 }
-fn root() -> crate::test_temp::TestTempDir {
+pub(super) fn root() -> crate::test_temp::TestTempDir {
     let test_temp = crate::test_temp::TestTempDir::new("w8-a");
     let path = test_temp.path();
     let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
@@ -267,9 +267,9 @@ pub(in crate::watch_bot) enum StopEvaluation {
     CrashProtected,
 }
 
-struct RestoreEnvironment(&'static str, Option<std::ffi::OsString>);
+pub(super) struct RestoreEnvironment(&'static str, Option<std::ffi::OsString>);
 impl RestoreEnvironment {
-    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+    pub(super) fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
         let previous = std::env::var_os(name);
         std::env::set_var(name, value);
         Self(name, previous)

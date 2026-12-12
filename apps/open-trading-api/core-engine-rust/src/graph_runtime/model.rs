@@ -72,7 +72,7 @@ impl RuntimeGraphPlan {
             || self
                 .nodes
                 .values()
-                .any(|n| Value::Object(n.data.clone()).to_string().contains("account_equity"))
+                .any(|n| Value::Object(n.data.clone()).to_string().contains("state.account_equity"))
     }
 }
 

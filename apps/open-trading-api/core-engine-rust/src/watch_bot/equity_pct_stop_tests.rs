@@ -115,3 +115,45 @@ fn fill_sync_updates_position_qty_immediately() {
     sync_builtin_state_from_fill(&mut row, Side::Sell, 7, 90.0);
     assert_eq!(row.graph_state["position_qty"], json!(0.0));
 }
+
+#[test]
+fn saved_builder_state_equity_pct_stop_resolves_to_a_plan_that_needs_account_equity() {
+    let state = crate::state::EngineState {
+        data_root: std::env::temp_dir().to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let config: super::WatchBotJobConfig = serde_json::from_value(json!({
+        "id":"b","name":"b","strategy_name":"b","stocks":[{"code":"005930"}],
+        "builder_state":{
+            "risk":{"stopLoss":{"enabled":true,"percent":2,"basis":"equity_pct"}},
+            "algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}},
+                    {"id":"risk","kind":"risk","data":{"rule":"stop_loss"}},
+                    {"id":"sell","kind":"action","data":{"action":"sell"}}],
+                "edges":[{"source":"trigger","target":"buy"},{"source":"trigger","target":"risk"},
+                    {"source":"risk","target":"sell","branch":"true"}]}}}
+    })).unwrap();
+    let runtime = super::decision::resolve_job_runtime(&state, &config).unwrap();
+    let super::decision::ResolvedJobRuntime::Graph(plan) = runtime else { panic!("graph expected") };
+    assert_eq!(plan.risk.stop_loss_pct, Some(2.0));
+    assert!(plan.requires_account_equity(), "{:?}", plan.risk.stop_loss_basis);
+}
+
+#[test]
+fn requires_account_equity_detects_only_state_references_not_incidental_text() {
+    use crate::graph_runtime::model::RuntimeGraphNode;
+    let node = |id: &str, title: &str, data: Value| RuntimeGraphNode {
+        id: id.into(), kind: "condition".into(), title: title.into(),
+        data: data.as_object().cloned().unwrap_or_default(),
+    };
+    let mut p = plan("entry_pct");
+    assert!(!p.requires_account_equity());
+    // 제목·설명에 단어가 우연히 들어간 것만으로는 필요하다고 보지 않는다.
+    let n = node("memo", "account_equity 메모", json!({"description": "account_equity 설명"}));
+    p.nodes.insert(n.id.clone(), n);
+    assert!(!p.requires_account_equity());
+    let n = node("uses", "x", json!({"expression": "state.account_equity > 0"}));
+    p.nodes.insert(n.id.clone(), n);
+    assert!(p.requires_account_equity());
+}

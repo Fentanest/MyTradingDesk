@@ -62,6 +62,9 @@ pub(super) struct GatewayHolding {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummaryResponse {
     pub(super) data: GatewayBalanceSummaryInput,
+    /// 응답 최상위에 시각이 오는 게이트웨이도 받는다(`data.updated_at` 이 우선).
+    #[serde(default, alias = "synced_at")]
+    pub(super) updated_at: Option<String>,
 }
 
 /// Wire values may be absent/null. Only a complete snapshot is admitted to the

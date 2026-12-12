@@ -15,6 +15,7 @@ import {
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
   describeWatchBotEquityPctStopNotice,
+  watchBotStrategyStopLossBasis,
   isValidHhmm,
   parseDefaultPositionLimitAmount,
   parseDefaultPositionLimitRatioPct,
@@ -787,4 +788,16 @@ test("총자본 대비(equity_pct) 손절 안내: 실계좌·모의·해당 없�
     null,
   );
   assert.equal(describeWatchBotEquityPctStopNotice({ dryRun: true }), null);
+});
+
+test("전략 손절 기준: 서버 투영값 우선, 없으면 로컬 빌더 상태의 켜진 손절", () => {
+  const builder = (enabled: boolean, basis: string) =>
+    ({ builder_state: { risk: { stopLoss: { enabled, percent: 2, basis } } } }) as unknown as StrategyInfo;
+  assert.equal(watchBotStrategyStopLossBasis(builder(true, "equity_pct")), "equity_pct");
+  assert.equal(watchBotStrategyStopLossBasis(builder(false, "equity_pct")), undefined);
+  assert.equal(
+    watchBotStrategyStopLossBasis({ risk_defaults: { stop_loss_basis: "entry_pct" }, ...builder(true, "equity_pct") } as unknown as StrategyInfo),
+    "entry_pct",
+  );
+  assert.equal(watchBotStrategyStopLossBasis(null), undefined);
 });

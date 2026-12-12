@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useReducer } from "react";
-import type { StrategyTimeframe } from "@/types/signal";
+import type { StrategyInfo, StrategyTimeframe } from "@/types/signal";
 import type {
   PositionLimitBasis,
   WatchBotBuySizingBasis,
@@ -1342,6 +1342,16 @@ function formatEffectiveSizing(
 }
 
 const EQUITY_PCT_STOP_BASES = new Set(["equity_pct", "capital_pct", "account_pct"]);
+
+/** 전략의 손절 기준: 서버 투영 기본값 → 로컬 빌더 상태(켜진 손절만) 순. */
+export function watchBotStrategyStopLossBasis(
+  strategy: StrategyInfo | null | undefined,
+): string | undefined {
+  const projected = strategy?.risk_defaults?.stop_loss_basis;
+  if (projected) return projected;
+  const stop = strategy?.builder_state?.risk?.stopLoss;
+  return stop?.enabled ? stop.basis : undefined;
+}
 
 export function isWatchBotEquityPctStopBasis(basis: string | null | undefined): boolean {
   return EQUITY_PCT_STOP_BASES.has((basis ?? "").trim().toLowerCase());

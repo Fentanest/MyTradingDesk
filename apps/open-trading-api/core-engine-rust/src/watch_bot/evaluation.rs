@@ -1286,6 +1286,8 @@ impl WatchBotManager {
         let mut protection_alerts = HashSet::new();
         // equity_pct 손절 분모(계좌 총자산)가 확인되지 않아 보류·차단된 사유(계좌 현황 note, 사이클당 1회 critical 이벤트).
         let mut equity_gate_note: Option<String> = None;
+        // 보유 종목의 equity_pct 손절 보류 경고는 사이클당 1회, 계좌 note 에서도 매수 차단 사유보다 우선한다.
+        let mut equity_hold_alerted = false;
         // F1: finish quote-only protection AND its existing order execution before
         // any symbol, auxiliary or correlation history can wait on broker/OWNER.
         let mut protection_attempted = HashSet::new();
@@ -2085,10 +2087,15 @@ impl WatchBotManager {
                     .as_ref()
                     .and_then(|gate| gate.buy_block_reason());
                 if let Some(reason) = equity_gate_block {
-                    if decision_holding_qty > 0 && !protection_only && matches!(signal.action, Action::Hold) {
-                        row.last_signal_reason = Some(format!("equity_pct 손절 보류 — {reason}"));
+                    // 청산 신호(Sell)가 아니면(관망·추가 매수 신호 모두) 손절 보류를 드러낸다.
+                    if decision_holding_qty > 0 && !protection_only && !matches!(signal.action, Action::Sell) {
+                        row.last_signal_reason = Some(if matches!(signal.action, Action::Hold) {
+                            format!("equity_pct 손절 보류 — {reason}")
+                        } else {
+                            format!("{} · equity_pct 손절 보류 — {reason}", signal.reason)
+                        });
                         let note = "계좌 총자산 미확인/지연으로 equity_pct(총자본 대비) 손절 판정이 보류되었습니다. 신규 매수는 차단되며 일반 청산·보호 손절가·증권사 보호 주문은 유지됩니다.".to_string();
-                        if equity_gate_note.is_none() {
+                        if !equity_hold_alerted {
                             push_event(
                                 &mut updated.events,
                                 new_event(
@@ -2102,6 +2109,7 @@ impl WatchBotManager {
                                 ),
                             );
                         }
+                        equity_hold_alerted = true;
                         equity_gate_note = Some(note);
                     }
                 }
@@ -2221,8 +2229,21 @@ impl WatchBotManager {
                         OrderDecision::Ready { side: Side::Buy, signal_label, .. },
                         Some(reason),
                     ) => {
-                        equity_gate_note = Some(reason.to_string());
+                        if !equity_hold_alerted {
+                            equity_gate_note = Some(reason.to_string());
+                        }
                         OrderDecision::Blocked { signal_label, message: reason.to_string() }
+                    }
+                    // 다른 사유(계좌 미확인으로 인한 수량 계산 불가 등)로 이미 막힌 매수에도
+                    // 총자산 미확인 사유를 먼저 밝힌다.
+                    (OrderDecision::Blocked { signal_label: "BUY", message }, Some(reason)) => {
+                        if !equity_hold_alerted {
+                            equity_gate_note = Some(reason.to_string());
+                        }
+                        OrderDecision::Blocked {
+                            signal_label: "BUY",
+                            message: if message.contains(reason) { message } else { format!("{reason} ({message})") },
+                        }
                     }
                     (other, _) => other,
                 };

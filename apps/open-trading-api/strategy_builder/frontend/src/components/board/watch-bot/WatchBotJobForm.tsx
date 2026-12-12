@@ -48,6 +48,7 @@ import {
   collectWatchBotJobSafetyWarnings,
   describeWatchBotEffectivePolicy,
   describeWatchBotEquityPctStopNotice,
+  watchBotStrategyStopLossBasis,
   useWatchBotJobFormState,
   validateWatchBotJobForm,
   watchBotJobConfigToFormValues,
@@ -571,7 +572,7 @@ export function WatchBotJobForm({
     strategies.find((item) => item.id === strategyId) ?? fallback;
   const equityPctStopNotice = describeWatchBotEquityPctStopNotice({
     policyBasis: effectivePolicy?.stop_loss_basis,
-    strategyBasis: strategy?.risk_defaults?.stop_loss_basis,
+    strategyBasis: watchBotStrategyStopLossBasis(strategy),
     dryRun: kind === "dry-run",
   });
   const dailyBarContext = watchBotDailyBarContext(strategy, form.stocks, form.marketSession, form.signalTimeframe, params);
