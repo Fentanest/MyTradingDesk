@@ -165,19 +165,28 @@ pub(super) struct VolatilitySizingDecision {
 /// of host time. Unknown/calendar frames fail closed when volatility targeting
 /// is enabled.
 fn bars_per_year(timeframe: &str) -> Option<f64> {
-    match timeframe.trim().to_ascii_lowercase().as_str() {
-        "1m" => Some(252.0 * 390.0),
-        "3m" => Some(252.0 * 130.0),
-        "5m" => Some(252.0 * 78.0),
-        "10m" => Some(252.0 * 39.0),
-        "15m" => Some(252.0 * 26.0),
-        "30m" => Some(252.0 * 13.0),
-        "60m" | "1h" => Some(252.0 * 6.5),
-        "1d" | "d" | "day" => Some(252.0),
-        "1w" | "w" | "week" => Some(52.0),
-        "1mo" | "1month" | "month" => Some(12.0),
-        _ => None,
-    }
+    bars_per_year_for(timeframe, false)
+}
+
+/// `us_chronological_minute` counts the 04:00–20:00 ET line (960 minutes a day) instead of
+/// the 390-minute regular session. Wired for US chronological minutes in WTS #125 Piece 2.
+#[allow(dead_code)] // Wired for US chronological minutes in WTS #125 Piece 2
+pub(super) fn bars_per_year_for(timeframe: &str, us_chronological_minute: bool) -> Option<f64> {
+    let session_minutes = if us_chronological_minute { 960.0 } else { 390.0 };
+    let minutes = match timeframe.trim().to_ascii_lowercase().as_str() {
+        "1m" => 1.0,
+        "3m" => 3.0,
+        "5m" => 5.0,
+        "10m" => 10.0,
+        "15m" => 15.0,
+        "30m" => 30.0,
+        "60m" | "1h" => 60.0,
+        "1d" | "d" | "day" => return Some(252.0),
+        "1w" | "w" | "week" => return Some(52.0),
+        "1mo" | "1month" | "month" => return Some(12.0),
+        _ => return None,
+    };
+    Some(252.0 * (session_minutes / minutes))
 }
 
 /// Scale an already risk/cash-sized quantity to an annualised realised-volatility
@@ -1089,5 +1098,33 @@ mod tests {
         assert!(!evaluate_circuit_breakers(&limits(None, Some(10.0), None), &state).is_blocked());
         let next_day = super::super::rebuild_job_performance(super::super::WatchBotPerformanceSummary { day_start_date: Some("2000-01-02".into()), ..today }, &rows, &Default::default(), WatchBotMoney::KRW);
         assert_eq!((next_day.day_start_equity, next_day.cost_reserve), (95_000_000, 5_000_000));
+    }
+
+    #[test]
+    fn bars_per_year_for_counts_the_us_chronological_line_only_when_asked() {
+        for (tf, regular, chronological) in [
+            ("1m", 390.0, 960.0),
+            ("3m", 130.0, 320.0),
+            ("5m", 78.0, 192.0),
+            ("10m", 39.0, 96.0),
+            ("15m", 26.0, 64.0),
+            ("30m", 13.0, 32.0),
+            ("60m", 6.5, 16.0),
+            ("1h", 6.5, 16.0),
+        ] {
+            assert_eq!(bars_per_year_for(tf, false), Some(252.0 * regular), "{tf} regular");
+            assert_eq!(bars_per_year_for(tf, true), Some(252.0 * chronological), "{tf} chronological");
+            assert_eq!(bars_per_year(tf), bars_per_year_for(tf, false), "{tf} live wrapper");
+        }
+        assert_eq!(bars_per_year_for("5m", true), Some(252.0 * 192.0));
+        assert_eq!(bars_per_year_for("5m", false), Some(252.0 * 78.0));
+        for flag in [false, true] {
+            assert_eq!(bars_per_year_for("1d", flag), Some(252.0));
+            assert_eq!(bars_per_year_for("1w", flag), Some(52.0));
+            assert_eq!(bars_per_year_for("1mo", flag), Some(12.0));
+            // 120m/240m join in Piece 2 together with the form and regime tables.
+            assert_eq!(bars_per_year_for("120m", flag), None);
+            assert_eq!(bars_per_year_for("240m", flag), None);
+        }
     }
 }
