@@ -78,7 +78,17 @@ def test_example_conf_is_parseable_and_has_no_secret_or_real_host():
     assert conf == {"ACCESS_MODE": "lan", "PUBLIC_ORIGIN": "http://192.168.10.20:8080"}
     cwa.validate_origin(conf["ACCESS_MODE"], conf["PUBLIC_ORIGIN"])
     assert not re.search(r"(?i)secret|token|password|api[_-]?key", text)
-    assert (SCRIPT.stat().st_mode & 0o777) == 0o755
+    # 작업 폴더 권한은 umask 에 따라 0755/0775 로 달라진다 — 실행 비트와 other 쓰기 금지만 보고, 정본은 git 추적 모드로 단언한다.
+    mode = SCRIPT.stat().st_mode & 0o777
+    assert (mode & 0o111) == 0o111 and (mode & 0o002) == 0
+    git_env = {k: v for k, v in os.environ.items() if k not in {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"}}
+    tracked = subprocess.run(
+        ["git", "ls-files", "-s", "--", "scripts/configure-web-access.py"],
+        cwd=ROOT, env=git_env, capture_output=True, text=True, check=True,
+    ).stdout
+    assert tracked.startswith("100755 "), tracked
 
 
 @pytest.mark.parametrize("text", [
