@@ -464,9 +464,11 @@ mod tests {
             .unwrap_err();
         assert!(error.starts_with("INDICATOR_PARAMETER_INVALID: entry.conditions[0].left"));
         assert_eq!(native("supertrend", &params, 0), Err(Unavailable::Parameter));
-        assert_eq!(crate::strategy_build::build_custom_strategy_artifact(
-            "invalid", "supertrend(10) > 0", None,
-        ).unwrap_err(), error);
+        let staged = crate::strategy::StrategyStageDsl {
+            entry: "supertrend(10) > 0".into(), trading: String::new(), exit: String::new(),
+        };
+        assert_eq!(crate::strategy::conditions_from_stage_dsl(&staged).unwrap_err(),
+            error.replace("entry.conditions[0].left", "strategy.entry.conditions[0].left"));
 
         let builder_params = BTreeMap::from([("period".into(), serde_json::json!(10))]);
         let resolved = crate::indicator_map::resolve_indicator("supertrend", "value", &builder_params)

@@ -50,7 +50,7 @@ docker compose up -d
 - 기본 전략은 `apps/open-trading-api/backtester/templates/*.kis.yaml`에서 로드됩니다.
 - 기본 템플릿은 읽기 전용으로 불러오며, 수정하려면 복제해서 `내 전략`으로 저장합니다.
 - 우측 YAML 패널은 현재 builder state를 `.kis.yaml`로 직렬화하고, 편집 모드에서 YAML을 다시 builder state로 반영할 수 있습니다.
-- Python 미리보기/실행용 Python export는 현재 공식 흐름이 아닙니다.
+- 전략 작성·미리보기는 백테스트 전략 편집기 소유입니다. WTS는 YAML 가져오기(`POST /api/strategies/validate` 정본 검증)와 실행만 합니다. 옛 `POST /api/strategies/build`·`preview`·`GET /api/strategies/indicators`는 410 Gone(`STRATEGY_CREATION_MOVED_TO_BACKTEST`)이며, 이 폴더의 미사용 Python 소스(`core/`, `strategy/`, `strategy_core/`, `examples/`, `tests/`, `kis_auth.py`)는 제거됐습니다.
 
 ### 스테이지 의미
 

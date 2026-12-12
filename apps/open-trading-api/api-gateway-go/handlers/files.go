@@ -174,8 +174,9 @@ func importStrategyHandler(d *Deps, dir string) fiber.Handler {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 				"success": false,
 				"data": fiber.Map{
-					"valid":  false,
-					"errors": errors,
+					"valid":    false,
+					"errors":   errors,
+					"warnings": append([]string{}, validation.Report.Warnings...),
 				},
 				"message": strings.Join(errors, ", "),
 			})
@@ -289,6 +290,7 @@ func importStrategyHandler(d *Deps, dir string) fiber.Handler {
 				"description": parsed.Description,
 				"yaml":        parsed.YAML,
 				"definition":  parsed.Raw,
+				"warnings":    append([]string{}, validation.Report.Warnings...),
 			},
 			"message": "전략 가져오기 성공",
 		})
@@ -413,11 +415,24 @@ func parseStrategyYAMLString(content string) (parsedStrategyFile, error) {
 	return parseStrategyBytes([]byte(content), "strategy.kis.yaml")
 }
 
+// rustValidateHTTPClient bounds the import-validation upstream call; the
+// default client waits forever and would pin the workspace request.
+var rustValidateHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
 func validateYAMLWithRust(d *Deps, yamlContent string) (rustValidationResponse, error) {
+	return postRustValidate(d, fiber.Map{"yaml": yamlContent})
+}
+
+// validateBuilderStateWithRust validates the exact builder state that would be stored.
+func validateBuilderStateWithRust(d *Deps, state json.RawMessage) (rustValidationResponse, error) {
+	return postRustValidate(d, fiber.Map{"builder_state": state})
+}
+
+func postRustValidate(d *Deps, body fiber.Map) (rustValidationResponse, error) {
 	if d.RustEngine == "" {
 		return rustValidationResponse{}, fmt.Errorf("upstream not configured")
 	}
-	payload, err := json.Marshal(fiber.Map{"yaml": yamlContent})
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return rustValidationResponse{}, err
 	}
@@ -431,23 +446,23 @@ func validateYAMLWithRust(d *Deps, yamlContent string) (rustValidationResponse, 
 	}
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := rustValidateHTTPClient.Do(req)
 	if err != nil {
 		return rustValidationResponse{}, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body2, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return rustValidationResponse{}, err
 	}
 	var decoded rustValidationResponse
-	if err := json.Unmarshal(body, &decoded); err != nil {
+	if err := json.Unmarshal(body2, &decoded); err != nil {
 		return rustValidationResponse{}, fmt.Errorf("validate decode failed: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		if decoded.Message != "" {
-			return rustValidationResponse{}, fmt.Errorf(decoded.Message)
+			return rustValidationResponse{}, fmt.Errorf("%s", decoded.Message)
 		}
 		return rustValidationResponse{}, fmt.Errorf("validate returned %s", resp.Status)
 	}

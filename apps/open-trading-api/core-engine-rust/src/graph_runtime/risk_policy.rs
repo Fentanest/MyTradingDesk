@@ -31,6 +31,8 @@ pub struct EffectiveRiskPolicy {
     pub snapshot: Value,
     pub sources: BTreeMap<String, String>,
     pub unresolved: Vec<String>,
+    /// `unresolved` 중 작업에서 값을 정하면 풀리는 `risk.*` ↔ `watch_bot.time_window` 차이.
+    pub job_resolvable_conflicts: Vec<String>,
 }
 
 impl Default for EffectiveRiskPolicy {
@@ -47,6 +49,7 @@ impl Default for EffectiveRiskPolicy {
             snapshot: Value::Null,
             sources: BTreeMap::new(),
             unresolved: Vec::new(),
+            job_resolvable_conflicts: Vec::new(),
         }
     }
 }
@@ -155,9 +158,11 @@ impl EffectiveRiskPolicy {
                     "entry_allowed_before_hhmm" => "진입 허용 마감",
                     _ => "오버나잇 보유",
                 };
-                out.unresolved.push(format!(
+                let message = format!(
                     "{name}: 전략의 리스크 관리 값과 워치봇 기본값이 다릅니다 — 작업에서 {label}을(를) 정하세요"
-                ));
+                );
+                out.job_resolvable_conflicts.push(message.clone());
+                out.unresolved.push(message);
                 (None, "unresolved")
             } else if risk_value.is_some() {
                 (risk_value, "risk")

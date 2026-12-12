@@ -326,11 +326,6 @@ EXACT_NON_RUNTIME_EXCLUSIONS = {
         "N17 absolute-cache regression owner (Codx)",
         "synthetic expired HTTP response shared by actual Go handler and frontend decoder tests; no executable transport",
     ),
-    "apps/open-trading-api/strategy_builder/core/data_fetcher.py": (
-        "broker_explorer",
-        "legacy strategy-builder compatibility owner",
-        "explicit Track E exclusion; not wired into canonical desk/backtest consumers",
-    ),
 }
 
 # N2 immutable probe evidence. Exact files only: new fixtures must be reviewed,

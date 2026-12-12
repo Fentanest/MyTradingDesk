@@ -195,7 +195,7 @@ pub fn conditions_from_builder_state_staged(state: &Value) -> Result<StageCondit
     Ok(conditions)
 }
 
-fn conditions_from_stage_dsl(staged: &StrategyStageDsl) -> Result<StageConditions, String> {
+pub(crate) fn conditions_from_stage_dsl(staged: &StrategyStageDsl) -> Result<StageConditions, String> {
     let parse = |text: &str, logic| {
         if text.trim().is_empty() { Ok(None) }
         else { dsl::parse_condition(text, logic).map(Some).map_err(|e| e.to_string()) }

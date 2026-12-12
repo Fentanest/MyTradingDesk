@@ -173,7 +173,7 @@ func TestImportStrategyReturnsStructuredMetadata(t *testing.T) {
 			t.Fatalf("unexpected rust path: %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"success","report":{"valid":true,"errors":[],"warnings":[],"summary":{"name":"테스트 전략"}}}`))
+		_, _ = w.Write([]byte(`{"status":"success","report":{"valid":true,"errors":[],"warnings":["작업에서 진입 시각을 정하세요"],"summary":{"name":"테스트 전략"}}}`))
 	}))
 	defer server.Close()
 
@@ -205,8 +205,44 @@ func TestImportStrategyReturnsStructuredMetadata(t *testing.T) {
 	if !strings.Contains(respBody, `"success":true`) || !strings.Contains(respBody, `"id":"custom:mean_reversion"`) {
 		t.Fatalf("unexpected import response: %s", respBody)
 	}
+	if !strings.Contains(respBody, "작업에서 진입 시각을 정하세요") {
+		t.Fatalf("import response must carry Rust warnings: %s", respBody)
+	}
 	if _, err := os.Stat(filepath.Join(tmp, "shared", "strategies", "custom_mean_reversion.kis.yaml")); err != nil {
 		t.Fatalf("expected imported strategy file: %v", err)
+	}
+}
+
+func TestImportStrategyRejectsRustInvalidWithoutWriting(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","report":{"valid":false,"errors":["INDICATOR_PARAMETER_INVALID: x"],"warnings":["w"]}}`))
+	}))
+	defer server.Close()
+
+	app := fiber.New()
+	RegisterFiles(app.Group("/api/files"), &Deps{RustEngine: server.URL, DataRoot: tmp})
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, _ := writer.CreateFormFile("file", "imported.yaml")
+	_, _ = io.Copy(part, strings.NewReader(sampleStrategyYAML))
+	_ = writer.Close()
+	req := httptest.NewRequest(http.MethodPost, "/api/files/import", body)
+	req.Header.Set(fiber.HeaderContentType, writer.FormDataContentType())
+	resp, err := app.Test(req, testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	respBody := readBody(t, resp.Body)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(respBody, "INDICATOR_PARAMETER_INVALID") || !strings.Contains(respBody, `"warnings":["w"]`) {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, respBody)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(tmp, "shared", "strategies")); len(entries) != 0 {
+		t.Fatalf("rejected import wrote %d files", len(entries))
 	}
 }
 

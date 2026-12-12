@@ -145,8 +145,8 @@ def test_broker_hosts_are_confined_to_approved_services():
         relative = path.as_posix()
         if relative.startswith(REFERENCE_SOURCES + NON_RUNTIME_SOURCES):
             continue
-        if relative in MANUAL_DIAGNOSTICS or relative == "apps/open-trading-api/strategy_builder/kis_auth.py":
-            continue  # Preserved KIS sample, not the frontend build source.
+        if relative in MANUAL_DIAGNOSTICS:
+            continue
         source = (ROOT / path).read_text(encoding="utf-8", errors="replace")
         if relative == "apps/open-trading-api/contracts/cost-pricing-defaults.json":
             # 근거 출처 표기: source_url values cite fee documentation, not call
