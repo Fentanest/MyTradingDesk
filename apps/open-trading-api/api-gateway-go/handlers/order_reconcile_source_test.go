@@ -218,12 +218,40 @@ func TestReconcileSourceLSKR(t *testing.T) {
 			if lsTR(req) == "CSPAQ13700" {
 				return map[string]any{"rsp_cd": "00200", "CSPAQ13700OutBlock2": map[string]any{}, "CSPAQ13700OutBlock3": []any{}}, map[string]string{"tr_cont": "N"}
 			}
-			return map[string]any{"rsp_cd": "00000", "rsp_msg": "조회가 완료되었습니다."}, map[string]string{"tr_cont": "N"}
+			// Real LS t0425 empty reply: no tr_cont header, no out blocks.
+			return map[string]any{"rsp_cd": "00000", "rsp_msg": "조회가 완료되었습니다."}, map[string]string{}
 		})
 		if err != nil || !res.Complete || len(res.Pages) != 1 {
 			t.Fatalf("empty book must complete with the official empty page only: complete=%v pages=%d err=%v", res.Complete, len(res.Pages), err)
 		}
 	})
+	emptyShape := func(t0425 func() (map[string]any, map[string]string)) func(map[string]any) (map[string]any, map[string]string) {
+		return func(req map[string]any) (map[string]any, map[string]string) {
+			if lsTR(req) == "CSPAQ13700" {
+				return map[string]any{"rsp_cd": "00200", "CSPAQ13700OutBlock2": map[string]any{}, "CSPAQ13700OutBlock3": []any{}}, map[string]string{"tr_cont": "N"}
+			}
+			return t0425()
+		}
+	}
+	for name, t0425 := range map[string]func() (map[string]any, map[string]string){
+		"t0425 blocks present without tr_cont": func() (map[string]any, map[string]string) {
+			return map[string]any{"rsp_cd": "00000", "t0425OutBlock": map[string]any{"cts_ordno": ""}, "t0425OutBlock1": []any{}}, map[string]string{}
+		},
+		"t0425 no blocks abnormal rsp_cd": func() (map[string]any, map[string]string) {
+			return map[string]any{"rsp_cd": "02679", "rsp_msg": "조회가 완료되었습니다."}, map[string]string{}
+		},
+		"t0425 no blocks tr_cont Y": func() (map[string]any, map[string]string) {
+			return map[string]any{"rsp_cd": "00000", "rsp_msg": "조회가 완료되었습니다."}, map[string]string{"tr_cont": "Y", "tr_cont_key": "k9"}
+		},
+	} {
+		t0425 := t0425
+		t.Run("empty shape fail-closed: "+name, func(t *testing.T) {
+			res, err, _ := run(t, emptyShape(t0425))
+			if err == nil || res.Complete {
+				t.Fatalf("must fail closed: complete=%v err=%v", res.Complete, err)
+			}
+		})
+	}
 	for name, mut := range map[string]func(string, string, map[string]any, map[string]string){
 		"tr_cont unobserved": func(tr, cont string, p map[string]any, h map[string]string) {
 			if tr == "CSPAQ13700" && cont == "" {

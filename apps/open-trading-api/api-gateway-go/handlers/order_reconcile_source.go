@@ -280,13 +280,18 @@ func (b *brokerReconcileSource) lsPages(ctx context.Context, profile, tr string,
 		if ctx.Err() != nil {
 			return pages, ctx.Err()
 		}
-		if err != nil && !(len(pages) == 0 && key == "" && parsed != nil && emptyOK != nil && emptyOK(parsed)) {
+		emptyFirst := len(pages) == 0 && key == "" && parsed != nil && emptyOK != nil && emptyOK(parsed)
+		if err != nil && !emptyFirst {
 			return pages, err
 		}
 		if len(payload) == 0 || parsed == nil {
 			return pages, errors.New("LS page unavailable")
 		}
 		pages = append(pages, payload)
+		if emptyFirst {
+			// Documented empty first page (e.g. t0425 with no blocks and no tr_cont header).
+			return pages, nil
+		}
 		transport := asMap(parsed["_ls_transport"])
 		switch strings.TrimSpace(asString(transport["tr_cont"])) {
 		case "N":
