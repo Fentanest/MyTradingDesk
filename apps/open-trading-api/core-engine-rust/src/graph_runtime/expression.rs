@@ -300,10 +300,6 @@ pub(crate) fn historical_session_series(
     }).collect()
 }
 
-fn tokenize(input: &str) -> Result<Vec<Token>, String> {
-    tokenize_spanned(input).map(|(tokens, _)| tokens)
-}
-
 /// Tokenize and return each token's character position (0-based) in `input`.
 fn tokenize_spanned(input: &str) -> Result<(Vec<Token>, Vec<usize>), String> {
     let mut out: Vec<Token> = Vec::new();
