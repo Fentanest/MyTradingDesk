@@ -6,6 +6,7 @@ import { webSessionChain } from "@/lib/api/web-session";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import type { DeskLiveContext } from "./types";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
+import { randomUUID } from "@/lib/random-uuid";
 
 const FRESH_MS = 55_000; // Reuse the current 60s poll; an older US prefix needs a connected tail check.
 type Source = { market: "kr"; value: MinuteCandlesResponse } | {
@@ -150,7 +151,7 @@ export class DeskChartProtection {
   private policy?: Promise<ChartCachePolicy>;
 
   open(keys: readonly ChartCacheKey[]) {
-    const view_id = this.viewID ??= crypto.randomUUID();
+    const view_id = this.viewID ??= randomUUID();
     const session = webSessionChain();
     let policy: ChartCachePolicy | undefined;
     let generation: number | null = null;

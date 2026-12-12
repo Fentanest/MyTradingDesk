@@ -3,9 +3,10 @@ import { HistoryBackfillPending } from '@/components/markets/shared/desk/live/hi
 import { apiPost, type ApiRequestOptions } from './client';
 import { decodeMinuteAcquisition, type MinuteAcquisition } from './chart-observation';
 import { DESK_HTTP_TIMEOUT_MS, waitForDeskRequest, withDeskRequestTimeout } from '@/components/markets/shared/desk/live/request-timeout';
+import { randomUUID } from '@/lib/random-uuid';
 export async function controlledMinuteRead<T>(url: string, options: ApiRequestOptions | undefined, mq: number,
   read: (url: string, options: ApiRequestOptions) => Promise<T>): Promise<T> {
-  const request_id=crypto.randomUUID();
+  const request_id=randomUUID();
   const left=20000-(performance.now()-mq);
   if (!Number.isFinite(left) || left<=0) throw Error('minute expired');
   return withDeskRequestTimeout(options?.signal,async signal=>{
@@ -37,7 +38,7 @@ const PAGE_IDLE_MS = 20_000;
 /** Keep the logical control between pages while bounding each read and idle gap. */
 export function createMinuteAcquisition(parent: AbortSignal | undefined, mq: number, generation: number) {
   const controller = new AbortController();
-  const request_id = crypto.randomUUID();
+  const request_id = randomUUID();
   const control = {request_id};
   let sent = false, closed = false, reading = false;
   let prior: MinuteAcquisition | null = null;

@@ -1,6 +1,7 @@
 /** Volume is authoritative; cached reads never become replacement writes. */
 import { listBuilderCustomStrategies, mutateBuilderCustomStrategy } from "@/lib/api/workspace-state";
 import type { StoredStrategy, BuilderState } from "@/types/builder";
+import { randomUUID } from "@/lib/random-uuid";
 const STORAGE_KEY = "kis2_custom_strategies";
 
 function cache(strategies: StoredStrategy[]) {
@@ -33,7 +34,7 @@ export async function saveStrategy(state: BuilderState, existingId?: string): Pr
   if (!previous && current.length >= 50) throw new Error("전략은 50개까지 보관할 수 있습니다. 기존 전략을 확인한 뒤 다시 가져와주세요.");
   const now = new Date().toISOString();
   const strategy: StoredStrategy = {
-    id: previous?.id || `custom_${crypto.randomUUID()}`,
+    id: previous?.id || `custom_${randomUUID()}`,
     name: state.metadata.name, createdAt: previous?.createdAt || now, updatedAt: now, state,
   };
   const response = await mutateBuilderCustomStrategy({ strategy, ...(previous ? { expected: previous } : {}) });

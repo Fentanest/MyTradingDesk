@@ -8,10 +8,11 @@ import {
 import { apiPatch } from "@/lib/api/client";
 import { issueOperatorChallenge } from "@/lib/api/system-status";
 import { webSessionChain } from "@/lib/api/web-session";
+import { randomUUID } from "@/lib/random-uuid";
 
 export async function saveChartCachePolicy(policy: ChartCachePolicy) {
   const session = webSessionChain();
-  const idempotency_key = `chart-cache-${crypto.randomUUID()}`;
+  const idempotency_key = `chart-cache-${randomUUID()}`;
   const challenge = await issueOperatorChallenge({
     operation_class: "chart_cache_settings_update",
     scope: { request_id: "settings:chart-cache" },
