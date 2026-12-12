@@ -48,11 +48,14 @@ fn observation_now_ts(symbol: &str) -> i64 {
 }
 // Same single-send boundary as the existing KIS page reader; a redirect or
 // transparent protocol retry must not escape the recorded physical-call cap.
+// HTTP/1.1 keep-alive is on: `retry::never()` keeps one logical page == one send
+// while consecutive pages reuse the same gateway connection.
 pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     crate::net_egress::ipv4_client_builder()
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
-        .pool_max_idle_per_host(0)
+        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(30)))
         .http1_only()
         .timeout(std::time::Duration::from_secs(15))
         .build()
@@ -1387,4 +1390,44 @@ mod received_capacity_test {
         assert_eq!(batch.bars.len(),64000);
         assert_eq!(batch.bars.last_key_value().unwrap().1.close,101.);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn page_http_reuses_one_connection_and_never_resends() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let conns = std::sync::Arc::new(AtomicUsize::new(0));
+    let reqs = std::sync::Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (c2, r2) = (conns.clone(), reqs.clone());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let idx = c2.fetch_add(1, Ordering::SeqCst);
+            let r3 = r2.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 { return; }
+                    r3.fetch_add(1, Ordering::SeqCst);
+                    // First connection serves 3 pages then closes without notice.
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await;
+                    if idx == 0 && r3.load(Ordering::SeqCst) >= 3 { return; }
+                }
+            });
+        }
+    });
+    for _ in 0..3 {
+        PAGE_HTTP.get(&url).send().await.unwrap().bytes().await.unwrap();
+    }
+    assert_eq!(conns.load(Ordering::SeqCst), 1, "pages must share one TCP connection");
+    assert_eq!(reqs.load(Ordering::SeqCst), 3);
+    // Server closed the idle connection: the next page may dial anew but is sent once.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    PAGE_HTTP.get(&url).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(reqs.load(Ordering::SeqCst), 4, "no transparent resend");
+    server.abort();
 }
