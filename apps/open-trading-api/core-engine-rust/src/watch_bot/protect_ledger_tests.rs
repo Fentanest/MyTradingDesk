@@ -879,3 +879,95 @@ fn stop_cancel_uses_common_outcomes_never_error_prose() {
         assert!(matches!(StopCancelResult::from_result(Err(error)), StopCancelResult::Unknown(_)));
     }
 }
+
+#[test]
+fn every_contract_broker_releases_a_dead_buy_slot_and_keeps_live_ones() {
+    // Every broker in the shared stop contract must be covered here, so a new broker cannot skip release_from_history.
+    let contract: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../../../contracts/broker-stop-contract.json")).unwrap();
+    let mut contract_brokers: Vec<String> =
+        contract.keys().map(|key| key.split('/').next().unwrap().to_string()).collect();
+    contract_brokers.dedup();
+    assert_eq!(contract_brokers, ["kis", "kiwoom", "ls", "toss"]);
+
+    // (status, cancelled) -> released per broker/market; kis KR keys on status text, kis US/ls on the flag.
+    let dead = |provider: &str, is_us: bool| -> (String, bool) {
+        match (provider, is_us) {
+            ("kis", false) => ("cancelled".into(), false),
+            ("toss", _) => ("CANCELED".into(), false),
+            ("kiwoom", false) => ("취소".into(), true),
+            ("kiwoom", true) => ("주문거부".into(), false),
+            _ => ("".into(), true),
+        }
+    };
+    for provider in contract_brokers {
+        for is_us in [false, true] {
+            let run = |status: &str, cancelled: bool, filled_qty: u64| {
+                let mut fill = WatchBotFill {
+                    id: "buy".into(),
+                    timestamp: "2026-09-21T08:00:00+09:00".into(),
+                    stock_code: "005930".into(),
+                    side: "BUY".into(),
+                    provider: provider.to_uppercase(),
+                    order_id: Some("1".into()),
+                    ..Default::default()
+                };
+                reserve(&mut fill, WatchBotMoney::KRW);
+                let today = fill.buy_slot.as_ref().unwrap().date.clone();
+                release_from_history(
+                    &mut fill,
+                    &GatewayOrderHistoryOrder {
+                        order_no: "1".into(),
+                        status: status.into(),
+                        cancelled,
+                        filled_qty,
+                        ..Default::default()
+                    },
+                    &today,
+                    is_us,
+                );
+                fill.buy_slot.unwrap().state
+            };
+            let (status, cancelled) = dead(&provider, is_us);
+            assert_eq!(run(&status, cancelled, 0), Slot::Released, "{provider} us={is_us} dead");
+            assert_eq!(run(&status, cancelled, 1), Slot::Reserved, "{provider} us={is_us} partial fill");
+            assert_eq!(run("접수", false, 0), Slot::Reserved, "{provider} us={is_us} live");
+        }
+    }
+
+    for (status, expected) in [
+        ("취소", Slot::Released),
+        ("CANCELED", Slot::Released),
+        ("거부", Slot::Released),
+        ("주문거부", Slot::Released),
+        ("REJECTED", Slot::Released),
+        ("취소거부", Slot::Reserved),
+        ("정정거부", Slot::Reserved),
+        ("CANCEL_REJECTED", Slot::Reserved),
+        ("filled", Slot::Reserved),
+        ("확인", Slot::Reserved),
+        ("", Slot::Reserved),
+    ] {
+        for is_us in [false, true] {
+            // cancelled=true accompanies a rejected cancel in the worst case; it must not release.
+            let mut fill = WatchBotFill {
+                provider: "kiwoom".into(),
+                order_id: Some("1".into()),
+                buy_slot: Some(WatchBotBuySlot { date: "2026-09-21".into(), state: Slot::Reserved }),
+                ..Default::default()
+            };
+            release_from_history(
+                &mut fill,
+                &GatewayOrderHistoryOrder {
+                    order_no: "1".into(),
+                    status: status.into(),
+                    cancelled: status.contains("취소"),
+                    ..Default::default()
+                },
+                "2026-09-21",
+                is_us,
+            );
+            assert_eq!(fill.buy_slot.unwrap().state, expected, "kiwoom us={is_us} {status}");
+        }
+    }
+}

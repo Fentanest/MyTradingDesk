@@ -814,13 +814,11 @@ pub(super) fn normalize_upsert_request(
     request.market_session = normalize_market_session(request.market_session.as_deref(), money)?;
     if request.use_broker_stop {
         let market = if money.is_us() { "us" } else { "kr" };
-        if money.is_us()
-            && !core_engine_rust::broker_stop_contract::is_supported(&normalize_execution_provider(&request.execution_provider), market)
-        {
-            return Err(
-                "이 증권사의 미장 작업은 브로커 잔류 보호스톱을 지원하지 않습니다. 보호 손절가·보호 익절가만 사용해 주세요."
-                    .to_string(),
-            );
+        if !core_engine_rust::broker_stop_contract::is_supported(&normalize_execution_provider(&request.execution_provider), market) {
+            let label = if money.is_us() { "미장" } else { "국장" };
+            return Err(format!(
+                "이 증권사의 {label} 작업은 브로커 잔류 보호스톱을 지원하지 않습니다. 보호 손절가·보호 익절가만 사용해 주세요."
+            ));
         }
         if money.is_us() {
             if let Some(stop_price) = request.protective_stop_price {
@@ -1533,12 +1531,15 @@ mod b4_tests {
 
     #[test]
     fn broker_stop_admission_follows_the_shared_contract() {
-        for (symbol, exchange, session, provider, allowed) in [
-            ("AAPL", "NAS", "regular", "kiwoom", true),
-            ("AAPL", "NAS", "regular", "kis", false),
-            ("AAPL", "NAS", "regular", "ls", false),
-            ("AAPL", "NAS", "regular", "toss", true),
-            ("005930", "kospi", "J", "kis", true),
+        for (provider, symbol, exchange, session, market) in [
+            ("kis", "005930", "kospi", "J", "kr"),
+            ("kiwoom", "005930", "kospi", "J", "kr"),
+            ("ls", "005930", "kospi", "J", "kr"),
+            ("toss", "005930", "kospi", "J", "kr"),
+            ("kis", "AAPL", "NAS", "regular", "us"),
+            ("kiwoom", "AAPL", "NAS", "regular", "us"),
+            ("ls", "AAPL", "NAS", "regular", "us"),
+            ("toss", "AAPL", "NAS", "regular", "us"),
         ] {
             let mut request: UpsertWatchBotJobRequest = serde_json::from_value(serde_json::json!({
                 "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
@@ -1546,7 +1547,8 @@ mod b4_tests {
                 "execution_provider":provider, "use_broker_stop":true,
             })).unwrap();
             let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
-            assert_eq!(result.is_ok(), allowed, "{provider}/{symbol}: {result:?}");
+            let allowed = core_engine_rust::broker_stop_contract::is_supported(provider, market);
+            assert_eq!(result.is_ok(), allowed, "{provider}/{market}: {result:?}");
         }
         // B1: US broker-stop price must be exact to 4 decimal places and >= $0.0001.
         for (price, allowed) in [

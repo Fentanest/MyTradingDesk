@@ -87,6 +87,19 @@ pub(super) fn confirm(fill: &mut WatchBotFill) {
     }
 }
 
+/// Kiwoom reports cancel/reject only as free text (`ord_stat` KR, `prcs_stat_name` US).
+/// A rejected cancel/amend leaves the original buy alive, so it never proves release.
+fn kiwoom_buy_proven_dead(history: &GatewayOrderHistoryOrder) -> bool {
+    let status = history.status.trim();
+    let lower = status.to_ascii_lowercase();
+    if status.contains("취소거부") || status.contains("정정거부") || lower.contains("cancel_rejected") || lower.contains("cancel rejected") {
+        return false;
+    }
+    history.cancelled
+        || matches!(lower.as_str(), "canceled" | "cancelled" | "rejected")
+        || ["거부", "주문거부", "매수거부"].iter().any(|word| status.contains(word))
+}
+
 pub(super) fn release_from_history(
     fill: &mut WatchBotFill,
     history: &GatewayOrderHistoryOrder,
@@ -106,11 +119,13 @@ pub(super) fn release_from_history(
     {
         return;
     }
-    let proven = match fill.provider.as_str() {
+    let provider = fill.provider.trim().to_ascii_lowercase();
+    let proven = match provider.as_str() {
         "kis" if is_us => history.cancelled,
         "kis" => history.status == "cancelled",
         "ls" => slot.date == today && history.cancelled,
         "toss" => matches!(history.status.as_str(), "CANCELED" | "REJECTED"),
+        "kiwoom" => kiwoom_buy_proven_dead(history),
         _ => false,
     };
     if proven {
