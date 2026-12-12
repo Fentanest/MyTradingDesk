@@ -55,7 +55,7 @@ test("종목 차트의 끝나지 않는 요청은 실패 표시로 끝나고 화
     setLoading: (value: boolean) => { loading = value; }, setError: (value: string | null) => { error = value; },
     getDeskHistorySeries: (_args: Value, options: { signal: AbortSignal }) => { signal = options.signal; return pending.promise; },
     candlesRef: { current: [] }, candleRef: { current: null }, volumeRef: { current: null }, chartRef: { current: null },
-    directionColors: () => ({}), applyMarkers() {},
+    directionColors: () => ({}), applyMarkers() {}, applyCandles: (rows: unknown[]) => rows.length,
   });
   const cleanup = run();
   assert.equal(loading, true);

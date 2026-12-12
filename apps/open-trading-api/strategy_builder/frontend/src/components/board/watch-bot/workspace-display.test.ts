@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computeWorkspaceRisk } from "@/lib/watch-bot/risk";
 import type { WatchBotDashboardData } from "@/types/watch-bot";
-import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage, watchBotMessage } from "./workspace-display";
+import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage, watchBotMessage, formatCycleLatencyMs, watchBotStatusLabel } from "./workspace-display";
 import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { systemStateLabel } from "../../system/status-display";
 
@@ -178,4 +178,17 @@ test("DEGATE: 옛 평가 달력 문구와 실제 조회·주문 안전 사유를
   assert.equal(watchBotMessage("보호 기준 조회 실패"), "보호 기준 조회 실패");
   assert.equal(watchBotMessage("보호 기준 확인 대기 — 시세 구간 없음"), "보호 기준 확인 대기 — 시세 구간 없음");
   assert.equal(watchBotMessage("실주문 달력 미확인으로 전송 차단"), "실주문 달력 미확인으로 전송 차단");
+});
+
+test("formatCycleLatencyMs formats microseconds and rejects non-finite input", () => {
+  assert.equal(formatCycleLatencyMs(12_340), "12.3 ms");
+  assert.equal(formatCycleLatencyMs(1_230_000), "1.23 s");
+  assert.equal(formatCycleLatencyMs(null), "—");
+  assert.equal(formatCycleLatencyMs(Number.NaN), "—");
+});
+
+test("new block status codes never leak as raw English", () => {
+  for (const code of ["stale_candles", "stale_quote", "buy_halted", "cash_blocked", "limit_blocked", "overseas_equity_unconfirmed", "cost_unconfirmed", "account_unconfirmed", "rejected", "not_sent", "submission_unknown", "broker_stop_protection_gap", "broker_stop_rejected"]) {
+    assert.notEqual(watchBotStatusLabel(code), "기타", code);
+  }
 });

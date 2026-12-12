@@ -12,6 +12,13 @@ export function readGapLabel(microseconds: number | string | null | undefined): 
   return Number.isFinite(value) && value >= 0 ? `${formatNumber(value / 1_000_000, 1)}초` : "—";
 }
 
+/** 정수 마이크로초 → 읽기 쉬운 소요 시간. */
+export function formatCycleLatencyMs(micros?: number | null): string {
+  if (micros == null || !Number.isFinite(micros)) return "—";
+  const ms = micros / 1000;
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(1)} ms`;
+}
+
 export function formatWatchBotTime(value?: string | number | null): string {
   if (value == null || value === "") return "—";
   const text = typeof value === "number" ? new Date(value).toISOString() : value;
@@ -89,6 +96,17 @@ export function watchBotStatusLabel(value?: string | null): string {
     "n18_invalid_order_command": "잘못된 주문 명령 · 전송 차단",
     "orderbook_quality": "호가 확인 필요",
     "stale_quote": "시세 지연",
+    "stale_candles": "봉이 낡아 주문 보류",
+    "not_sent": "주문이 전송되지 않았습니다",
+    "orderbook_session_blocked": "호가 세션 제한",
+    "order_capability_blocked": "주문 지원 확인 필요",
+    "broker_stop_reconciliation_blocked": "보호 주문 내역 확인 중단",
+    "broker_stop_protection_gap": "보호 주문 공백",
+    "broker_stop_type_mismatch": "보호 주문 유형 불일치",
+    "broker_stop_rejected": "보호 주문 거절",
+    "broker_stop_not_sent": "보호 주문 전송 안 됨",
+    "broker_stop_submission_unknown": "보호 주문 접수 결과 미확인",
+    "broker_stop_submission_pending": "보호 주문 접수 확인 중",
     "us_exact_route_missing": "미국 주문 거래소를 확인해 주세요",
     "us_session_closed": "미국 거래 시간 아님",
     "venue_capability": "거래소 주문 지원 확인 필요",

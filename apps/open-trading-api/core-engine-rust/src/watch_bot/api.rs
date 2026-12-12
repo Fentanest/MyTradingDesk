@@ -533,7 +533,19 @@ pub(super) fn build_stock_detail_response(
             .cmp(&right.timestamp)
             .then_with(|| left.id.cmp(&right.id))
     });
+    let recent_blocks = job
+        .runtime
+        .recent_blocks_by_symbol
+        .get(&stock.code.trim().to_ascii_uppercase())
+        .cloned()
+        .unwrap_or_default();
     Some(WatchBotStockDetailResponse {
+        recent_blocks,
+        job_last_error: job.runtime.last_error.clone(),
+        job_buy_halt: job.runtime.buy_halt.clone(),
+        job_last_cycle_metrics: job.runtime.last_cycle_metrics.clone(),
+        protective_stop_price: job.config.protective_stop_price,
+        protective_take_profit_price: job.config.protective_take_profit_price,
         user_id: user_id.to_string(),
         mode: normalize_mode_str(mode),
         workspace_kind: normalize_workspace_kind(workspace_kind),

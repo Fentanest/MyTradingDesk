@@ -537,6 +537,10 @@ pub struct WatchBotJobRuntime {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_sources:
         Option<BTreeMap<String, crate::c1_preparation::observation::SourceIdentity>>,
+    /// Job-owned bounded history of blocked/rejected order attempts per symbol.
+    /// Merged only by the workspace commit path and broker-stop persistence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recent_blocks_by_symbol: BTreeMap<String, Vec<WatchBotBlockRecord>>,
     #[serde(flatten)]
     pub protection: WatchBotProtection,
     /// Workspace-allocated revision of the complete persisted job. Evaluation
@@ -1953,6 +1957,10 @@ pub struct WatchBotJobSummary {
     pub protective_stop_price: Option<f64>,
     #[serde(default)]
     pub protective_take_profit_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_halt: Option<WatchBotBuyHalt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_cycle_metrics: Option<super::cycle_metrics::CycleMetrics>,
     pub status: String,
     pub last_run_at: Option<String>,
     pub next_run_at: Option<String>,
@@ -2139,6 +2147,29 @@ pub struct WatchBotStockDetailResponse {
     pub order_timeline: Vec<WatchBotOrderTimelineEntry>,
     pub journal_entries: Vec<WatchBotJournalEntry>,
     pub events: Vec<WatchBotEvent>,
+    #[serde(default)]
+    pub recent_blocks: Vec<WatchBotBlockRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_buy_halt: Option<WatchBotBuyHalt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_last_cycle_metrics: Option<super::cycle_metrics::CycleMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protective_stop_price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protective_take_profit_price: Option<f64>,
+}
+
+/// One merged blocked/rejected order-attempt entry (job-owned, bounded).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchBotBlockRecord {
+    pub timestamp: String,
+    pub first_seen_at: String,
+    pub count: u32,
+    pub signal_label: String,
+    pub status: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Default)]

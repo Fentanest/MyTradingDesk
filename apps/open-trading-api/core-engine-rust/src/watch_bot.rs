@@ -138,7 +138,7 @@ use self::model::{
 pub use self::model::{
     ApprovalDecisionRequest, ApprovalPolicyAdmissionRequest, JobActionRequest, ProtectRebaseRequest,
     JournalUpsertRequest, KillSwitchRequest, OwnershipAdmissionRequest, UpsertWatchBotJobRequest,
-    WatchBotAccountPosition, WatchBotAccountSnapshot, WatchBotApprovalCandidate,
+    WatchBotAccountPosition, WatchBotAccountSnapshot, WatchBotApprovalCandidate, WatchBotBlockRecord,
     WatchBotCreateIntentRecord,
     WatchBotDashboardResponse, WatchBotDashboardStockRow, WatchBotEquityPoint,
     WatchBotEffectivePolicyView, WatchBotEquityTailPoint, WatchBotEvent, WatchBotExecutionPlan,

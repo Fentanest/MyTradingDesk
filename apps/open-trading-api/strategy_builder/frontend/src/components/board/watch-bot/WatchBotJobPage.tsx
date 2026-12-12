@@ -2,7 +2,7 @@
 import { WatchBotBrokerStopProtection } from "./WatchBotBrokerStopProtection";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
-import { watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { formatCycleLatencyMs, watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
 // N7-F renders persisted quote protection in the existing status area.
 // A candle-backed last_price is not evidence that software protection is active.
@@ -159,6 +159,24 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
               hint={job.runtime.last_error ? "실행 실패" : undefined}
             />
           </div>
+          {job.runtime.last_error ? (
+            <p className="ds-caption" style={{ marginTop: 8, color: "var(--ds-danger)", overflowWrap: "anywhere" }}>
+              실행 오류 · {watchBotMessage(job.runtime.last_error)}
+            </p>
+          ) : null}
+          {job.runtime.buy_halt ? (
+            <p className="ds-caption" style={{ marginTop: 8, color: "var(--ds-danger)" }}>
+              매수 보류 · {watchBotMessage(job.runtime.buy_halt.reason)} · {formatDateTime(job.runtime.buy_halt.since)}부터
+            </p>
+          ) : null}
+          {job.runtime.last_cycle_metrics ? (
+            <p className="ds-caption" style={{ marginTop: 8 }}>
+              최근 평가 소요 {formatCycleLatencyMs(job.runtime.last_cycle_metrics.logical_cycle_total ?? job.runtime.last_cycle_metrics.evaluation_attempt_total)}
+              {" "}(이력·봉 {formatCycleLatencyMs(job.runtime.last_cycle_metrics.stages.store_history)}
+              {" · "}지표·그래프 {formatCycleLatencyMs(job.runtime.last_cycle_metrics.stages.indicators_graph)}
+              {" · "}주문 전송 {formatCycleLatencyMs(job.runtime.last_cycle_metrics.stages.order_transport)})
+            </p>
+          ) : null}
           <p className="ds-caption" style={{ marginTop: 8 }}>
             {watchBotMessage(job.runtime.recovery_note ?? job.runtime.last_checkpoint_message)}
           </p>
@@ -368,7 +386,7 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                       {stock.protect?.gap && <div>보호 주문 상태를 확인하지 못했습니다</div>}
                       <WatchBotBrokerStopProtection state={stock.broker_stop_protection} ownershipMismatch={job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed"} />
                       {job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed" && <div>계좌 불일치: 자동 주문 보류</div>}
-                      {job.runtime.buy_halt && <div>매수 보류</div>}
+                      {job.runtime.buy_halt && <div>매수 보류 · {watchBotMessage(job.runtime.buy_halt.reason)}</div>}
                       {stock.last_order_message && <div>{watchBotMessage(stock.last_order_message)}</div>}
                       {stock.protect?.gap && <button className="ds-btn ds-btn--secondary" onClick={() => { setRebaseCode(stock.code); setReason(""); setError(""); }}>보호 추적 재기준</button>}
 
