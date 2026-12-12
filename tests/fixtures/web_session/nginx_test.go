@@ -367,6 +367,7 @@ func TestHTTPNavigationHostAndForbidden(t *testing.T) {
 	}
 	request(t, "GET", "/api/fixture", "", "", html, 401)
 	request(t, "GET", "/auth/other", "", "", html, 401)
+	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "text/html", "Next-Router-Prefetch": "1"}, 401)
 	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "application/json"}, 401)
 	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "text/html", "Sec-Fetch-Mode": "cors"}, 401)
 	before := len(f.snapshot())

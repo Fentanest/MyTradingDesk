@@ -56,6 +56,9 @@ func TestWebAuthDisabledGuard(t *testing.T) {
 		{"domain", webTestOrigin, false},
 		{"bogus", webTestOrigin, false},
 		{"", "", true},
+		{"lan", "http://8.8.8.8:8080", false},
+		{"lan", "", false},
+		{"", "http://8.8.8.8:8080", false},
 	} {
 		o, _ := newTestOperatorControl(t)
 		s := NewWebSessionsForMode(o, c.mode, c.origin)

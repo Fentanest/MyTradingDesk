@@ -171,8 +171,11 @@ func validWebOrigin(mode, origin string) bool {
 func authDisabledForbidden(mode, origin string) bool {
 	switch mode {
 	case "":
-		return false
+		return origin != ""
 	case "lan":
+		if !validWebOrigin("lan", origin) {
+			return true
+		}
 		authority := strings.TrimPrefix(origin, "http://")
 		if i := strings.LastIndex(authority, "]"); i >= 0 {
 			authority = authority[:i+1]
@@ -534,7 +537,6 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if !s.hostOK(string(c.Context().Host())) {
 		return webSessionError(c, 403, "csrf_rejected")
 	}
-	s.clearOtherModeCookie(c)
 	// Include parsing, verification and issuance in the same critical section
 	// as logout-all: an earlier verified login cannot resurrect a revoked store.
 	s.mu.Lock()
@@ -553,6 +555,7 @@ func (s *WebSessions) login(c *fiber.Ctx) error {
 	if !s.csrf(c, c.Method(), "") {
 		return webSessionError(c, 403, "csrf_rejected")
 	}
+	s.clearOtherModeCookie(c)
 	kept := s.attempts[:0]
 	minuteCount := 0
 	for _, at := range s.attempts {
@@ -644,7 +647,6 @@ func (s *WebSessions) logout(all bool) fiber.Handler {
 		if !s.hostOK(string(c.Context().Host())) {
 			return webSessionError(c, 403, "csrf_rejected")
 		}
-		s.clearOtherModeCookie(c)
 		id, present, valid := s.sessionID(c)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -656,6 +658,7 @@ func (s *WebSessions) logout(all bool) fiber.Handler {
 		if !s.csrf(c, c.Method(), "") {
 			return webSessionError(c, 403, "csrf_rejected")
 		}
+		s.clearOtherModeCookie(c)
 		if all {
 			for key := range s.sessions {
 				s.remove(key)
