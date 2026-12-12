@@ -670,6 +670,18 @@ impl Drop for TempFile {
     }
 }
 static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// One-time nonce per process boot: hex PID + 16-hex-digit nanoseconds since epoch.
+// Survives PID reuse across container restarts because the timestamp differs.
+static PROCESS_NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+fn process_nonce() -> &'static str {
+    PROCESS_NONCE.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        format!("{:x}-{:016x}", std::process::id(), nanos)
+    })
+}
 // Write the bytes to a unique temp name, flush them, then rename over `path`.
 // The directory entry is flushed separately (sync_dir_entry) so one commit with
 // several files pays for one directory sync.
@@ -687,7 +699,7 @@ fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().context("invalid cache file name")?.to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", process_nonce()));
     let mut guard = TempFile(Some(tmp.clone()));
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(bytes)?;
@@ -1180,16 +1192,17 @@ fn scan_coordinate(root: &str, path: &Path) -> Result<Candidate> {
         stamp: stamp_of(&index_at(path)),
     })
 }
-// A temp name is `.{file}.tmp-{pid}-{seq}`. A temp from another process id is a
-// crash leftover (this process unlinks its own on failure), so it is removed
-// instead of lingering outside every capacity count.
+// A temp name is `.{file}.tmp-{nonce}-{seq}` where nonce is `{hex_pid}-{hex_nanos}`.
+// Files not matching the current boot's nonce (including old PID-only format) are
+// crash leftovers; remove them so they never inflate the capacity count.
 fn remove_crashed_temps(dir: &Path) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
-    let own = std::process::id().to_string();
+    let nonce = process_nonce();
+    let own_prefix = format!("{nonce}-");
     for e in read.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some((_, tail)) = name.starts_with('.').then(|| name.rsplit_once(".tmp-")).flatten() else { continue };
-        if tail.split('-').next() != Some(own.as_str()) && e.file_type().is_ok_and(|t| t.is_file()) {
+        if !tail.starts_with(own_prefix.as_str()) && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
     }

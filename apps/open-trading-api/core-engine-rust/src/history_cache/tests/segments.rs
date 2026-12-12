@@ -2613,7 +2613,9 @@ async fn repair_mock() -> (String, tokio::task::JoinHandle<()>) {
     (url, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// single-thread runtime: spawn_blocking goes to the blocking pool while the
+// heartbeat task runs on the one async thread; inlining the write (M3) blocks it.
+#[tokio::test(flavor = "current_thread")]
 async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers() {
     let root = Root::new();
     for i in 0..1200 {
@@ -2685,9 +2687,13 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     eprintln!("L14B perf: jitter_max={jitter:?} write_p95={p95:?} full_scans_during_writes={}", scans_of() - scans);
     assert_eq!(scans_of(), scans, "page writes must not rescan the cache");
     eprintln!("L14B perf: control jitter={control_jitter:?}");
+    // On current_thread: blocking() offloads writes so the heartbeat task runs
+    // freely; inlining the write (M3) would block the single async thread for the
+    // entire write duration, making jitter ≈ write_p95. Require jitter to be less
+    // than half the measured write time (the same comparison fails with M3).
     assert!(
-        jitter < std::time::Duration::from_millis(50) + control_jitter,
-        "async heartbeat stalled: {jitter:?} (idle control {control_jitter:?})"
+        jitter * 2 < p95.max(std::time::Duration::from_millis(5)),
+        "async heartbeat stalled: jitter={jitter:?} write_p95={p95:?} (control={control_jitter:?})"
     );
     // Page write cost is dominated by rewriting the date bucket part (debug build,
     // shared host), so p95 is reported, not asserted. What this change owns is
@@ -2747,12 +2753,25 @@ fn crashed_temp_files_are_removed_by_the_next_scan_and_own_ones_are_kept() {
     let root = Root::new();
     let usage = Path::new(&root.0).join("history-cache/usage-v1");
     std::fs::create_dir_all(&usage).unwrap();
-    let stale = usage.join(format!(".x.tmp-{}-1", std::process::id().wrapping_add(7)));
-    let live = usage.join(format!(".y.tmp-{}-1", std::process::id()));
-    std::fs::write(&stale, b"1").unwrap();
-    std::fs::write(&live, b"1").unwrap();
+    // Old PID-only format (pre-nonce crash leftover): decimal PID, no boot nonce.
+    let old_pid_format = usage.join(format!(".x.tmp-{}-1", std::process::id().wrapping_add(7)));
+    // Same hex PID but a different nonce timestamp (simulates PID reuse after reboot).
+    // Use 0000000000000000 which cannot be the real nonce (year 2026 nanos > 0).
+    let fake_nonce = if !process_nonce().ends_with("0000000000000000") {
+        format!("{:x}-0000000000000000", std::process::id())
+    } else {
+        format!("{:x}-ffffffffffffffff", std::process::id())
+    };
+    let same_pid_old_nonce = usage.join(format!(".x.tmp-{fake_nonce}-99"));
+    // Current boot's nonce — must survive.
+    let own = usage.join(format!(".y.tmp-{}-1", process_nonce()));
+    std::fs::write(&old_pid_format, b"1").unwrap();
+    std::fs::write(&same_pid_old_nonce, b"1").unwrap();
+    std::fs::write(&own, b"1").unwrap();
     scan_full(&root.0).unwrap();
-    assert!(!stale.exists() && live.exists());
+    assert!(!old_pid_format.exists(), "old PID-only format must be removed");
+    assert!(!same_pid_old_nonce.exists(), "same-PID but different-nonce file must be removed");
+    assert!(own.exists(), "own nonce file must be kept");
 }
 
 #[test]
@@ -2781,6 +2800,19 @@ async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_i
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     *HOLD_WRITE.lock().unwrap() = Some((r.key.file_id().unwrap(), entered_tx, release.clone()));
+    // Drop guard: unblocks any waiting write thread and clears HOLD_WRITE even on panic.
+    let _hold_guard = {
+        struct G(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+        impl Drop for G {
+            fn drop(&mut self) {
+                *HOLD_WRITE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let (open, cv) = &*self.0;
+                *open.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cv.notify_all();
+            }
+        }
+        G(release.clone())
+    };
     let now = Utc::now().timestamp_millis();
     let c = super::super::control::Control {
         request_id: "cancel-hold".into(), owner_id: "cancel-hold-owner".into(),
@@ -2859,6 +2891,33 @@ fn atomic_write_leaves_no_unique_temp_file_and_a_new_empty_coordinate_is_not_cre
     let empty = request("EMPTYCHK");
     segments::write_received(&root.0, &empty, &provider::Batch::default(), None).unwrap();
     assert!(!segments::base(&root.0).join(empty.key.file_id().unwrap()).exists());
+}
+
+// M1c: a closure passed to blocking() must not be called when the request was
+// already cancelled before blocking() was entered (InFlight::cancelled() == true).
+#[tokio::test(flavor = "current_thread")]
+async fn m1c_cancelled_before_blocking_entry_skips_the_write_closure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let now = Utc::now().timestamp_millis();
+    let c = super::super::control::Control {
+        request_id: "m1c-cancel-test".into(),
+        owner_id: "m1c-cancel-owner".into(),
+        started_at_ms: now,
+        deadline_ms: now + 20_000,
+    };
+    // Register, then signal cancellation before blocking() is entered.
+    super::super::control::register(&c, false).unwrap();
+    super::super::control::finish(&c);
+    let started = Arc::new(AtomicBool::new(false));
+    let flag = started.clone();
+    let result = super::super::control::CURRENT
+        .scope(c, super::super::blocking(move || {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        }))
+        .await;
+    assert!(result.is_err(), "blocking() must return error when cancelled before entry");
+    assert!(!started.load(Ordering::Relaxed), "write closure must not start when already cancelled (M1c)");
 }
 
 #[path = "segments_finality.rs"]
