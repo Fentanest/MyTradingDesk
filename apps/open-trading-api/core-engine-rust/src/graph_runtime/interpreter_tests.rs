@@ -1210,6 +1210,80 @@ mod tests {
     }
 
     #[test]
+    fn builder_plan_rejects_malformed_expression_before_runtime() {
+        let builder = json!({"algorithm":{"graph":{
+            "entryTrigger":"bar_close",
+            "nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"cond_bad","kind":"condition","title":"c",
+                 "data":{"mode":"expression","expression":"close > 1 2"}},
+                {"id":"buy","kind":"action","title":"b","data":{"action":"buy"}}
+            ],
+            "edges":[
+                {"source":"trigger","target":"cond_bad"},
+                {"source":"cond_bad","target":"buy","branch":"true"}
+            ]
+        }}});
+        let err = crate::graph_runtime::model::build_plan_from_builder_state(&builder, &BTreeMap::new())
+            .unwrap_err();
+        assert!(err.contains("cond_bad") && err.contains("위치"), "{err}");
+    }
+
+    #[test]
+    fn entry_expression_error_fails_closed_but_does_not_block_protective_exit() {
+        let node = |id: &str, kind: &str, data: Vec<(&str, Value)>| RuntimeGraphNode {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            title: id.to_string(),
+            data: Map::from_iter(data.into_iter().map(|(k, v)| (k.to_string(), v))),
+        };
+        let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+            source: source.to_string(),
+            target: target.to_string(),
+            branch: branch.map(str::to_string),
+        };
+        let plan = crate::graph_runtime::model::build_plan(
+            "bar_close".to_string(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            RuntimeRiskSettings { trailing_stop_pct: Some(5.0), ..RuntimeRiskSettings::default() },
+            vec![
+                node("trigger", "trigger", vec![("trigger", Value::String("bar_close".into()))]),
+                node("entry", "condition", vec![
+                    ("mode", Value::String("expression".into())),
+                    ("expression", Value::String("no_such_fn(1) > 0".into())),
+                ]),
+                node("buy", "action", vec![("action", Value::String("buy".into()))]),
+                node("risk", "risk", vec![("rule", Value::String("trailing_stop".into()))]),
+                node("sell", "action", vec![("action", Value::String("sell".into()))]),
+            ],
+            vec![
+                edge("trigger", "entry", None),
+                edge("entry", "buy", Some("true")),
+                edge("trigger", "risk", None),
+                edge("risk", "sell", Some("true")),
+            ],
+        )
+        .expect("plan");
+        let candles = vec![
+            Candle::new(1, 100.0, 100.0, 99.0, 100.0, 100.0),
+            Candle::new(2, 110.0, 120.0, 109.0, 110.0, 100.0),
+        ];
+        // Flat: entry expression error is surfaced, not turned into Hold.
+        let flat = evaluate_graph_plan(&plan, &WatchBotStockRuntime::default(), &candles);
+        assert!(flat.is_err(), "{flat:?}");
+        assert!(flat.unwrap_err().contains("entry"));
+        // Holding with the trailing stop hit: the exit still fires.
+        let mut row = WatchBotStockRuntime::default();
+        row.graph_state = BTreeMap::from([
+            ("position_state".to_string(), Value::String("in_position".to_string())),
+            ("highest_since_entry".to_string(), Value::from(120.0)),
+        ]);
+        let held = evaluate_graph_plan(&plan, &row, &candles).expect("exit signal");
+        assert!(matches!(held.action, Action::Sell));
+    }
+
+    #[test]
     fn graph_plan_time_stop_risk_node_exits_after_max_bars() {
         let plan = risk_sell_plan("time_stop", vec![("max_bars", Value::from(3))]);
         // Five contiguous daily bars; entry stamped on the first one.

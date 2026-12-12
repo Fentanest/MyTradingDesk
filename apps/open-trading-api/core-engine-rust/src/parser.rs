@@ -886,6 +886,24 @@ fn validate_graph_nodes(
             }
         }
 
+        let expression_fields: &[&str] = match node.kind.as_str() {
+            "condition" if yaml_string(node.data.get("mode")).as_deref() == Some("expression") => {
+                &["expression"]
+            }
+            "state" => &["write_expression"],
+            _ => &[],
+        };
+        for field in expression_fields {
+            if let Some(text) = yaml_string(node.data.get(*field)) {
+                if let Err(error) = crate::graph_runtime::expression::validate_expression(&text) {
+                    errors.push(format!(
+                        "EXPRESSION_INVALID: strategy.graph.nodes[{index}] ({}).data.{field}: {error}",
+                        node.id
+                    ));
+                }
+            }
+        }
+
         if node.kind == "state" {
             let variable_name = yaml_string(node.data.get("variable"));
             if let Some(variable_name) = variable_name {
@@ -1348,6 +1366,36 @@ strategy:
             .errors
             .iter()
             .any(|item| item.contains("unknown state variable")));
+    }
+
+    #[test]
+    fn validate_rejects_malformed_graph_expression_with_node_and_position() {
+        let yaml = r#"
+version: "1.0"
+metadata:
+  name: "Bad Expr"
+strategy:
+  id: "bad_expr"
+  category: "custom"
+  version: 2
+  builder_mode: algorithm_graph
+  graph:
+    nodes:
+      - id: cond_bad
+        kind: condition
+        title: "Cond"
+        data:
+          mode: expression
+          expression: "close > 1 foo rsi < 30"
+    edges: []
+"#;
+        let parsed = parse_yaml_str(yaml).expect("parse");
+        let report = validate(&parsed);
+        assert!(!report.valid);
+        assert!(report
+            .errors
+            .iter()
+            .any(|item| item.contains("cond_bad") && item.contains("위치 10") && item.contains("foo")));
     }
 
     #[test]
