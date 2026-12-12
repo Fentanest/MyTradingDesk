@@ -2169,13 +2169,13 @@ mod tests {
         let base = build_indicator_cache(&plan, &candles, None);
         // The session-blind cache groups by KST date and folds premarket into the range.
         assert_eq!(base["orb"][2], 502.0);
-        let replaced = session_opening_range_cache(&plan, &candles, None, &us_orb_state("regular"), &base).unwrap();
+        let replaced = session_opening_range_cache(&plan, &candles, None, &us_orb_state("regular"), &base, None).unwrap();
         assert!(replaced["orb"][..68].iter().all(|v| v.is_nan()));
         assert_eq!(replaced["orb"][68], 102.0);
         assert_eq!(replaced["orb"][71], 102.0);
         // Other aliases are carried over untouched.
         assert_eq!(replaced["sma3"][10].to_bits(), base["sma3"][10].to_bits());
-        let premarket = session_opening_range_cache(&plan, &candles, None, &us_orb_state("premarket"), &base).unwrap();
+        let premarket = session_opening_range_cache(&plan, &candles, None, &us_orb_state("premarket"), &base, None).unwrap();
         assert_eq!(premarket["orb"][2], 502.0);
         assert!(premarket["orb"][66].is_nan());
         // Non-US selections and date bars keep the plain cache.
@@ -2183,11 +2183,41 @@ mod tests {
             ("__n2_session_timezone".to_string(), json!("Asia/Seoul")),
             ("__n2_market_session".to_string(), json!("J")),
         ]);
-        assert!(session_opening_range_cache(&plan, &candles, None, &kr, &base).is_none());
+        assert!(session_opening_range_cache(&plan, &candles, None, &kr, &base, None).is_none());
         let mut date_bars = us_orb_state("regular");
         date_bars.insert("__historical_date_bars".into(), json!(true));
-        assert!(session_opening_range_cache(&plan, &candles, None, &date_bars, &base).is_none());
-        assert!(session_opening_range_cache(&plan, &candles, None, &BTreeMap::new(), &base).is_none());
+        assert!(session_opening_range_cache(&plan, &candles, None, &date_bars, &base, None).is_none());
+        assert!(session_opening_range_cache(&plan, &candles, None, &BTreeMap::new(), &base, None).is_none());
+    }
+
+    /// Calendar-aligned replay (`replay_alignment` set) must scope `opening_range_*`
+    /// to the selected US window too, not fall back to the KST-date premarket fold.
+    #[test]
+    fn us_session_rescopes_opening_range_under_replay_alignment() {
+        let candles = us_orb_bars();
+        let plan = crate::graph_runtime::model::build_plan("bar_close".into(),
+            BTreeMap::new(), BTreeMap::new(), Default::default(),
+            vec![indicator_node("n1", "orb", "opening_range", Some("high"), &[("opening_bars", json!(3))])],
+            Vec::new()).unwrap();
+        let base = build_indicator_cache(&plan, &candles, None);
+        assert_eq!(base["orb"][2], 502.0);
+        let context = RuntimeSeriesContext {
+            base_timeframe: "5m".to_string(),
+            series: HashMap::new(),
+            benchmarks: HashMap::new(),
+            benchmark_errors: HashMap::new(),
+        };
+        let replaced = session_opening_range_cache(
+            &plan, &candles, Some(&context), &us_orb_state("regular"), &base,
+            Some((&candles, &context)),
+        ).unwrap();
+        assert!(replaced["orb"][..68].iter().all(|v| v.is_nan()));
+        assert_eq!(replaced["orb"][68], 102.0);
+        assert_eq!(replaced["orb"][71], 102.0);
+        // Without a US session the aligned replay keeps the supplied cache.
+        assert!(session_opening_range_cache(
+            &plan, &candles, Some(&context), &BTreeMap::new(), &base, Some((&candles, &context)),
+        ).is_none());
     }
 
     /// End to end through `evaluate_graph_plan_with_session_context`: a regular-session

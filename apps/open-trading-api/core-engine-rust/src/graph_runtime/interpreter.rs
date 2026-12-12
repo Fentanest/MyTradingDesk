@@ -501,6 +501,7 @@ fn session_opening_range_cache(
     series_context: Option<&RuntimeSeriesContext>,
     state: &BTreeMap<String, Value>,
     base: &HashMap<String, Vec<f64>>,
+    replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
 ) -> Option<HashMap<String, Vec<f64>>> {
     if state.get("__historical_date_bars").and_then(Value::as_bool) == Some(true)
         || indicators::us_opening_session_code(
@@ -533,7 +534,16 @@ fn session_opening_range_cache(
         if !is_opening_range {
             continue;
         }
-        if let Some((alias, series)) = indicator_node_series_with_state(node, &plan.params, candles, series_context, state) {
+        // Calendar-aligned replay keeps original bar labels for the calculation and
+        // aligns on the visible decision axis, exactly like the indicator cache it replaces.
+        let resolved = match (replay_alignment, series_context) {
+            (Some((decisions, original)), Some(visible)) => indicator_node_series_for_mode(
+                node, &plan.params, candles, Some(original), true, None,
+                Some(ReplayAlignment { context: visible, base: decisions, output: decisions }), Some(state),
+            ),
+            _ => indicator_node_series_with_state(node, &plan.params, candles, series_context, state),
+        };
+        if let Some((alias, series)) = resolved {
             replaced.get_or_insert_with(|| base.clone()).insert(alias, series);
         }
     }
@@ -1026,7 +1036,7 @@ fn evaluate_scoped_condition_node(
         .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
         .filter_map(|n| match (replay_alignment, series_context) {
             (Some((_, original)), Some(visible)) => indicator_node_series_for_mode(
-                n, &plan.params, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), None,
+                n, &plan.params, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), Some(state),
             ),
             _ => indicator_node_series_for_mode(
                 n, &plan.params, candles, series_context, false, Some(end), None, Some(state),
@@ -2147,11 +2157,8 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     // The prepared/plain caches are built without the session selection. When the
     // evaluation carries a US session, re-resolve only the session-dependent
     // `opening_range_*` aliases from the current visible prefix.
-    let session_indicator_cache = if replay_alignment.is_some() {
-        None
-    } else {
-        session_opening_range_cache(plan, candles, series_context, &effective_state, indicator_cache)
-    };
+    let session_indicator_cache =
+        session_opening_range_cache(plan, candles, series_context, &effective_state, indicator_cache, replay_alignment);
     let indicator_cache = session_indicator_cache.as_ref().unwrap_or(indicator_cache);
     let mut actions = plan
         .nodes
