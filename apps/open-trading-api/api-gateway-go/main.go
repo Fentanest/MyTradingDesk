@@ -253,8 +253,11 @@ func main() {
 		if deps.PortfolioGeneration != nil {
 			_ = deps.PortfolioGeneration.Close()
 		}
+		deps.OrderReconcile.Close()
 		log.Fatal(err)
 	}
+	// Graceful shutdown: let in-flight reconcile ledger writes finish.
+	deps.OrderReconcile.Close()
 }
 
 func gatewayFiberConfig() fiber.Config {
