@@ -601,6 +601,7 @@ case "${MODE}" in
   apply-access)
     # 이미지 재빌드 없이 접속 방식만 반영: web 을 먼저 내리고 api → web 순으로 다시 만든다.
     export_owner_secret_fingerprints
+    verify_images
     compose stop web-gateway
     compose up -d --no-deps --force-recreate --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}" api-gateway
     compose up -d --no-deps --force-recreate --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}" web-gateway

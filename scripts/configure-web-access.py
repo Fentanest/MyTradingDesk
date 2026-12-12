@@ -194,8 +194,16 @@ def auth_disabled(environ: dict, env_file: Path | None) -> bool:
         return False
     try:
         for line in env_file.read_text("utf-8").splitlines():
-            key, sep, value = line.strip().partition("=")
-            if sep and key == "WTS_AUTH_DISABLED" and value.strip().strip("'\"") == "true":
+            stripped = re.sub(r"^export\s+", "", line.strip())
+            key, sep, raw = stripped.partition("=")
+            if not sep or key.strip() != "WTS_AUTH_DISABLED":
+                continue
+            raw = raw.strip()
+            if raw[:1] in ("'", '"') and raw.find(raw[0], 1) > 0:
+                value = raw[1:raw.find(raw[0], 1)]
+            else:
+                value = raw.split("#", 1)[0]
+            if value.strip() == "true":
                 return True
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError("env 파일을 읽지 못했습니다(값은 출력하지 않습니다).") from exc
@@ -315,6 +323,9 @@ def main(argv=None, probes=None, runner=subprocess.run, environ=None) -> int:
     parser.add_argument("--tag")
     parser.add_argument("--dev", action="store_true")
     args = parser.parse_args(argv)
+    if args.apply and (args.config, args.output, args.env_file) != (DEFAULT_CONFIG, DEFAULT_OUTPUT, DEFAULT_ENV):
+        print("접속 설정 오류: --apply 는 기본 경로(--config·--output·--env-file)만 쓸 수 있습니다.\n" + KEEP_MSG, file=sys.stderr)
+        return 1
     try:
         v = verify_access(args.config, args.env_file, probes, environ)
         if args.check:

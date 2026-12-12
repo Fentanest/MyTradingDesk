@@ -1326,6 +1326,8 @@ def test_apply_access_recreates_api_then_web_without_rebuild_and_keeps_fingerpri
                            ["up", "-d", "--no-deps", *wait, "api-gateway"],
                            ["up", "-d", "--no-deps", *wait, "web-gateway"]]
         assert any(r[:1] == ["compose"] and "compose.generated.json" in " ".join(r) for r in records)
+        stop_at = next(i for i, r in enumerate(records) if r[0] == "compose" and _tail_after_files(r)[:2] == ["stop", "web-gateway"])
+        assert any(r[:2] == ["image", "inspect"] for r in records[:stop_at]), "이미지 검사는 web-gateway 정지 앞이어야 한다"
         calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
         assert all(c["fingerprints"] == first for c in calls if "up" in c["args"])
     # configure-web-access.py --apply delegates to the same single path.

@@ -241,7 +241,33 @@ def test_render_rejects_symlinked_output(tmp_path):
     assert not list(real.iterdir())
 
 
-def test_apply_delegates_to_deploy_script_only(tmp_path):
+def _use_default_paths(monkeypatch, tmp_path):
+    monkeypatch.setattr(cwa, "DEFAULT_CONFIG", tmp_path / "access.conf")
+    monkeypatch.setattr(cwa, "DEFAULT_OUTPUT", tmp_path / "out/compose.generated.json")
+    monkeypatch.setattr(cwa, "DEFAULT_ENV", tmp_path / "env")
+
+
+@pytest.mark.parametrize("flag,idx", [("--config", 0), ("--output", 1), ("--env-file", 2)])
+def test_apply_rejects_non_default_paths(tmp_path, monkeypatch, capsys, flag, idx):
+    _use_default_paths(monkeypatch, tmp_path)
+    write_conf(tmp_path, "lan", "http://192.168.10.20:8080")
+    calls = []
+    argv = ["--apply", flag, str(tmp_path / "other")]
+    assert cwa.main(argv, FakeProbes(), lambda *a, **k: calls.append(a), {}) == 1
+    assert calls == [] and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("flag", ["--check", "--render"])
+@pytest.mark.parametrize("mode,origin", GUARD_REJECT)
+@pytest.mark.parametrize("line", ["export WTS_AUTH_DISABLED=true", "WTS_AUTH_DISABLED = true",
+                                  "WTS_AUTH_DISABLED=true # dev", 'WTS_AUTH_DISABLED="true"  # dev'])
+def test_auth_disabled_guard_matches_compose_dotenv_notations(tmp_path, flag, mode, origin, line):
+    assert run(tmp_path, mode, origin, flag, env_text=line + "\n") == 1
+    assert not (tmp_path / "out").exists()
+
+
+def test_apply_delegates_to_deploy_script_only(tmp_path, monkeypatch):
+    _use_default_paths(monkeypatch, tmp_path)
     calls = []
 
     def runner(cmd, **kwargs):
@@ -255,7 +281,8 @@ def test_apply_delegates_to_deploy_script_only(tmp_path):
     assert "docker compose" not in SCRIPT.read_text("utf-8").replace("독자 docker compose up 금지", "")
 
 
-def test_apply_does_not_run_when_check_fails(tmp_path):
+def test_apply_does_not_run_when_check_fails(tmp_path, monkeypatch):
+    _use_default_paths(monkeypatch, tmp_path)
     calls = []
     assert run(tmp_path, "lan", "http://8.8.8.8", "--apply", runner=lambda *a, **k: calls.append(a)) == 1
     assert calls == []
