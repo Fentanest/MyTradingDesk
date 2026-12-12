@@ -25,16 +25,23 @@ RUST = ROOT / "apps/open-trading-api/core-engine-rust"
 class WTSStartupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        output = subprocess.check_output([
-            "cargo", "build", "--offline", "--locked", "-j", "4",
-            "--bin", "core-engine-rust", "--message-format=json",
-        ], cwd=RUST, text=True)
-        artifacts = {row["executable"] for line in output.splitlines()
-                     if (row := json.loads(line)).get("reason") == "compiler-artifact"
-                     and row.get("executable")
-                     and row.get("target", {}).get("name") == "core-engine-rust"}
-        assert len(artifacts) == 1, artifacts
-        cls.binary = artifacts.pop()
+        configured = os.environ.get("MTD_CORE_BIN", "").strip()
+        if configured:
+            binary_path = Path(configured).resolve()
+            if not binary_path.is_file() or not os.access(binary_path, os.X_OK):
+                raise RuntimeError(f"MTD_CORE_BIN is not an executable file: {binary_path}")
+            cls.binary = str(binary_path)
+        else:
+            output = subprocess.check_output([
+                "cargo", "build", "--offline", "--locked", "-j", "4",
+                "--bin", "core-engine-rust", "--message-format=json",
+            ], cwd=RUST, text=True)
+            artifacts = {row["executable"] for line in output.splitlines()
+                         if (row := json.loads(line)).get("reason") == "compiler-artifact"
+                         and row.get("executable")
+                         and row.get("target", {}).get("name") == "core-engine-rust"}
+            assert len(artifacts) == 1, artifacts
+            cls.binary = artifacts.pop()
         cls.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def setUp(self):
