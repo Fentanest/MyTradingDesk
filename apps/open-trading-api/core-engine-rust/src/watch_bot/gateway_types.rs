@@ -105,6 +105,51 @@ impl GatewayBalanceSummaryInput {
         Some(summary)
     }
 
+    /// US account: the same `confirmed()` gate as the domestic route, fed from
+    /// the gateway's `inquire-balance` `output2` (WTS #145). Unlike KR, an old
+    /// gateway that omits `valuation_status` is NOT trusted: the status must be
+    /// `complete`, the cash `actual`/`available`/`confirmed`, and total/cash/
+    /// holdings valuation finite non-negative numbers. A missing or unparsable
+    /// observation time stays visible to `confirmed()` as `observed_at: None`
+    /// (stale, fail-closed) and is never replaced with the current time.
+    pub(super) fn confirmed_overseas(
+        balance: &serde_json::Value,
+        money: super::market::WatchBotMoney,
+        deposit: Option<u64>,
+        purchase_amount: Option<u64>,
+    ) -> Option<GatewayBalanceSummary> {
+        let output2 = balance.get("output2")?;
+        let text = |key: &str| output2.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().trim();
+        if text("valuation_status") != "complete"
+            || !matches!(text("cash_state"), "actual" | "available" | "confirmed") {
+            return None;
+        }
+        let amount = |key: &str| -> Option<u64> {
+            let value = match output2.get(key)? {
+                serde_json::Value::Number(n) => n.as_f64()?,
+                serde_json::Value::String(s) => s.replace(',', "").trim().parse::<f64>().ok()?,
+                _ => return None,
+            };
+            (value.is_finite() && value >= 0.0).then(|| money.to_ledger(value))
+        };
+        let tot_evlu_amt = amount("tot_evlu_amt")?;
+        let cash = amount("cash_amount")?;
+        let total = amount("total_eval")?;
+        let observed = ["cached_at", "updated_at", "synced_at"].iter()
+            .find_map(|key| output2.get(*key).or_else(|| balance.get(*key)).and_then(serde_json::Value::as_str))
+            .unwrap_or_default();
+        GatewayBalanceSummaryInput {
+            settlement_deposit: Some(Some(cash)),
+            deposit,
+            total_eval: Some(total),
+            purchase_amount,
+            eval_amount: Some(tot_evlu_amt),
+            updated_at: Some(observed.to_string()),
+            cash_state: text("cash_state").to_string(),
+            valuation_status: "complete".to_string(),
+        }.confirmed()
+    }
+
     pub(super) fn confirmed(self) -> Option<GatewayBalanceSummary> {
         if !matches!(self.cash_state.as_str(), "" | "actual" | "available" | "confirmed")
             || !matches!(self.valuation_status.as_str(), "" | "complete") {

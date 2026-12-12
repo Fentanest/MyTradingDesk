@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::workspace::{
     infer_stock_exchange_name, normalize_mode_str, normalize_watch_stocks, sanitize_user_id,
 };
-use super::gateway_types::GatewayEntryConfirmation;
+use super::gateway_types::{GatewayBalanceSummaryInput, GatewayEntryConfirmation};
 use super::{
     overseas_order_exchange, GatewayActiveVIResponse, GatewayBalanceSummary,
     GatewayBalanceSummaryResponse, GatewayBatchPrice, GatewayHolding, GatewayHoldingsResponse,
@@ -718,6 +718,37 @@ pub(super) async fn fetch_gateway_overseas_account(
     let mut history_by_order = HashMap::<(String, String, String), GatewayOrderHistoryOrder>::new();
     let mut quantities_unknown = false;
 
+    // One `inquire-balance` already covers the whole US account for Kiwoom/LS/
+    // Toss, and for KIS real accounts `OVRS_EXCG_CD=NASD` is the all-US-venue
+    // query (TTTS3012R). Querying per venue would repeat the same rows and
+    // cannot produce an account total. KIS paper (VTTS3012R) is per venue.
+    let balance_exchanges: Vec<String> = if ["kiwoom", "ls", "toss"].iter().any(|p| execution_provider.eq_ignore_ascii_case(p)) {
+        exchanges.iter().take(1).cloned().collect()
+    } else if execution_provider.eq_ignore_ascii_case("kis")
+        && normalize_mode_str(mode) == "prod"
+        && !execution_profile.eq_ignore_ascii_case("paper") {
+        vec!["NASD".to_string()]
+    } else {
+        exchanges.clone()
+    };
+    let mut balance_outputs = Vec::<Value>::new();
+    for exchange in &balance_exchanges {
+        let balance_url = format!(
+            "{}/api/overseas-stock/account/inquire-balance?mode={}&execution_provider={}&execution_profile={}&session={}&OVRS_EXCG_CD={}&TR_CRCY_CD=USD",
+            gateway_base.trim_end_matches('/'),
+            normalize_mode_str(mode),
+            execution_provider,
+            execution_profile,
+            session,
+            exchange
+        );
+        let balance: Value =
+            gateway_get_json(client, balance_url, user_id, mode, "해외 보유 종목").await?;
+        ensure_overseas_success(&balance, "해외 보유 종목")?;
+        parse_overseas_holdings(&balance, money, &mut holdings_by_code)?;
+        balance_outputs.push(balance);
+    }
+
     for exchange in &exchanges {
         let common = format!(
             "mode={}&execution_provider={}&execution_profile={}&session={}",
@@ -726,17 +757,6 @@ pub(super) async fn fetch_gateway_overseas_account(
             execution_profile,
             session
         );
-        let balance_url = format!(
-            "{}/api/overseas-stock/account/inquire-balance?{}&OVRS_EXCG_CD={}&TR_CRCY_CD=USD",
-            gateway_base.trim_end_matches('/'),
-            common,
-            exchange
-        );
-        let balance: Value =
-            gateway_get_json(client, balance_url, user_id, mode, "해외 보유 종목").await?;
-        ensure_overseas_success(&balance, "해외 보유 종목")?;
-        parse_overseas_holdings(&balance, money, &mut holdings_by_code)?;
-
         let pending_url = format!(
             "{}/api/overseas-stock/account/inquire-nccs?{}&OVRS_EXCG_CD={}&SORT_SQN=DS",
             gateway_base.trim_end_matches('/'),
@@ -818,9 +838,40 @@ pub(super) async fn fetch_gateway_overseas_account(
         tracing::warn!("overseas pending or order-history quantity unknown; account unconfirmed (BUY only)");
     }
     let deposit = deposit.filter(|_| !quantities_unknown);
+    // A confirmed account total exists only for a single whole-account balance
+    // response (several per-venue responses cannot be summed without counting
+    // cash repeatedly). Its observation time is the gateway's `cached_at`, kept
+    // as is: an old or unparsable time stays old/unknown for the freshness gate.
+    let confirmed = match (balance_outputs.as_slice(), deposit, amounts) {
+        ([balance], Some(deposit), Some((purchase_amount, eval_amount))) if !quantities_unknown => {
+            GatewayBalanceSummaryInput::confirmed_overseas(balance, money, Some(deposit), Some(purchase_amount))
+        }
+        _ => None,
+    };
+    // Unconfirmed fallback: keep the gateway's own observation time when it
+    // sent one (earliest parsable; any unparsable one makes it unknown) so an
+    // old partial response is never relabelled as "now".
+    let fallback_observed_at = {
+        let raw: Vec<&str> = balance_outputs.iter().filter_map(|balance| {
+            let output2 = balance.get("output2");
+            ["cached_at", "updated_at", "synced_at"].iter().find_map(|key| {
+                output2.and_then(|o| o.get(*key)).or_else(|| balance.get(*key)).and_then(Value::as_str)
+            })
+        }).collect();
+        if raw.is_empty() {
+            Some(chrono::Utc::now())
+        } else {
+            raw.iter()
+                .map(|text| chrono::DateTime::parse_from_rfc3339(text.trim()).ok().map(|t| t.with_timezone(&chrono::Utc)))
+                .try_fold(None::<DateTime<Utc>>, |earliest, parsed| {
+                    parsed.map(|t| Some(earliest.map_or(t, |e| e.min(t))))
+                })
+                .flatten()
+        }
+    };
     Ok((
         holdings,
-        deposit.zip(amounts).map(|(deposit, (purchase_amount, eval_amount))| GatewayBalanceSummary {
+        deposit.zip(amounts).map(|(deposit, (purchase_amount, eval_amount))| confirmed.unwrap_or(GatewayBalanceSummary {
             // Buying power is retained as cash, but neither purchase nor
             // evaluation equity is confirmed. Both sizing bases block BUY only.
             settlement_deposit: None,
@@ -828,8 +879,8 @@ pub(super) async fn fetch_gateway_overseas_account(
             total_eval: None,
             purchase_amount,
             eval_amount,
-            observed_at: Some(chrono::Utc::now()),
-        }),
+            observed_at: fallback_observed_at,
+        })),
         pending_by_order.into_values().collect(),
         history_by_order.into_values().collect(),
     ))
@@ -3936,4 +3987,181 @@ mod market_neutral_tests {
         assert_eq!(sent[1]["order"]["ord_dv"], "buy");
         assert_eq!(sent[1]["provider"], "kiwoom");
     }
+
+    /// WTS #145: US account total from the gateway's `inquire-balance` output2.
+    /// Local synthetic gateway only (no broker, no order endpoint).
+    mod us_equity {
+        use super::*;
+        use super::super::super::account_equity::{live_account_equity, AccountEquity};
+        use axum::{Json, Router};
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex};
+
+        struct Mock {
+            base: String,
+            balance_hits: Arc<AtomicUsize>,
+            balance_exchanges: Arc<Mutex<Vec<String>>>,
+            server: tokio::task::JoinHandle<()>,
+        }
+
+        async fn mock(output2: Option<Value>) -> Mock {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+            let (h, e) = (hits.clone(), seen.clone());
+            let app = Router::new().fallback(move |request: axum::extract::Request| {
+                let (h, e, output2) = (h.clone(), e.clone(), output2.clone());
+                async move {
+                    assert_eq!(request.method(), axum::http::Method::GET);
+                    let value = match request.uri().path() {
+                        "/api/overseas-stock/account/inquire-balance" => {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            let query = reqwest::Url::parse(&format!("http://fixture{}", request.uri())).unwrap();
+                            e.lock().unwrap().push(query.query_pairs().find(|(k, _)| k == "OVRS_EXCG_CD").unwrap().1.into_owned());
+                            let mut body = serde_json::json!({"rt_cd":"0","output1":[
+                                {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"10","ord_psbl_qty":"10",
+                                 "pchs_avg_pric":"100","now_pric2":"100","ovrs_stck_evlu_amt":"1000"}]});
+                            if let Some(output2) = output2 { body["output2"] = output2; }
+                            body
+                        }
+                        "/api/overseas-stock/account/inquire-nccs" | "/api/overseas-stock/account/inquire-ccnl" =>
+                            serde_json::json!({"rt_cd":"0","output":[]}),
+                        "/api/overseas-stock/account/inquire-psamount" =>
+                            serde_json::json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"800"}}),
+                        path => panic!("unexpected mock path: {path}"),
+                    };
+                    Json(value)
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+            Mock { base, balance_hits: hits, balance_exchanges: seen, server }
+        }
+
+        fn output2(cached_at: Option<String>) -> Value {
+            let mut value = serde_json::json!({"tot_evlu_amt":1000.0,"cash_amount":1000.0,"total_eval":2000.0,
+                "valuation_status":"complete","cash_state":"actual","cash_basis":"fixture"});
+            if let Some(at) = cached_at { value["cached_at"] = Value::String(at); }
+            value
+        }
+
+        fn two_venue_stocks() -> Vec<WatchBotStock> {
+            vec![
+                WatchBotStock { code: "AAPL".into(), exchange: "NAS".into(), ..Default::default() },
+                WatchBotStock { code: "KO".into(), exchange: "NYS".into(), ..Default::default() },
+            ]
+        }
+
+        async fn fetch(mock: &Mock, provider: &str, profile: &str, stocks: &[WatchBotStock]) -> Option<GatewayBalanceSummary> {
+            let (_, summary, _, _) = fetch_gateway_overseas_account(&reqwest::Client::new(), &mock.base,
+                "fixture", "prod", provider, profile, stocks, &HashMap::new(), "20261020", "20261021",
+                WatchBotMoney::USD).await.unwrap();
+            summary
+        }
+
+        #[tokio::test]
+        async fn confirmed_total_eval_for_every_broker_with_one_whole_account_balance_call() {
+            let at = Utc::now();
+            for provider in ["kis", "kiwoom", "ls", "toss"] {
+                let mock = mock(Some(output2(Some(at.to_rfc3339())))).await;
+                let summary = fetch(&mock, provider, "prod", &two_venue_stocks()).await.unwrap();
+                mock.server.abort();
+                assert_eq!(summary.total_eval, Some(WatchBotMoney::USD.to_ledger(2000.0)), "{provider}");
+                assert_eq!(summary.settlement_deposit, Some(WatchBotMoney::USD.to_ledger(1000.0)), "{provider}");
+                assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(800.0), "{provider}");
+                assert_eq!(summary.observed_at.unwrap().timestamp(), at.timestamp(), "{provider}");
+                assert_eq!(mock.balance_hits.load(Ordering::SeqCst), 1, "{provider}: one balance call covers every US venue");
+                let wanted = if provider == "kis" { "NASD" } else { "NASD" };
+                assert_eq!(mock.balance_exchanges.lock().unwrap().as_slice(), [wanted.to_string()], "{provider}");
+                assert!(live_account_equity(Some(&summary), true, WatchBotMoney::USD, at).is_confirmed(), "{provider}");
+            }
+        }
+
+        #[tokio::test]
+        async fn kis_real_account_queries_nasd_once_even_for_nyse_only_jobs_paper_stays_per_venue() {
+            let at = Utc::now().to_rfc3339();
+            let nyse_only = vec![WatchBotStock { code: "KO".into(), exchange: "NYS".into(), ..Default::default() }];
+            let mock_prod = mock(Some(output2(Some(at.clone())))).await;
+            let summary = fetch(&mock_prod, "kis", "prod", &nyse_only).await.unwrap();
+            mock_prod.server.abort();
+            assert_eq!(mock_prod.balance_exchanges.lock().unwrap().as_slice(), ["NASD".to_string()]);
+            assert_eq!(summary.total_eval, Some(WatchBotMoney::USD.to_ledger(2000.0)));
+            let mock_paper = mock(Some(output2(Some(at)))).await;
+            let summary = fetch(&mock_paper, "kis", "paper", &two_venue_stocks()).await.unwrap();
+            mock_paper.server.abort();
+            assert_eq!(mock_paper.balance_hits.load(Ordering::SeqCst), 2);
+            assert_eq!(summary.total_eval, None, "per-venue paper responses never make an account total");
+        }
+
+        #[tokio::test]
+        async fn old_cached_at_is_kept_not_replaced_by_now_and_reads_as_stale() {
+            let now = Utc::now();
+            let old = now - chrono::Duration::seconds(300);
+            let mock = mock(Some(output2(Some(old.to_rfc3339())))).await;
+            let summary = fetch(&mock, "ls", "prod", &two_venue_stocks()).await.unwrap();
+            mock.server.abort();
+            assert_eq!(summary.observed_at.unwrap().timestamp(), old.timestamp());
+            assert!(matches!(live_account_equity(Some(&summary), true, WatchBotMoney::USD, now),
+                AccountEquity::Stale { observed_at: Some(t) } if t.timestamp() == old.timestamp()));
+        }
+
+        #[tokio::test]
+        async fn missing_or_unparsable_cached_at_is_stale_with_unknown_time() {
+            for cached_at in [None, Some("not-a-time".to_string())] {
+                let mock = mock(Some(output2(cached_at.clone()))).await;
+                let summary = fetch(&mock, "toss", "prod", &two_venue_stocks()).await.unwrap();
+                mock.server.abort();
+                assert_eq!(summary.observed_at, None, "{cached_at:?}");
+                assert!(matches!(live_account_equity(Some(&summary), true, WatchBotMoney::USD, Utc::now()),
+                    AccountEquity::Stale { observed_at: None }), "{cached_at:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn unconfirmed_summary_keeps_gateway_observation_time_instead_of_now() {
+            let old = Utc::now() - chrono::Duration::seconds(600);
+            let mut partial = output2(Some(old.to_rfc3339()));
+            partial["valuation_status"] = Value::String("partial".into());
+            let mock_old = mock(Some(partial.clone())).await;
+            let summary = fetch(&mock_old, "ls", "prod", &two_venue_stocks()).await.unwrap();
+            mock_old.server.abort();
+            assert_eq!(summary.total_eval, None);
+            assert_eq!(summary.observed_at.unwrap().timestamp(), old.timestamp());
+            partial["cached_at"] = Value::String("garbage".into());
+            let mock_bad = mock(Some(partial.clone())).await;
+            let summary = fetch(&mock_bad, "ls", "prod", &two_venue_stocks()).await.unwrap();
+            mock_bad.server.abort();
+            assert_eq!(summary.observed_at, None);
+            partial.as_object_mut().unwrap().remove("cached_at");
+            let mock_none = mock(Some(partial)).await;
+            let summary = fetch(&mock_none, "ls", "prod", &two_venue_stocks()).await.unwrap();
+            mock_none.server.abort();
+            assert!(summary.observed_at.is_some(), "no timestamp key at all: this read's time");
+        }
+
+        #[tokio::test]
+        async fn partial_blank_or_missing_output2_never_confirms_total_eval() {
+            let at = Utc::now().to_rfc3339();
+            let mut partial = output2(Some(at.clone()));
+            partial["valuation_status"] = Value::String("partial".into());
+            let mut blank = output2(Some(at.clone()));
+            blank["valuation_status"] = Value::String(String::new());
+            let mut no_cash = output2(Some(at.clone()));
+            no_cash["cash_state"] = Value::String("unavailable".into());
+            let mut negative = output2(Some(at.clone()));
+            negative["total_eval"] = serde_json::json!(-1.0);
+            let mut null_total = output2(Some(at));
+            null_total["total_eval"] = Value::Null;
+            for (label, out) in [("partial", Some(partial)), ("blank", Some(blank)), ("cash", Some(no_cash)),
+                ("negative", Some(negative)), ("null", Some(null_total)), ("missing", None)] {
+                let mock = mock(out).await;
+                let summary = fetch(&mock, "kiwoom", "prod", &two_venue_stocks()).await.unwrap();
+                mock.server.abort();
+                assert_eq!(summary.total_eval, None, "{label}");
+                assert_eq!(summary.settlement_deposit, None, "{label}");
+                assert_eq!(summary.deposit, WatchBotMoney::USD.to_ledger(800.0), "{label}: buying power stays for sizing");
+                assert_eq!(live_account_equity(Some(&summary), true, WatchBotMoney::USD, Utc::now()), AccountEquity::Unknown, "{label}");
+            }
+        }
+    }
+
 }

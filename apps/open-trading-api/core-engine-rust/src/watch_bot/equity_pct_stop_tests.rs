@@ -174,3 +174,49 @@ fn requires_account_equity_detects_only_state_references_not_incidental_text() {
     p.nodes.insert(n.id.clone(), n);
     assert!(p.requires_account_equity());
 }
+
+/// WTS #145: 미국 실계좌 — 게이트웨이 `inquire-balance` output2 에서 확정한 총자산(live)이
+/// BT 공식(`cash + qty * close`)과 같은 봉에서 equity_pct 손절을 발동시키는가.
+/// 낡거나 미확인인 총자산은 손절을 발동시키지 않는다(조용한 보류).
+#[test]
+fn us_live_account_equity_from_gateway_output2_fires_stop_on_same_bar_as_bt() {
+    use super::gateway_types::GatewayBalanceSummaryInput;
+    let eq = plan("equity_pct");
+    let money = WatchBotMoney::USD;
+    let (entry, cash) = (100.0, 1_000.0);
+    let closes = [100.0, 97.5, 95.0, 90.0];
+    let now = Utc::now();
+
+    // WTS: 봉마다 게이트웨이가 "그 시점의 총자산"을 output2 로 주는 것을 흉내낸다.
+    let wts_first_sell = |cached_at: String, status: &str| -> Option<usize> {
+        let mut row = WatchBotStockRuntime::default();
+        row.strategy_qty = Some(10);
+        row.strategy_avg_entry_price = Some(entry);
+        row.strategy_cost_amount = Some(money.to_ledger(entry) * 10);
+        let mut candles = vec![];
+        for (i, close) in closes.iter().enumerate() {
+            candles.push(Candle::new(i as i64 * 60, *close, *close, *close, *close, 1000.0));
+            row.strategy_peak_price = Some(row.strategy_peak_price.map_or(*close, |p| p.max(*close)));
+            refresh_strategy_row_metrics(&mut row, *close, money);
+            let eval = 10.0 * close;
+            let balance = json!({"output2": {
+                "tot_evlu_amt": eval, "cash_amount": cash, "total_eval": eval + cash,
+                "valuation_status": status, "cash_state": "actual", "cached_at": cached_at}});
+            let summary = GatewayBalanceSummaryInput::confirmed_overseas(&balance, money, Some(0), Some(0));
+            let equity = live_account_equity(summary.as_ref(), true, money, now);
+            sync_account_equity(&mut row, equity.display());
+            if matches!(evaluate_graph_plan(&eq, &row, &candles).unwrap().action, Action::Sell) {
+                return Some(i);
+            }
+        }
+        None
+    };
+    let bt = first_sell(&eq, money, entry, cash, &closes, true);
+    assert_eq!(bt, Some(2), "총자산 2,000달러의 2% = 40달러 → 95달러 봉에서 손절");
+    assert_eq!(wts_first_sell(now.to_rfc3339(), "complete"), bt);
+    // 낡은 관측 시각(> 120초), 해석 불가 시각, 미확정 상태 — 어느 경우도 손절을 발동하지 않는다.
+    let old = (now - Duration::seconds(WATCH_BOT_ACCOUNT_EQUITY_MAX_AGE_SECS + 1)).to_rfc3339();
+    assert_eq!(wts_first_sell(old, "complete"), None);
+    assert_eq!(wts_first_sell("not-a-time".into(), "complete"), None);
+    assert_eq!(wts_first_sell(now.to_rfc3339(), "partial"), None);
+}
