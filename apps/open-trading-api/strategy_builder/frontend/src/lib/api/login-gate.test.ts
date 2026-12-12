@@ -144,3 +144,37 @@ test("confirmLogin 실패 문구는 모드별로 다르다", async () => {
   await settle();
   assert.equal(dom.els.notice.textContent, "로그인을 유지하지 못했습니다 · HTTPS 주소로 접속하세요");
 });
+
+test("configured:true 이나 access_mode 가 비었거나 미지면 접속 설정 필요", async () => {
+  for (const mode of [undefined, "weird"]) {
+    const { els, calls } = boot(lanLoc, [{ status: 200, body: { configured: true, authenticated: false, access_mode: mode, public_origin: lanLoc.origin } }]);
+    await settle();
+    assert.equal(els["access-mode-badge"].textContent, "접속 설정 필요");
+    assert.equal(els.form.hidden, true);
+    assert.equal(calls.login, 0);
+  }
+});
+
+test("로그인 403 은 접속 주소 확인 필요로 잠그고 반복 제출을 막는다", async () => {
+  const { els, calls } = boot(lanLoc, [{ status: 200, body: LAN }], { status: 403 });
+  await settle();
+  els.password.value = "pw";
+  els.form.listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(els["access-mode-badge"].textContent, "접속 주소 확인 필요");
+  assert.equal(els.form.hidden, true);
+  assert.equal(els.password.disabled, true);
+  els.form.listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(calls.login, 1);
+});
+
+test("로그인 503 에서 status 가 configured:true 가 아니면 접속 설정 필요", async () => {
+  const { els } = boot(lanLoc, [{ status: 200, body: LAN }, { status: 200, body: { configured: false } }], { status: 503 });
+  await settle();
+  els.password.value = "pw";
+  els.form.listeners.submit({ preventDefault() {} });
+  await settle();
+  assert.equal(els["access-mode-badge"].textContent, "접속 설정 필요");
+  assert.equal(els.form.hidden, true);
+});

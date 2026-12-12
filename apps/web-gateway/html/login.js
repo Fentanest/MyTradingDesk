@@ -144,8 +144,7 @@
   // 상태를 읽어 게이트를 평가한다. 정상일 때만 입력을 연다.
   function applyState(state, text) {
     if (!state || state.configured !== true || (state.access_mode !== "lan" && state.access_mode !== "domain")) {
-      if (state && state.configured === true) showAddressCheck();
-      else showSetup();
+      showSetup();
       return false;
     }
     if (!addressMatches(state)) {
@@ -219,10 +218,10 @@
     } else if (response.status === 401 || response.status === 400 || response.status === 413) {
       showForm("입력값을 확인하세요");
     } else if (response.status === 403) {
-      showForm("접속 주소가 설정과 다릅니다");
+      showAddressCheck();
     } else if (response.status === 503) {
       readStatus().then(function (state) {
-        if (state && state.configured === false) showSetup();
+        if (!state || state.configured !== true) showSetup();
         else showForm("잠시 후 다시 시도하세요");
       }, function () {
         showForm("잠시 후 다시 시도하세요");
