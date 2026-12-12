@@ -18,3 +18,6 @@ html, body { margin: 0; }
 .lg-form .ds-input { font-size: 16px; }
 .lg-form .ds-btn { width: 100%; justify-content: center; }
 .lg-setup { margin: var(--ds-space-sm) 0 0; overflow-wrap: anywhere; }
+.lg-mode { margin: 0 0 var(--ds-space-sm); }
+.lg-mode-summary { margin: var(--ds-space-xs) 0 0; }
+.lg-mode-risks { margin: var(--ds-space-xs) 0 0; padding-left: 1.2em; }

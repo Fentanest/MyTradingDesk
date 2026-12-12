@@ -33,6 +33,7 @@ import { ChartCacheSettingsPanel } from "./ChartCacheSettingsPanel";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
 import { ChevronDown } from "@/generated/frontend-shared/ui/icons";
 import { useViewportMode } from "@/hooks/useViewportMode";
+import { randomUUID } from "@/lib/random-uuid";
 
 function editablePath(row: PricingSettingsRow): string | null {
   if (row.default.rules?.length) {
@@ -245,7 +246,7 @@ export function PricingSettingsPanel() {
   const kisAccountType = settings && accountConfirmed && settings.pricing_profile?.account_type === "branch_managed" ? "branch_managed" : "bankis_direct";
 
   async function challengeFor(account: string, target: string) {
-    const idempotencyKey = `pricing-${Date.now()}-${crypto.randomUUID()}`;
+    const idempotencyKey = `pricing-${Date.now()}-${randomUUID()}`;
     const challenge = await issueOperatorChallenge({
       operation_class: "pricing_settings_update",
       scope: { request_id: `pricing:${account}:${target}` },
