@@ -7,10 +7,10 @@ import (
 
 func TestReconnectBackoffResetsAfterStableConnection(t *testing.T) {
 	// Synthetic socket uptimes: no broker connection or 30-second sleep.
-	if got := nextReconnectBackoff(30*time.Second, 30*time.Second-time.Nanosecond); got != 30*time.Second {
+	if got := nextReconnectBackoff(maxReconnectBackoff, reconnectStableAfter-time.Nanosecond); got != maxReconnectBackoff {
 		t.Fatalf("short-lived connection reset backoff: %v", got)
 	}
-	backoff := nextReconnectBackoff(30*time.Second, 30*time.Second)
+	backoff := nextReconnectBackoff(maxReconnectBackoff, reconnectStableAfter)
 	if backoff != time.Second {
 		t.Fatalf("stable connection backoff = %v, want 1s", backoff)
 	}
@@ -23,7 +23,8 @@ func TestReconnectBackoffGrowsOnConsecutiveFailures(t *testing.T) {
 	var backoff time.Duration
 	for attempt, want := range []time.Duration{
 		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
-		16 * time.Second, 30 * time.Second, 30 * time.Second,
+		16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second,
+		256 * time.Second, 5 * time.Minute, 5 * time.Minute,
 	} {
 		// Alternate failed dials (0) and short-lived fake sockets (1s).
 		backoff = nextReconnectBackoff(backoff, time.Duration(attempt%2)*time.Second)
@@ -99,7 +100,7 @@ func TestReconnectWaitLoneShardUnchanged(t *testing.T) {
 // 종전에는 24샤드가 전부 0.5~1.0초 창에 몰려 ≈48연결/s 로 재시도했다.
 func TestReconnectWaitMassDisconnectSpreads(t *testing.T) {
 	const fleet = 24
-	spread := connectStagger * fleet
+	spread := reconnectStagger * fleet
 	var early int
 	for i := 0; i < 400; i++ {
 		got := reconnectWait(time.Second, fleet)
@@ -121,6 +122,54 @@ func TestReconnectWaitKeepsLargeBackoff(t *testing.T) {
 	got := reconnectWait(maxReconnectBackoff, 24)
 	if got < maxReconnectBackoff/2 {
 		t.Fatalf("large backoff must not be narrowed, got %v", got)
+	}
+}
+
+// 분산 창이 백오프 하한 backoff/2 를 깨면 연속 실패 중에도 수십 ms 로 재시도한다.
+func TestReconnectWaitNeverUndercutsHalfBackoff(t *testing.T) {
+	const backoff = 4 * time.Second
+	const peers = 24
+	spread := reconnectStagger * peers
+	if spread <= backoff {
+		t.Skipf("spread %v <= backoff — 이 경로가 실행되지 않는 설정", spread)
+	}
+	seen := map[time.Duration]int{}
+	for i := 0; i < 400; i++ {
+		got := reconnectWait(backoff, peers)
+		if got < backoff/2 || got > spread {
+			t.Fatalf("wait %v outside [%v,%v]", got, backoff/2, spread)
+		}
+		seen[got]++
+	}
+	if len(seen) < 50 {
+		t.Fatalf("재시도가 흩어지지 않았다: 서로 다른 값 %d개뿐", len(seen))
+	}
+}
+
+// 4시간 즉시 거절 장기 무응답: 최악 하한(backoff/2) 기준 재시도 횟수가 상한 안이고,
+// 초기 5회 간격과 폭주 경보 임계는 그대로다.
+func TestLongOutageBackoffCapsRetryVolume(t *testing.T) {
+	var backoff, elapsed time.Duration
+	var first []time.Duration
+	attempts := 0
+	for elapsed < 4*time.Hour {
+		backoff = nextReconnectBackoff(backoff, 0)
+		if attempts < 5 {
+			first = append(first, backoff)
+		}
+		elapsed += backoff / 2
+		attempts++
+	}
+	if attempts > 110 {
+		t.Fatalf("4시간 무응답 최악 재시도 %d회 > 110 (30초 상한이면 960회)", attempts)
+	}
+	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second} {
+		if first[i] != want {
+			t.Fatalf("초기 백오프 %d = %v, want %v", i+1, first[i], want)
+		}
+	}
+	if reconnectStormThreshold != 3 || reconnectStormWindow != 2*time.Minute {
+		t.Fatalf("storm detector = %d/%v, want 3/2m", reconnectStormThreshold, reconnectStormWindow)
 	}
 }
 
