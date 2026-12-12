@@ -103,3 +103,50 @@ func TestWTS106VIStatusLedgerRateLimitEGW00215Budget(t *testing.T) {
 		t.Fatalf("physical sends=%d token requests=%d, want 1 each", sends.Load(), tokens.Load())
 	}
 }
+
+func TestHaltStatusClosesConnectionWhileHistoryKeepsAlive(t *testing.T) {
+	t.Setenv("KIS_COLLECTION_RPS", "20")
+	t.Setenv("KIS_PROD_COLLECTION_PERCENT", "100")
+	var haltClosed, historyKept atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/tokenP" {
+			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, time.Now().In(time.FixedZone("KST", 9*3600)).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
+			return
+		}
+		if r.URL.Path == haltStatusPath {
+			if !r.Close {
+				t.Errorf("haltStatus request must send Connection: close (got r.Close=false)")
+			} else {
+				haltClosed.Add(1)
+			}
+			fmt.Fprint(w, `{"rt_cd":"0","output":{"vi_cls_code":"N"}}`)
+			return
+		}
+		if r.Close {
+			t.Errorf("history request must reuse keep-alive (got r.Close=true)")
+		} else {
+			historyKept.Add(1)
+		}
+		fmt.Fprint(w, `{"rt_cd":"0","output1":{},"output2":[]}`)
+	}))
+	defer server.Close()
+
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture", ProdUrl: server.URL}))
+	if _, err := c.VIStatusSnapshot(context.Background(), "J", "005930"); err != nil {
+		t.Fatalf("VIStatusSnapshot: %v", err)
+	}
+	if _, err := c.HaltStatus(context.Background(), "005930"); err != nil {
+		t.Fatalf("HaltStatus: %v", err)
+	}
+	ctx := auth.WithKISOrigin(context.Background(), "history_cache")
+	for i := 0; i < 2; i++ {
+		if _, _, err := c.CallWithHeadersLimitBeforeSend(ctx, "default", "prod", http.MethodGet,
+			"/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100",
+			map[string]string{"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": "005930"}, nil, nil, 1, nil); err != nil {
+			t.Fatalf("history page %d: %v", i, err)
+		}
+	}
+	if haltClosed.Load() != 2 || historyKept.Load() != 2 {
+		t.Fatalf("haltClosed=%d historyKept=%d, want 2 and 2", haltClosed.Load(), historyKept.Load())
+	}
+}
