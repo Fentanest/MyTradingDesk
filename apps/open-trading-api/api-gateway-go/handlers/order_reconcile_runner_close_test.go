@@ -50,3 +50,33 @@ func TestReconcileRunnerCloseWaitsForInFlightAndBlocksNewTriggers(t *testing.T) 
 	}
 	svc.Close() // idempotent
 }
+
+// WTS #144: the runner must not read live ledger operations after releasing
+// s.mu while Register/RecordResult mutate them. Run with -race.
+func TestReconcileRunnerRoundDoesNotRaceConcurrentLedgerWrites(t *testing.T) {
+	svc := NewOrderReconcileService(t.TempDir())
+	t.Cleanup(svc.Close)
+	svc.runner.SetSource(&fakeReconcileSource{})
+	if err := reconcileReg(t, svc, "op-race-0", reconcileOperationNew, "005930"); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = svc.RecordResult(ReconcileResultInput{OperationID: "op-race-0", SendState: "unknown", C1Outcome: "unknown", RawEvidenceError: "evidence_write_failed"})
+			_ = reconcileReg(t, svc, "op-race-"+string(rune('a'+i%20)), reconcileOperationNew, "000660")
+		}
+	}()
+	for i := 0; i < 30; i++ {
+		_ = svc.runner.Trigger(context.Background(), "kis", "prod", "a1b2c3d4e5f60708", "kr")
+	}
+	close(stop)
+	<-done
+}

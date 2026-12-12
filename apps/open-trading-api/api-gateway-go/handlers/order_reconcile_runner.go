@@ -154,7 +154,11 @@ func (r *OrderReconcileRunner) run(ctx context.Context, provider, profile, accou
 	}
 	// Mark the affected operations' query axis without touching prior facts.
 	r.svc.mu.Lock()
-	ops := append([]*ReconcileOperation(nil), r.svc.operationsInScope(provider, profile, accountRef, market)...)
+	// Snapshot under s.mu: live pointers must not leak past the lock (WTS #144).
+	var ops []*ReconcileOperation
+	for _, op := range r.svc.operationsInScope(provider, profile, accountRef, market) {
+		ops = append(ops, cloneOperation(op))
+	}
 	r.svc.mu.Unlock()
 	for _, op := range ops {
 		_ = r.svc.markQuery(op.OperationID, reconcileQueryRunning, "")
