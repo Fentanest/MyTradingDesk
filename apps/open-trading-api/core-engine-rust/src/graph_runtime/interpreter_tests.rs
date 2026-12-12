@@ -2134,6 +2134,129 @@ mod tests {
         assert_eq!(prefix[5].to_bits(), 0.0_f64.to_bits());
         assert_eq!(full[5].to_bits(), 1.0_f64.to_bits());
     }
+
+    fn us_orb_bars() -> Vec<Candle> {
+        use chrono::TimeZone;
+        let et = |day: u32, h: u32, m: u32| {
+            chrono_tz::America::New_York.with_ymd_and_hms(2024, 7, day, h, m, 0).unwrap().timestamp()
+        };
+        // 04:00..09:25 premarket (high 500+i), then 09:30.. regular (high 100+i).
+        let mut candles: Vec<Candle> = (0..66)
+            .map(|i| Candle::new(et(1, 4, 0) + 300 * i, 1.0, 500.0 + i as f64, 400.0, 1.0, 1.0))
+            .collect();
+        candles.extend((0..6).map(|i| {
+            Candle::new(et(1, 9, 30) + 300 * i, 1.0, 100.0 + i as f64, 90.0 + i as f64, 1.0, 1.0)
+        }));
+        candles
+    }
+
+    fn us_orb_state(session: &str) -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("__n2_session_timezone".to_string(), json!("America/New_York")),
+            ("__n2_market_session".to_string(), json!(session)),
+        ])
+    }
+
+    #[test]
+    fn us_session_state_rescopes_opening_range_aliases_only() {
+        let candles = us_orb_bars();
+        let plan = crate::graph_runtime::model::build_plan("bar_close".into(),
+            BTreeMap::new(), BTreeMap::new(), Default::default(),
+            vec![
+                indicator_node("n1", "orb", "opening_range", Some("high"), &[("opening_bars", json!(3))]),
+                indicator_node("n2", "sma3", "sma", Some("value"), &[("period", json!(3))]),
+            ], Vec::new()).unwrap();
+        let base = build_indicator_cache(&plan, &candles, None);
+        // The session-blind cache groups by KST date and folds premarket into the range.
+        assert_eq!(base["orb"][2], 502.0);
+        let replaced = session_opening_range_cache(&plan, &candles, None, &us_orb_state("regular"), &base, None).unwrap();
+        assert!(replaced["orb"][..68].iter().all(|v| v.is_nan()));
+        assert_eq!(replaced["orb"][68], 102.0);
+        assert_eq!(replaced["orb"][71], 102.0);
+        // Other aliases are carried over untouched.
+        assert_eq!(replaced["sma3"][10].to_bits(), base["sma3"][10].to_bits());
+        let premarket = session_opening_range_cache(&plan, &candles, None, &us_orb_state("premarket"), &base, None).unwrap();
+        assert_eq!(premarket["orb"][2], 502.0);
+        assert!(premarket["orb"][66].is_nan());
+        // Non-US selections and date bars keep the plain cache.
+        let kr = BTreeMap::from([
+            ("__n2_session_timezone".to_string(), json!("Asia/Seoul")),
+            ("__n2_market_session".to_string(), json!("J")),
+        ]);
+        assert!(session_opening_range_cache(&plan, &candles, None, &kr, &base, None).is_none());
+        let mut date_bars = us_orb_state("regular");
+        date_bars.insert("__historical_date_bars".into(), json!(true));
+        assert!(session_opening_range_cache(&plan, &candles, None, &date_bars, &base, None).is_none());
+        assert!(session_opening_range_cache(&plan, &candles, None, &BTreeMap::new(), &base, None).is_none());
+    }
+
+    /// Calendar-aligned replay (`replay_alignment` set) must scope `opening_range_*`
+    /// to the selected US window too, not fall back to the KST-date premarket fold.
+    #[test]
+    fn us_session_rescopes_opening_range_under_replay_alignment() {
+        let candles = us_orb_bars();
+        let plan = crate::graph_runtime::model::build_plan("bar_close".into(),
+            BTreeMap::new(), BTreeMap::new(), Default::default(),
+            vec![indicator_node("n1", "orb", "opening_range", Some("high"), &[("opening_bars", json!(3))])],
+            Vec::new()).unwrap();
+        let base = build_indicator_cache(&plan, &candles, None);
+        assert_eq!(base["orb"][2], 502.0);
+        let context = RuntimeSeriesContext {
+            base_timeframe: "5m".to_string(),
+            series: HashMap::new(),
+            benchmarks: HashMap::new(),
+            benchmark_errors: HashMap::new(),
+        };
+        let replaced = session_opening_range_cache(
+            &plan, &candles, Some(&context), &us_orb_state("regular"), &base,
+            Some((&candles, &context)),
+        ).unwrap();
+        assert!(replaced["orb"][..68].iter().all(|v| v.is_nan()));
+        assert_eq!(replaced["orb"][68], 102.0);
+        assert_eq!(replaced["orb"][71], 102.0);
+        // Without a US session the aligned replay keeps the supplied cache.
+        assert!(session_opening_range_cache(
+            &plan, &candles, Some(&context), &BTreeMap::new(), &base, Some((&candles, &context)),
+        ).is_none());
+    }
+
+    /// End to end through `evaluate_graph_plan_with_session_context`: a regular-session
+    /// ORB strategy must trade off the regular opening range (high 102), not the
+    /// pre-market high (502) the session-blind KST-date cache would report.
+    #[test]
+    fn us_regular_opening_range_signal_ignores_premarket_high_end_to_end() {
+        let candles = us_orb_bars();
+        let evaluation_at = candles.last().unwrap().ts + 300;
+        let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+            source: source.to_string(),
+            target: target.to_string(),
+            branch: branch.map(str::to_string),
+        };
+        let node = |id: &str, kind: &str, data: Map<String, Value>| RuntimeGraphNode {
+            id: id.to_string(), kind: kind.to_string(), title: id.to_string(), data,
+        };
+        let plan = crate::graph_runtime::model::build_plan("bar_close".into(),
+            BTreeMap::new(), BTreeMap::new(), Default::default(),
+            vec![
+                node("trigger", "trigger", Map::from_iter([("trigger".to_string(), json!("bar_close"))])),
+                indicator_node("n1", "orb", "opening_range", Some("high"), &[("opening_bars", json!(3))]),
+                node("cond", "condition", Map::from_iter([
+                    ("mode".to_string(), json!("expression")),
+                    ("expression".to_string(), json!("orb < 200")),
+                ])),
+                node("buy", "action", Map::from_iter([("action".to_string(), json!("buy"))])),
+            ],
+            vec![edge("trigger", "cond", None), edge("cond", "buy", Some("true"))]).unwrap();
+        let row = WatchBotStockRuntime::default();
+        let regular = evaluate_graph_plan_with_session_context(
+            &plan, &row, &candles, None, &BTreeMap::new(),
+            &session_context("regular", evaluation_at), true,
+        ).unwrap();
+        assert!(matches!(regular.action, Action::Buy { .. }), "regular ORB high is 102: {}", regular.reason);
+        // Without a session selection the KST-date cache still folds premarket in (502).
+        let blind = evaluate_graph_plan(&plan, &row, &candles).unwrap();
+        assert!(matches!(blind.action, Action::Hold));
+    }
 }
 
 #[path = "momentum_tests.rs"]
