@@ -372,15 +372,13 @@ async fn r2_the_all_line_with_readiness_reads_the_provider_not_the_warmed_file()
 }
 
 fn job_config(session: &str, timeframe: &str, code: &str, exchange: &str) -> WatchBotJobConfig {
-    let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+    serde_json::from_value(serde_json::json!({
         "id": "w125", "name": "w125", "strategy_name": "s", "dry_run": true,
-        "execution_provider": "kis", "execution_profile": "prod"
+        "execution_provider": "kis", "execution_profile": "prod",
+        "market_session": session, "signal_timeframe": timeframe,
+        "stocks": [{"code": code, "exchange": exchange}]
     }))
-    .unwrap();
-    config.market_session = Some(session.into());
-    config.signal_timeframe = timeframe.into();
-    config.stocks = serde_json::from_value(serde_json::json!([{"code": code, "exchange": exchange}])).unwrap();
-    config
+    .unwrap()
 }
 
 /// N-f: protection pins the indicator-input line and, outside `daytime`, the selected-session
