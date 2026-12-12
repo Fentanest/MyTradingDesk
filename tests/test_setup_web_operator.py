@@ -54,7 +54,8 @@ class SetupWebOperatorTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(target.parent.stat().st_mode), 0o700)
             self.assertIn("all sessions will end", reset.stdout)
-            self.assertIn("external HTTPS proxy/certificate trust", first.stdout)
+            for guide in ("data/web-access/access.conf", "configure-web-access.py", "docs/wts-web-access.md"):
+                self.assertIn(guide, first.stdout)
 
             spec = importlib.util.spec_from_file_location("setup_web_operator", SCRIPT)
             module = importlib.util.module_from_spec(spec)

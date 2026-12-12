@@ -42,11 +42,11 @@ WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트�
 
 ## AUTH 출고 — 첫 로그인 인수
 
-AUTH는 AUTH-01~06의 고정 통합 후보·유효한 정식 검수·Claude 감사·최종 필수 검사를 갖춘 뒤 지정 통합 담당이 출고한다. AUTH-03만으로는 로그인 자산·세션 소비자·열린 연결 수명이 완성되지 않는다. **운영 `.env`의 `WTS_PUBLIC_ORIGIN` 추가, 운영자 비밀 파일 준비/회전, web-gateway 바인드의 `127.0.0.1` 전환(Compose 재생성 뒤 같은 망 다른 기기의 `:8080` 직접 접속이 끊김 — 외부 프록시의 공개 HTTPS 주소로만 접속), 외부 프록시 연결과 재기동은 구체적인 변경안을 제시해 사용자 승인을 받은 뒤** 수행한다. 이 절 추가는 운영 실행 승인이 아니다.
+AUTH는 AUTH-01~06의 고정 통합 후보·유효한 정식 검수·Claude 감사·최종 필수 검사를 갖춘 뒤 지정 통합 담당이 출고한다. AUTH-03만으로는 로그인 자산·세션 소비자·열린 연결 수명이 완성되지 않는다. **운영 `data/web-access/access.conf` 작성·변경(`ACCESS_MODE`·`PUBLIC_ORIGIN`), 운영 `.env`의 옛 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT` 제거, 운영자 비밀 파일 준비/회전, web-gateway 입구 전환(`lan` 선택 IP:포트 또는 `domain` 프록시 전용 망 `mtd-wts-web-proxy`; 기존 `127.0.0.1:8080` 로컬 바인드는 없어짐), 외부 프록시 연결과 재기동은 구체적인 변경안을 제시해 사용자 승인을 받은 뒤** 수행한다. 절차는 [WTS 웹 접속 안내](wts-web-access.md)가 정본이다. 이 절 추가는 운영 실행 승인이 아니다.
 
 1. [시스템 현황 운영자 runbook](open-trading-api/system-status-operator-runbook.md#docker-첫-기동-전--운영자-비밀공개-주소프록시)에 따라 Docker·Compose 설치, 로컬 비밀·소유권·권한, 외부 프록시의 인증서 신뢰(모바일 포함)를 준비한다. `python3 scripts/setup-web-operator.py`는 기본 파일이 없을 때만 생성한다. 기존 파일은 유지하고 `0600`/부모 `0700`을 보정하거나, **회전 승인을 받은 때만** `--reset`한다. 다른 secret 초기화 도구는 이 권한 보정 전에 실행한다. `.env`·비밀 원문을 출력/복사하거나 이미지에 넣지 않는다.
-2. 운영자가 `WTS_PUBLIC_ORIGIN=https://wts.example` 같은 공개 HTTPS Origin 하나를 설정한다. 소문자·기본 포트 생략·경로/끝 `/` 없음이라는 브라우저 직렬화 형식을 지킨다. env 계약은 새 키를 이미 선언한 `.env.example`·Compose와 맞춘다. 운영 설정 원문을 덤프하지 말고 값 없는 일치 판정만 남긴다. 미설정/잘못된 형식은 「설정 필요」이며 데이터 접근을 열지 않는다.
-3. TLS는 NPM 등 외부 프록시에서 종료하고 WTS에는 HTTP로 전달한다. WTS nginx의 TLS 설정·인증서 mount·8443은 추가하지 않는다. 호스트 프록시는 `127.0.0.1:${WEB_GATEWAY_PORT:-8080}`, 같은 호스트 Docker의 NPM은 WTS Compose 네트워크에 연결해 `http://web-gateway:8080` 또는 host 네트워크를 쓴다. NPM 컨테이너 자신의 `127.0.0.1`을 호스트로 오인하지 않는다. WS 업그레이드를 허용하고 SSE buffering/timeout 및 Host·Origin·Cookie 전달을 확인한다. 공개 HTTPS 주소만 사용자에게 제공하며 loopback 바인드를 LAN으로 넓히지 않는다.
+2. 운영자가 `data/web-access/access.conf`에 `ACCESS_MODE=lan|domain`과 `PUBLIC_ORIGIN`(`lan`은 `http://192.168.10.20:8080` 같은 사설 IP 리터럴, `domain`은 `https://wts.example`)을 쓴다. 소문자·기본 포트 생략·경로/끝 `/` 없음이라는 브라우저 직렬화 형식을 지킨다. 루트 env는 옛 두 키를 뺀 129키이며 `.env.example`·Compose와 맞춘다. 운영 설정 원문을 덤프하지 말고 값 없는 일치 판정만 남긴다. 미설정/잘못된 형식은 「설정 필요」이며 데이터 접근을 열지 않는다. `python3 scripts/configure-web-access.py --check` 통과 뒤 `--apply`로 반영한다.
+3. `domain`의 TLS는 NPM 등 외부 프록시에서 종료하고 WTS에는 HTTP로 전달한다. WTS nginx의 TLS 설정·인증서 mount·8443은 추가하지 않는다. NPM은 전용 Docker 망 `mtd-wts-web-proxy`에만 연결해 `http://wts-web-gateway:8080`을 업스트림으로 쓰고(내부 서비스 망 연결 금지, host publish 0개), `proxy_set_header Host $http_host;`·Origin·Cookie 전달·WS 업그레이드·SSE buffering off/timeout을 확인한다. `lan`은 평문 HTTP이며 평문 도청·비밀 탈취·변조 위험을 고지한다. `WTS_AUTH_DISABLED=true`는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM에서는 금지다.
 4. 위 「정본 실행 경로」의 `--check` → `--build-only`(exit 0) → 기본 출고 → `--verify`를 수행한다. AUTH backend/nginx와 AUTH-04의 workspace-ui·watch-bot-live-ui 공유 소스를 같은 후보로 맞춘다. 실제 컨테이너 UID·read-only 디렉터리 mount와 파일 `0600`/부모 `0700`을 확인한다. 현재 기본 UID 0은 파일 소유자와 무관하게 읽을 수 있지만 rootless/user override는 실제 UID 매핑을 별도로 확인해야 한다. 비밀을 읽어 출력하지 않고 다음처럼 판정만 수집한다.
 
    ```bash
@@ -330,8 +330,8 @@ NXT 달력은 외부 달력 가져오기로 `shared/wts-calendar.json`에 발행
 
 `25972166`까지의 코드에 대한 출고 확인 목록이다. 이번 문서 작업은 아래 운영 변경을 실행하지 않았다. 승인된 출고 담당이 실제 시각·결과를 기록한다.
 
-- **AUTH 준비:** 공개 HTTPS `WTS_PUBLIC_ORIGIN`·운영자 비밀 파일·외부 리버스 프록시·`127.0.0.1` 바인드 전환과 직접 LAN 접속 중단은 위 「AUTH 출고 — 첫 로그인 인수」를 따른다. 이미 있는 절차를 재실행 완료로 읽지 않는다.
-- **환경 이름 정합:** 승인된 운영 설정 정리 때 `LS_FEED_OVERSEAS_SYMBOLS`와 `KIS_TOKEN_DIR`의 남은 줄을 삭제하고 AUTH의 `WTS_PUBLIC_ORIGIN`을 포함한 현행 env 계약(루트 130키)과 대조한다. 값은 출력하지 않는다. core의 env_file 입력 변경에 따른 재생성은 같은 출고 창에서 계획한다.
+- **AUTH 준비:** `access.conf`(`ACCESS_MODE`·`PUBLIC_ORIGIN`)·운영자 비밀 파일·(`domain`이면) 외부 리버스 프록시·입구 전환은 위 「AUTH 출고 — 첫 로그인 인수」를 따른다. 이미 있는 절차를 재실행 완료로 읽지 않는다.
+- **환경 이름 정합:** 승인된 운영 설정 정리 때 `LS_FEED_OVERSEAS_SYMBOLS`와 `KIS_TOKEN_DIR`의 남은 줄을 삭제하고 AUTH의 옛 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT` 제거(`access.conf`로 이전)를 포함한 현행 env 계약(루트 129키)과 대조한다. 값은 출력하지 않는다. core의 env_file 입력 변경에 따른 재생성은 같은 출고 창에서 계획한다.
 - **KRX 확정 시각:** `CANDLE_UPDATE_AT`·`CANDLE_UPDATE_AT_KRX`의 설정 여부·실효 시각을 값 없는 판정으로 확인한다. 코드 기본값과 하한은 20:10이며 옛 16:10 설정은 20:10으로 올려 쓰고 기동 때 경고한다. 불필요한 옛 override의 삭제·변경은 승인 범위에서만 한다. 국장 지수는 자체 정규장 종료+40분이다.
 - **옛 history-cache:** 과거 16:10 규칙으로 저장된 KRX D/W/M/Y에는 부분 거래량이 남을 수 있다. 코어 `history_cache`는 읽을 때 마지막 두 확정 봉만 재확인한다. 필요 시 국장 일봉 이상 캐시의 1회 비우기 범위·백업·재조회 영향을 제시해 승인받고 실행 결과를 남긴다. 다른 저장소의 candle-store 재수집 명령을 쓰지 않는다.
 - **워치봇 초기화:** 사용자 10/22 지시에 따라 출고 때 core를 정지한 상태에서 워치봇 작업·상태 데이터의 정확한 경로를 확인하고 백업한 뒤 비운다. core 데이터 전체나 다른 원장을 지우지 않는다. 기동 뒤 작업·상태가 빈 상태인지 확인한다. 옛 화면이 미리 채운 비용 값의 자동 이행은 만들지 않는다.

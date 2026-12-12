@@ -30,10 +30,10 @@ bash scripts/deploy-compose.sh --verify      # 이미지·실행 컨테이너 re
 
 ## 웹 입구와 첫 로그인
 
-- 브라우저 입구는 외부 HTTPS 프록시(Caddy·nginx 등)가 TLS 를 끝내고 `127.0.0.1:${WEB_GATEWAY_PORT:-8080}`로 HTTP 전달합니다. WTS 자체는 TLS 를 처리하지 않습니다.
-- 프록시는 WebSocket 업그레이드를 허용하고, SSE 에 버퍼링·짧은 타임아웃을 두지 말며, Host·Origin·Cookie 를 그대로 전달해야 합니다. 같은 호스트 Docker 의 프록시 컨테이너는 자기 `127.0.0.1`이 호스트가 아님에 유의해 Compose 네트워크의 `http://web-gateway:8080` 또는 host 네트워크를 쓰세요.
-- `.env`의 `WTS_PUBLIC_ORIGIN`에 접속할 HTTPS Origin 하나를 소문자·기본 포트 생략·경로/끝 `/` 없이 적습니다. 미설정이거나 형식이 틀리면 웹 접근이 닫힙니다.
-- 운영자 비밀 준비(`python3 scripts/setup-web-operator.py`)·첫 로그인·분실 복구는 [시스템 현황 운영자 안내](open-trading-api/system-status-operator-runbook.md)를 따릅니다. 이 스크립트는 기본 파일이 없을 때만 만들고, 비밀을 바꾸는 `--reset`은 의도했을 때만 쓰세요. 비밀만 교체했다면 `docker compose restart api-gateway`로 반영하고, `WTS_PUBLIC_ORIGIN`도 바꿨다면 restart 로는 환경변수가 갱신되지 않으므로 `./scripts/deploy-compose.sh`로 재생성하세요.
+- 접속 방식은 `data/web-access/access.conf`(`ACCESS_MODE=lan|domain`, `PUBLIC_ORIGIN`; 예시 `config/web-access.example.conf`)로 정하고 `python3 scripts/configure-web-access.py --check` 후 `--apply`로 반영합니다. `domain`은 외부 HTTPS 프록시(NPM 등)가 Docker 망 `mtd-wts-web-proxy`의 `http://wts-web-gateway:8080`으로 전달하며 호스트 포트를 열지 않고, `lan`은 선택한 사설 IP의 평문 HTTP입니다. 상세·위험 고지·전환·복구는 [WTS 웹 접속 안내](wts-web-access.md)를 따릅니다.
+- 프록시는 WebSocket 업그레이드를 허용하고, SSE 에 버퍼링·짧은 타임아웃을 두지 말며, `proxy_set_header Host $http_host;`(NPM 기본 `$host`는 비기본 포트를 제거해 403)와 Origin·Cookie 전달을 설정해야 합니다.
+- 옛 `.env`의 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT`는 더 쓰지 않습니다(루트 env 129키). 미설정이거나 형식이 틀리면 웹 접근이 닫힙니다.
+- 운영자 비밀 준비(`python3 scripts/setup-web-operator.py`)·첫 로그인·분실 복구는 [시스템 현황 운영자 안내](open-trading-api/system-status-operator-runbook.md)를 따릅니다. 이 스크립트는 기본 파일이 없을 때만 만들고, 비밀을 바꾸는 `--reset`은 의도했을 때만 쓰세요. 비밀을 바꿨다면 `python3 scripts/configure-web-access.py --apply`로 재생성해 옛 비밀·세션을 끊으세요(`access.conf` 변경도 같은 명령으로 반영합니다).
 - 실패해도 인증을 끄는 방식으로 우회하지 마세요.
 
 ## 키 변경과 재기동
