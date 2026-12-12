@@ -305,12 +305,34 @@ pub(super) fn refresh_runtime_context(
         let opening_bars = json_param_u64(&params, "opening_bars", 1) as usize;
         // Compute the opening-range bundle once and read all four outputs from it
         // (the per-output wrappers each recompute the identical bundle).
-        let (or_high, or_low, or_mid, or_range_pct) =
-            indicators::opening_range_components(candles, opening_bars.max(1));
-        row.opening_range_high = latest_finite(or_high);
-        row.opening_range_low = latest_finite(or_low);
-        row.opening_range_mid = latest_finite(or_mid);
-        row.opening_range_range_pct = latest_finite(or_range_pct);
+        let us_session = indicators::us_opening_session_code(
+            Some(crate::us_session::ZONE_NAME),
+            config.market_session.as_deref(),
+        )
+        .is_some();
+        if us_session {
+            // US input is one chronological pre/regular/after line: scope the range to
+            // the selected window and read the current bar, so outside the window (or
+            // before the range freezes) yesterday's value is not shown as today's.
+            let (or_high, or_low, or_mid, or_range_pct) = indicators::opening_range_components_for_session(
+                candles,
+                opening_bars.max(1),
+                Some(crate::us_session::ZONE_NAME),
+                config.market_session.as_deref(),
+            );
+            let current = |series: Vec<f64>| series.last().copied().filter(|value| value.is_finite());
+            row.opening_range_high = current(or_high);
+            row.opening_range_low = current(or_low);
+            row.opening_range_mid = current(or_mid);
+            row.opening_range_range_pct = current(or_range_pct);
+        } else {
+            let (or_high, or_low, or_mid, or_range_pct) =
+                indicators::opening_range_components(candles, opening_bars.max(1));
+            row.opening_range_high = latest_finite(or_high);
+            row.opening_range_low = latest_finite(or_low);
+            row.opening_range_mid = latest_finite(or_mid);
+            row.opening_range_range_pct = latest_finite(or_range_pct);
+        }
     } else {
         row.opening_range_high = None;
         row.opening_range_low = None;
