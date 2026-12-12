@@ -142,6 +142,13 @@ func kisOverseasBalance(c *fiber.Ctx, d *Deps) error {
 		out[key] = value
 	}
 	out["output1"] = rows
+	if end == "final" {
+		out["ctx_area_fk200"] = ""
+		out["ctx_area_nk200"] = ""
+	} else {
+		out["ctx_area_fk200"] = last["ctx_area_fk200"]
+		out["ctx_area_nk200"] = last["ctx_area_nk200"]
+	}
 	summary := map[string]any{}
 	for key, value := range asMap(pages[0].doc["output2"]) {
 		summary[key] = value

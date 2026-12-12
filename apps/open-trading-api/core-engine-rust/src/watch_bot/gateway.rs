@@ -843,7 +843,7 @@ pub(super) async fn fetch_gateway_overseas_account(
     // cash repeatedly). Its observation time is the gateway's `cached_at`, kept
     // as is: an old or unparsable time stays old/unknown for the freshness gate.
     let confirmed = match (balance_outputs.as_slice(), deposit, amounts) {
-        ([balance], Some(deposit), Some((purchase_amount, eval_amount))) if !quantities_unknown => {
+        ([balance], Some(deposit), Some((purchase_amount, _))) if !quantities_unknown => {
             GatewayBalanceSummaryInput::confirmed_overseas(balance, money, Some(deposit), Some(purchase_amount))
         }
         _ => None,

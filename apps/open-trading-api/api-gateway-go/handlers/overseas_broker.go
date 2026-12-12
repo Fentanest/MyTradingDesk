@@ -671,7 +671,9 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
 			return nil, fmt.Errorf("kiwoom credentials not configured")
 		}
-		rows, raw, evalTotal, observed, err := kiwoomOverseasHoldings(c.Context(), d, profile)
+		ctx, cancel := context.WithTimeout(c.UserContext(), d.overseasRequestBudget())
+		defer cancel()
+		rows, raw, evalTotal, observed, err := kiwoomOverseasHoldings(ctx, d, profile)
 		if err != nil {
 			return nil, err
 		}
@@ -686,7 +688,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			})
 		}
 		var cash *float64
-		if _, cashRaw, cashErr := d.Kiwoom.Call(c.Context(), profile, "/api/us/acnt", "ust21160", map[string]any{}); cashErr == nil {
+		if _, cashRaw, cashErr := d.Kiwoom.Call(ctx, profile, "/api/us/acnt", "ust21160", map[string]any{}); cashErr == nil {
 			if amount, ok := portfolioRequiredNumber(cashRaw, "d0_usd_fx_entr"); ok {
 				cash = &amount
 			}
