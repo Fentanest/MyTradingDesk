@@ -573,6 +573,8 @@ export function WatchBotJobForm({
   const equityPctStopNotice = describeWatchBotEquityPctStopNotice({
     policyBasis: effectivePolicy?.stop_loss_basis,
     strategyBasis: watchBotStrategyStopLossBasis(strategy),
+    savedStrategyId: config?.strategy_id,
+    selectedStrategyId: strategy?.id,
     dryRun: kind === "dry-run",
   });
   const dailyBarContext = watchBotDailyBarContext(strategy, form.stocks, form.marketSession, form.signalTimeframe, params);

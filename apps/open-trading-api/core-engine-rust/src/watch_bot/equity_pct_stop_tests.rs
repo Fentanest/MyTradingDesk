@@ -117,6 +117,23 @@ fn fill_sync_updates_position_qty_immediately() {
 }
 
 #[test]
+fn gateway_balance_cached_at_alias_sets_observed_at_for_staleness_check() {
+    use super::gateway_types::GatewayBalanceSummaryResponse;
+    let now = Utc::now();
+    let stale_ts = (now - Duration::seconds(WATCH_BOT_ACCOUNT_EQUITY_MAX_AGE_SECS + 30)).to_rfc3339();
+    for payload in [
+        json!({"cached_at": stale_ts, "data": {"deposit": 1000, "total_eval": 1000, "purchase_amount": 0, "eval_amount": 0}}),
+        json!({"data": {"cached_at": stale_ts, "deposit": 1000, "total_eval": 1000, "purchase_amount": 0, "eval_amount": 0}}),
+    ] {
+        let mut parsed: GatewayBalanceSummaryResponse = serde_json::from_value(payload).unwrap();
+        parsed.data.updated_at = parsed.data.updated_at.or(parsed.updated_at);
+        let summary = parsed.data.confirmed_domestic("kis").unwrap();
+        let eq = live_account_equity(Some(&summary), false, WatchBotMoney::KRW, now);
+        assert!(matches!(eq, AccountEquity::Stale { observed_at: Some(_) }), "{eq:?}");
+    }
+}
+
+#[test]
 fn saved_builder_state_equity_pct_stop_resolves_to_a_plan_that_needs_account_equity() {
     let state = crate::state::EngineState {
         data_root: std::env::temp_dir().to_string_lossy().into_owned(),

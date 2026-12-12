@@ -782,9 +782,34 @@ test("총자본 대비(equity_pct) 손절 안내: 실계좌·모의·해당 없�
   assert.match(live ?? "", /신규 매수를 자동 차단/);
   const paper = describeWatchBotEquityPctStopNotice({ policyBasis: "equity_pct", dryRun: true });
   assert.match(paper ?? "", /모의 계좌 총자산/);
-  // 서버 유효 정책의 기준이 전략 기본값보다 우선한다.
+  // 서버 유효 정책의 기준이 전략 기본값보다 우선한다(같은 전략일 때).
   assert.equal(
-    describeWatchBotEquityPctStopNotice({ policyBasis: "entry_pct", strategyBasis: "equity_pct", dryRun: false }),
+    describeWatchBotEquityPctStopNotice({
+      policyBasis: "entry_pct",
+      strategyBasis: "equity_pct",
+      savedStrategyId: "s-1",
+      selectedStrategyId: "s-1",
+      dryRun: false,
+    }),
+    null,
+  );
+  // 기존 잡 수정 중 전략을 바꾸면 저장된 정책 대신 새로 고른 전략의 손절 기준을 따른다.
+  const switchedToEquity = describeWatchBotEquityPctStopNotice({
+    policyBasis: "entry_pct",
+    strategyBasis: "equity_pct",
+    savedStrategyId: "s-entry",
+    selectedStrategyId: "s-equity",
+    dryRun: false,
+  });
+  assert.match(switchedToEquity ?? "", /신규 매수를 자동 차단/);
+  assert.equal(
+    describeWatchBotEquityPctStopNotice({
+      policyBasis: "equity_pct",
+      strategyBasis: "entry_pct",
+      savedStrategyId: "s-equity",
+      selectedStrategyId: "s-entry",
+      dryRun: false,
+    }),
     null,
   );
   assert.equal(describeWatchBotEquityPctStopNotice({ dryRun: true }), null);

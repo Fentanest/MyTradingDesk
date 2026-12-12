@@ -63,7 +63,7 @@ pub(super) struct GatewayHolding {
 pub(super) struct GatewayBalanceSummaryResponse {
     pub(super) data: GatewayBalanceSummaryInput,
     /// 응답 최상위에 시각이 오는 게이트웨이도 받는다(`data.updated_at` 이 우선).
-    #[serde(default, alias = "synced_at")]
+    #[serde(default, alias = "synced_at", alias = "cached_at")]
     pub(super) updated_at: Option<String>,
 }
 
@@ -79,7 +79,7 @@ pub(super) struct GatewayBalanceSummaryInput {
     pub(super) purchase_amount: Option<u64>,
     pub(super) eval_amount: Option<u64>,
     /// 게이트웨이가 잔고를 증권사에서 읽은 시각(RFC3339). 없으면 이번 조회 시각.
-    #[serde(default, alias = "synced_at")]
+    #[serde(default, alias = "synced_at", alias = "cached_at")]
     pub(super) updated_at: Option<String>,
     #[serde(default)]
     pub(super) cash_state: String,

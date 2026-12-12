@@ -141,14 +141,12 @@ async fn cycle(equity: Equity, held_first: bool, protective_sell: bool) -> Outco
     let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
     workspace.kill_switch = false;
     workspace.jobs.push(job);
-    manager.inner.lock().await.workspaces.insert(
-        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER), workspace,
-    );
+    super::tests::install_fixture_workspace(&manager, workspace).await;
     super::super::history::TEST_CANDLE_NOW
         .scope(at, manager.evaluate_job_once(state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "eq127"))
         .await
         .unwrap();
-    let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs.remove(0);
+    let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs[0].clone();
     server.abort();
     Outcome { job, order_posts: order_posts.load(Ordering::SeqCst), other_posts: other_posts.load(Ordering::SeqCst) }
 }

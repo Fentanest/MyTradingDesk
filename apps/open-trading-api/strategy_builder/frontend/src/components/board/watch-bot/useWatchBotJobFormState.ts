@@ -1359,14 +1359,23 @@ export function isWatchBotEquityPctStopBasis(basis: string | null | undefined): 
 
 /**
  * 총자본 대비(equity_pct) 손절 전략의 계좌 총자산 안내 문구. 해당 없으면 null.
- * 서버 유효 정책의 기준을 우선하고, 없으면 전략 기본값을 쓴다.
+ * 기존 잡에서 선택 전략이 저장된 전략과 같을 때만 서버 유효 정책을 우선하고,
+ * 전략을 바꿨거나 신규 생성이면 선택한 전략의 손절 기준을 쓴다.
  */
 export function describeWatchBotEquityPctStopNotice(input: {
   policyBasis?: string | null;
   strategyBasis?: string | null;
+  savedStrategyId?: string | null;
+  selectedStrategyId?: string | null;
   dryRun: boolean;
 }): string | null {
-  const basis = input.policyBasis ?? input.strategyBasis;
+  const policyMatchesSelected =
+    !input.savedStrategyId ||
+    !input.selectedStrategyId ||
+    input.savedStrategyId === input.selectedStrategyId;
+  const basis =
+    (policyMatchesSelected ? input.policyBasis : undefined) ??
+    input.strategyBasis;
   if (!isWatchBotEquityPctStopBasis(basis)) return null;
   return input.dryRun
     ? "총자본 대비 손절: 모의 계좌 총자산(가상 현금 + 보유 평가)을 기준으로 손실 한도를 계산합니다."

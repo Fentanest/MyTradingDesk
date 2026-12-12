@@ -7,6 +7,13 @@ use std::sync::{
 pub(super) fn instant(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
 }
+pub(super) async fn install_fixture_workspace(
+    manager: &super::super::WatchBotManager,
+    workspace: super::super::WatchBotWorkspaceFile,
+) {
+    let key = super::super::workspace_key(&workspace.user_id, &workspace.mode, &workspace.workspace_kind);
+    manager.inner.lock().await.workspaces.insert(key, workspace);
+}
 fn bar(value: &str) -> Candle {
     Candle::new(instant(value).timestamp(), 100.0, 101.0, 99.0, 100.0, 10.0)
 }
@@ -290,10 +297,6 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     use axum::{http::Method, Json, Router};
     use serde_json::{json, Value};
     use std::sync::atomic::Ordering;
-    async fn install_fixture_workspace(manager: &WatchBotManager, workspace: WatchBotWorkspaceFile) {
-        let key = workspace_key(&workspace.user_id, &workspace.mode, &workspace.workspace_kind);
-        manager.inner.lock().await.workspaces.insert(key, workspace);
-    }
 
     let _consent = tests::MockLiveConsent::enable();
     // MockLiveConsent owns the environment fixture lock.
