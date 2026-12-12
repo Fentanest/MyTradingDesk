@@ -62,7 +62,6 @@ WTS_SECRET_KEYS = (
     "SEC_API_USER_AGENT",
     "TOSSINVEST_PROD_APP_KEY",
     "TOSSINVEST_PROD_SECRET_KEY",
-    "WTS_PUBLIC_ORIGIN",
     "XAI_API_KEY",
     "ZHIPU_API_KEY",
     "ZHIPU_CN_API_KEY",
@@ -152,7 +151,6 @@ WTS_NON_SECRET_KEYS = (
     "WATCH_BOT_DEFAULT_LIMIT_AMOUNT",
     "WATCH_BOT_DEFAULT_LIMIT_BASIS",
     "WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT",
-    "WEB_GATEWAY_PORT",
     "WTS_AUTH_DISABLED",
     "WTS_LIVE_ORDERS_ENABLED",
 )
@@ -183,7 +181,7 @@ def classify_file(path: Path) -> dict[str, str]:
 def test_env_example_classification_table_matches_exactly():
     expected = {k: "secret" for k in WTS_SECRET_KEYS}
     expected.update({k: "non-secret" for k in WTS_NON_SECRET_KEYS})
-    assert len(expected) == 136
+    assert len(expected) == 134
     assert classify_file(EXAMPLE) == expected
 
 

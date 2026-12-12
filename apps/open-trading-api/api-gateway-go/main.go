@@ -136,7 +136,7 @@ func main() {
 	app.Use(handlers.StandardizeHTTPErrors)
 	app.Use(recover.New())
 	deps.WebSessions = handlers.NewWebSessionsForMode(deps.Operator,
-		handlers.WebAccessModeFromEnv(os.Getenv("WTS_ACCESS_MODE"), os.Getenv("WTS_PUBLIC_ORIGIN")), os.Getenv("WTS_PUBLIC_ORIGIN"))
+		os.Getenv("WTS_ACCESS_MODE"), os.Getenv("WTS_PUBLIC_ORIGIN"))
 	handlers.RegisterWebSessions(app, deps)
 	app.Use(logger.New())
 	app.Use(gatewayCORS())

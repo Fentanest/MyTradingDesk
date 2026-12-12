@@ -55,7 +55,7 @@ func TestWebAuthDisabledGuard(t *testing.T) {
 		{"lan", "http://[2400:1::1]:8080", false},
 		{"domain", webTestOrigin, false},
 		{"bogus", webTestOrigin, false},
-		{"", "", true},
+		{"", "", false},
 		{"lan", "http://8.8.8.8:8080", false},
 		{"lan", "", false},
 		{"", "http://8.8.8.8:8080", false},

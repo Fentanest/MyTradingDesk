@@ -688,8 +688,8 @@ func TestWebSessionOriginCanonicalForms(t *testing.T) {
 			t.Errorf("%s %s: got %v want %v", c.mode, c.origin, got, c.ok)
 		}
 	}
-	if WebAccessModeFromEnv("", "https://wts.example") != "domain" || WebAccessModeFromEnv("", "http://192.168.0.10:8080") != "" {
-		t.Fatal("empty-mode transition rule")
+	if s := NewWebSessionsForMode(nil, "", "https://wts.example"); s.Configured() {
+		t.Fatal("empty mode must stay closed even with an https origin")
 	}
 }
 

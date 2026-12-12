@@ -76,16 +76,6 @@ func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
 	return NewWebSessionsForMode(operator, "domain", origin)
 }
 
-// WebAccessModeFromEnv maps WTS_ACCESS_MODE/WTS_PUBLIC_ORIGIN to a mode. Until
-// the Compose layer fixes both keys, an unset mode with an https origin keeps
-// existing domain installs working; http never opens without mode=lan.
-func WebAccessModeFromEnv(mode, origin string) string {
-	if mode == "" && strings.HasPrefix(origin, "https://") {
-		return "domain"
-	}
-	return mode
-}
-
 var (
 	lanPrefixes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"),
 		netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("100.64.0.0/10")}
@@ -166,12 +156,13 @@ func validWebOrigin(mode, origin string) bool {
 }
 
 // authDisabledForbidden reports where WTS_AUTH_DISABLED=true must never take
-// effect: every domain (or unknown) mode and any lan address that is reachable
+// effect: every domain, unset or unknown mode and any lan address that is reachable
 // beyond a private LAN (IPv6 GUA, 100.64.0.0/10).
 func authDisabledForbidden(mode, origin string) bool {
 	switch mode {
 	case "":
-		return origin != ""
+		// access.conf missing: web access is unconfigured and must stay closed.
+		return true
 	case "lan":
 		if !validWebOrigin("lan", origin) {
 			return true

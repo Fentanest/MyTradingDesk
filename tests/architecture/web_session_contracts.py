@@ -32,11 +32,12 @@ def test_session_gate_has_only_exact_public_exceptions():
     assert "proxy_cache " not in source
 
 
-def test_external_tls_origin_and_local_bind_are_wired_without_new_settings():
+def test_base_compose_is_closed_until_access_conf_is_applied():
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
-    assert services["api-gateway"]["environment"]["WTS_PUBLIC_ORIGIN"] == "${WTS_PUBLIC_ORIGIN:-}"
+    env = services["api-gateway"]["environment"]
+    assert env["WTS_ACCESS_MODE"] == "" and env["WTS_PUBLIC_ORIGIN"] == ""
     web = services["web-gateway"]
-    assert web["ports"] == ["127.0.0.1:${WEB_GATEWAY_PORT:-8080}:8080"]
+    assert "ports" not in web and "networks" not in web  # publish/proxy network come from access.conf
     assert web["healthcheck"]["test"][-1] == "http://127.0.0.1:8080/health/live"
     assert "volumes" not in web  # no certificate or operator-secret mount
     dockerfile = (ROOT / "apps/web-gateway/Dockerfile").read_text()

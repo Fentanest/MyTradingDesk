@@ -16,7 +16,7 @@ WITH_LATEST=0
 OVERRIDE_FILE=""
 
 usage() {
-  echo "사용법: $0 [--check|--build-only|--verify|--list-images] [--namespace NAME] [--tag TAG|--dev] [--no-cache] [--multi-arch [--with-latest]]" >&2
+  echo "사용법: $0 [--check|--build-only|--verify|--list-images|--apply-access] [--namespace NAME] [--tag TAG|--dev] [--no-cache] [--multi-arch [--with-latest]]" >&2
 }
 
 set_mode() {
@@ -35,6 +35,7 @@ while [[ "$#" -gt 0 ]]; do
     --build-only) set_mode build; shift ;;
     --verify) set_mode verify; shift ;;
     --list-images) set_mode list; shift ;;
+    --apply-access) set_mode apply-access; shift ;;
     --namespace)
       [[ "$#" -ge 2 ]] || { usage; exit 2; }
       IMAGE_NAMESPACE_OVERRIDE="$2"
@@ -198,8 +199,34 @@ if [[ -n "${IMAGE_NAMESPACE_OVERRIDE}" || -n "${IMAGE_TAG_OVERRIDE}" ]]; then
   COMPOSE_FILES+=(-f "${OVERRIDE_FILE}")
 fi
 
+# 접속 방식(access.conf)은 check·deploy·verify·apply-access 에서만 렌더해 합친다.
+# --build-only·--list-images 는 access.conf 없이 base compose 만으로 동작한다.
+case "${MODE}" in
+  check|deploy|verify|apply-access)
+    command -v python3 >/dev/null 2>&1 || { echo "필수 명령을 찾을 수 없습니다: python3" >&2; exit 2; }
+    python3 "${REPO_ROOT}/scripts/configure-web-access.py" --render || { echo "웹 접속 설정 렌더 실패 — fail-closed" >&2; exit 1; }
+    COMPOSE_FILES+=(-f "${REPO_ROOT}/data/web-access/compose.generated.json")
+    ;;
+esac
+
 compose() {
   docker compose -p mytradingdesk "${COMPOSE_FILES[@]}" "$@"
+}
+
+# .env의 allowlist 키를 owner 파일로 옮긴다(값 출력 없음, 빈 값은 기존 파일 보존).
+# 서비스별 값 없는 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘겨, 일반 compose up이
+# 키 파일이 바뀐 서비스만 다시 만들게 한다. deploy 와 apply-access 가 같은 함수를 쓴다.
+export_owner_secret_fingerprints() {
+  command -v python3 >/dev/null 2>&1 || { echo "필수 명령을 찾을 수 없습니다: python3" >&2; exit 2; }
+  local secret_fingerprints fingerprint_name fingerprint_value
+  secret_fingerprints="$(python3 "${REPO_ROOT}/scripts/materialize-owner-secret-files.py" --fingerprints)"
+  while IFS='=' read -r fingerprint_name fingerprint_value; do
+    if [[ ! "${fingerprint_name}" =~ ^[A-Z_]+_OWNER_SECRET_FINGERPRINT$ || ! "${fingerprint_value}" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "owner secret 지문 출력 형식이 잘못됐습니다" >&2
+      exit 1
+    fi
+    export "${fingerprint_name}=${fingerprint_value}"
+  done <<<"${secret_fingerprints}"
 }
 
 COMPOSE_JSON="$(compose --profile '*' config --format json)"
@@ -560,20 +587,7 @@ case "${MODE}" in
     require_clean_build_inputs "빌드 전"
     compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
     require_clean_build_inputs "빌드 뒤"
-    # .env의 allowlist 키를 owner 파일로 옮긴다(값 출력 없음, 빈 값은 기존 파일 보존).
-    # compose보다 먼저 돌아 secrets 디렉터리를 실행자 소유로 만든다. 서비스별 값 없는
-    # 지문(파일 이름·mtime_ns·크기)을 라벨 보간 변수로 넘기면 일반 compose up이 의존·
-    # healthy 순서를 지키며 키 파일이 바뀐 서비스만 다시 만들고, 실패 뒤 재배포에서도
-    # 아직 옛 라벨인 컨테이너를 다시 만든다.
-    command -v python3 >/dev/null 2>&1 || { echo "필수 명령을 찾을 수 없습니다: python3" >&2; exit 2; }
-    secret_fingerprints="$(python3 "${REPO_ROOT}/scripts/materialize-owner-secret-files.py" --fingerprints)"
-    while IFS='=' read -r fingerprint_name fingerprint_value; do
-      if [[ ! "${fingerprint_name}" =~ ^[A-Z_]+_OWNER_SECRET_FINGERPRINT$ || ! "${fingerprint_value}" =~ ^[0-9a-f]{64}$ ]]; then
-        echo "owner secret 지문 출력 형식이 잘못됐습니다" >&2
-        exit 1
-      fi
-      export "${fingerprint_name}=${fingerprint_value}"
-    done <<<"${secret_fingerprints}"
+    export_owner_secret_fingerprints
     # coordinator의 실제 readiness를 확인한 뒤 core/feed 등 소비자를 시작한다.
     compose up -d --no-deps ls-coordinator
     wait_for_coordinator_ready
@@ -583,5 +597,14 @@ case "${MODE}" in
     verify_container_mounts
     verify_calendar_visibility
     echo "Compose 배포 완료: revision=${EXPECTED_REVISION} images=9 containers=9"
+    ;;
+  apply-access)
+    # 이미지 재빌드 없이 접속 방식만 반영: web 을 먼저 내리고 api → web 순으로 다시 만든다.
+    export_owner_secret_fingerprints
+    compose stop web-gateway
+    compose up -d --no-deps --force-recreate --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}" api-gateway
+    compose up -d --no-deps --force-recreate --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}" web-gateway
+    verify_images && verify_running_containers && verify_container_mounts && verify_calendar_visibility
+    echo "웹 접속 설정 적용 완료: revision=${EXPECTED_REVISION} (이미지 재빌드 없음)"
     ;;
 esac
