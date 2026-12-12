@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -30,20 +33,151 @@ func oj(v any) []byte {
 	_ = e.Encode(v)
 	return bytes.ReplaceAll(bytes.ReplaceAll(b.Bytes(), []byte(`\u2028`), []byte("\u2028")), []byte(`\u2029`), []byte("\u2029"))
 }
-func oh(v any) string           { return calendarHash(oj(v)) }
-func oc(v any) officialObject   { var m officialObject; _ = json.Unmarshal(oj(v), &m); return m }
-func oe(a, b any) bool          { return bytes.Equal(oj(a), oj(b)) }
-func om(s, p string) [][]string { return regexp.MustCompile(p).FindAllStringSubmatch(s, -1) }
+func oh(v any) string { return calendarHash(oj(v)) }
+func oc(v any) officialObject {
+	if m, ok := v.(map[string]any); ok {
+		if c, ok := officialPlainCopy(m); ok {
+			cm, _ := c.(map[string]any)
+			return cm
+		}
+	}
+	var m officialObject
+	_ = json.Unmarshal(oj(v), &m)
+	return m
+}
+
+// oe compares wire (JSON) equality. Exact deep equality implies equal JSON, so
+// it only short-circuits the equal case; every unequal or unusual value (NaN,
+// invalid UTF-8, unexported-field differences) still goes through the JSON
+// comparison, so nothing that compared unequal or equal before changes.
+func oe(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	return bytes.Equal(oj(a), oj(b))
+}
+
+// officialPlainCopy deep-copies values built only from the plain JSON types
+// with the same result as an encode/decode round trip. ok is false for any
+// other type, NaN/Inf or invalid UTF-8, and the caller then uses the JSON path.
+func officialPlainCopy(v any) (any, bool) {
+	switch x := v.(type) {
+	case nil, bool:
+		return x, true
+	case string:
+		return x, utf8.ValidString(x)
+	case float64:
+		return x, !math.IsNaN(x) && !math.IsInf(x, 0)
+	case map[string]any:
+		if x == nil {
+			return nil, true
+		}
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			if !utf8.ValidString(k) {
+				return nil, false
+			}
+			c, ok := officialPlainCopy(e)
+			if !ok {
+				return nil, false
+			}
+			out[k] = c
+		}
+		return out, true
+	case []any:
+		if x == nil {
+			return nil, true
+		}
+		out := make([]any, len(x))
+		for i, e := range x {
+			c, ok := officialPlainCopy(e)
+			if !ok {
+				return nil, false
+			}
+			out[i] = c
+		}
+		return out, true
+	}
+	return nil, false
+}
+func om(s, p string) [][]string { return officialRegexp(p).FindAllStringSubmatch(s, -1) }
+
+// officialRegexps caches compiled patterns by source text. Patterns are
+// literals or year-suffixed literals, so the set is small and fixed.
+var officialRegexps sync.Map
+
+func officialRegexp(p string) *regexp.Regexp {
+	if v, ok := officialRegexps.Load(p); ok {
+		return v.(*regexp.Regexp)
+	}
+	v, _ := officialRegexps.LoadOrStore(p, regexp.MustCompile(p))
+	return v.(*regexp.Regexp)
+}
+
+// officialSemantic is a pure function of (raw, parser). Successful results are
+// memoized under sha256(raw)+parser: any changed byte changes the key, so a
+// tampered body is a miss and is fully re-parsed and re-validated. Errors are
+// never cached, and callers get a private copy.
+const officialSemanticCacheMax = 128
+
+var (
+	officialSemanticMu    sync.Mutex
+	officialSemanticCache = map[string][]byte{}
+)
+
+func officialSemantic(raw []byte, parser string) ([]byte, error) {
+	key := calendarHash(raw) + "\x00" + parser
+	officialSemanticMu.Lock()
+	hit, ok := officialSemanticCache[key]
+	officialSemanticMu.Unlock()
+	if ok {
+		return append([]byte(nil), hit...), nil
+	}
+	out, err := officialSemanticParse(raw, parser)
+	if err != nil {
+		return out, err
+	}
+	officialSemanticMu.Lock()
+	if len(officialSemanticCache) >= officialSemanticCacheMax {
+		officialSemanticCache = map[string][]byte{}
+	}
+	officialSemanticCache[key] = append([]byte(nil), out...)
+	officialSemanticMu.Unlock()
+	return out, nil
+}
 
 // Package-level constants: the public path strips the same markup/entities on
 // every replay, and compiling per call is pure overhead.
 var (
-	officialHTMLTag = regexp.MustCompile(`<[^>]*>`)
 	officialHTMLRef = regexp.MustCompile(`&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)`)
 )
 
+// officialStripTags replaces every `<[^>]*>` match with one space, exactly as
+// the regexp did: a '<' pairs with the next '>' (any '<' in between is part of
+// the match) and a '<' with no later '>' stays literal. A byte scan avoids the
+// regexp NFA, which dominated the calendar replay on large official pages.
+func officialStripTags(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for {
+		i := strings.IndexByte(s, '<')
+		if i < 0 {
+			break
+		}
+		j := strings.IndexByte(s[i+1:], '>')
+		if j < 0 {
+			break
+		}
+		b.WriteString(s[:i])
+		b.WriteByte(' ')
+		s = s[i+1+j+1:]
+	}
+	b.WriteString(s)
+	return b.String()
+}
+
 func plainOfficial(s string) string {
-	stripped := officialHTMLTag.ReplaceAllString(s, " ")
+	stripped := officialStripTags(s)
 	decoded := officialHTMLRef.ReplaceAllStringFunc(stripped, func(ref string) string {
 		if strings.HasPrefix(ref, "&#") {
 			number := strings.TrimSuffix(ref[2:], ";")
@@ -181,7 +315,7 @@ func officialKASI(raw []byte, year string, publication bool) (officialObject, er
 	sort.Strings(out)
 	return officialObject{"year": year, "holidays": out}, nil
 }
-func officialSemantic(raw []byte, parser string) ([]byte, error) {
+func officialSemanticParse(raw []byte, parser string) ([]byte, error) {
 	s := string(raw)
 	if strings.HasPrefix(parser, "kasi_") {
 		p := strings.Split(parser, ":")

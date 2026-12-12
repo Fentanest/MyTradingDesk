@@ -6,6 +6,8 @@
 
 ## Docker 첫 기동 전 — 운영자 비밀·공개 주소·프록시
 
+> 접속 방식(`lan`/`domain`)·설치·전환·복구의 정본은 [WTS 웹 접속 안내](../wts-web-access.md)이다. 아래는 로그인·비밀 중심의 상세다.
+
 Docker Engine·Compose 플러그인과 Python 3를 준비한 뒤 **컨테이너를 시작하기 전에** 아래를 수행한다. 운영 `.env` 변경·비밀 파일 준비·프록시 연결·기동은 [공개 배포 안내](../public-deploy.md#웹-입구와-첫-로그인)의 절차에 따라 운영자가 직접 판단해 한다. 이 문서는 운영 설정 완료 증거가 아니다.
 
 1. **비밀 파일 준비.** 프로젝트 루트에서 아래 helper를 실행한다. CSPRNG 32바이트를 64자리 소문자 hex로 생성하며 stdout·stderr·argv에 비밀을 넣지 않는다. 별도 비밀번호 인자나 원격 초기 설정 API는 없다.
@@ -20,15 +22,15 @@ Docker Engine·Compose 플러그인과 Python 3를 준비한 뒤 **컨테이너�
 
 2. **컨테이너 읽기·mount 확인.** Compose는 `./data/secrets/api-gateway:/run/secrets/api-gateway:ro`로 **디렉터리를 읽기 전용 마운트**한다. 비밀을 이미지에 넣지 않는다. 현재 `api-gateway` Dockerfile·entrypoint와 Compose에는 비루트 USER 전환이 없어 기본 UID 0이 이 파일을 읽을 수 있다. 사용자 namespace/rootless Docker 또는 별도 `user:` override를 쓰면 실제 매핑된 컨테이너 UID가 파일을 읽고 부모를 통과할 수 있도록 **이 파일과 부모의 소유권만** 맞춘다. `0600`/`0700`을 유지하며 다른 사용자에게 읽기 권한을 열지 않는다. 출고 시 실제 이미지·mount·UID의 값 없는 읽기 확인을 남긴다.
 
-3. **브라우저 Origin 설정.** 운영자가 승인된 운영 `.env`에 비밀이 아닌 `WTS_PUBLIC_ORIGIN`을 추가한다. 예: `WTS_PUBLIC_ORIGIN=https://wts.example`. 브라우저가 직렬화하는 HTTPS Origin과 바이트 단위로 같아야 한다. scheme·호스트는 소문자, 기본 포트 `:443` 생략, 경로·끝 `/`·query·fragment·사용자 정보 없음이다. 비기본 포트는 `https://wts.example:9443`처럼 표시한다. 국제 도메인은 브라우저의 ASCII punycode 표기를 쓴다. `https://WTS.example`, `https://wts.example:443`, `https://wts.example/`는 설정 오류다. 값이 비었거나 형식이 틀리거나 비밀을 읽지 못하면 `/auth/status`는 `configured:false`, 웹 데이터는 닫히고 로그인 화면은 **「설정 필요」**를 안내한다. `/health/live` 성공은 로그인 준비 완료 증거가 아니다. 설정은 시작 시 읽으므로 변경 뒤 승인된 재생성이 필요하다.
+3. **접속 방식·Origin 설정.** `data/web-access/access.conf`에 비밀이 아닌 `ACCESS_MODE=lan|domain`과 `PUBLIC_ORIGIN`을 쓴다(예시 `config/web-access.example.conf`). 예: `lan`은 `PUBLIC_ORIGIN=http://192.168.10.20:8080`(평문 HTTP), `domain`은 `PUBLIC_ORIGIN=https://wts.example`. 브라우저가 직렬화하는 Origin과 바이트 단위로 같아야 한다. scheme·호스트는 소문자, 기본 포트(`:80`/`:443`) 생략, 경로·끝 `/`·query·fragment·사용자 정보 없음이며 `lan`은 `http`·IP 리터럴, `domain`은 `https`다. 값이 비었거나 형식이 틀리거나 비밀을 읽지 못하면 `/auth/status`는 `configured:false`, 웹 데이터는 닫히고 로그인 화면은 **「설정 필요」**를 안내한다. `/health/live` 성공은 로그인 준비 완료 증거가 아니다. `python3 scripts/configure-web-access.py --check` 후 `--apply`로 반영한다.
 
-4. **외부 HTTPS 프록시 연결.** TLS 인증서는 Nginx Proxy Manager(NPM) 등의 **외부 리버스 프록시**에만 준비한다. WTS nginx 자체 TLS·인증서 마운트·8443 리스너는 없다. 프록시는 브라우저 HTTPS를 종료하고 WTS `web-gateway:8080`에 **HTTP**로 전달한다. 데스크톱과 모바일 모두 이름이 일치하고 유효한 체인으로 신뢰되는 인증서를 사용한다. 사설 CA라면 각 기기에 그 CA의 신뢰를 설치한 뒤 확인하며 인증서 경고 무시로 인수하지 않는다. DNS·인증서 발급/갱신·CA 설치는 외부 프록시 운영자의 준비 사항이고 helper는 이를 자동 설정하거나 검증하지 않는다. 프록시 인증서가 없거나 신뢰되지 않으면 WTS 로그인 안내까지 접속할 수 없으므로 기동 전 로컬에서 준비한다.
+4. **(`domain`만) 외부 HTTPS 프록시 연결.** `lan`은 이 단계가 없다. TLS 인증서는 Nginx Proxy Manager(NPM) 등의 **외부 리버스 프록시**에만 준비한다. WTS nginx 자체 TLS·인증서 마운트·8443 리스너는 없다. 프록시는 브라우저 HTTPS를 종료하고 WTS `web-gateway:8080`에 **HTTP**로 전달한다. 데스크톱과 모바일 모두 이름이 일치하고 유효한 체인으로 신뢰되는 인증서를 사용한다. 사설 CA라면 각 기기에 그 CA의 신뢰를 설치한 뒤 확인하며 인증서 경고 무시로 인수하지 않는다. DNS·인증서 발급/갱신·CA 설치는 외부 프록시 운영자의 준비 사항이고 helper는 이를 자동 설정하거나 검증하지 않는다. 프록시 인증서가 없거나 신뢰되지 않으면 WTS 로그인 안내까지 접속할 수 없으므로 기동 전 로컬에서 준비한다.
 
-   - 호스트에서 실행하는 프록시는 기본 `127.0.0.1:${WEB_GATEWAY_PORT:-8080}`에 연결한다. 이 loopback 바인드를 LAN에 공개하지 않는다.
-   - **같은 호스트 Docker의 NPM에서 `127.0.0.1:8080`은 NPM 자신의 loopback**이다. NPM을 WTS Compose의 실제 default 네트워크에 추가로 연결하고 대상 scheme `http`, host `web-gateway`, port `8080`으로 지정하거나, NPM을 host 네트워크로 실행해 호스트 loopback을 사용한다. Docker 네트워크 이름은 현재 Compose 프로젝트의 실제 이름을 확인해 쓰며 bridge 이름 `mtd-wts-ls`를 Docker 네트워크 이름으로 가정하지 않는다. 다른 호스트의 프록시는 이 loopback에 직접 닿지 않는다. 현재 네트워크 경계에 맞는 연결 방식을 출고 전에 승인받는다.
+   - 프록시는 전용 Docker 망 `mtd-wts-web-proxy`에만 연결하고 업스트림은 `http://wts-web-gateway:8080`이다. 이 망에는 `web-gateway`만 별칭 `wts-web-gateway`로 붙으며 호스트 포트는 열지 않는다. 내부 서비스 망에는 연결하지 않는다.
+   - NPM의 Host 헤더는 **`proxy_set_header Host $http_host;`**(기본 `$host`는 비기본 포트를 제거해 403)로 맞춘다.
    - NPM의 **Websockets Support**를 켠다. 다른 nginx 프록시에서는 `proxy_http_version 1.1`, `Upgrade`·`Connection` 업그레이드 전달을 설정하고, SSE는 응답 buffering을 끄고 WS/SSE 연결을 수용하는 timeout을 둔다. 원래 `Host`·`Origin`·Cookie를 유지하며 `/auth/*`를 포함한 요청을 WTS로 전달한다. WTS는 `X-Forwarded-*`를 인증·Origin 판단에 신뢰하지 않고 설정된 공개 Origin만 비교한다. 프록시에 비밀 제출·쿠키/헤더/body 로깅이나 인증 POST 자동 재시도를 붙이지 않는다.
 
-5. **첫 로그인.** 외부 HTTPS 주소의 `/login`에서 운영자가 자신의 보호된 파일/비밀 관리 도구로 확인한 값을 한 번 입력한다. 터미널 `cat`, 명령 인자, URL, 스크린샷, 로그, HTTP 헤더로 비밀을 옮기지 않는다. `__Host-wts-session` 쿠키는 `Secure; HttpOnly; SameSite=Strict; Path=/`이고 같은 브라우저의 새로고침·탭에서 사용한다. 다른 기기/브라우저는 각각 최초 로그인한다. 세션은 **마지막 인증 사용부터 24시간, 발급(로그인) 후 최대 30일** 유지되며(두 시각 중 이른 시각에 만료), 인증 요청과 열린 WS/SSE가 사용으로 간주된다. 쿠키는 5분 이상 간격으로 갱신한다. 상태 확인만으로 미사용 세션이 연장되지는 않는다. 동시 최대 16개이며 새 로그인 때 가장 오래 쓰지 않은 세션을 종료한다(그 세션의 열린 WS/SSE도 종료). HTTP 직접 접속은 출고 경로가 아니며 Secure 쿠키를 끄는 우회 설정은 없다.
+5. **첫 로그인.** `PUBLIC_ORIGIN` 주소의 `/login`에서 운영자가 자신의 보호된 파일/비밀 관리 도구로 확인한 값을 한 번 입력한다. 터미널 `cat`, 명령 인자, URL, 스크린샷, 로그, HTTP 헤더로 비밀을 옮기지 않는다. 쿠키(`domain`은 `__Host-wts-session`, `lan`은 `wts-lan-session`)는 `HttpOnly; SameSite=Strict; Path=/`(`domain`만 `Secure`)이고 같은 브라우저의 새로고침·탭에서 사용한다. 다른 기기/브라우저는 각각 최초 로그인한다. 세션은 **마지막 인증 사용부터 24시간, 발급(로그인) 후 최대 30일** 유지되며(두 시각 중 이른 시각에 만료), 인증 요청과 열린 WS/SSE가 사용으로 간주된다. 쿠키는 5분 이상 간격으로 갱신한다. 상태 확인만으로 미사용 세션이 연장되지는 않는다. 동시 최대 16개이며 새 로그인 때 가장 오래 쓰지 않은 세션을 종료한다(그 세션의 열린 WS/SSE도 종료). `domain`의 HTTP 직접 접속은 출고 경로가 아니다. `lan`의 평문 HTTP 위험은 안내서를 따른다.
 
 ## 로그아웃·분실 복구·비밀 회전
 
@@ -48,11 +50,11 @@ python3 scripts/setup-web-operator.py --reset
 
 `--reset`은 기존 **일반 파일**이 있어야 하며 symlink를 거부한다. 새 비밀을 `0600` 임시 파일에 기록·동기화한 뒤 원자 교체하고 기존 파일 소유권을 유지한다. 생성은 배타 발행하며 같은 helper의 생성/재설정은 디렉터리 잠금으로 직렬화한다. 쓰기·발행 전 실패는 기존 비밀을 유지하고 임시 파일을 정리한다. 발행 후 동기화 실패라면 교체가 이미 됐을 수 있으므로 오류 뒤 `--reset`을 자동 반복하지 말고 로컬 파일 상태와 실패 단계를 확인한다.
 
-다음으로 [공개 배포 안내](../public-deploy.md#웹-입구와-첫-로그인)의 절차로 `api-gateway`를 재기동한다. **파일만 교체한 동안에는 실행 중 Gateway가 옛 비밀과 옛 세션을 보유한다.** 비밀만 바꾼 복구라면 승인된 같은 이미지/Compose 입력의 `docker compose restart api-gateway`를 사용한다. `WTS_PUBLIC_ORIGIN`도 바꿨다면 restart는 환경변수를 갱신하지 않으므로 출고 절차로 재생성한다. 새 프로세스에서 모든 옛 세션이 무효인지와 새 비밀의 HTTPS 로그인을 확인한다. 이 복구는 broker 키·계좌 설정·원장을 건드리지 않는다. 실패 시 웹 입구를 닫고 인증을 끄지 않는다.
+다음으로 `python3 scripts/configure-web-access.py --apply`로 재생성한다([안내서](../wts-web-access.md#5-ip-변경재부팅비밀-분실)). **파일만 교체한 동안에는 실행 중 Gateway가 옛 비밀과 옛 세션을 보유한다.** 새 프로세스에서 모든 옛 세션이 무효인지와 새 비밀의 로그인을 확인한다. 이 복구는 broker 키·계좌 설정·원장을 건드리지 않는다. 실패 시 웹 입구를 닫고 인증을 끄지 않는다.
 
 ## 운영 보조 스크립트의 로그인 세션
 
-`scripts/desk-realtime-measure.mjs`의 기본 `http://127.0.0.1:8080/trading/markets` 무인증 접속은 인증 출고 뒤 유효한 측정 절차가 아니다. 이 스크립트는 새 일회용 브라우저 page를 만들며 로그인 쿠키를 불러오는 옵션이 없다. 일반 브라우저에서 먼저 로그인해도 이 page에는 세션이 공유되지 않는다. `--url`만 공개 HTTPS 주소로 바꿔도 로그인되지 않는다.
+`scripts/desk-realtime-measure.mjs`의 기본 `http://127.0.0.1:8080/trading/markets`(더는 열려 있지 않은 로컬 바인드) 접속은 인증 출고 뒤 유효한 측정 절차가 아니다. 이 스크립트는 새 일회용 브라우저 page를 만들며 로그인 쿠키를 불러오는 옵션이 없다. 일반 브라우저에서 먼저 로그인해도 이 page에는 세션이 공유되지 않는다. `--url`만 선택한 `PUBLIC_ORIGIN` 주소로 바꿔도 로그인되지 않는다.
 
 실측에는 공개 HTTPS Origin에 맞는 **유효한 로그인 쿠키를 해당 Playwright context와 별도 fallback 확인 page 양쪽에 공급**해야 한다. 현재 버전으로 인증 후 측정 합격을 보고하지 않는다. 해당 세션 지원을 갖춘 승인된 도구가 준비될 때까지 이 스크립트의 실측은 보류한다. 쿠키/비밀을 argv·환경변수·출력·HTTP 사용자 식별 헤더로 넘기거나, 2997 직결·인증 해제로 측정을 우회하지 않는다. 장외 `not-measurable`도 인증 인수 증거가 아니다.
 

@@ -482,6 +482,10 @@ pub(super) use tests::{run_stop_evaluation_fixture, StopEvaluation};
 mod tests;
 
 #[cfg(test)]
+#[path = "equity_pct_cycle_tests.rs"]
+mod equity_pct_cycle_tests;
+
+#[cfg(test)]
 mod wb_base_tests {
     use super::*;
 

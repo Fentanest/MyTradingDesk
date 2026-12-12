@@ -28,7 +28,7 @@
 | `redis` | 시세 캐시 | 호스트 루프백 `6379` → 내부 `6379` |
 | `postgres` | context 저장소 | 호스트 루프백 `5432` → 내부 `5432` |
 
-호스트 포트는 기본값입니다. `WEB_GATEWAY_PORT`·`REDIS_PORT`·`POSTGRES_PORT`를 변경하면 접속 포트도 바뀝니다. UI에는 게이트웨이만 사용합니다.
+호스트 포트는 기본값입니다. `REDIS_PORT`·`POSTGRES_PORT`를 변경하면 접속 포트도 바뀝니다. 웹 입구(`web-gateway`)의 주소·포트는 `.env`가 아니라 `data/web-access/access.conf`(`ACCESS_MODE`·`PUBLIC_ORIGIN`)로 정하며 `python3 scripts/configure-web-access.py --apply`로 반영합니다([접속 안내](docs/wts-web-access.md)). UI에는 게이트웨이만 사용합니다.
 
 ## 빠른 시작
 
@@ -158,7 +158,7 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 | 실주문 워치봇 | http://localhost:8080/watch-live/watch-bot |
 | API 준비 상태 | http://localhost:8080/health/ready |
 
-**로컬에서 처음 접속할 때**: 웹 입구는 `WTS_PUBLIC_ORIGIN`(`.env`)에 적은 **HTTPS Origin과 정확히 같은 주소**로 접속해야 로그인이 열립니다(비어 있으면 웹 접근이 닫힙니다). `http://localhost:8080/`로 직접 열면 로그인이 닫혀 있으므로 TLS를 끝내는 프록시(Caddy·nginx 등)를 `127.0.0.1:8080` 앞에 두고 그 HTTPS 주소를 `WTS_PUBLIC_ORIGIN`에 소문자·끝 `/` 없이 적습니다(예: `https://wts.example:9443`). 형식 규칙·첫 로그인·비밀번호 분실 복구는 위 시스템 현황 운영자 안내를 따릅니다. 아래 표의 `http://localhost:8080/...`는 게이트웨이 포트 기준 경로 표기이며, 실제 접속은 프록시의 HTTPS 주소로 같은 경로를 엽니다. (개발·시험 전용으로 `.env`의 `WTS_AUTH_DISABLED=true`가 로그인 검사를 끄지만 공개망에서는 쓰지 마세요.) 값을 바꾸면 `deploy-compose.sh`로 재생성해야 반영됩니다.
+**처음 접속할 때**: 웹 입구는 `data/web-access/access.conf`의 `PUBLIC_ORIGIN`과 **정확히 같은 주소**로 접속해야 로그인이 열립니다(설정이 없거나 틀리면 웹 접근이 닫힙니다). `ACCESS_MODE=lan`은 같은 사설망에서 평문 HTTP(예: `http://192.168.10.20:8080`, 암호화 없음), `domain`은 외부 리버스 프록시의 HTTPS 주소(예: `https://wts.example`)입니다. 설치·모드 전환·주소 변경·비밀 분실 복구는 [WTS 웹 접속 안내](docs/wts-web-access.md)를 따릅니다. 아래 표의 `http://localhost:8080/...`는 게이트웨이 포트 기준 경로 표기이며, 실제 접속은 `PUBLIC_ORIGIN` 주소로 같은 경로를 엽니다. 인증 끄기(`WTS_AUTH_DISABLED=true`)는 신뢰하는 집·사무실 LAN 전용이며 클라우드 VM(1:1 NAT 포함)에서는 금지입니다.
 
 분석 보드에서 종목·날짜·공급자·모델을 선택하고 분석을 실행합니다. 시장 보드에서는 시세·호가·커뮤니티와 보고서를 함께 확인합니다. 빌더에서 전략을 설계하고 dry-run 워치봇으로 실행 흐름을 확인할 수 있습니다.
 

@@ -506,6 +506,11 @@ pub(crate) fn warmed_watch_minute_history(root: &str, request: &Request) -> Resu
     let mut out = Response::new(request);
     for candle in saved.bars {
         let date = provider::bar_date(&request.key, candle.ts)?;
+        // A pre-existing "all" cache may still hold daytime rows. Read-side filter only:
+        // the stored file is untouched, and single-session keys keep their rows as-is.
+        if request.key.all_sessions() && !provider::in_minute_window(request, candle.ts) {
+            continue;
+        }
         if (request.from..=request.to).contains(&date) {
             out.bars.push(observed_bar_received(request, candle, saved.received_at.get(&candle.ts).copied())?);
         }
@@ -1924,5 +1929,114 @@ mod m1a_tests {
         assert!(!native.exists());
         assert_eq!(segments::status(root.path()).used_bytes, expected_bytes);
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod warmed_all_filter_tests {
+    use super::*;
+
+    struct Root(std::path::PathBuf);
+    impl Root {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("w125-warmed-{}", window_observation::nonce().unwrap())))
+        }
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            if self.0.exists() { std::fs::remove_dir_all(&self.0).unwrap(); }
+        }
+    }
+
+    fn et(date: &str, clock: &str, offset: &str) -> i64 {
+        format!("{date}T{clock}{offset}").parse::<DateTime<Utc>>().unwrap().timestamp()
+    }
+
+    fn files(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.map(|e| e.unwrap()) {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out)
+                } else if path.file_name().is_some_and(|name| name != "index.json") {
+                    // index.json only carries the read-touch `last_used_at`; rows live in the segments.
+                    out.push((path.clone(), std::fs::read(&path).unwrap()))
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    fn request(session: &str) -> Request {
+        Request {
+            key: Key { market: "us".into(), axis: "NAS".into(), symbol: "WARMED".into(),
+                timeframe: "1m".into(), adjusted: false, session: session.into() },
+            from: "2026-10-01".parse().unwrap(), to: "2026-10-05".parse().unwrap(),
+            as_of: "2026-10-05T18:00:00Z".parse().unwrap(), min_bars: 1,
+        }
+    }
+
+    /// Weekday premarket / regular / after rows plus daytime rows (ET 20:05, 03:55).
+    fn seed(root: &Root, r: &Request) -> Vec<i64> {
+        let times = [
+            et("2026-10-02", "08:00:00", "-04:00"),
+            et("2026-10-02", "10:00:00", "-04:00"),
+            et("2026-10-02", "17:00:00", "-04:00"),
+            et("2026-10-02", "20:05:00", "-04:00"),
+            et("2026-10-02", "03:55:00", "-04:00"),
+        ];
+        let at = r.as_of;
+        let bars = times.iter().map(|ts| (*ts, Candle::new(*ts, 100.0, 101.0, 99.0, 100.0, 10.0))).collect::<BTreeMap<_, _>>();
+        let batch = provider::Batch {
+            received_at: Some(at),
+            row_received: times.iter().map(|ts| (*ts, at)).collect(),
+            bars,
+            ..Default::default()
+        };
+        segments::write_received(root.path(), r, &batch, None).unwrap();
+        times.to_vec()
+    }
+
+    /// PLAN.md Case C: an old "all" cache that still holds daytime rows never feeds them to
+    /// the watch-bot history, and the stored file is not rewritten.
+    #[test]
+    fn all_sessions_cache_drops_daytime_rows_on_read_without_touching_the_file() {
+        let root = Root::new();
+        let r = request("all");
+        let times = seed(&root, &r);
+        let stored = segments::load_native(root.path(), &r.key, false).unwrap().unwrap();
+        for ts in &times {
+            assert!(stored.saved.bars.iter().any(|c| c.ts == *ts), "seeded row {ts} is stored");
+        }
+        let before = files(&root.0);
+        let warmed = warmed_watch_minute_history(root.path(), &r).unwrap();
+        let got = warmed.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>();
+        assert_eq!(got, times[..3].to_vec(), "premarket/regular/after only");
+        assert!(!before.is_empty());
+        assert!(files(&root.0) == before, "stored segment files unchanged");
+    }
+
+    /// Non-"all" keys keep the pre-existing read behaviour: every stored row in range is returned.
+    #[test]
+    fn single_session_keys_keep_their_warmed_rows_unfiltered() {
+        for session in ["regular", "daytime"] {
+            let root = Root::new();
+            let r = request(session);
+            seed(&root, &r);
+            let stored = segments::load_native(root.path(), &r.key, false).unwrap().unwrap();
+            let expected = stored.saved.bars.iter()
+                .filter(|c| provider::bar_date(&r.key, c.ts).is_ok_and(|d| (r.from..=r.to).contains(&d)))
+                .map(|c| c.ts).collect::<Vec<_>>();
+            assert!(!expected.is_empty(), "{session}");
+            let warmed = warmed_watch_minute_history(root.path(), &r).unwrap();
+            assert_eq!(warmed.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>(), expected, "{session}");
+        }
     }
 }

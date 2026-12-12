@@ -210,6 +210,7 @@ def test_deployment_tree_has_one_ls_rest_domain_and_credential_owner():
         "scripts/materialize-owner-secret-files.py",  # .env -> coordinator owner files only.
         "tests/architecture/ls_coordinator_contracts.py",
         "tests/architecture/compose_contracts.py",
+        "tests/architecture/public_push_contracts.py",  # 분류 시험 — 키 이름과 명백한 가짜 값만, 실제 값을 읽거나 보내지 않음.
     }
     # CREDENTIAL-OWNER: numbered key literals are gone from Compose (no empty
     # masks left); only rejection tests still name them.

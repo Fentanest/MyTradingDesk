@@ -194,6 +194,9 @@ func (b kisBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, 
 	}
 	if product == OverseasStock {
 		normalizeKISOverseasAccountQuery(c, d, operation)
+		if operation == "inquire-balance" && d != nil && d.KIS != nil && d.Auth != nil {
+			return kisOverseasBalance(c, d)
+		}
 	}
 	return kis(c)
 }

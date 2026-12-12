@@ -1594,3 +1594,103 @@ fn swp4f1_nullable_account_legacy_snapshot_and_mixed_aggregation() {
     assert_eq!(total.available_cash, Some(200));
     assert_eq!(total.total_equity, Some(260));
 }
+
+fn us_orb_config(session: &str) -> WatchBotJobConfig {
+    let mut params = BTreeMap::new();
+    params.insert("opening_bars".to_string(), serde_json::json!(3));
+    WatchBotJobConfig {
+        id: "job".to_string(),
+        name: "job".to_string(),
+        strategy_id: "adaptive_exit_regime_15m".to_string(),
+        strategy_name: "adaptive".to_string(),
+        strategy_kind: "template".to_string(),
+        params,
+        builder_state: None,
+        stocks: vec![],
+        interval_seconds: 300,
+        quantity_per_trade: Some(1),
+        buy_sizing_basis: Some("fixed_quantity".to_string()),
+        buy_sizing_value: Some(0.0),
+        risk_stop_loss_pct: None,
+            risk: None,
+        sell_sizing_basis: "full".to_string(),
+        sell_sizing_value: 0.0,
+        signal_timeframe: "15m".to_string(),
+        us_daily_signal_timing: Default::default(),
+        position_limit_basis: "evaluation".to_string(),
+        position_limit_amount: None,
+        position_limit_ratio_pct: None,
+        daily_loss_limit_pct: None,
+        max_drawdown_limit_pct: None,
+        consecutive_loss_limit: None,
+        max_concurrent_positions: None,
+        risk_policy: WatchBotRiskPolicy::default(),
+        protective_stop_price: None,
+        protective_take_profit_price: None,
+        use_broker_stop: false,
+        vi_guard: super::model::WatchBotViGuard::default(),
+        rebalance_cadence: None,
+        order_price_type: None,
+        limit_slippage_cap_pct: None,
+        approval_mode: "manual".to_string(),
+        approval_policy_version: 1,
+        execution_policy: WatchBotExecutionPolicy::default(),
+        paper_starting_cash: 100_000_000,
+        commission_rate_pct: Some(0.0),
+        tax_rate_pct: Some(0.0),
+        slippage_rate_pct: Some(0.0),
+        dry_run: true,
+        auto_sell: true,
+        enabled: true,
+        cooldown_seconds: 600,
+        entry_allowed_after_hhmm: None,
+        entry_allowed_before_hhmm: None,
+        force_exit_at_hhmm: None,
+        allow_overnight: Some(true),
+        execution_provider: "kis".to_string(),
+        execution_profile: "prod".to_string(),
+        market_session: Some(session.to_string()),
+        benchmark_resolutions: BTreeMap::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+#[test]
+fn refresh_runtime_context_us_regular_opening_range_follows_the_selected_window() {
+    use chrono::TimeZone as _;
+    let et = |h: u32, m: u32| {
+        chrono_tz::America::New_York
+            .with_ymd_and_hms(2024, 7, 1, h, m, 0)
+            .unwrap()
+            .timestamp()
+    };
+    // Pre-market highs are 500+, regular-session highs 100..102 (opening_bars = 3).
+    let bar = |h, m, high: f64| crate::candle::Candle::new(et(h, m), high - 0.5, high, high - 1.0, high - 0.5, 10.0);
+    let mut candles = vec![bar(8, 0, 500.0), bar(8, 15, 501.0), bar(9, 15, 502.0)];
+    let config = us_orb_config("regular");
+    let mut row = WatchBotStockRuntime::default();
+
+    // Pre-market current bar: no regular opening range yet.
+    refresh_runtime_context(&mut row, &config, &candles, 100.0);
+    assert_eq!(row.opening_range_high, None);
+    assert_eq!(row.opening_range_low, None);
+
+    // Range still forming after two regular bars.
+    candles.extend([bar(9, 30, 100.0), bar(9, 45, 101.0)]);
+    refresh_runtime_context(&mut row, &config, &candles, 100.0);
+    assert_eq!(row.opening_range_high, None);
+
+    // Third regular bar freezes the range from regular bars only (no pre-market 500+).
+    candles.push(bar(10, 0, 102.0));
+    refresh_runtime_context(&mut row, &config, &candles, 100.0);
+    assert_eq!(row.opening_range_high, Some(102.0));
+    assert_eq!(row.opening_range_low, Some(99.0));
+    assert_eq!(row.opening_range_mid, Some(100.5));
+
+    // After-hours current bar is outside the selected window: yesterday-style value is not kept.
+    candles.push(bar(16, 0, 300.0));
+    refresh_runtime_context(&mut row, &config, &candles, 100.0);
+    assert_eq!(row.opening_range_high, None);
+    assert_eq!(row.opening_range_range_pct, None);
+}

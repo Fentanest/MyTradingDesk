@@ -400,12 +400,19 @@ func TestCollectionHTTPPreservesMockTransportAndHardensRealTransport(t *testing.
 
 	base := &http.Transport{ForceAttemptHTTP2: true}
 	real := collectionHTTP(&http.Client{Transport: base})
-	transport, ok := real.Transport.(*http.Transport)
-	if !ok || !transport.DisableKeepAlives || transport.ForceAttemptHTTP2 ||
-		transport.TLSNextProto == nil || transport.DialContext == nil {
+	guarded, ok := real.Transport.(*singleSendTransport)
+	if !ok {
+		t.Fatalf("real transport not wrapped: %T", real.Transport)
+	}
+	transport := guarded.base
+	if transport.DisableKeepAlives || transport.ForceAttemptHTTP2 || transport.IdleConnTimeout <= 0 ||
+		transport.TLSNextProto == nil || len(transport.TLSNextProto) != 0 || transport.DialContext == nil {
 		t.Fatalf("real transport was not hardened for IPv4 single-send: %+v", transport)
 	}
-	if base.DisableKeepAlives {
+	if again := collectionHTTP(&http.Client{Transport: base}); again.Transport != real.Transport {
+		t.Fatal("hardened transport must be shared so keep-alive connections are reused across pages")
+	}
+	if base.DisableKeepAlives || base.MaxIdleConns != 0 {
 		t.Fatal("original transport was mutated")
 	}
 }

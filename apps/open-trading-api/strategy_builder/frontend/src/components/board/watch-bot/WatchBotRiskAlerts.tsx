@@ -18,6 +18,7 @@ type NotificationPermissionState =
   | "default"
   | "granted"
   | "denied"
+  | "insecure"
   | "unsupported";
 
 interface AlertLine {
@@ -34,10 +35,11 @@ interface WatchBotRiskAlertsProps {
 
 const permissionListeners = new Set<() => void>();
 
-function readPermission(): NotificationPermissionState {
-  if (typeof window === "undefined" || !("Notification" in window)) {
-    return "unsupported";
-  }
+/** 비보안 문맥(HTTP)은 권한 API 조회보다 먼저 분류한다 — 브라우저 설정 문제가 아니다. */
+export function readNotificationPermission(): NotificationPermissionState {
+  if (typeof window === "undefined") return "unsupported";
+  if (window.isSecureContext === false) return "insecure";
+  if (!("Notification" in window)) return "unsupported";
   return Notification.permission;
 }
 
@@ -53,7 +55,7 @@ function notifyPermissionListeners() {
 function useNotificationPermission(): NotificationPermissionState {
   return useSyncExternalStore(
     subscribePermission,
-    readPermission,
+    readNotificationPermission,
     () => "default",
   );
 }
@@ -77,7 +79,7 @@ function formatNumber(value: number): string {
   return value.toLocaleString("ko-KR", { maximumFractionDigits: 1 });
 }
 
-function NotificationControl({
+export function NotificationControl({
   permission,
   onEnable,
 }: {
@@ -85,6 +87,13 @@ function NotificationControl({
   onEnable: () => void;
 }) {
   if (permission === "unsupported") return null;
+  if (permission === "insecure") {
+    return (
+      <span className="ds-row ds-caption">
+        <BellOff className="ds-icon ds-icon--sm" /> HTTP 연결에서는 데스크톱 알림을 사용할 수 없습니다. 화면에서 알림을 확인하세요.
+      </span>
+    );
+  }
   if (permission === "granted") {
     return (
       <span className="ds-row ds-caption">
@@ -182,6 +191,7 @@ export function WatchBotRiskAlerts({
     if (
       fresh.length === 0 ||
       typeof window === "undefined" ||
+      window.isSecureContext === false ||
       !("Notification" in window) ||
       Notification.permission !== "granted"
     ) {
@@ -227,7 +237,7 @@ export function WatchBotRiskAlerts({
   const danger = trips.length > 0 || killSwitch || attention.issues > 0;
   const color = danger ? "var(--ds-danger)" : "var(--ds-warning)";
   const enableNotifications = async () => {
-    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (typeof window === "undefined" || window.isSecureContext === false || !("Notification" in window)) return;
     try {
       await Notification.requestPermission();
     } catch {

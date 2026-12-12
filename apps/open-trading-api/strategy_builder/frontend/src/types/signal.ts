@@ -94,6 +94,8 @@ export interface StrategyRiskDefaults {
   /** 계약 1.2 에서 삭제된 risk 키가 남은 문서: 이 값만 오고 나머지 기본값은 투영하지 않는다. */
   legacy_key_removed?: string;
   stop_loss_pct?: number;
+  /** risk.stop_loss.basis: entry_pct(기본) | equity_pct(총자본 대비). */
+  stop_loss_basis?: string;
   take_profit_pct?: number;
   trailing_stop_pct?: number;
   trailing_stop_bull_pct?: number;

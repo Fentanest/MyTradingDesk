@@ -135,7 +135,8 @@ func main() {
 
 	app.Use(handlers.StandardizeHTTPErrors)
 	app.Use(recover.New())
-	deps.WebSessions = handlers.NewWebSessions(deps.Operator, os.Getenv("WTS_PUBLIC_ORIGIN"))
+	deps.WebSessions = handlers.NewWebSessionsForMode(deps.Operator,
+		os.Getenv("WTS_ACCESS_MODE"), os.Getenv("WTS_PUBLIC_ORIGIN"))
 	handlers.RegisterWebSessions(app, deps)
 	app.Use(logger.New())
 	app.Use(gatewayCORS())
@@ -253,8 +254,11 @@ func main() {
 		if deps.PortfolioGeneration != nil {
 			_ = deps.PortfolioGeneration.Close()
 		}
+		deps.OrderReconcile.Close()
 		log.Fatal(err)
 	}
+	// Graceful shutdown: let in-flight reconcile ledger writes finish.
+	deps.OrderReconcile.Close()
 }
 
 func gatewayFiberConfig() fiber.Config {

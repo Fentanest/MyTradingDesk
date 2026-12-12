@@ -304,7 +304,7 @@ mod tests {
             let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),
                 quantity:purchase / 10, available_quantity:None, avg_price:Some(10), current_price:Some(10), eval_amount:Some(purchase) };
             let summary = GatewayBalanceSummary { deposit:d0, settlement_deposit:Some(d2),
-                total_eval:Some(expected_total), purchase_amount:purchase, eval_amount:purchase };
+                total_eval:Some(expected_total), purchase_amount:purchase, eval_amount:purchase, ..Default::default() };
             let sizing = build_position_sizing_snapshot(&config, &settings, Some(&holding), &summary, true, 10.0, WatchBotMoney::KRW).unwrap();
             assert_eq!(sizing.total_basis_amount, expected_total);
             assert_eq!(sizing.holding_ratio_pct, Some(purchase as f64 / expected_total as f64 * 100.0));
@@ -342,7 +342,7 @@ mod tests {
         })).unwrap();
         assert!(missing.confirmed_domestic("ls").is_none());
         // Overseas buying power is not proof of cash on the holdings basis.
-        let overseas = GatewayBalanceSummary { deposit:12500,total_eval:None,purchase_amount:10000,eval_amount:10000,settlement_deposit:None };
+        let overseas = GatewayBalanceSummary { deposit:12500,total_eval:None,purchase_amount:10000,eval_amount:10000,settlement_deposit:None, ..Default::default() };
         assert!(build_position_sizing_snapshot(&config,&settings,None,&overseas,true,10.0,WatchBotMoney::USD).is_none());
         // Evaluation basis retains its separately supplied total valuation.
         config.position_limit_basis = "evaluation".into();
@@ -461,7 +461,7 @@ mod tests {
             (false,0,None,None), (false,0,Some(0),Some(0)), (true,125,Some(25),Some(125)),
         ] {
             let summary = GatewayBalanceSummary { deposit:125, total_eval:Some(total_eval),
-                purchase_amount:if held {100} else {0}, eval_amount:0, settlement_deposit:cash };
+                purchase_amount:if held {100} else {0}, eval_amount:0, settlement_deposit:cash, ..Default::default() };
             // A zero-priced holding still counts. None for this symbol must
             // also respect other account holdings via the account-wide flag.
             let holding = GatewayHolding { stock_code:"005930".into(), stock_name:String::new(),

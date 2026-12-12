@@ -170,6 +170,7 @@ mytradingdesk/
 │   ├── init-dev-env.sh                  # .env 최초 복사 + Compose bind 실측 생성 + secret 정본 호출
 │   ├── provision-runtime-secrets.sh     # LS/SEC/operator/portfolio HMAC secret 최초 생성·권한 보정
 │   ├── setup-web-operator.py            # 웹 운영자 비밀 0600/부모 0700 생성·명시 reset (값 출력 없음)
+│   ├── configure-web-access.py          # data/web-access/access.conf 검증(--check)·렌더·적용(--apply); 예시 config/web-access.example.conf
 │   ├── materialize-owner-secret-files.py # .env allowlisted 값만 네 서비스 owner secret 디렉터리에 원자 이관
 │   ├── verify-nxt-archiver-mounts.sh    # network-none 격리 roster RW·equity/CSV RO 실증
 │   ├── validate-all.sh                  # baseline/full 전체 검증 오케스트레이터 + env/경고 기준선 판정
@@ -216,23 +217,23 @@ namespace/tag를 바꾸는 유일한 방법은 build/push/deploy 스크립트의
 label을 기대 해시에 exact 대조하며 외부 base image와 stale local tag는 허용목록 밖으로 분리합니다.
 
 Compose 서비스명·내부 주소·내부 health port와 Next same-origin/proxy 값은 운영자 선택지가 아니므로
-Compose에 상수로 둡니다. 루트 env 129키에는 `WTS_PUBLIC_ORIGIN`·`WEB_GATEWAY_PORT`·`REDIS_PORT`·`POSTGRES_PORT`, MCP,
+Compose에 상수로 둡니다. 루트 env 129키에는 `REDIS_PORT`·`POSTGRES_PORT`, MCP,
 호스트 bind, 외부 공급자·시크릿·운영 토글만 남습니다. 외부 DB는 현 배포에서 지원하지 않으며
 context-service의 Postgres DSN도 Compose 내부 상수입니다.
 
 ### 3.0 단일 진입 게이트웨이 (`web-gateway`)
 
-WTS 내부 웹 입구는 **HTTP `8080` 하나**, 호스트 publish는
-**`127.0.0.1:${WEB_GATEWAY_PORT:-8080}`**입니다. 사용자에게는 외부 리버스 프록시(NPM 등)의
-HTTPS 주소를 제공합니다. TLS 종료·인증서는 그 프록시가 맡고 WTS nginx에는 TLS 리스너나
-인증서 mount가 없습니다. 같은 호스트 Docker의 NPM은 WTS Compose 네트워크에 붙여
-`http://web-gateway:8080`을 대상으로 삼거나 host 네트워크로 호스트 loopback에 연결합니다.
-NPM 컨테이너 자신의 `127.0.0.1`은 호스트가 아닙니다. WS 업그레이드를 허용하고 SSE를
+WTS 내부 웹 입구는 **HTTP `8080` 하나**, base Compose의 호스트 publish는
+**0개**이며 `data/web-access/access.conf`(`ACCESS_MODE`·`PUBLIC_ORIGIN`)에서 생성한 `compose.generated.json`이 모드별로 더합니다.
+`lan`은 선택한 사설 IP:포트 1개(평문 HTTP), `domain`은 publish 0개·Docker 망 `mtd-wts-web-proxy`의 별칭 `wts-web-gateway`입니다.
+`domain` 사용자에게는 외부 리버스 프록시(NPM 등)의 HTTPS 주소를 제공합니다. 설치·전환·복구는 [WTS 웹 접속 안내](docs/wts-web-access.md)입니다. TLS 종료·인증서는 그 프록시가 맡고 WTS nginx에는 TLS 리스너나
+인증서 mount가 없습니다. 같은 호스트 Docker의 NPM은 전용 망 `mtd-wts-web-proxy`에만 붙여
+`http://wts-web-gateway:8080`을 대상으로 삼고 `Host $http_host`를 전달합니다. WS 업그레이드를 허용하고 SSE를
 buffering하지 않도록 준비합니다. 내부 nginx는 한 포트 아래에서 경로를 가릅니다.
 
 웹 데이터·API·WS/SSE는 운영자 로그인 세션으로 보호합니다. 공개 경로는 method별 정확한
 `/login`, 로그인 전용 CSS/JS, `/health/live`, `/auth/status`, `/auth/login`으로 제한됩니다.
-`WTS_PUBLIC_ORIGIN`은 브라우저의 HTTPS Origin 형식(소문자·기본 포트 생략·경로/끝 `/` 없음)으로
+`PUBLIC_ORIGIN`(`access.conf`)은 브라우저 Origin 형식(소문자·기본 포트 생략·경로/끝 `/` 없음)으로
 설정하고 `X-Forwarded-*`를 인증·Origin 판단에 신뢰하지 않습니다. 비밀 또는 Origin이
 없거나 형식이 틀리면 웹은 닫히고 「설정 필요」를 안내합니다. 로그인 세션은 발급부터 절대
 24시간·동시 최대 16개이며 재기동/비밀 회전 뒤 모두 무효입니다. 로그아웃/전체 로그아웃은
@@ -300,7 +301,7 @@ TradingAgents 실행 보드는 `GET /api/trading-agents/runs`의 상태·메타�
 
 | 서비스 | 역할 | 접근 경로(호스트 기준) |
 | --- | --- | --- |
-| `web-gateway` | 세션 보호 nginx 입구 (외부 프록시가 TLS 종료) | `127.0.0.1:8080` / Compose `web-gateway:8080` |
+| `web-gateway` | 세션 보호 nginx 입구 (`domain`은 외부 프록시가 TLS 종료) | `lan`: `access.conf` 선택 IP:포트 / `domain`: publish 0·`wts-web-gateway:8080` |
 | `tradingagents-web` | TradingAgents 실행·보고서 API 런타임(Jinja UI 없음) | Gateway 내부 프록시 전용(`2999`) |
 | `tradingagents-cli` | `tradingagents` 명령 실행용 profile 서비스(web와 이미지·데이터 공유) | `--profile cli`에서만 생성 |
 | `context-service` | KR/US context bundle, stock info panel, source snapshot API, 공용 DB 캐시 API | `:8080/context/` (internal `8003`) |

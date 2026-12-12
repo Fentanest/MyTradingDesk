@@ -14,6 +14,8 @@ import {
   collectWatchBotJobSafetyWarnings,
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
+  describeWatchBotEquityPctStopNotice,
+  watchBotStrategyStopLossBasis,
   isValidHhmm,
   parseDefaultPositionLimitAmount,
   parseDefaultPositionLimitRatioPct,
@@ -773,4 +775,54 @@ test("D513: 미장 일봉 신호 시점 기본값·기존 잡 복원·payload", 
     liveConfirmed: false,
   });
   assert.equal("us_daily_signal_timing" in kr, false);
+});
+
+test("총자본 대비(equity_pct) 손절 안내: 실계좌·모의·해당 없음", () => {
+  const live = describeWatchBotEquityPctStopNotice({ strategyBasis: "equity_pct", dryRun: false });
+  assert.match(live ?? "", /신규 매수를 자동 차단/);
+  const paper = describeWatchBotEquityPctStopNotice({ policyBasis: "equity_pct", dryRun: true });
+  assert.match(paper ?? "", /모의 계좌 총자산/);
+  // 서버 유효 정책의 기준이 전략 기본값보다 우선한다(같은 전략일 때).
+  assert.equal(
+    describeWatchBotEquityPctStopNotice({
+      policyBasis: "entry_pct",
+      strategyBasis: "equity_pct",
+      savedStrategyId: "s-1",
+      selectedStrategyId: "s-1",
+      dryRun: false,
+    }),
+    null,
+  );
+  // 기존 잡 수정 중 전략을 바꾸면 저장된 정책 대신 새로 고른 전략의 손절 기준을 따른다.
+  const switchedToEquity = describeWatchBotEquityPctStopNotice({
+    policyBasis: "entry_pct",
+    strategyBasis: "equity_pct",
+    savedStrategyId: "s-entry",
+    selectedStrategyId: "s-equity",
+    dryRun: false,
+  });
+  assert.match(switchedToEquity ?? "", /신규 매수를 자동 차단/);
+  assert.equal(
+    describeWatchBotEquityPctStopNotice({
+      policyBasis: "equity_pct",
+      strategyBasis: "entry_pct",
+      savedStrategyId: "s-equity",
+      selectedStrategyId: "s-entry",
+      dryRun: false,
+    }),
+    null,
+  );
+  assert.equal(describeWatchBotEquityPctStopNotice({ dryRun: true }), null);
+});
+
+test("전략 손절 기준: 서버 투영값 우선, 없으면 로컬 빌더 상태의 켜진 손절", () => {
+  const builder = (enabled: boolean, basis: string) =>
+    ({ builder_state: { risk: { stopLoss: { enabled, percent: 2, basis } } } }) as unknown as StrategyInfo;
+  assert.equal(watchBotStrategyStopLossBasis(builder(true, "equity_pct")), "equity_pct");
+  assert.equal(watchBotStrategyStopLossBasis(builder(false, "equity_pct")), undefined);
+  assert.equal(
+    watchBotStrategyStopLossBasis({ risk_defaults: { stop_loss_basis: "entry_pct" }, ...builder(true, "equity_pct") } as unknown as StrategyInfo),
+    "entry_pct",
+  );
+  assert.equal(watchBotStrategyStopLossBasis(null), undefined);
 });

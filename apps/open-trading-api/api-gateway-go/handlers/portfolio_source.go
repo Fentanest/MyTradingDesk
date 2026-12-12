@@ -1590,3 +1590,34 @@ func portfolioKiwoomFlowCoverageValid(raw map[string]any) bool {
 	}
 	return true
 }
+
+// kisOverseasUSDCash reads CTRP6504R (frcr_dncl_amt_2); only when that response
+// is well formed but has no USD row does it fall back to TTTC2101R
+// (frcr_dncl_amt1), exactly like the portfolio reader.
+func kisOverseasUSDCash(c *fiber.Ctx, d *Deps, account, product string, basis *string) (float64, bool) {
+	ctx := portfolioReadKISContext(c.Context())
+	raw, _, err := d.KIS.CallWithHeaders(ctx, user(c), "prod", http.MethodGet,
+		"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R",
+		map[string]string{"CANO": account, "ACNT_PRDT_CD": product, "WCRC_FRCR_DVSN_CD": "02",
+			"NATN_CD": "000", "TR_MKET_CD": "00", "INQR_DVSN_CD": "00"}, nil, nil)
+	if err != nil {
+		return 0, false
+	}
+	var present map[string]any
+	if json.Unmarshal(raw, &present) != nil {
+		return 0, false
+	}
+	amount, gate := portfolioKISUSDCashGate(present)
+	if gate == "" {
+		return amount, amount >= 0
+	}
+	if gate != kisPresentUSDRowAbsent {
+		return 0, false
+	}
+	amount, gate = gatewayPortfolioSource{provider: "kis", deps: d}.kisForeignMarginUSDCash(c.Context(), user(c), account, product)
+	if gate != "" {
+		return 0, false
+	}
+	*basis = overseasCashBasisKISMargin
+	return amount, amount >= 0
+}

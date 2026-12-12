@@ -12,6 +12,7 @@ use crate::kis_rest::{Mode, Side};
 use crate::state::EngineState;
 use crate::strategy;
 
+mod account_equity;
 mod analytics;
 mod api;
 mod approval;
@@ -222,6 +223,10 @@ pub struct WatchBotManager {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "watch_bot/equity_pct_stop_tests.rs"]
+mod equity_pct_stop_tests;
 
 #[cfg(test)]
 #[path = "watch_bot/u7_legacy_activation_tests.rs"]

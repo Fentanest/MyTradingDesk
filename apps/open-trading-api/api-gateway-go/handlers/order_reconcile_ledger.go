@@ -208,6 +208,13 @@ type OrderReconcileService struct {
 	accountScopeKey []byte
 }
 
+// Close waits for in-flight reconcile rounds; no new rounds start afterwards.
+func (s *OrderReconcileService) Close() {
+	if s != nil {
+		s.runner.Close()
+	}
+}
+
 func NewOrderReconcileService(dataRoot string) *OrderReconcileService {
 	s := &OrderReconcileService{
 		writable: dataRoot != "",
@@ -439,7 +446,7 @@ func (s *OrderReconcileService) Register(in ReconcileRegisterInput) (*ReconcileO
 			return ErrReconcileUnavailable
 		}
 		s.ops[op.OperationID] = op
-		out = op
+		out = cloneOperation(op) // clone under s.mu: the runner mutates live ops
 		return nil
 	})
 	if err != nil {
@@ -447,10 +454,10 @@ func (s *OrderReconcileService) Register(in ReconcileRegisterInput) (*ReconcileO
 	}
 	if out == nil {
 		s.mu.Lock()
-		out = s.ops[in.OperationID]
+		out = cloneOperation(s.ops[in.OperationID])
 		s.mu.Unlock()
 	}
-	return cloneOperation(out), nil
+	return out, nil
 }
 
 func cloneOperation(op *ReconcileOperation) *ReconcileOperation {
@@ -525,13 +532,13 @@ func (s *OrderReconcileService) RecordResult(in ReconcileResultInput) (*Reconcil
 		if err := s.writeObject("operations", op.OperationID, op); err != nil {
 			return ErrReconcileUnavailable
 		}
-		out = op
+		out = cloneOperation(op) // clone while s.mu is held: the runner mutates live ops
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return cloneOperation(out), nil
+	return out, nil
 }
 
 func (s *OrderReconcileService) lockSymbolLocked(op *ReconcileOperation, reason, now string) error {
@@ -1173,13 +1180,13 @@ func (s *OrderReconcileService) CloseOperation(d *Deps, operationID string, in R
 		if err := s.appendRecovery(map[string]any{"event": "operation_close", "operation_id": op.OperationID, "assertion": in.Assertion, "status": decision.Status, "evidence_ref": in.EvidenceRef}); err != nil {
 			return ErrReconcileUnavailable
 		}
-		out = op
+		out = cloneOperation(op) // clone under s.mu: the runner mutates live ops
 		return nil
 	})
 	if changeErr != nil {
 		return nil, changeErr
 	}
-	return cloneOperation(out), nil
+	return out, nil
 }
 
 type ReconcileResumeInput struct {

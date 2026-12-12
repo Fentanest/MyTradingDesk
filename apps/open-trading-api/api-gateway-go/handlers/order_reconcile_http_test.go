@@ -153,6 +153,7 @@ func TestD2SingleSendFailureLocksSymbolOnlyWriteFailureHaltsConnection(t *testin
 	root := t.TempDir()
 	d := &Deps{DataRoot: root}
 	d.OrderReconcile = NewOrderReconcileService(root)
+	t.Cleanup(d.OrderReconcile.Close)
 	if err := reconcileReg(t, d.OrderReconcile, "op1", reconcileOperationNew, "005930"); err != nil {
 		t.Fatal(err)
 	}
@@ -624,6 +625,7 @@ func TestConnectionHaltStillSendsIndependentCancelKRandUS(t *testing.T) {
 func TestOrderAccountRefIsolatesAccountsWithinSameProviderProfile(t *testing.T) {
 	root := t.TempDir()
 	svc := NewOrderReconcileService(root)
+	t.Cleanup(svc.Close)
 	depsFor := func(account string) *Deps {
 		d := &Deps{DataRoot: root, Auth: auth.NewManager(&config.Config{MyAcctStock: account, MyProd: "01"}), OrderReconcile: svc}
 		d.OrderAccountRef = DefaultOrderAccountRef(d)

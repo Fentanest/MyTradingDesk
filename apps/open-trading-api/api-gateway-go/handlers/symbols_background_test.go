@@ -236,7 +236,7 @@ func TestLSOverseasFailedRefreshAnswersStaleNotPartial(t *testing.T) {
 	app := fiber.New()
 	app.Get("/search", lsOverseasSymbolSearchHandler(store))
 	status, body := lsOverseasSearch(t, app, "q="+url.QueryEscape("기존마스터")+"&exchange=all")
-	if status != 200 || !body.Stale || body.Partial || body.Warning != "" || body.MasterFetchedAt != old.Format(time.RFC3339) || len(body.Items) != 1 {
+	if status != 200 || !body.Stale || body.Partial || body.Warning != "" || body.MasterFetchedAt != old.UTC().Format(time.RFC3339) || len(body.Items) != 1 {
 		t.Fatalf("status=%d body=%+v", status, body)
 	}
 	status, body = lsOverseasSearch(t, app, "q="+url.QueryEscape("없는이름")+"&exchange=all")

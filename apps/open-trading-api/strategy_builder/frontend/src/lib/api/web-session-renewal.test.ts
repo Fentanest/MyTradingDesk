@@ -45,7 +45,7 @@ test("W-SESSION-LRU checks before cookie expiry and accepts the server's extende
   callback();
   await settle();
   assert.equal(calls, 2);
-  assert.deepEqual(getWebSessionView(), { state: "authenticated", expiresAt: expiry });
+  assert.deepEqual(getWebSessionView(), { state: "authenticated", expiresAt: expiry, accessMode: null, publicOrigin: null });
   assert.equal(delay, ttl / 2);
 
   // Repeated status failures, first just before and then after the public

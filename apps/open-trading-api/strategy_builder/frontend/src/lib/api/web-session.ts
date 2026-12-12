@@ -20,10 +20,12 @@
 
 export type WebSessionEndReason = "expired" | "logout" | "unconfigured";
 
+export type WebAccessMode = "lan" | "domain";
+
 export type WebSessionView =
   | { state: "checking" }
   | { state: "unavailable" }
-  | { state: "authenticated"; expiresAt: number | null }
+  | { state: "authenticated"; expiresAt: number | null; accessMode: WebAccessMode | null; publicOrigin: string | null }
   | { state: "ended"; reason: WebSessionEndReason };
 
 const STATUS_PATH = "/auth/status";
@@ -245,10 +247,15 @@ async function readStatus(): Promise<WebSessionView | null> {
   // 형식이 틀린 쿠키는 서버가 지우고 401 로 답한다. 그 쿠키의 세션은 없다.
   if (response.status === 401) return { state: "ended", reason: "expired" };
   if (!response.ok) return null;
-  const body = (await response.json()) as { configured?: unknown; authenticated?: unknown; expires_at?: unknown };
+  const body = (await response.json()) as { configured?: unknown; authenticated?: unknown; expires_at?: unknown; access_mode?: unknown; public_origin?: unknown };
   if (typeof body?.authenticated !== "boolean") return null;
   if (body.authenticated) {
-    return {state:"authenticated",expiresAt:parseExpiry(body.expires_at)};
+    return {
+      state: "authenticated",
+      expiresAt: parseExpiry(body.expires_at),
+      accessMode: body.access_mode === "lan" || body.access_mode === "domain" ? body.access_mode : null,
+      publicOrigin: typeof body.public_origin === "string" && body.public_origin.length > 0 ? body.public_origin : null,
+    };
   }
   return {state: "ended", reason: body.configured === false ? "unconfigured" : "expired"};
 }

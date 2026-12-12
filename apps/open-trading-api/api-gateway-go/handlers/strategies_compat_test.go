@@ -380,3 +380,18 @@ func TestNormalizeStrategyRiskDefaultsKeepsIntegralFloats(t *testing.T) {
 		t.Fatalf("integral floats dropped: %#v", got)
 	}
 }
+
+func TestNormalizeStrategyRiskDefaultsStopLossBasis(t *testing.T) {
+	defaults := normalizeStrategyRiskDefaults(map[string]any{
+		"stop_loss": map[string]any{"enabled": true, "percent": 2.0, "basis": " equity_pct "},
+	})
+	if defaults == nil || defaults.StopLossBasis != "equity_pct" {
+		t.Fatalf("expected equity_pct basis, got %#v", defaults)
+	}
+	plain := normalizeStrategyRiskDefaults(map[string]any{
+		"stop_loss": map[string]any{"enabled": true, "percent": 2.0},
+	})
+	if plain == nil || plain.StopLossBasis != "" {
+		t.Fatalf("basis must stay empty when unset, got %#v", plain)
+	}
+}

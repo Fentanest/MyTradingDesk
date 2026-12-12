@@ -42,9 +42,10 @@ ENV_PATHS = (
     ROOT_EXAMPLE,
     TRADINGAGENTS_EXAMPLE,
 )
+LEGACY_WEB_ACCESS_KEYS = frozenset({"WTS_PUBLIC_ORIGIN", "WEB_GATEWAY_PORT"})
 EXPECTED_KEY_COUNTS = {
-    ROOT_ENV: 131,
-    ROOT_EXAMPLE: 131,
+    ROOT_ENV: 129,
+    ROOT_EXAMPLE: 129,
     TRADINGAGENTS_EXAMPLE: 45,
 }
 
@@ -188,7 +189,6 @@ OPERATOR_VALUE_EXCEPTIONS = (
     LS_FEED_TUNING_PRESENCE_ONLY_KEYS
     | {
         "LS_FEED_SUBSCRIBE",
-        "WTS_PUBLIC_ORIGIN",
         "WTS_AUTH_DISABLED",
         "WTS_LIVE_ORDERS_ENABLED",
         "NEXT_PUBLIC_BACKTEST_URL",
@@ -306,6 +306,13 @@ def operator_only_optional(key: str) -> bool:
 def verify_inventories(
     documents: dict[Path, tuple[tuple[str, ...], dict[str, str]]],
 ) -> None:
+    for path in EXPECTED_KEY_COUNTS:
+        legacy = sorted(set(documents[path][0]) & LEGACY_WEB_ACCESS_KEYS)
+        require(
+            not legacy,
+            f"{relative(path)} 옛 웹 접속 키 {legacy} 는 폐기됐습니다. "
+            "data/web-access/access.conf 로 옮기고 scripts/configure-web-access.py 를 쓰세요(값은 출력하지 않음)",
+        )
     for path, expected_count in EXPECTED_KEY_COUNTS.items():
         keys, _values = documents[path]
         removed = sorted(key for key in keys if REMOVED_BROKER_KEY_PATTERN.fullmatch(key))
