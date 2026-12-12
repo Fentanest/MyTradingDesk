@@ -209,3 +209,226 @@ async fn protective_sell_still_goes_out_when_account_equity_is_unconfirmed() {
         assert_eq!(unheld.last_order_status.as_deref(), Some("limit_blocked"), "{equity:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// WTS #145: 미국 실계좌 — 게이트웨이 `inquire-balance` output2 의 총자산·관측 시각이
+// 같은 `evaluate_job_once` 사이클을 지나 equity_pct 손절·신규 매수 차단에 반영된다.
+// 게이트웨이·LS 시세는 로컬 mock(실브로커 0건).
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UsEquity {
+    /// output2 확정, cached_at 이 방금.
+    Fresh,
+    /// output2 확정이지만 cached_at 이 120초보다 오래됐다.
+    Stale,
+    /// output2 가 partial / total_eval 없음.
+    Unknown,
+}
+
+const US_NOW: &str = "2026-11-11T19:00:00Z"; // 수 14:00 ET, 정규장(화요일 일봉은 수 09:30 ET 이후 확정)
+const US_STALE_AT: &str = "2026-11-11T18:50:00Z";
+
+async fn us_cycle(equity: UsEquity) -> Outcome {
+    let _consent = super::super::tests::MockLiveConsent::enable();
+    let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let at = instant(US_NOW);
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
+    let key = root.join("fixture-key");
+    std::fs::write(&key, [b'k'; 64]).unwrap();
+    let _key = RestoreEnvironment::set("FILL_STREAM_SECRET_FILE", key);
+    // 일봉 캐시: 월·화 확정 봉(종가 100). 수요일 진행 봉은 after_settlement 기준으로 쓰이지 않는다.
+    let (mon, tue) = (instant("2026-11-09T00:00:00Z").timestamp(), instant("2026-11-10T00:00:00Z").timestamp());
+    // 일봉 신호용 미국 달력: 최근 한 달 평일 전부(주말은 장이 없는 날이라 제외).
+    {
+        use chrono::Datelike;
+        let mut entries = Vec::new();
+        let mut date = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+        while date <= chrono::NaiveDate::from_ymd_opt(2026, 11, 12).unwrap() {
+            if date.weekday().number_from_monday() <= 5 {
+                entries.push(crate::candle_expectations::tests::ordinary("us", "regular", date));
+            }
+            date = date.succ_opt().unwrap();
+        }
+        crate::wts_calendar::write_fixture(&root, entries);
+    }
+    // 종목 마스터에 두 번째 미보유 종목(MSFT)을 추가한다(거래소 확인용).
+    let master = crate::us_master::catalog_path(root.to_str().unwrap());
+    let mut catalog: Value = serde_json::from_slice(&std::fs::read(&master).unwrap()).unwrap();
+    let mut msft = catalog["symbols"][0].clone();
+    msft["symbol"] = json!("MSFT");
+    msft["raw_symbol"] = json!("MSFT");
+    catalog["symbols"].as_array_mut().unwrap().push(msft);
+    std::fs::write(&master, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    std::fs::create_dir_all(root.join("history-cache")).unwrap();
+    for symbol in ["AAPL", "MSFT"] {
+        let cache_key = super::super::history::coordinate(root.to_str().unwrap(), symbol, "self", "1d", "regular").unwrap();
+        let id = crate::calendar_contract::hash(&serde_json::to_vec(&cache_key).unwrap());
+        std::fs::write(root.join("history-cache").join(format!("{id}.json")), serde_json::to_vec(&json!({
+            "key": cache_key,
+            "bars": [
+                {"ts": mon, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+                {"ts": tue, "open": 90.0, "high": 91.0, "low": 84.0, "close": 85.0, "volume": 10.0}],
+            "covered_from": at.date_naive().checked_sub_days(chrono::Days::new(400)),
+            "first_supplied_ts": mon, "krx_finality_version": 0,
+            "received_at": {mon.to_string(): "2026-11-10T15:00:00Z", tue.to_string(): "2026-11-11T15:00:00Z"}
+        })).unwrap()).unwrap();
+    }
+    let order_ack = crate::order_response::classify(
+        "kiwoom", "", "kt10001", 200, br#"{"return_code":0,"ord_no":"7654321"}"#, true,
+    );
+    let order_posts = Arc::new(AtomicUsize::new(0));
+    let other_posts = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback({
+        let (order_posts, other_posts) = (order_posts.clone(), other_posts.clone());
+        move |request: axum::extract::Request| {
+            let (order_posts, other_posts) = (order_posts.clone(), other_posts.clone());
+            let order_ack = order_ack.clone();
+            async move {
+                let cached_at = match equity {
+                    UsEquity::Stale => US_STALE_AT.to_string(),
+                    // 신선도 판정은 실제 현재 시각 기준이다(`Utc::now()`).
+                    _ => (Utc::now() - chrono::Duration::seconds(10)).to_rfc3339(),
+                };
+                let value = if request.method() == Method::POST {
+                    match request.uri().path() {
+                        "/internal/watch-bot/order" => {
+                            order_posts.fetch_add(1, Ordering::SeqCst);
+                            json!({"kiwoom":{"_order_response":order_ack}})
+                        }
+                        "/v2/execute" => json!({
+                            "status": 200, "headers": {"tr_cont": "N"}, "attempts": 1,
+                            "result": "success", "outcome_unknown": false,
+                            "payload": {"rsp_cd": "00000",
+                                "g3204OutBlock": {"cts_date": "", "s_time": "093000", "e_time": "160000", "timediff": "-14"},
+                                "g3204OutBlock1": [
+                                    {"date": "20261109", "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10},
+                                    {"date": "20261110", "open": 90, "high": 91, "low": 84, "close": 85, "volume": 10}]}
+                        }),
+                        _ => {
+                            other_posts.fetch_add(1, Ordering::SeqCst);
+                            json!({})
+                        }
+                    }
+                } else {
+                    match request.uri().path() {
+                        "/api/markets/realtime/prices" => json!({"quotes":[
+                            {"code":"AAPL","price":85.0,"recv_ts":Utc::now().timestamp_millis()},
+                            {"code":"MSFT","price":85.0,"recv_ts":Utc::now().timestamp_millis()}]}),
+                        // 보유 AAPL 2주(매입 100), 현금 800 → 총자산 1,000 달러(평가 170 시 970).
+                        "/api/overseas-stock/account/inquire-balance" => {
+                            let mut body = json!({"rt_cd":"0","output1":[
+                                {"ovrs_pdno":"AAPL","ovrs_cblc_qty":"2","ord_psbl_qty":"2",
+                                 "pchs_avg_pric":"100","now_pric2":"85","ovrs_stck_evlu_amt":"170"}]});
+                            body["output2"] = match equity {
+                                UsEquity::Unknown => json!({"tot_evlu_amt":null,"cash_amount":null,"total_eval":null,
+                                    "valuation_status":"partial","cash_state":"unavailable","cached_at":cached_at}),
+                                _ => json!({"tot_evlu_amt":170.0,"cash_amount":830.0,"total_eval":1000.0,
+                                    "valuation_status":"complete","cash_state":"actual","cash_basis":"fixture","cached_at":cached_at}),
+                            };
+                            body
+                        }
+                        "/api/overseas-stock/account/inquire-nccs" | "/api/overseas-stock/account/inquire-ccnl" =>
+                            json!({"rt_cd":"0","output":[]}),
+                        "/api/overseas-stock/account/inquire-psamount" =>
+                            json!({"rt_cd":"0","output":{"ovrs_ord_psbl_amt":"830"}}),
+                        _ => json!({}),
+                    }
+                };
+                Json(value)
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+    let mut state = crate::series_fetch::tests::n7f_test_state(&root, &base);
+    state.ls_auth = Some(crate::ls_rest::LsAuth::test_fixture_at(&base));
+    let state = Arc::new(state);
+    let manager = &state.watch_bot;
+    let value = json!({
+        "config":{"id":"equs145","name":"fixture","strategy_name":"fixture","strategy_kind":"graph",
+            "enabled":true,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod",
+            "market_session":"regular","signal_timeframe":"1d","allow_overnight":true,"approval_policy_version":1,
+            "auto_sell":true,"stocks":[{"code":"AAPL","exchange":"NAS"},{"code":"MSFT","exchange":"NAS"}],
+            "builder_state":{
+                "risk":{"stopLoss":{"enabled":true,"percent":2,"basis":"equity_pct"}},
+                "algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                    {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                    {"id":"flat","kind":"condition","data":{"mode":"expression","expression":"state.position_qty == 0"}},
+                    {"id":"buy","kind":"action","data":{"action":"buy"}},
+                    {"id":"risk","kind":"risk","data":{"rule":"stop_loss"}},
+                    {"id":"sell","kind":"action","data":{"action":"sell"}}],
+                "edges":[{"source":"trigger","target":"flat"},{"source":"flat","target":"buy","branch":"true"},{"source":"trigger","target":"risk"},
+                    {"source":"risk","target":"sell","branch":"true"}]}}}},
+        "stocks":[{"code":"AAPL"},{"code":"MSFT"}],
+        "currency":"USD","money_scale":10000,
+        "fills":[{"id":"owned","timestamp":now_rfc3339(),"stock_code":"AAPL","side":"BUY","provider":"kiwoom",
+            "profile":"prod","account":"10000000","client_intent_id":"owned","order_id":"1111111","submitted_quantity":2,
+            "quantity":2,"price":1000000,"gross_amount":2000000,"net_amount":2000000,"remaining_quantity":0,"reconciliation_status":"filled"}]
+    });
+    let mut job: WatchBotPersistedJob = serde_json::from_value(value).unwrap();
+    ownership::ensure_job_ownership(&mut job, root.to_str().unwrap(), WatchBotMoney::USD);
+    for row in &mut job.stocks {
+        row.graph_state.insert("account_equity".into(), json!(SEEDED_EQUITY));
+    }
+    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    workspace.kill_switch = false;
+    workspace.jobs.push(job);
+    super::tests::install_fixture_workspace(&manager, workspace).await;
+    super::super::history::TEST_CANDLE_NOW
+        .scope(at, manager.evaluate_job_once(state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "equs145"))
+        .await
+        .unwrap();
+    let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs[0].clone();
+    server.abort();
+    Outcome { job, order_posts: order_posts.load(Ordering::SeqCst), other_posts: other_posts.load(Ordering::SeqCst) }
+}
+
+#[tokio::test]
+async fn us_fresh_confirmed_equity_lets_the_equity_pct_stop_fire_and_buys_proceed() {
+    let out = us_cycle(UsEquity::Fresh).await;
+    let (held, unheld) = (row(&out.job, "AAPL"), row(&out.job, "MSFT"));
+    // 확정·신선: 총자산 1,000 달러가 주입되고(표시 단위), 손절 보류 경고는 없다.
+    assert_eq!(held.graph_state["account_equity"], json!(1000.0), "{:?}", out.job.events);
+    assert!(!held.last_signal_reason.as_deref().unwrap_or_default().contains("equity_pct 손절 보류"), "{:?}", held.last_signal_reason);
+    assert!(out.job.events.iter().all(|e| !(e.kind == "risk" && e.level == "critical")), "{:?}", out.job.events);
+    // 총자산 1,000 의 2% = 20 달러, 보유 손실(85 vs 100, 2주) = 30 달러 → 손절 매도가 나간다.
+    assert_eq!(held.last_signal_action.as_deref(), Some("SELL"), "{:?} {:?}", held.last_signal_reason, out.job.events);
+    // 계좌 현황: 게이트웨이가 확정한 총자산이 그대로 보인다.
+    let usd_1000 = WatchBotMoney::USD.to_ledger(1000.0);
+    assert_eq!(out.job.account.total_eval, Some(usd_1000), "{:?}", out.job.account);
+    assert_eq!(out.job.account.total_equity, Some(usd_1000), "{:?}", out.job.account);
+    assert_eq!(out.job.account.note.as_deref(), Some("실제 계좌 기준"), "{:?}", out.job.account);
+    // (실제 주문 전송은 이 고정 자료의 일봉 수신 시각이 주문 봉 확인 보호에 걸려 나가지 않는다 —
+    //  전송 경로는 위 KR 시험이 지킨다. 여기서는 총자산이 판정에 반영되는지만 본다.)
+    // 미보유 종목 매수는 총자산 사유로 막히지 않는다.
+    assert_ne!(unheld.last_order_status.as_deref(), Some("limit_blocked"), "{:?}", out.job.events);
+    assert_ne!(unheld.last_order_status.as_deref(), Some("overseas_equity_unconfirmed"), "{:?}", out.job.events);
+    assert!(!unheld.last_order_message.as_deref().unwrap_or_default().contains("계좌 총자산"), "{:?}", unheld.last_order_message);
+}
+
+#[tokio::test]
+async fn us_stale_or_unconfirmed_equity_blocks_buy_warns_held_stop_and_keeps_observed_time() {
+    for equity in [UsEquity::Stale, UsEquity::Unknown] {
+        let out = us_cycle(equity).await;
+        let (held, unheld) = (row(&out.job, "AAPL"), row(&out.job, "MSFT"));
+        let reason = if equity == UsEquity::Stale { "계좌 총자산 갱신 지연" } else { "계좌 총자산 미확인" };
+        // 미국 계좌 평가 기준이 미확인이면 전용 상태(overseas_equity_unconfirmed), 낡음이면 limit_blocked.
+        let blocked = if equity == UsEquity::Unknown { "overseas_equity_unconfirmed" } else { "limit_blocked" };
+        assert_eq!(unheld.last_order_status.as_deref(), Some(blocked), "{equity:?}: {:?}", out.job.events);
+        assert!(unheld.last_order_message.as_deref().unwrap_or_default().contains(reason), "{equity:?}: {:?}", unheld.last_order_message);
+        for r in [held, unheld] {
+            assert_eq!(r.graph_state["account_equity"], Value::Null, "{equity:?}: {}", r.code);
+        }
+        assert!(held.last_signal_reason.as_deref().unwrap_or_default().contains("equity_pct 손절 보류"), "{equity:?}: {:?}", held.last_signal_reason);
+        let criticals = out.job.events.iter().filter(|e| e.kind == "risk" && e.level == "critical").count();
+        assert_eq!(criticals, 1, "{equity:?}: {:?}", out.job.events);
+        assert_eq!(out.order_posts, 0, "{equity:?}: 손절이 보류되면 주문은 나가지 않는다");
+        if equity == UsEquity::Stale {
+            let shown: chrono::DateTime<Utc> = out.job.account.updated_at.as_deref().unwrap().parse().unwrap();
+            assert_eq!(shown, instant(US_STALE_AT), "낡은 관측 시각을 지금으로 덮지 않는다");
+        }
+    }
+}

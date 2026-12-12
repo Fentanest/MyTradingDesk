@@ -671,11 +671,12 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
 			return nil, fmt.Errorf("kiwoom credentials not configured")
 		}
-		_, raw, err = d.Kiwoom.Call(c.Context(), profile, "/api/us/acnt", "ust21070", map[string]any{"stex_tp": "", "stk_cd": ""})
+		ctx, cancel := context.WithTimeout(c.UserContext(), d.overseasRequestBudget())
+		defer cancel()
+		rows, raw, evalTotal, observed, err := kiwoomOverseasHoldings(ctx, d, profile)
 		if err != nil {
 			return nil, err
 		}
-		rows := firstArrayObjectsByKeys(raw, "result_list")
 		output := make([]fiber.Map, 0, len(rows))
 		for _, row := range rows {
 			output = append(output, fiber.Map{
@@ -686,7 +687,15 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 				"ovrs_excg_cd": kiwoomExchangeNameCode(mapString(row, "stex_nm")), "tr_crcy_cd": mapString(row, "crnc_code"),
 			})
 		}
-		return fiber.Map{"rt_cd": "0", "msg1": "키움증권 미국주식 잔고", "output1": output, "output2": fiber.Map{"tot_evlu_pfls_amt": mapString(raw, "tot_pl_amt"), "tot_pftrt": mapString(raw, "tot_pl_rt"), "frcr_buy_amt_smtl2": mapString(raw, "tot_prch_amt"), "ovrs_rlzt_pfls_amt2": mapString(raw, "tdy_pl_amt")}}, nil
+		var cash *float64
+		if _, cashRaw, cashErr := d.Kiwoom.Call(ctx, profile, "/api/us/acnt", "ust21160", map[string]any{}); cashErr == nil {
+			if amount, ok := portfolioRequiredNumber(cashRaw, "d0_usd_fx_entr"); ok {
+				cash = &amount
+			}
+		}
+		summary := map[string]any{"tot_evlu_pfls_amt": mapString(raw, "tot_pl_amt"), "tot_pftrt": mapString(raw, "tot_pl_rt"), "frcr_buy_amt_smtl2": mapString(raw, "tot_prch_amt"), "ovrs_rlzt_pfls_amt2": mapString(raw, "tdy_pl_amt")}
+		overseasEquityFields(summary, evalTotal, cash, overseasCashBasisKiwoom, observed)
+		return fiber.Map{"rt_cd": "0", "msg1": "키움증권 미국주식 잔고", "output1": output, "output2": summary}, nil
 	case "ls":
 		if d.LS == nil || !d.LS.Available(profile) {
 			return nil, fmt.Errorf("ls credentials not configured")
@@ -702,6 +711,8 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		output := make([]fiber.Map, 0)
 		var summary map[string]any
 		var currency []map[string]any
+		var observed time.Time
+		lsEval, lsEvalValid := 0.0, true
 		for calls := 0; ; calls++ {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -725,7 +736,20 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			if rowsErr != nil {
 				return nil, rowsErr
 			}
+			if calls == 0 {
+				observed = time.Now()
+			}
 			for _, row := range rows {
+				switch strings.ToUpper(strings.TrimSpace(mapString(row, "CrcyCode"))) {
+				case "USD":
+					if amount, ok := portfolioRequiredNumber(row, "FcurrEvalAmt"); ok && amount >= 0 {
+						lsEval += amount
+					} else {
+						lsEvalValid = false
+					}
+				case "":
+					lsEvalValid = false
+				}
 				output = append(output, fiber.Map{"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"), "ord_psbl_qty": mapString(row, "AstkSellAbleQty"), "pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"), "ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"), "evlu_pfls_rt": mapString(row, "PnlRat"), "ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode")})
 			}
 			// Account totals are not page subtotals. Keep the first summary;
@@ -755,11 +779,24 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		}
 		// Preserve the legacy numeric mapping, but identify its actual source:
 		// OutBlock2.ConvEvalPnlAmt is KRW-converted valuation P/L, not USD realized P/L.
-		return fiber.Map{"rt_cd": "0", "msg1": mapString(raw, "rsp_msg"), "output1": output, "output2": fiber.Map{
+		lsSummary := map[string]any{
 			"tot_evlu_pfls_amt": mapString(usd, "FcurrEvalPnlAmt"), "tot_pftrt": mapString(usd, "PnlRat"),
 			"frcr_buy_amt_smtl2": mapString(usd, "FcurrBuyAmt"), "ovrs_rlzt_pfls_amt2": mapString(summary, "ConvEvalPnlAmt"),
 			"ovrs_rlzt_pfls_crcy_cd": "KRW", "ovrs_rlzt_pfls_label": "원화 환산 평가손익",
-		}}, nil
+		}
+		var lsEvalTotal, lsCash *float64
+		if lsEvalValid {
+			lsEvalTotal = &lsEval
+		}
+		currencyAny := make([]any, 0, len(currency))
+		for _, row := range currency {
+			currencyAny = append(currencyAny, row)
+		}
+		if amount, ok := portfolioLSUSDCash(map[string]any{"COSOQ00201OutBlock3": currencyAny}); ok {
+			lsCash = &amount
+		}
+		overseasEquityFields(lsSummary, lsEvalTotal, lsCash, overseasCashBasisLS, observed)
+		return fiber.Map{"rt_cd": "0", "msg1": mapString(raw, "rsp_msg"), "output1": output, "output2": lsSummary}, nil
 	case "toss":
 		if d.Toss == nil || !d.Toss.Available(profile) {
 			return nil, fmt.Errorf("toss credentials not configured")
@@ -768,6 +805,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		if err != nil {
 			return nil, err
 		}
+		observed := time.Now()
 		result := asMap(raw["result"])
 		rows := asArray(result["items"])
 		output := make([]fiber.Map, 0, len(rows))
@@ -815,24 +853,22 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 			}
 		}
 		// Sums over rows with an unknown amount are unknown, not partial sums.
-		var evalTotal, pnlTotal any
-		if evalCount == len(output) {
-			evalTotal = totalEval
-		}
+		var pnlTotal any
 		if profitCount == len(output) {
 			pnlTotal = totalPnl
 		} else {
 			profitRate = nil
 		}
-		summary := fiber.Map{"tot_evlu_pfls_amt": pnlTotal, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount, "tot_evlu_amt": evalTotal,
-			"cash_amount": nil, "total_eval": nil, "valuation_status": "partial", "cash_state": "unavailable", "cash_basis": "toss_usd_buying_power"}
+		summary := map[string]any{"tot_evlu_pfls_amt": pnlTotal, "tot_pftrt": profitRate, "frcr_buy_amt_smtl2": buyAmount}
+		var tossEval, tossCash *float64
+		if evalCount == len(output) {
+			tossEval = &totalEval
+		}
 		// Same official cash policy as portfolio_source; web enrichment never feeds this route.
 		if cash, cashErr := tossBuyingPower(c.Context(), d.Toss, profile, "USD"); cashErr == nil {
-			summary["cash_amount"], summary["cash_state"] = cash, "actual"
-			if evalTotal != nil {
-				summary["total_eval"], summary["valuation_status"] = totalEval+cash, "complete"
-			}
+			tossCash = &cash
 		}
+		overseasEquityFields(summary, tossEval, tossCash, overseasCashBasisToss, observed)
 		return fiber.Map{"rt_cd": "0", "msg1": "토스 미국주식 보유잔고", "output1": output, "output2": summary}, nil
 	}
 	return nil, fmt.Errorf("unsupported overseas broker")

@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -182,4 +184,32 @@ func proxyGetTR(d *Deps, spec *TRSpec) fiber.Handler {
 		}
 		return c.JSON(out)
 	}
+}
+
+// kisOverseasBalancePassthrough keeps the broker's single-page body untouched
+// and only marks the account equity as unconfirmed.
+func kisOverseasBalancePassthrough(c *fiber.Ctx, d *Deps, params map[string]string) error {
+	tradeMode := executionTradeMode(c, d)
+	trID := TRID{Real: "TTTS3012R", Paper: "VTTS3012R"}.ForMode(tradeMode)
+	raw, err := d.KIS.Call(manualKISContext(c), user(c), tradeMode, fiber.MethodGet,
+		"/uapi/overseas-stock/v1/trading/inquire-balance", trID, params, nil)
+	observed := time.Now()
+	if err != nil {
+		return c.Status(fiber.StatusBadGateway).JSON(fiber.Map{"status": "error", "tr_id": trID, "message": err.Error(), "kis_body": string(raw)})
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) == nil && doc != nil && asString(doc["rt_cd"]) == "0" {
+		if summary := asMap(doc["output2"]); summary != nil {
+			copied := map[string]any{}
+			for key, value := range summary {
+				copied[key] = value
+			}
+			overseasEquityFields(copied, nil, nil, "", observed)
+			delete(copied, "cash_basis")
+			doc["output2"] = copied
+			return c.JSON(doc)
+		}
+	}
+	c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	return c.Send(raw)
 }
