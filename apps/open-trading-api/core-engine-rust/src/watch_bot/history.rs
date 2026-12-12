@@ -43,6 +43,18 @@ pub(crate) fn coordinate(
     timeframe: &str,
     session: &str,
 ) -> Result<Key, String> {
+    order_coordinate(root, symbol, target, timeframe, session)
+}
+
+/// Coordinate keyed by the selected session: order window, `1m` repair, readiness and
+/// trading date. This is the live `coordinate` unchanged.
+pub(crate) fn order_coordinate(
+    root: &str,
+    symbol: &str,
+    target: &str,
+    timeframe: &str,
+    session: &str,
+) -> Result<Key, String> {
     let target = model::normalize_series_target(target);
     let (market, axis, symbol, selected) = match target.as_str() {
         "kospi" => ("kr", "J".into(), "0001".into(), "J"),
@@ -108,6 +120,24 @@ pub(crate) fn coordinate(
         timeframe,
         session: selected.into(),
     })
+}
+
+/// Coordinate of the indicator input history. US stock minute bars read the chronological
+/// `"all"` line (pre/regular/after, daytime excluded); everything else equals
+/// `order_coordinate`.
+#[allow(dead_code)] // Wired in WTS #125 Piece 2
+pub(crate) fn input_coordinate(
+    root: &str,
+    symbol: &str,
+    target: &str,
+    timeframe: &str,
+    session: &str,
+) -> Result<Key, String> {
+    let mut key = order_coordinate(root, symbol, target, timeframe, session)?;
+    if key.market == "us" && target == "self" && minute_ncnt(&key.timeframe).is_some() {
+        key.session = "all".into();
+    }
+    Ok(key)
 }
 
 pub(super) fn job_protection_keys(state: &EngineState, config: &WatchBotJobConfig) -> Vec<Key> {
@@ -1404,5 +1434,81 @@ mod wb_base_tests {
             &feed, "regular", next_close).unwrap();
         assert_eq!(pending, vec![closed]);
         assert_eq!(clocks, [(closed_ts, stored_at)].into());
+    }
+}
+
+#[cfg(test)]
+mod coordinate_split_tests {
+    use super::*;
+
+    fn us_catalog_root(name: &str) -> crate::test_temp::TestTempDir {
+        let dir = crate::test_temp::TestTempDir::new(name);
+        let master = crate::us_master::catalog_path(dir.path().to_str().unwrap());
+        std::fs::create_dir_all(master.parent().unwrap()).unwrap();
+        std::fs::write(
+            master,
+            serde_json::to_vec(&serde_json::json!({
+                "synced_at":"2026-12-01T00:00:00Z", "sources":[],
+                "counts":{"total":1,"eligible":1,"excluded":0,"by_exchange":{},"by_security_type":{},"by_exclude_reason":{},"eligible_by_exchcd":{}},
+                "symbols":[{"symbol":"AAPL","raw_symbol":"AAPL","exchange":"NAS","exchange_id":"22",
+                    "exchange_name":"NASDAQ","name_ko":"fixture","name_en":"fixture","security_type":"2",
+                    "currency":"USD","industry_code":"","tick_size_type":"","classification":"",
+                    "exchcd":"82","eligible":true}]
+            })).unwrap(),
+        ).unwrap();
+        dir
+    }
+
+    fn assert_all_equal(root: &str, symbol: &str, target: &str, timeframe: &str, session: &str) {
+        let order = order_coordinate(root, symbol, target, timeframe, session).unwrap();
+        let input = input_coordinate(root, symbol, target, timeframe, session).unwrap();
+        let live = coordinate(root, symbol, target, timeframe, session).unwrap();
+        assert_eq!(input, order, "{symbol} {target} {timeframe} {session}");
+        assert_eq!(live, order, "{symbol} {target} {timeframe} {session}");
+    }
+
+    #[test]
+    fn input_coordinate_equals_order_and_live_coordinate_outside_us_stock_minutes() {
+        let dir = us_catalog_root("w125-coords-same");
+        let root = dir.path().to_str().unwrap();
+        for session in ["J", "NX", "UN"] {
+            for timeframe in ["1m", "5m", "1d"] {
+                assert_all_equal(root, "005930", "self", timeframe, session);
+            }
+        }
+        for timeframe in ["5m", "1d"] {
+            assert_all_equal(root, "005930", "kospi", timeframe, "J");
+        }
+        for timeframe in ["1d", "1w", "1mo", "1y"] {
+            for session in ["premarket", "regular", "after", "daytime"] {
+                assert_all_equal(root, "AAPL", "self", timeframe, session);
+            }
+        }
+        for target in ["spx", "comp", "dji"] {
+            for timeframe in ["5m", "1d"] {
+                for session in ["premarket", "regular", "after", "daytime"] {
+                    assert_all_equal(root, "AAPL", target, timeframe, session);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn us_stock_minutes_read_the_chronological_line_but_keep_the_selected_order_session() {
+        let dir = us_catalog_root("w125-coords-us-minute");
+        let root = dir.path().to_str().unwrap();
+        for timeframe in ["1m", "5m", "15m", "60m", "120m", "240m"] {
+            for session in ["premarket", "regular", "after", "daytime"] {
+                let order = order_coordinate(root, "AAPL", "self", timeframe, session).unwrap();
+                let input = input_coordinate(root, "AAPL", "self", timeframe, session).unwrap();
+                let live = coordinate(root, "AAPL", "self", timeframe, session).unwrap();
+                assert_eq!(order.session, session, "{timeframe} {session}");
+                assert_eq!(live, order, "{timeframe} {session}");
+                assert_eq!(input.session, "all", "{timeframe} {session}");
+                assert!(input.all_sessions(), "{timeframe} {session}");
+                assert!(!order.all_sessions(), "{timeframe} {session}");
+                assert_eq!(Key { session: session.into(), ..input }, order, "{timeframe} {session}");
+            }
+        }
     }
 }

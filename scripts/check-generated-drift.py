@@ -886,6 +886,87 @@ def validate_contracts() -> None:
     )
 
 
+def validate_us_minute_parity_contract() -> None:
+    """Shape-only check of the BT-shared US minute chronological parity contract.
+
+    Semantic checks live in the Rust/BT parity tests; this only keeps the checked-in
+    bytes structurally sound so a truncated or hand-edited copy fails early.
+    """
+    name = "us-minute-chronological-parity-v1.json"
+    contract = load_contract(name)
+    require(contract.get("schema_version") == 1, f"{name}.schema_version: 1이어야 합니다")
+    require_string(contract.get("byte_encoding"), f"{name}.byte_encoding")
+    windows = require_list(contract.get("order_windows"), f"{name}.order_windows")
+    for index, value in enumerate(windows):
+        require(value is None or isinstance(value, str), f"{name}.order_windows[{index}]: string 또는 null이어야 합니다")
+
+    def validate_rows(rows: Any, where: str, *, case_fields: bool) -> None:
+        for index, value in enumerate(require_list(rows, where)):
+            row = require_object(value, f"{where}[{index}]")
+            for key in ("start_et", "visible_et"):
+                require_string(row.get(key), f"{where}[{index}].{key}")
+                try:
+                    datetime.fromisoformat(row[key])
+                except ValueError as exc:
+                    raise ContractError(f"{where}[{index}].{key}: ISO-8601이어야 합니다: {exc}") from exc
+            ohlcv = row.get("ohlcv")
+            require(
+                isinstance(ohlcv, list)
+                and len(ohlcv) == 5
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in ohlcv),
+                f"{where}[{index}].ohlcv: 숫자 5개여야 합니다",
+            )
+            if case_fields:
+                require_boolean(row.get("include"), f"{where}[{index}].include")
+                volume = row.get("regular_session_volume", 0)
+                require(
+                    volume is None or (isinstance(volume, (int, float)) and not isinstance(volume, bool)),
+                    f"{where}[{index}].regular_session_volume: 숫자 또는 null이어야 합니다",
+                )
+
+    cases = require_list(contract.get("equity_cases"), f"{name}.equity_cases")
+    require(len(cases) >= 3, f"{name}.equity_cases: 3건 이상이어야 합니다")
+    seen_ids: set[str] = set()
+    for index, value in enumerate(cases):
+        where = f"{name}.equity_cases[{index}]"
+        case = require_object(value, where)
+        require_string(case.get("id"), f"{where}.id")
+        require(case["id"] not in seen_ids, f"{where}.id: 중복 {case['id']!r}")
+        seen_ids.add(case["id"])
+        require_integer(case.get("minutes"), f"{where}.minutes")
+        require(case["minutes"] > 0, f"{where}.minutes: 양수여야 합니다")
+        require_string(case.get("as_of_et"), f"{where}.as_of_et")
+        try:
+            datetime.fromisoformat(case["as_of_et"])
+        except ValueError as exc:
+            raise ContractError(f"{where}.as_of_et: ISO-8601이어야 합니다: {exc}") from exc
+        require(
+            isinstance(case.get("expected_sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", case["expected_sha256"]) is not None,
+            f"{where}.expected_sha256: 소문자 hex 64자여야 합니다",
+        )
+        validate_rows(case.get("rows"), f"{where}.rows", case_fields=True)
+
+    # stage_c_index is checked for shape only; its meaning belongs to the deferred C4 piece.
+    index_fixture = require_object(contract.get("stage_c_index"), f"{name}.stage_c_index")
+    for key in ("symbol", "provider", "early_close_et"):
+        require_string(index_fixture.get(key), f"{name}.stage_c_index.{key}")
+    require_integer(index_fixture.get("minutes"), f"{name}.stage_c_index.minutes")
+    holidays = require_list(index_fixture.get("holidays_et"), f"{name}.stage_c_index.holidays_et")
+    for index, value in enumerate(holidays):
+        require_string(value, f"{name}.stage_c_index.holidays_et[{index}]")
+    validate_rows(index_fixture.get("rows"), f"{name}.stage_c_index.rows", case_fields=False)
+    for index, value in enumerate(require_list(index_fixture.get("cases"), f"{name}.stage_c_index.cases")):
+        where = f"{name}.stage_c_index.cases[{index}]"
+        case = require_object(value, where)
+        require_string(case.get("id"), f"{where}.id")
+        require_string(case.get("at_et"), f"{where}.at_et")
+        require("expected_visible_et" in case, f"{where}.expected_visible_et: 키가 있어야 합니다")
+        visible = case["expected_visible_et"]
+        require(visible is None or isinstance(visible, str), f"{where}.expected_visible_et: string 또는 null이어야 합니다")
+
+    print(f"Validated contract schema: {name}")
+
+
 def run(label: str, *command: str, cwd: Path = OPEN_API_ROOT, quiet: bool = False) -> None:
     print(f"\n════ {label}", flush=True)
     subprocess.run(
@@ -1021,6 +1102,7 @@ def main() -> int:
     try:
         require_tools()
         validate_contracts()
+        validate_us_minute_parity_contract()
         regenerate()
         validate_output_manifest()
         run(

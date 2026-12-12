@@ -115,6 +115,10 @@ KRX D/W/M/Y 가격은 정규장 공급자 값, 거래량은 공급자가 보고�
 
 **미장 데스크는 서버의 활성 세션 권위를 따른다**(N15 v12의 사용자 결정 반영). `주간거래(daytime) / 프리마켓 / 정규장 / 애프터`의 세션 선택 UI 없이, 상세·당일 분봉은 전 세션 실제 관측 봉을 시간순으로 표시한다. 시세·호가·테이프·현재 사이드바 및 레코더 스파크는 현재 세션의 원문 축과 시각을 확인해 사용한다. 지난 값은 본래 세션과 시각을 밝힌 stale 참고로만 둘 수 있다. 세션 인스턴스가 바뀌어도 같은 거래일의 전 세션 분봉 이력을 지우지 않는다. ET·달력 권위를 확인할 수 없으면 unknown/unavailable로 표시한다. **전략·백테스트·워치봇의 명시 세션 선택은 유지**하며, 국장의 선택 세션 계약도 그대로다. 탭 제거는 전 세션 차트와 시세의 의미를 함께 완성한 B 구현 단위로 배포한다.
 
+**미장 분봉 시간순 parity 계약 (WTS #125 / BT #26 Stage C, 1조각 비활성 기반).** `apps/open-trading-api/contracts/us-minute-chronological-parity-v1.json` 은 MyTradingDesk-Backtest `origin/main` 과 바이트 동일한 공용 계약이며(`cmp` 0), WTS 는 `us_minute.rs` 시험·`graph_runtime/expression.rs` 시험·`scripts/check-generated-drift.py` 형식 검사로만 소비한다. 라이브 워치봇 입력 계약은 2조각 활성화 전까지 바뀌지 않는다. 두 가지 판정 근거 차이를 명시한다.
+- **`equity_cases[0]`(일요일 DST 행) 판정 근거 차이.** BT 로더(`backtester/data_loader.rs:1084-1105`)는 ET 시작 분이 `[04:00, 20:00)` 이고 가시 시각 `start + minutes*60 <= as_of` 인 행만 담는다(요일·세션 달력을 보지 않는다). WTS `us_minute::is_us_chronological_minute_bar` 는 주말 거래일을 닫힘으로 보고 **끝 세션까지 검증**한다(`19:56` 5분봉은 끝 `20:01` 이 주간거래라 제외). 그래서 일요일 DST 행(`2024-03-10`·`2024-11-03`)이 들어 있는 `equity_cases[0]` 은 WTS 판정식으로 같은 SHA-256 이 나오지 않으며, WTS 는 이 케이스를 BT 와 같은 순수 판정식으로, 평일 케이스(`direct_15m_crosses_open_close_and_18`·`direct_60m_crosses_open_with_empty_gap`)와 `19:55` 포함·`19:56`·`20:00` 제외·금→월·평일 DST 인접일 경계를 `is_us_chronological_minute_bar` 로 따로 시험한다. 주말 행을 WTS 가 읽는 일은 없다.
+- **지수 N분봉 정렬 한계.** 미장 지수 N분봉은 `minute_bucket_start` 로 epoch 에서 조립되고, 종목 분봉은 ET 자정 기준 격자다. 겨울(EST)에는 120분·240분 칸이 한 시간 어긋나 교집합이 모자라며, 이때 `beta`·`alpha` 는 교집합 부족으로 fail-closed(거짓 수치 없음)다. 정렬 또는 명시 미지원은 지수 `t3518` 프리·애프터 결정(C4)에서 처리한다.
+
 - 세션 경계는 **ET(America/New_York) 로 계산한다.** KST 고정 오프셋(+13/+14) 하드코딩은 서머타임 전환에서 **반드시** 깨지므로 금지.
 - 세션 시간표는 **한 곳에서만** 정의한다. 같은 표를 두 파일에 두지 말 것.
 - KIS 미장 거래소 코드는 용도별로 분리한다. 내부 정규 표기는 `NAS/NYS/AMS`, 주간 시세·조회는 `BAQ/BAY/BAA`, 주간 신규·정정·취소 **주문 본문**은 `NASD/NYSE/AMEX`다. 조회 코드를 주문에 보내지 않는다.
