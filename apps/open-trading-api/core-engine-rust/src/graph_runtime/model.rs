@@ -57,6 +57,25 @@ pub struct RuntimeGraphPlan {
     pub outgoing: HashMap<String, Vec<RuntimeGraphEdge>>,
 }
 
+impl RuntimeGraphPlan {
+    /// 계좌 총자산(`state.account_equity`)이 없으면 판정할 수 없는 계획인가.
+    /// `equity_pct` 손절이 켜져 있거나, 노드가 `account_equity` 를 직접 참조한다.
+    pub fn requires_account_equity(&self) -> bool {
+        let equity_stop = self.risk.stop_loss_basis == StopLossBasis::EquityPct
+            && self.risk.stop_loss_pct.is_some_and(|v| v.is_finite() && v >= 0.0)
+            && self.nodes.values().any(|n| {
+                n.kind == "risk"
+                    && n.data.get("rule").and_then(Value::as_str).unwrap_or("stop_loss")
+                        == "stop_loss"
+            });
+        equity_stop
+            || self
+                .nodes
+                .values()
+                .any(|n| Value::Object(n.data.clone()).to_string().contains("state.account_equity"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeGraphEntrypoint {
     pub id: String,

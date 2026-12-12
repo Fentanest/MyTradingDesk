@@ -1999,6 +1999,11 @@ pub struct WatchBotEffectivePolicyView {
     pub force_exit_at_hhmm: Option<String>,
     pub buy_sizing_basis: Option<String>,
     pub buy_sizing_value: Option<f64>,
+    /// 전략 `risk.stop_loss` 가 켜져 있을 때의 기준(`entry_pct` | `equity_pct`)과 비율.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_loss_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_loss_pct: Option<f64>,
     pub sources: BTreeMap<String, String>,
     pub error: Option<String>,
 }

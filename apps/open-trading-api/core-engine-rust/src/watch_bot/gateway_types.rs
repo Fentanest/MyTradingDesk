@@ -62,6 +62,9 @@ pub(super) struct GatewayHolding {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayBalanceSummaryResponse {
     pub(super) data: GatewayBalanceSummaryInput,
+    /// 응답 최상위에 시각이 오는 게이트웨이도 받는다(`data.updated_at` 이 우선).
+    #[serde(default, alias = "synced_at", alias = "cached_at")]
+    pub(super) updated_at: Option<String>,
 }
 
 /// Wire values may be absent/null. Only a complete snapshot is admitted to the
@@ -75,6 +78,9 @@ pub(super) struct GatewayBalanceSummaryInput {
     pub(super) total_eval: Option<u64>,
     pub(super) purchase_amount: Option<u64>,
     pub(super) eval_amount: Option<u64>,
+    /// 게이트웨이가 잔고를 증권사에서 읽은 시각(RFC3339). 없으면 이번 조회 시각.
+    #[serde(default, alias = "synced_at", alias = "cached_at")]
+    pub(super) updated_at: Option<String>,
     #[serde(default)]
     pub(super) cash_state: String,
     #[serde(default)]
@@ -108,6 +114,13 @@ impl GatewayBalanceSummaryInput {
             deposit: self.deposit?, total_eval: Some(self.total_eval?),
             purchase_amount: self.purchase_amount?, eval_amount: self.eval_amount?,
             settlement_deposit: self.settlement_deposit.flatten(),
+            // 시각 필드가 있는데 해석되지 않으면 None → 낡음(fail-closed).
+            observed_at: match self.updated_at.as_deref() {
+                None => Some(chrono::Utc::now()),
+                Some(raw) => chrono::DateTime::parse_from_rfc3339(raw.trim())
+                    .ok()
+                    .map(|t| t.with_timezone(&chrono::Utc)),
+            },
         })
     }
 }
@@ -127,6 +140,9 @@ pub(super) struct GatewayBalanceSummary {
     pub(super) purchase_amount: u64,
     #[serde(default)]
     pub(super) eval_amount: u64,
+    /// 이 잔고를 관측한 시각. `None` = 시각 미확인(총자산 신선도 판정에서 낡음).
+    #[serde(default)]
+    pub(super) observed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

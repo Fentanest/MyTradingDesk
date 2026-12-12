@@ -212,7 +212,21 @@ pub(super) fn effective_policy_view(
         )
     };
     sources.insert("buy_sizing".to_string(), source.to_string());
+    let stop = doc
+        .risk
+        .as_ref()
+        .and_then(|risk| risk.stop_loss.as_ref())
+        .filter(|stop| stop.enabled);
+    let stop_loss_basis = stop.map(|stop| {
+        match crate::graph_runtime::model::StopLossBasis::parse(stop.basis.as_deref()) {
+            crate::graph_runtime::model::StopLossBasis::EquityPct => "equity_pct",
+            crate::graph_runtime::model::StopLossBasis::EntryPct => "entry_pct",
+        }
+        .to_string()
+    });
     WatchBotEffectivePolicyView {
+        stop_loss_basis,
+        stop_loss_pct: stop.map(|stop| stop.percent),
         allow_overnight: policy.allow_overnight,
         entry_allowed_after_hhmm: hhmm(policy.entry_after),
         entry_allowed_before_hhmm: hhmm(policy.entry_before),
@@ -776,6 +790,8 @@ metadata: {name: s8ui}
 strategy:
   id: s8ui
   position_sizing: {basis: equity_pct, value: 5}
+risk:
+  stop_loss: {enabled: true, percent: 2.0, basis: equity_pct}
 watch_bot:
   time_window: {allow_entry_after_hhmm: '09:05', allow_entry_before_hhmm: '15:00', force_exit_at_hhmm: '15:15', allow_overnight: false}
 "#).unwrap();
@@ -795,6 +811,7 @@ watch_bot:
         assert_eq!(view.entry_allowed_before_hhmm.as_deref(), Some("15:00"));
         assert_eq!((view.buy_sizing_basis.as_deref(), view.buy_sizing_value), (Some("equity_pct"), Some(5.0)));
         assert_eq!(view.sources["buy_sizing"], "position_sizing");
+        assert_eq!((view.stop_loss_basis.as_deref(), view.stop_loss_pct), (Some("equity_pct"), Some(2.0)));
         // Explicit true / 0 % commit: request values with request source.
         let view = effective_policy_view(&state, &config(json!({
             "allow_overnight": true, "buy_sizing_basis": "available_cash_pct", "buy_sizing_value": 0.0

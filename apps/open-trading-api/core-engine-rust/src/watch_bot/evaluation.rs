@@ -1284,6 +1284,10 @@ impl WatchBotManager {
         };
         let mut minute_views = HashMap::<String, Result<Option<super::history::MinuteReadiness>, String>>::new();
         let mut protection_alerts = HashSet::new();
+        // equity_pct 손절 분모(계좌 총자산)가 확인되지 않아 보류·차단된 사유(계좌 현황 note, 사이클당 1회 critical 이벤트).
+        let mut equity_gate_note: Option<String> = None;
+        // 보유 종목의 equity_pct 손절 보류 경고는 사이클당 1회, 계좌 note 에서도 매수 차단 사유보다 우선한다.
+        let mut equity_hold_alerted = false;
         // F1: finish quote-only protection AND its existing order execution before
         // any symbol, auxiliary or correlation history can wait on broker/OWNER.
         let mut protection_attempted = HashSet::new();
@@ -1784,6 +1788,7 @@ impl WatchBotManager {
                         ),
                     );
                 }
+                let mut account_equity_gate: Option<super::account_equity::AccountEquity> = None;
                 let mut graph_post_fill_state_updates = BTreeMap::new();
                 let mut graph_order_size = crate::graph_runtime::interpreter::GraphOrderSize::Full;
                 let mut graph_position_adjustment = false;
@@ -1865,6 +1870,21 @@ impl WatchBotManager {
                             );
                             let plan = &guarded_plan;
                             seed_graph_state_defaults(row, &plan.state_defaults);
+                            // 총자산은 표시 통화 단위로 매 평가마다 덮어쓴다. 미확인·낡음이면
+                            // Null 로 지워 이전 사이클 값이 손절 분모로 남지 않게 한다.
+                            let account_equity = if updated.config.dry_run {
+                                super::account_equity::dry_run_account_equity(
+                                    updated.performance.cash_balance, strategy_market_total, money, Utc::now(),
+                                )
+                            } else {
+                                super::account_equity::live_account_equity(
+                                    balance_summary.as_ref(), account_has_holdings, money, Utc::now(),
+                                )
+                            };
+                            crate::graph_runtime::state::sync_account_equity(row, account_equity.display());
+                            if plan.requires_account_equity() {
+                                account_equity_gate = Some(account_equity);
+                            }
                             match super::history::context(
                                 &state,
                                 crate::series_fetch::RuntimeSeriesContextRequest {
@@ -2060,6 +2080,39 @@ impl WatchBotManager {
                 row.last_signal_reason = Some(signal.reason.clone());
                 row.last_signal_strength = Some(signal.strength);
                 row.last_signal_at = Some(now_rfc3339());
+                // 총자산 분모가 없는 `equity_pct` 계획. 시세·봉은 신선하므로 보유 포지션의
+                // 일반 청산·보호 손절가·증권사 보호 주문은 막지 않는다(막으면 포지션이 갇힌다).
+                // 다만 equity_pct 손절이 조용히 "신호 없음" 이 되지 않도록 보류를 드러낸다.
+                let equity_gate_block = account_equity_gate
+                    .as_ref()
+                    .and_then(|gate| gate.buy_block_reason());
+                if let Some(reason) = equity_gate_block {
+                    // 청산 신호(Sell)가 아니면(관망·추가 매수 신호 모두) 손절 보류를 드러낸다.
+                    if decision_holding_qty > 0 && !protection_only && !matches!(signal.action, Action::Sell) {
+                        row.last_signal_reason = Some(if matches!(signal.action, Action::Hold) {
+                            format!("equity_pct 손절 보류 — {reason}")
+                        } else {
+                            format!("{} · equity_pct 손절 보류 — {reason}", signal.reason)
+                        });
+                        let note = "계좌 총자산 미확인/지연으로 equity_pct(총자본 대비) 손절 판정이 보류되었습니다. 신규 매수는 차단되며 일반 청산·보호 손절가·증권사 보호 주문은 유지됩니다.".to_string();
+                        if !equity_hold_alerted {
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "risk",
+                                    "critical",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    note.clone(),
+                                    updated.config.dry_run,
+                                    None,
+                                ),
+                            );
+                        }
+                        equity_hold_alerted = true;
+                        equity_gate_note = Some(note);
+                    }
+                }
                 let config_stock = lookup_watch_stock(&updated.config.stocks, &stock_code);
                 // User-entered wall-clock limits always use the same selected
                 // session context as graph triggers and session aggregates.
@@ -2170,6 +2223,29 @@ impl WatchBotManager {
                         },
                         other => other,
                     }
+                };
+                let order_decision = match (order_decision, equity_gate_block) {
+                    (
+                        OrderDecision::Ready { side: Side::Buy, signal_label, .. },
+                        Some(reason),
+                    ) => {
+                        if !equity_hold_alerted {
+                            equity_gate_note = Some(reason.to_string());
+                        }
+                        OrderDecision::Blocked { signal_label, message: reason.to_string() }
+                    }
+                    // 다른 사유(계좌 미확인으로 인한 수량 계산 불가 등)로 이미 막힌 매수에도
+                    // 총자산 미확인 사유를 먼저 밝힌다.
+                    (OrderDecision::Blocked { signal_label: "BUY", message }, Some(reason)) => {
+                        if !equity_hold_alerted {
+                            equity_gate_note = Some(reason.to_string());
+                        }
+                        OrderDecision::Blocked {
+                            signal_label: "BUY",
+                            message: if message.contains(reason) { message } else { format!("{reason} ({message})") },
+                        }
+                    }
+                    (other, _) => other,
                 };
                 // ROAD-RISK-1: close-to-close realised-volatility targeting is a
                 // deterministic quantity transform after the ordinary risk/cash
@@ -4072,6 +4148,9 @@ impl WatchBotManager {
                 money,
             );
         }
+        if let Some(note) = equity_gate_note.take() {
+            updated.account.note = Some(note);
+        }
         super::freshness::aggregate_protection(&mut updated);
         let (daily_entries, rejection_samples, rejection_rate_pct) =
             super::portfolio_risk::activity_usage(
@@ -4526,7 +4605,7 @@ mod tests {
         use serde_json::json;
         let confirmed = GatewayBalanceSummary {
             deposit: 1000, settlement_deposit: Some(1000), total_eval: Some(1180),
-            purchase_amount: 0, eval_amount: 0,
+            purchase_amount: 0, eval_amount: 0, ..Default::default()
         };
         for (dry_run, initial, cash, summary, expected) in [
             (true, 0, 0, None, (12_345, 12_345)),
@@ -4646,7 +4725,7 @@ mod tests {
         assert!(wire.confirmed().is_none());
         assert!(matches!(desired_order_for_signal(&config,None,&Action::Buy,2,0,None,GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW),
             OrderDecision::Blocked { signal_label:"BUY", .. }));
-        let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
+        let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000), ..Default::default() };
         let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(&holding(2, Some(2))), &summary, true, 90.0, WatchBotMoney::KRW).unwrap();
         let known_sell = desired_order_for_signal(&config,None,&Action::Sell,2,0,Some(&sizing),GraphOrderSize::Full,None,false,0,WatchBotMoney::KRW);
@@ -4674,7 +4753,7 @@ mod tests {
             "id":"f2b1", "name":"fixture", "strategy_name":"fixture", "auto_sell":true,
             "quantity_per_trade":1,"sell_sizing_basis":"holding_pct","sell_sizing_value":50.0
         })).unwrap();
-        let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000) };
+        let summary = GatewayBalanceSummary { deposit:1000,total_eval:Some(1180),purchase_amount:200,eval_amount:180,settlement_deposit:Some(1000), ..Default::default() };
         let costs = JobExecutionCostSettings::flat(Some(0.0), Some(0.0), 0.0);
         let sizing = build_position_sizing_snapshot(&config, &costs, Some(holding), &summary, true, 90.0, WatchBotMoney::KRW);
         assert!(sizing.is_none(), "unknown holding amount must leave the weight unknown");

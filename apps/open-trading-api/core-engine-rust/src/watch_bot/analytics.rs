@@ -313,7 +313,8 @@ pub(super) fn build_gateway_account_snapshot(
         available_cash: resolve_job_money(&config.stocks).ok()
             .and_then(|money| super::sizing::available_buy_cash(config, summary, money)),
         total_equity: actual_account_total_equity(summary, account_has_holdings),
-        updated_at: Some(now_rfc3339()),
+        // 실제 잔고 관측 시각. 낡은 시각을 "방금" 으로 덮어 보이지 않는다(미확인이면 None).
+        updated_at: summary.observed_at.map(|at| at.to_rfc3339()),
         note: Some(if summary.total_eval.is_none() {
             "해외 계좌 평가 기준 미확인 · 매수 보류"
         } else {
