@@ -1230,6 +1230,46 @@ mod tests {
     }
 
     #[test]
+    fn exit_expression_error_surfaces_instead_of_hold() {
+        let node = |id: &str, kind: &str, data: Vec<(&str, Value)>| RuntimeGraphNode {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            title: id.to_string(),
+            data: Map::from_iter(data.into_iter().map(|(k, v)| (k.to_string(), v))),
+        };
+        let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+            source: source.to_string(),
+            target: target.to_string(),
+            branch: branch.map(str::to_string),
+        };
+        let plan = crate::graph_runtime::model::build_plan(
+            "bar_close".to_string(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            RuntimeRiskSettings::default(),
+            vec![
+                node("trigger", "trigger", vec![("trigger", Value::String("bar_close".into()))]),
+                node("exit_cond", "condition", vec![
+                    ("mode", Value::String("expression".into())),
+                    ("expression", Value::String("no_such_fn(1) > 0".into())),
+                ]),
+                node("sell", "action", vec![("action", Value::String("sell".into()))]),
+            ],
+            vec![edge("trigger", "exit_cond", None), edge("exit_cond", "sell", Some("true"))],
+        )
+        .expect("plan");
+        let mut row = WatchBotStockRuntime::default();
+        row.graph_state = BTreeMap::from([(
+            "position_state".to_string(),
+            Value::String("in_position".to_string()),
+        )]);
+        let candles = vec![Candle::new(1, 100.0, 100.0, 99.0, 100.0, 100.0)];
+        let result = evaluate_graph_plan(&plan, &row, &candles);
+        let error = result.expect_err("exit condition error must not become Hold");
+        assert!(error.contains("exit_cond"), "{error}");
+    }
+
+    #[test]
     fn entry_expression_error_fails_closed_but_does_not_block_protective_exit() {
         let node = |id: &str, kind: &str, data: Vec<(&str, Value)>| RuntimeGraphNode {
             id: id.to_string(),
