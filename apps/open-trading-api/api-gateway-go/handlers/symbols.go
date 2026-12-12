@@ -435,9 +435,9 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			})
 		}
 
-		natcode := strings.ToUpper(strings.TrimSpace(c.Query("natcode", "US")))
-		if natcode == "" {
-			natcode = "US"
+		natcode, okNatcode := parseOverseasNatcode(c.Query("natcode", "US"))
+		if !okNatcode {
+			return errJSON(c, fiber.StatusBadRequest, "natcode를 확인해 주세요.")
 		}
 		exchangeFilter := strings.TrimSpace(c.Query("exchange", "all"))
 		res := collectLSOverseasSearch(c.Context(), store, q, natcode, exchangeFilter, limit)
@@ -632,6 +632,27 @@ func lsG3104ConfirmsSymbolAbsent(raw map[string]any, err error) bool {
 		(blockValue == nil || (block != nil && len(block) == 0))
 }
 
+// parseOverseasNatcode normalizes the natcode query: empty means "US" and only
+// the LS g3190 country codes in the allow-list pass. Anything else (path
+// separators, "..", unknown countries) is rejected before any cache path,
+// refresh entry or LS call is built from it.
+func parseOverseasNatcode(raw string) (string, bool) {
+	natcode := strings.ToUpper(strings.TrimSpace(raw))
+	if natcode == "" {
+		natcode = "US"
+	}
+	if !isValidOverseasNatcode(natcode) {
+		return "", false
+	}
+	return natcode, true
+}
+
+func isValidOverseasNatcode(natcode string) bool { return natcode == "US" }
+
+func isValidOverseasExgubun(exgubun string) bool {
+	return exgubun == "0" || exgubun == "1" || exgubun == "2"
+}
+
 // load returns the last complete master immediately (with its fetch time) and
 // starts at most one refresh per key. A failed refresh keeps the old master and
 // is retried only on a later request after a cooldown; per-call retries remain
@@ -641,6 +662,9 @@ func lsG3104ConfirmsSymbolAbsent(raw map[string]any, err error) bool {
 func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool, error) {
 	if s == nil {
 		return nil, time.Time{}, false, fmt.Errorf("ls overseas symbol store not configured")
+	}
+	if !isValidOverseasNatcode(natcode) || !isValidOverseasExgubun(exgubun) {
+		return nil, time.Time{}, false, fmt.Errorf("ls overseas symbol store: invalid natcode/exgubun")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -680,6 +704,9 @@ func (s *lsOverseasSymbolStore) cachedLocked(natcode string, exgubun string) (ls
 }
 
 func (s *lsOverseasSymbolStore) loadLocked(profile string, natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool, error) {
+	if !isValidOverseasNatcode(natcode) || !isValidOverseasExgubun(exgubun) {
+		return nil, time.Time{}, false, fmt.Errorf("ls overseas symbol store: invalid natcode/exgubun")
+	}
 	key := natcode + ":" + exgubun
 	entry, ok := s.cachedLocked(natcode, exgubun)
 	items := append([]lsOverseasSymbol(nil), entry.items...)
@@ -694,7 +721,7 @@ func (s *lsOverseasSymbolStore) loadLocked(profile string, natcode string, exgub
 		go func() {
 			items, err := s.fetch(context.Background(), profile, natcode, exgubun)
 			if err == nil {
-				fetchedAt := time.Now()
+				fetchedAt := time.Now().UTC()
 				s.storeMemory(key, items, fetchedAt)
 				_ = s.storeDisk(natcode, exgubun, items, fetchedAt)
 			}
@@ -814,12 +841,18 @@ func (s *lsOverseasSymbolStore) rootDir() string {
 }
 
 func (s *lsOverseasSymbolStore) cachePath(natcode string, exgubun string) string {
+	if !isValidOverseasNatcode(natcode) || !isValidOverseasExgubun(exgubun) {
+		return ""
+	}
 	name := fmt.Sprintf("ls_overseas_symbols_%s_%s.json", strings.ToUpper(natcode), exgubun)
 	return filepath.Join(s.rootDir(), name)
 }
 
 func (s *lsOverseasSymbolStore) loadDisk(natcode string, exgubun string) ([]lsOverseasSymbol, time.Time, bool) {
 	path := s.cachePath(natcode, exgubun)
+	if path == "" {
+		return nil, time.Time{}, false
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, time.Time{}, false
@@ -840,6 +873,10 @@ func (s *lsOverseasSymbolStore) loadDisk(natcode string, exgubun string) ([]lsOv
 }
 
 func (s *lsOverseasSymbolStore) storeDisk(natcode string, exgubun string, items []lsOverseasSymbol, fetchedAt time.Time) error {
+	target := s.cachePath(natcode, exgubun)
+	if target == "" {
+		return fmt.Errorf("ls overseas symbol store: invalid natcode/exgubun")
+	}
 	if err := os.MkdirAll(s.rootDir(), 0o755); err != nil {
 		return err
 	}
@@ -847,14 +884,41 @@ func (s *lsOverseasSymbolStore) storeDisk(natcode string, exgubun string, items 
 		Source:    lsOverseasCacheSource,
 		Natcode:   natcode,
 		Exgubun:   exgubun,
-		FetchedAt: fetchedAt.Format(time.RFC3339),
+		FetchedAt: fetchedAt.UTC().Format(time.RFC3339),
 		Items:     items,
 	}
 	raw, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.cachePath(natcode, exgubun), raw, 0o644)
+	tmp, err := os.CreateTemp(s.rootDir(), ".ls_overseas_symbols_*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func parseLSOverseasSymbol(row map[string]any) lsOverseasSymbol {
@@ -1735,9 +1799,9 @@ func searchUSWithProductType(
 		return c.JSON(response)
 	}
 
-	natcode := strings.ToUpper(strings.TrimSpace(c.Query("natcode", "US")))
-	if natcode == "" {
-		natcode = "US"
+	natcode, okNatcode := parseOverseasNatcode(c.Query("natcode", "US"))
+	if !okNatcode {
+		return errJSON(c, fiber.StatusBadRequest, "natcode를 확인해 주세요.")
 	}
 	exchangeFilter := strings.TrimSpace(c.Query("exchange", "all"))
 	allowed := parseSearchProductTypes(rawProductType, "us")
