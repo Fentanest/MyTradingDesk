@@ -249,7 +249,7 @@ func (o *OperatorControl) RequireOperator(c *fiber.Ctx) error {
 	if !o.Available() {
 		return writeErrorEnvelope(c, fiber.StatusServiceUnavailable, errOperatorUnavailable.Error(), nil)
 	}
-	if _, present, _ := webSessionID(c); present {
+	if anyWebSessionCookiePresent(c) {
 		if session, err := o.webSessions.Validate(c, c.Method(), c.Get(fiber.HeaderUpgrade)); session == nil {
 			return err
 		}

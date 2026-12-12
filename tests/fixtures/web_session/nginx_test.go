@@ -28,8 +28,8 @@ const fakeCookie = "__Host-wts-session=fixture"
 var client = &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 type seen struct {
-	Path, Cookie, Method, Upgrade, Origin, Marker string
-	Bytes                                         int
+	Path, Cookie, Method, Upgrade, Origin, Marker, Host string
+	Bytes                                               int
 }
 type fixture struct {
 	mu           sync.Mutex
@@ -42,7 +42,7 @@ func (f *fixture) record(r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, seen{r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("X-WTS-Method"), r.Header.Get("X-WTS-Upgrade"), r.Header.Get("Origin"), r.Header.Get("X-WTS-Request"), len(b)})
+	f.calls = append(f.calls, seen{r.URL.Path, r.Header.Get("Cookie"), r.Header.Get("X-WTS-Method"), r.Header.Get("X-WTS-Upgrade"), r.Header.Get("Origin"), r.Header.Get("X-WTS-Request"), r.Header.Get("X-WTS-Host"), len(b)})
 }
 func (f *fixture) snapshot() []seen {
 	f.mu.Lock()
@@ -131,6 +131,10 @@ func request(t *testing.T, method, path, cookie, body string, headers map[string
 		r.Header.Set("Cookie", cookie)
 	}
 	for k, v := range headers {
+		if k == "Host" {
+			r.Host = v
+			continue
+		}
 		r.Header.Set(k, v)
 	}
 	resp, err := client.Do(r)
@@ -348,6 +352,37 @@ func TestVerificationUnavailable(t *testing.T) {
 	}
 	t.Log("verify 503 navigation -> /login; unexpected verify status Next data -> 503 envelope; business calls=0, retries=0")
 }
+
+// Plain-HTTP (LAN) browsers may omit Sec-Fetch-*; nginx forwards the browser Host
+// to verify, and a verify 403 sends a document navigation to /login.
+func TestHTTPNavigationHostAndForbidden(t *testing.T) {
+	f := &fixture{}
+	for _, port := range []string{"2997", "8003", "3000", "3001"} {
+		serve(t, port, http.HandlerFunc(f.serve))
+	}
+	nginx(t)
+	html := map[string]string{"Accept": "text/html,application/xhtml+xml"}
+	if resp := request(t, "GET", "/trading", "", "", html, 302); resp.Header.Get("Location") != "/login" {
+		t.Fatal("Sec-Fetch-less HTML navigation must go to /login")
+	}
+	request(t, "GET", "/api/fixture", "", "", html, 401)
+	request(t, "GET", "/auth/other", "", "", html, 401)
+	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "application/json"}, 401)
+	request(t, "GET", "/trading", "", "", map[string]string{"Accept": "text/html", "Sec-Fetch-Mode": "cors"}, 401)
+	before := len(f.snapshot())
+	request(t, "GET", "/api/fixture", "", "", map[string]string{"Host": "lan.example:8080", "X-WTS-Host": "forged"}, 401)
+	if got := f.snapshot()[before].Host; got != "lan.example:8080" {
+		t.Fatalf("verify X-WTS-Host=%q", got)
+	}
+	f.mu.Lock()
+	f.verifyStatus = 403
+	f.mu.Unlock()
+	if resp := request(t, "GET", "/trading", fakeCookie, "", html, 302); resp.Header.Get("Location") != "/login" {
+		t.Fatal("verify 403 navigation must go to /login")
+	}
+	envelope(t, request(t, "GET", "/api/fixture", fakeCookie, "", html, 403), "csrf_rejected", "권한 없음")
+}
+
 func TestRealGoVerifyToStub(t *testing.T) {
 	// Synthetic secret, in the isolated fixture mount only; never read operator files.
 	secret := strings.Repeat("a", 64)
@@ -362,7 +397,7 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	app.All("/api/fixture", op.RequireOperator, func(c *fiber.Ctx) error { calls++; return c.SendStatus(204) })
 	serve(t, "2997", adaptor.FiberApp(app))
 	nginx(t)
-	headers := map[string]string{"Content-Type": "application/json", "Origin": origin, "X-WTS-Request": "1"}
+	headers := map[string]string{"Content-Type": "application/json", "Origin": origin, "X-WTS-Request": "1", "Host": "wts.example"}
 	envelope(t, request(t, "POST", "/api/fixture", "", "{}", headers, 401), "session_required", "인증 필요")
 	login := request(t, "POST", "/auth/login", "", `{"password":"`+secret+`"}`, headers, 200)
 	cookies := login.Cookies()
@@ -371,7 +406,7 @@ func TestRealGoVerifyToStub(t *testing.T) {
 	}
 	cookie := cookies[0].Name + "=" + cookies[0].Value
 	request(t, "POST", "/api/fixture", cookie, "{}", headers, 204)
-	forged := map[string]string{"Content-Type": "application/json", "Origin": "https://other.example", "X-WTS-Request": "1", "X-WTS-Method": "GET", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "wts.example"}
+	forged := map[string]string{"Content-Type": "application/json", "Origin": "https://other.example", "X-WTS-Request": "1", "X-WTS-Method": "GET", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "wts.example", "Host": "wts.example"}
 	envelope(t, request(t, "POST", "/api/fixture", cookie, "{}", forged, 403), "csrf_rejected", "권한 없음")
 	request(t, "POST", "/auth/logout", cookie, "{}", headers, 204)
 	request(t, "POST", "/api/fixture", cookie, "{}", headers, 401)
