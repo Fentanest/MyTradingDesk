@@ -92,12 +92,14 @@ pub(super) fn confirm(fill: &mut WatchBotFill) {
 fn kiwoom_buy_proven_dead(history: &GatewayOrderHistoryOrder) -> bool {
     let status = history.status.trim();
     let lower = status.to_ascii_lowercase();
-    if status.contains("취소거부") || status.contains("정정거부") || lower.contains("cancel_rejected") || lower.contains("cancel rejected") {
+    if ((status.contains("취소") || status.contains("정정")) && status.contains("거부"))
+        || ["cancel_rejected", "cancel rejected", "modify_rejected", "amend_rejected"].iter().any(|word| lower.contains(word))
+    {
         return false;
     }
     history.cancelled
         || matches!(lower.as_str(), "canceled" | "cancelled" | "rejected")
-        || ["거부", "주문거부", "매수거부"].iter().any(|word| status.contains(word))
+        || matches!(status, "거부" | "주문거부" | "매수거부")
 }
 
 pub(super) fn release_from_history(

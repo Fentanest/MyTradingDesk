@@ -943,6 +943,8 @@ fn every_contract_broker_releases_a_dead_buy_slot_and_keeps_live_ones() {
         ("REJECTED", Slot::Released),
         ("취소거부", Slot::Reserved),
         ("정정거부", Slot::Reserved),
+        ("취소 거부", Slot::Reserved),
+        ("정정요청거부", Slot::Reserved),
         ("CANCEL_REJECTED", Slot::Reserved),
         ("filled", Slot::Reserved),
         ("확인", Slot::Reserved),
