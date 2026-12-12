@@ -61,6 +61,7 @@ if [ ! -d "$ROOT/apps" ]; then
 	echo "저장소 루트를 못 찾았다: ROOT=$ROOT" >&2
 	exit 2
 fi
+CALLER_PWD="$PWD"
 cd "$ROOT"
 
 ZONES=(UTC Asia/Seoul America/New_York Pacific/Kiritimati)
@@ -348,7 +349,7 @@ for suite in "${SUITES[@]}"; do
 			# 호출자가 넘긴 프리빌드. 잘못된 값은 건너뛰지 않고 미실행(strict 실패)이다.
 			case "$gateway_core_bin" in
 			/*) ;;
-			*) gateway_core_bin="$PWD/$gateway_core_bin" ;;
+			*) gateway_core_bin="$CALLER_PWD/$gateway_core_bin" ;;
 			esac
 			if ! [ -f "$gateway_core_bin" ] || ! [ -x "$gateway_core_bin" ]; then
 				echo "   ⏭  미실행 — MTD_CORE_BIN 이 유효한 실행 파일이 아닙니다: $gateway_core_bin" >&2

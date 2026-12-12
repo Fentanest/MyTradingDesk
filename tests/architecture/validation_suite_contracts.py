@@ -680,7 +680,7 @@ def test_tz_matrix_writes_each_cell_output_to_evidence_dir(tmp_path: Path) -> No
 
 
 def _run_gateway_corebin(
-    tmp_path: Path, core_bin: str | None,
+    tmp_path: Path, core_bin: str | None, cwd: Path | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path, Path]:
     """Run `tz-matrix-test.sh gateway --strict` with fake cargo/go and log their use."""
     fake_bin = tmp_path / "bin"
@@ -718,7 +718,7 @@ def _run_gateway_corebin(
     )
     result = subprocess.run(
         ["bash", os.fspath(ROOT / "scripts/tz-matrix-test.sh"), "gateway", "--strict"],
-        cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+        cwd=cwd or ROOT, env=env, text=True, capture_output=True, check=False,
     )
     return result, cargo_log, go_log, target
 
@@ -731,6 +731,18 @@ def test_tz_matrix_gateway_passes_valid_prebuilt_core_bin_without_cargo(tmp_path
     assert result.returncode == 0, result.stdout + result.stderr
     assert not cargo_log.exists()
     assert go_log.read_text(encoding="utf-8").split() == [os.fspath(prebuilt)] * 5
+
+
+def test_tz_matrix_gateway_resolves_relative_core_bin_from_caller_cwd(tmp_path: Path) -> None:
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+    prebuilt = subdir / "prebuilt-core"
+    prebuilt.write_text("#!/bin/sh\n", encoding="utf-8")
+    prebuilt.chmod(0o755)
+    result, cargo_log, go_log, _ = _run_gateway_corebin(tmp_path / "run", "./prebuilt-core", cwd=subdir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not cargo_log.exists()
+    assert go_log.read_text(encoding="utf-8").split() == [f"{subdir}/./prebuilt-core"] * 5
 
 
 def test_tz_matrix_gateway_builds_once_and_passes_artifact_when_core_bin_unset(tmp_path: Path) -> None:
