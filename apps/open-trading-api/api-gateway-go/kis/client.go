@@ -375,7 +375,7 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 			return nil, nil, err
 		}
 		if collection != nil {
-			if err := waitCollection(ctx, time.Until(collection.next)); err != nil {
+			if err := waitCollection(ctx, time.Until(collection.nextAt())); err != nil {
 				return nil, nil, err
 			}
 		}

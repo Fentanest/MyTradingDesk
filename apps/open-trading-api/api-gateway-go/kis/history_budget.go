@@ -3,12 +3,16 @@ package kis
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
@@ -153,9 +157,9 @@ func (p *historyBudget) removeWaiter(waiter *budgetWaiter) bool {
 }
 
 func (p *historyBudget) release() {
-	p.next = time.Now().Add(p.interval)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.next = time.Now().Add(p.interval)
 	// The lease itself stays held across a handoff, so at most one page is ever
 	// in flight. Foreground waiters always win over queued background pages.
 	var next *budgetWaiter
@@ -173,6 +177,13 @@ func (p *historyBudget) release() {
 	next.granted <- struct{}{}
 }
 
+// nextAt returns the earliest send time recorded by the last release.
+func (p *historyBudget) nextAt() time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.next
+}
+
 func waitCollection(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -184,23 +195,98 @@ func waitCollection(ctx context.Context, delay time.Duration) error {
 	}
 }
 
+// errResend is returned by a connection that would carry a second physical
+// send of one logical request (net/http's transparent reused-connection retry).
+var errResend = errors.New("kis collection: transparent resend blocked")
+
+// sendGuard is shared by every connection one logical request touches. Only the
+// first connection may write; any later connection net/http hands the same
+// request (its internal retry after an idle connection was closed by the
+// server) is armed as blocked, so a logical request is never sent twice.
+type sendGuard struct {
+	mu       sync.Mutex
+	attached int
+}
+
+func (g *sendGuard) attach(c *guardConn) {
+	g.mu.Lock()
+	g.attached++
+	blocked := g.attached > 1
+	g.mu.Unlock()
+	c.blocked.Store(blocked)
+}
+
+// guardConn wraps the raw TCP connection beneath TLS. net/http reuses it across
+// requests; blocked is re-armed by every GotConn.
+type guardConn struct {
+	net.Conn
+	blocked atomic.Bool
+}
+
+func (c *guardConn) Write(b []byte) (int, error) {
+	if c.blocked.Load() {
+		return 0, errResend
+	}
+	return c.Conn.Write(b)
+}
+
+// singleSendTransport enables HTTP/1.1 keep-alive while keeping one logical
+// attempt == one physical send.
+type singleSendTransport struct{ base *http.Transport }
+
+func (t *singleSendTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	g := &sendGuard{}
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		conn := info.Conn
+		if tc, ok := conn.(*tls.Conn); ok {
+			conn = tc.NetConn()
+		}
+		if gc, ok := conn.(*guardConn); ok {
+			g.attach(gc)
+		}
+	}}
+	return t.base.RoundTrip(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+}
+
+func (t *singleSendTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
+
+var collectionTransports sync.Map // *http.Transport -> *singleSendTransport
+
 // Use the caller's mock transport, but harden real transports against Go's
 // reused-connection GET retry and redirects. One logical attempt is one send.
+// Real transports keep HTTP/1.1 connections alive (one hardened clone per base
+// transport, shared across pages) so each page no longer pays a TCP+TLS
+// handshake.
 func collectionHTTP(client *http.Client) *http.Client {
 	copy := *client
 	transport := client.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	if t, ok := transport.(*http.Transport); ok {
-		t = t.Clone()
-		t.DialContext = netdial.WrapDialContext(t.DialContext)
-		t.DisableKeepAlives = true
-		t.ForceAttemptHTTP2 = false
-		// A clone of an already-used default transport may retain its h2 map.
-		// Explicitly disable it so HTTP/2 GOAWAY retries cannot add a send.
-		t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-		copy.Transport = t
+	if base, ok := transport.(*http.Transport); ok {
+		if cached, ok := collectionTransports.Load(base); ok {
+			copy.Transport = cached.(*singleSendTransport)
+		} else {
+			t := base.Clone()
+			dial := netdial.WrapDialContext(t.DialContext)
+			t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &guardConn{Conn: c}, nil
+			}
+			t.DisableKeepAlives = false
+			t.MaxIdleConns = 4
+			t.MaxIdleConnsPerHost = 2
+			t.IdleConnTimeout = 30 * time.Second
+			t.ForceAttemptHTTP2 = false
+			// A clone of an already-used default transport may retain its h2 map.
+			// Explicitly disable it so HTTP/2 GOAWAY retries cannot add a send.
+			t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+			actual, _ := collectionTransports.LoadOrStore(base, &singleSendTransport{base: t})
+			copy.Transport = actual.(*singleSendTransport)
+		}
 	}
 	copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &copy
