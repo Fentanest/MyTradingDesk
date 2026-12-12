@@ -12,7 +12,7 @@
 
 - 작업 ID: WTS-DEGATE-PLAN / 작성: Sol 배정, 서명 Codx / 2026-11-09.
 - 요청: `!계획!`. **현재 수행 모드 `plan-only`, 상태 `r2 보완·Astra 재검토 대기`, 제품 구현 허가 없음.** 전체 절차의 구현 의향과 이 작업자의 계획 작성 권한을 구분한다. Astra 검토·총괄 정본화·명시적 구현 배정 전에는 아래 구현을 시작하지 않는다.
-- 기준: 브랜치 `wts-degate-plan`, HEAD `6edd31ed4d987aa94c5b8e3206a9079347c9a9d3`, worktree `/home/better0101/projects/mytradingdesk/mytradingdesk/.worktrees/wts-degate-plan`. 착수 시 staged/unstaged/untracked 변경 없음.
+- 기준: 브랜치 `wts-degate-plan`, HEAD `6edd31ed4d987aa94c5b8e3206a9079347c9a9d3`, worktree `<repo>/.worktrees/wts-degate-plan`. 착수 시 staged/unstaged/untracked 변경 없음.
 - r2 기준: 초안 `14f89ef852ccabe24cbbb15e3057b0928205c297` 위 별도 커밋. 작업서 `.team/briefs/WTS-DEGATE-PLAN-r2-sol.md`와 Astra `.team/reviews/RV-PLAN-WTS-DEGATE/REPORT.md` B1~B3·N1~N5·§4 및 총괄 23:5x 확정안을 반영한다. amend하지 않는다.
 - 소유: 이 PLAN 및 `.sol-logs/WTS-DEGATE-PLAN/REPORT-r2.md`만 작성. 제품·시험·설정·`.team`·`.env` 수정, 운영 데이터 접근, 주문 호출, push 없음. 계획만 `git add -f`로 보존 커밋한다.
 - 구현·검수·통합 담당은 총괄이 별도 배정한다. 아래 W 단위는 미래 발주안이며 실행 중인 잡이 아니다. 계획 검토 Astra, Sol 구현분 정식 검수 Sonnet, 같은 오류 3회 수정 실패 시 Astra. 통합 담당 Sol 한 명은 아직 미지정.
@@ -23,7 +23,7 @@
 2. `.team/decisions.md` 「2026-11-09 22:2x KST — 달력의 용도는 주문 안전뿐」 및 「2026-11-09 23:5x KST — 총괄 확정」. 이것이 과거 달력 admission·증명·확정 대기와 충돌하는 부분에 우선한다. 사용자 재질문 대상이 아니다.
 3. `.team/reviews/RULES-AUDIT-WTS/REPORT.md` 전체: A 35건, B 13건, C 18건, E 21개 제거/완화 조건군+5개 유지 조건군, F 629케이스. A/B/C와 E는 중첩이므로 합산해 구현 작업 수로 쓰지 않는다.
 4. `docs/project-contracts.md`, `apps/open-trading-api/contracts/wts-official-calendar-v2.md`, `contracts/strategy/semantics.md`, `docs/uc3-reconcile-journal-contract.md`, `docs/generated-code-policy.md`, README·`docs/public-deploy.md` 및 직접 소스 표본.
-5. 백테스트 계획 경로: `/home/better0101/projects/mytradingdesk/mytradingdesk-backtest-wt/bt-degate-plan/docs/jobs/todo/bt-degate-20261109/PLAN.md`. 착수 시 없었고 초안 작성 후 생성되어 §1 유지 목록·§3.2 대체 동작·§4/§7 표시·계약·§10 미확인을 읽고 대조했다. 제출 시 입력 해시는 REPORT에 고정한다. 상대 worktree는 수정하지 않는다.
+5. 백테스트 계획 경로: `<workspace>/mytradingdesk-backtest-wt/bt-degate-plan/docs/jobs/todo/bt-degate-20261109/PLAN.md`. 착수 시 없었고 초안 작성 후 생성되어 §1 유지 목록·§3.2 대체 동작·§4/§7 표시·계약·§10 미확인을 읽고 대조했다. 제출 시 입력 해시는 REPORT에 고정한다. 상대 worktree는 수정하지 않는다.
 
 두 저장소 공통 의미는 (a) 달력은 실주문 휴장·거래 시간 안전 및 일정 표시만, (b) 정상 공급자 응답 봉 전량 보존·사용, 거래량 0도 정상, (c) 손상 행만 격리하고 정상 행 계속 처리, (d) 표시 추정값을 공식 입력으로 승격하지 않음, (e) KRX 가격·거래량 정의 보존, (f) 정적 자기동등성 시험을 값·행동 검증으로 정리하는 것이다. 두 저장소의 네트워크·볼륨·실행 의존을 새로 만들지 않는다. 공동 `contracts/strategy` 문서와 manifest는 해당 구현 단위에서 개정하고 통합 시 동일 사본·해시를 확인한다(§7.3 수신 담당/시점). 백테스트의 0거래량 OHLC 범위 면제도 같은 사용자 값 계약으로 WTS 전 소비자에 적용한다. 백테스트는 봉 차트 UI가 미확인이고 빈 표시 슬롯에 가격을 채우지 않는다고 적었다. WTS는 API/공식 배열의 빈 슬롯을 값 없는 자리로 유지하고, 기존 차트 렌더러에서만 직전 종가의 수평 모양과 `-`를 그린다. 이를 백테스트 입력이나 공급자 원문으로 보내지 않는다. Astra §4 확인대로 렌더 전용 경계 안에서는 의미 충돌이 없으며 수평 값을 공식 배열로 돌려보내면 양 계획 모두 위반이다. C 대규모 공통화의 별도 계획 여부는 작업서가 판단을 맡긴 범위로, BT는 별도 계획·WTS는 §6 후속 순차 단계로 제안한다. 양쪽 C가 완료되었다고 보고하지 않는다.
 

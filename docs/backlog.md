@@ -110,7 +110,7 @@
 - **⚠️ 저장소 공개 전 필수 점검 — 2026-09-22 Claude 실측 완료, 처리 대상 3건:** 사용자가 **이 저장소를 나중에 공개할 계획**이라고 밝혔다(계좌번호는 교체 예정이므로 이력은 그대로 둔다는 결정). 2026-09-19 전수 점검 **이후 137커밋**(`d2b51ebb..main`)을 Claude 가 직접 훑었다.
   - **깨끗함**: 자격증명 패턴 0건(`sk-`·`AIza`·`ghp_`·`AKIA`·PEM 개인키), 계좌번호 형태 0건, 이메일 0건, 내부 IP 0건. 긴 숫자는 전부 `333333333333` 류 테스트 픽스처와 유닉스 타임스탬프였다.
   - **처리 ①**: **`docs/jobs/archive/` 는 추적 대상이다.** `.gitignore:95-96` 은 `todo/**`·`done/**` 만 제외한다. 추적 68파일 6.7 MB 가 공개되면 함께 나간다. **Claude 가 지시서마다 「`docs/jobs/**` 는 gitignored」라고 적어온 것은 부정확했다.**
-  - **처리 ②**: 그 추적 archive 에 **`/home/better0101` 이 3파일 5곳**(`m1-measure-20260907/limited-NJKJHG/environment.json`, `limited-rs7faP/environment.json`, `n14b0-20260908/report.md`). 툴체인 경로(`~/.cargo/bin/cargo`)라 비밀은 아니나 **사용자명이 드러난다.** 9/19 점검이 `docs/reviews/` 사본에서는 가렸으나 이 경로는 남았다.
+  - **처리 ②**: 그 추적 archive 에 **`/home/<user>` 이 3파일 5곳**(`m1-measure-20260907/limited-NJKJHG/environment.json`, `limited-rs7faP/environment.json`, `n14b0-20260908/report.md`). 툴체인 경로(`~/.cargo/bin/cargo`)라 비밀은 아니나 **사용자명이 드러난다.** 9/19 점검이 `docs/reviews/` 사본에서는 가렸으나 이 경로는 남았다.
   - **✅ 처리 ③ 수리(2026-09-23 `9aed9e78`, Claude)**: `CONTEXT_SERVICE_DATABASE_URL` 을 `${POSTGRES_USER}`·`${POSTGRES_PASSWORD}`·`${POSTGRES_DB}` 로 조립하고 env 계약 기대값을 맞췄다. 현재 `.env` 기준 렌더 결과는 기존 문자열과 같음(값 비교만). 비밀번호에 URL 예약 문자를 쓰지 말 것을 `.env.example` 에 적었다. ①(archive 추적 제외)·②(사용자명 경로)는 사용자 결정 대기 — ②는 해시로 묶인 증거 파일(`raw-file-sha256.txt:5690`)이라 가리면 증거가 깨지고, 이력에는 어차피 남는다.
   - **처리 ③(2026-09-22 정정)**: `POSTGRES_PASSWORD` 는 **노출이 아니라 「바꿀 수 없음」이 문제다.** 앞서 적은 「추적 파일 6곳」은 문자열 등장 횟수였고 그중 둘은 이 backlog 와 review-notes 의 내 메모다 — 부정확했다. 기본값 `mytradingdesk` 가 실제 비밀번호 자리에 들어간 곳은 셋이다: `.env.example:154`, `docker-compose.yml:657`(`${POSTGRES_PASSWORD:-mytradingdesk}`, 치환됨), **`docker-compose.yml:121`(`CONTEXT_SERVICE_DATABASE_URL: postgresql://mytradingdesk:mytradingdesk@postgres:5432/mytradingdesk` — 치환 없는 고정 문자열)**. 게다가 `scripts/verify-env-contracts.py:242` 가 그 고정 문자열을 `FIXED_COMPOSE_WIRING` 기대값으로 박아뒀다. 따라서 `.env` 에서 비밀번호만 바꾸면 **postgres 는 새 비밀번호로 뜨고 context-service 는 옛 비밀번호로 접속해 인증 실패**하며, 121줄을 고치면 이번에는 env-contract 검사가 깨진다. **세 곳을 함께 고쳐야 한다**(설정 변경이므로 Sol 몫). **노출 자체는 아니다** — postgres 는 `127.0.0.1:${POSTGRES_PORT:-5432}` 로만 바인딩하며 운영 컨테이너에서 `127.0.0.1:5432->5432/tcp` 로 실측 확인했다. `tests/compose/track-d-container-paths.yml:126` 은 다른 값(`track_d_path_audit`)이라 무관하다.
   - **오탐 기록**: `39063057-30` 은 `raw-file-sha256.txt` 의 SHA256 문자열 내부, `user@1000.service` 는 systemd 유닛명이다. 계좌·이메일이 아니다.
@@ -1481,7 +1481,7 @@ endpoint sequence는 `[ticker_map]`, submissions/companyfacts와 artifact는 0�
 **2026-08-29 05:06:04.961234 UTC / 14:06:04.961234 KST 이후**다. 그 전에는 민감값을 제거한
 Chrome HAR/Copy-as-cURL을 비발신 비교한다.
 
-2026-08-28 05:41 UTC 후속 종결: 구 `MyTradingDesk better0101@naver.com` 대신
+2026-08-28 05:41 UTC 후속 종결: 구 `MyTradingDesk <legacy-email>` 대신
 `MyTradingDesk choiks0515@gmail.com`을 선언한 표준 `requests` 경로에서 운영 one-shot의
 ticker-map·MSFT submissions·companyfacts가 각각 HTTP 200이었다. ticker-map 10,391행,
 AAPL/MSFT CIK, submissions/companyfacts artifact가 모두 유효하다. 최초 내부 verdict의 유일한
