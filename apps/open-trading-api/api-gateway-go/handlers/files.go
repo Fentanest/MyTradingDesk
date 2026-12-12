@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"gopkg.in/yaml.v3"
 )
 
 // RegisterFiles wires /api/files/* endpoints (.kis.yaml import/export/templates).
@@ -176,33 +180,100 @@ func importStrategyHandler(d *Deps, dir string) fiber.Handler {
 				"message": strings.Join(errors, ", "),
 			})
 		}
+		if err := validateImportFilename(filename); err != nil {
+			return errJSON(c, fiber.StatusBadRequest, err.Error())
+		}
+		parsed, err := parseStrategyBytes([]byte(content), filename)
+		if err != nil {
+			return errJSON(c, fiber.StatusBadRequest, "invalid strategy file: "+err.Error())
+		}
+		storageID := normalizeImportStorageID(parsed.StorageID)
+		if !importStorageIDPattern.MatchString(storageID) {
+			return errJSON(c, fiber.StatusBadRequest, "invalid strategy id: only letters, digits, '_' and '-' are allowed")
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
+		baseDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return errJSON(c, fiber.StatusInternalServerError, err.Error())
+		}
+		if baseDir, err = filepath.Abs(baseDir); err != nil {
+			return errJSON(c, fiber.StatusInternalServerError, err.Error())
+		}
 
-		tmpFile, err := os.CreateTemp(dir, "import-*.kis.yaml")
+		onConflict := strings.ToLower(strings.TrimSpace(c.FormValue("on_conflict", c.Query("on_conflict"))))
+		if onConflict == "" && strings.EqualFold(strings.TrimSpace(c.FormValue("overwrite", c.Query("overwrite"))), "true") {
+			onConflict = "overwrite"
+		}
+		switch onConflict {
+		case "", "reject", "new_version", "overwrite":
+		default:
+			return errJSON(c, fiber.StatusBadRequest, "invalid on_conflict: use reject, new_version or overwrite")
+		}
+
+		content = string(parsed.YAML)
+		exists, err := importStrategyExists(baseDir, storageID)
+		if err != nil {
+			return errJSON(c, fiber.StatusBadRequest, err.Error())
+		}
+		if exists {
+			switch onConflict {
+			case "new_version":
+				newID, nerr := nextImportVersionID(baseDir, storageID)
+				if nerr != nil {
+					return errJSON(c, fiber.StatusInternalServerError, nerr.Error())
+				}
+				if strings.TrimSpace(parsed.Doc.Strategy.ID) != "" {
+					content, err = rewriteImportStrategyID(content, newID)
+					if err != nil {
+						return errJSON(c, fiber.StatusBadRequest, "invalid strategy file: "+err.Error())
+					}
+				}
+				storageID = newID
+				if parsed, err = parseStrategyBytes([]byte(content), storageID+".kis.yaml"); err != nil {
+					return errJSON(c, fiber.StatusBadRequest, "invalid strategy file: "+err.Error())
+				}
+				parsed.StorageID = storageID
+				parsed.ResponseID = strategyResponseID(storageID)
+			case "overwrite":
+				if status, msg := checkStrategyNotRunning(c, d, storageID); status != 0 {
+					return errJSON(c, status, msg)
+				}
+			default:
+				return errJSON(c, fiber.StatusConflict, "같은 ID의 전략이 이미 있습니다. on_conflict=new_version 으로 새 버전 저장 또는 on_conflict=overwrite 로 덮어쓰기를 선택하세요: "+storageID)
+			}
+		}
+
+		targetPath := filepath.Join(baseDir, storageID+".kis.yaml")
+		if filepath.Dir(targetPath) != baseDir {
+			return errJSON(c, fiber.StatusBadRequest, "invalid strategy path")
+		}
+		if fi, lerr := os.Lstat(targetPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return errJSON(c, fiber.StatusBadRequest, "strategy path is a symlink")
+		}
+		tmpFile, err := os.CreateTemp(baseDir, "import-*.kis.yaml")
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
 		tmpPath := tmpFile.Name()
-		if _, err := tmpFile.WriteString(content); err != nil {
-			tmpFile.Close()
+		_, werr := tmpFile.WriteString(content)
+		cerr := tmpFile.Close()
+		if werr != nil || cerr != nil {
 			_ = os.Remove(tmpPath)
-			return errJSON(c, fiber.StatusInternalServerError, err.Error())
+			return errJSON(c, fiber.StatusInternalServerError, "write failed")
 		}
-		tmpFile.Close()
-
-		parsed, err := parseStrategyFile(tmpPath)
+		if exists && onConflict == "overwrite" {
+			err = os.Rename(tmpPath, targetPath)
+		} else {
+			// no-clobber: fails if the target appeared since the check.
+			err = os.Link(tmpPath, targetPath)
+			_ = os.Remove(tmpPath)
+			if os.IsExist(err) {
+				return errJSON(c, fiber.StatusConflict, "같은 ID의 전략이 이미 있습니다: "+storageID)
+			}
+		}
 		if err != nil {
-			_ = os.Remove(tmpPath)
-			return errJSON(c, fiber.StatusBadRequest, "invalid strategy file: "+err.Error())
-		}
-		targetName := parsed.StorageID + ".kis.yaml"
-		if strings.TrimSpace(parsed.StorageID) == "" {
-			targetName = strings.TrimSuffix(filename, filepath.Ext(filename)) + ".kis.yaml"
-		}
-		targetPath := filepath.Join(dir, targetName)
-		if err := os.Rename(tmpPath, targetPath); err != nil {
 			_ = os.Remove(tmpPath)
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
@@ -381,4 +452,144 @@ func validateYAMLWithRust(d *Deps, yamlContent string) (rustValidationResponse, 
 		return rustValidationResponse{}, fmt.Errorf("validate returned %s", resp.Status)
 	}
 	return decoded, nil
+}
+
+var (
+	importStorageIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
+	importFilenamePattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+)
+
+// normalizeImportStorageID maps the "custom:" alias to its stored "custom_" form.
+func normalizeImportStorageID(id string) string {
+	id = strings.TrimSpace(id)
+	if strings.HasPrefix(id, "custom:") {
+		return "custom_" + strings.TrimPrefix(id, "custom:")
+	}
+	return id
+}
+
+func validateImportFilename(filename string) error {
+	if filename == "" || strings.ContainsAny(filename, "/\\\x00") || strings.Contains(filename, "..") || filepath.Base(filename) != filename {
+		return fmt.Errorf("invalid filename")
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(filename, ".yaml"), ".yml")
+	if !importFilenamePattern.MatchString(stem) {
+		return fmt.Errorf("invalid filename: only letters, digits, '.', '_' and '-' are allowed")
+	}
+	return nil
+}
+
+// importStrategyExists reports whether any alias of storageID is already stored.
+// A symlink at a candidate path is rejected rather than followed.
+func importStrategyExists(baseDir, storageID string) (bool, error) {
+	found := false
+	for _, id := range strategyStorageIDs(storageID) {
+		for _, ext := range []string{".kis.yaml", ".yaml"} {
+			fi, err := os.Lstat(filepath.Join(baseDir, id+ext))
+			if err != nil {
+				continue
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return false, fmt.Errorf("strategy path is a symlink")
+			}
+			found = true
+		}
+	}
+	return found, nil
+}
+
+func nextImportVersionID(baseDir, storageID string) (string, error) {
+	for v := 2; v < 10000; v++ {
+		candidate := fmt.Sprintf("%s_v%d", storageID, v)
+		if !importStorageIDPattern.MatchString(candidate) {
+			break
+		}
+		exists, err := importStrategyExists(baseDir, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("no free version id for %s", storageID)
+}
+
+func rewriteImportStrategyID(content, newID string) (string, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &root); err != nil {
+		return "", err
+	}
+	if len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
+		return "", fmt.Errorf("not a mapping")
+	}
+	doc := root.Content[0]
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value != "strategy" || doc.Content[i+1].Kind != yaml.MappingNode {
+			continue
+		}
+		st := doc.Content[i+1]
+		for j := 0; j+1 < len(st.Content); j += 2 {
+			if st.Content[j].Value == "id" {
+				st.Content[j+1].Value = newID
+				st.Content[j+1].Tag = "!!str"
+				st.Content[j+1].Style = 0
+				out, err := yaml.Marshal(&root)
+				return string(out), err
+			}
+		}
+	}
+	return "", fmt.Errorf("strategy.id not found")
+}
+
+type runningJobsResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Jobs []struct {
+			StrategyID string `json:"strategy_id"`
+			Enabled    bool   `json:"enabled"`
+			Status     string `json:"status"`
+		} `json:"jobs"`
+	} `json:"data"`
+}
+
+// checkStrategyNotRunning fails closed: any lookup failure or a running
+// watch-bot job using the strategy blocks the overwrite. Returns (0,"") when allowed.
+func checkStrategyNotRunning(c *fiber.Ctx, d *Deps, storageID string) (int, string) {
+	if d.RustEngine == "" {
+		return fiber.StatusBadGateway, "워치봇 실행 여부를 확인할 수 없어 덮어쓰기를 차단했습니다"
+	}
+	ids := map[string]struct{}{}
+	for _, id := range strategyStorageIDs(storageID) {
+		ids[id] = struct{}{}
+	}
+	client := httpClientFactory(10 * time.Second)
+	for _, m := range []string{"prod", "vps"} {
+		for _, kind := range []string{"live-order", "dry-run"} {
+			q := url.Values{}
+			q.Set("user_id", user(c))
+			q.Set("mode", m)
+			q.Set("workspace_kind", kind)
+			req, err := http.NewRequestWithContext(c.Context(), http.MethodGet, strings.TrimRight(d.RustEngine, "/")+"/api/auto-trading/jobs?"+q.Encode(), nil)
+			if err != nil {
+				return fiber.StatusBadGateway, "워치봇 작업 조회 실패로 덮어쓰기를 차단했습니다"
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return fiber.StatusBadGateway, "워치봇 작업 조회 실패로 덮어쓰기를 차단했습니다"
+			}
+			body, rerr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			var parsed runningJobsResponse
+			if rerr != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &parsed) != nil || parsed.Status != "success" {
+				return fiber.StatusBadGateway, "워치봇 작업 조회 실패로 덮어쓰기를 차단했습니다"
+			}
+			for _, job := range parsed.Data.Jobs {
+				if _, ok := ids[strings.TrimSpace(job.StrategyID)]; ok && (job.Enabled || strings.EqualFold(job.Status, "running")) {
+					return fiber.StatusConflict, "실행 중인 워치봇 작업이 이 전략을 사용 중이라 덮어쓸 수 없습니다"
+				}
+			}
+		}
+	}
+	return 0, ""
 }
