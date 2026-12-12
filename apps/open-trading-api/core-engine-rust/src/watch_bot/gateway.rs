@@ -827,6 +827,7 @@ pub(super) async fn fetch_gateway_overseas_account(
             total_eval: None,
             purchase_amount,
             eval_amount,
+            observed_at: Some(chrono::Utc::now()),
         }),
         pending_by_order.into_values().collect(),
         history_by_order.into_values().collect(),

@@ -7,6 +7,9 @@ use crate::watch_bot::WatchBotStockRuntime;
 
 /// 현재 보유 수량. `equity_pct` 손절이 "손실 **금액**" 을 재려면 필요하다.
 pub const STATE_POSITION_QTY: &str = "position_qty";
+/// 계좌 총자산(표시 통화 단위: KRW=원, USD=달러). `equity_pct` 손절의 분모.
+/// 확인되지 않으면 반드시 `Value::Null` — 이전 사이클 값이 남으면 안 된다.
+pub const STATE_ACCOUNT_EQUITY: &str = "account_equity";
 pub const STATE_HIGHEST_SINCE_ENTRY: &str = "highest_since_entry";
 pub const STATE_LOWEST_SINCE_ENTRY: &str = "lowest_since_entry";
 pub const STATE_LAST_EXIT_PRICE: &str = "last_exit_price";
@@ -129,6 +132,13 @@ pub fn sync_builtin_state_from_price(row: &mut WatchBotStockRuntime, latest_pric
     }
 }
 
+/// 이번 평가의 계좌 총자산을 상태에 덮어쓴다. 유한 양수가 아니면 `Null` 로
+/// 명시 삭제해 낡은 값이 `equity_pct` 손절 분모로 재사용되지 않게 한다.
+pub fn sync_account_equity(row: &mut WatchBotStockRuntime, equity: Option<f64>) {
+    let state = ensure_state_map(row);
+    write_optional_number(state, STATE_ACCOUNT_EQUITY, equity.filter(|v| *v > 0.0));
+}
+
 pub fn sync_builtin_state_from_fill(
     row: &mut WatchBotStockRuntime,
     side: Side,
@@ -151,6 +161,7 @@ pub fn sync_builtin_state_from_fill(
         .and_then(Value::as_f64);
     let state = ensure_state_map(row);
 
+    write_optional_number(state, STATE_POSITION_QTY, Some(strategy_qty as f64));
     match side {
         Side::Buy => {
             if previous_qty == 0 {

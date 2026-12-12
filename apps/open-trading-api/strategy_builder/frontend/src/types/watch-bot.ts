@@ -540,6 +540,9 @@ export interface WatchBotEffectivePolicy {
   force_exit_at_hhmm?: string | null;
   buy_sizing_basis?: string | null;
   buy_sizing_value?: number | null;
+  /** 전략 risk.stop_loss 가 켜져 있을 때의 손절 기준(entry_pct | equity_pct)과 비율. */
+  stop_loss_basis?: string | null;
+  stop_loss_pct?: number | null;
   /** 키: allow_overnight·entry_allowed_after_hhmm·entry_allowed_before_hhmm·force_exit_at_hhmm·buy_sizing */
   sources: Record<string, WatchBotEffectivePolicySource | string>;
   error?: string | null;

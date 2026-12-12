@@ -185,6 +185,16 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
             />
             <Metric label="보유 종목" value={`${holdings}개`} />
           </div>
+          {job.account.note ? (
+            <div
+              className="ds-caption"
+              role="note"
+              data-testid="watch-bot-account-note"
+              style={{ marginTop: "var(--ds-space-sm)", fontWeight: 700 }}
+            >
+              {job.account.note}
+            </div>
+          ) : null}
         </div>
       </div>
       <div className="ds-card">

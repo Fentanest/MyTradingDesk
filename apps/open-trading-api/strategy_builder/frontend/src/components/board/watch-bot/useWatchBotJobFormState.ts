@@ -1341,6 +1341,28 @@ function formatEffectiveSizing(
   }
 }
 
+const EQUITY_PCT_STOP_BASES = new Set(["equity_pct", "capital_pct", "account_pct"]);
+
+export function isWatchBotEquityPctStopBasis(basis: string | null | undefined): boolean {
+  return EQUITY_PCT_STOP_BASES.has((basis ?? "").trim().toLowerCase());
+}
+
+/**
+ * 총자본 대비(equity_pct) 손절 전략의 계좌 총자산 안내 문구. 해당 없으면 null.
+ * 서버 유효 정책의 기준을 우선하고, 없으면 전략 기본값을 쓴다.
+ */
+export function describeWatchBotEquityPctStopNotice(input: {
+  policyBasis?: string | null;
+  strategyBasis?: string | null;
+  dryRun: boolean;
+}): string | null {
+  const basis = input.policyBasis ?? input.strategyBasis;
+  if (!isWatchBotEquityPctStopBasis(basis)) return null;
+  return input.dryRun
+    ? "총자본 대비 손절: 모의 계좌 총자산(가상 현금 + 보유 평가)을 기준으로 손실 한도를 계산합니다."
+    : "총자본 대비 손절: 증권사 계좌 잔고의 총자산(현금 + 보유 평가, 갱신 시각 확인)을 기준으로 손실 한도를 계산합니다. 총자산을 확인하지 못하거나 갱신이 지연되면 신규 매수를 자동 차단하고, 보유 포지션에는 손절 보류 경고를 표시합니다(일반 청산·보호 손절가·증권사 보호 주문은 유지).";
+}
+
 export interface WatchBotEffectivePolicyText {
   sizing: string;
   overnight: string;

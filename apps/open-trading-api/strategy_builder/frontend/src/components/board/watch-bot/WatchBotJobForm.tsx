@@ -47,6 +47,7 @@ import type {
 import {
   collectWatchBotJobSafetyWarnings,
   describeWatchBotEffectivePolicy,
+  describeWatchBotEquityPctStopNotice,
   useWatchBotJobFormState,
   validateWatchBotJobForm,
   watchBotJobConfigToFormValues,
@@ -568,6 +569,11 @@ export function WatchBotJobForm({
   }, [executor.strategies, fallback]);
   const strategy =
     strategies.find((item) => item.id === strategyId) ?? fallback;
+  const equityPctStopNotice = describeWatchBotEquityPctStopNotice({
+    policyBasis: effectivePolicy?.stop_loss_basis,
+    strategyBasis: strategy?.risk_defaults?.stop_loss_basis,
+    dryRun: kind === "dry-run",
+  });
   const dailyBarContext = watchBotDailyBarContext(strategy, form.stocks, form.marketSession, form.signalTimeframe, params);
   const [barContext, setBarContext] = useState<{ key: string; invalidated?: WatchBotDailyBarObservation }>({ key: dailyBarContext });
   // 선택 변경 직후와 A→B→A 복귀 모두 이전 관측을 재사용하지 않는다.
@@ -754,6 +760,11 @@ export function WatchBotJobForm({
 
   return (
     <div style={{ display: "grid", gap: "var(--ds-space-md)" }}>
+      {equityPctStopNotice ? (
+        <div className="ds-card" role="note" data-testid="watch-bot-equity-pct-stop-notice">
+          {equityPctStopNotice}
+        </div>
+      ) : null}
       {kind === "live-order" ? (
         <div
           className="ds-card"

@@ -14,6 +14,7 @@ import {
   collectWatchBotJobSafetyWarnings,
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
+  describeWatchBotEquityPctStopNotice,
   isValidHhmm,
   parseDefaultPositionLimitAmount,
   parseDefaultPositionLimitRatioPct,
@@ -773,4 +774,17 @@ test("D513: 미장 일봉 신호 시점 기본값·기존 잡 복원·payload", 
     liveConfirmed: false,
   });
   assert.equal("us_daily_signal_timing" in kr, false);
+});
+
+test("총자본 대비(equity_pct) 손절 안내: 실계좌·모의·해당 없음", () => {
+  const live = describeWatchBotEquityPctStopNotice({ strategyBasis: "equity_pct", dryRun: false });
+  assert.match(live ?? "", /신규 매수를 자동 차단/);
+  const paper = describeWatchBotEquityPctStopNotice({ policyBasis: "equity_pct", dryRun: true });
+  assert.match(paper ?? "", /모의 계좌 총자산/);
+  // 서버 유효 정책의 기준이 전략 기본값보다 우선한다.
+  assert.equal(
+    describeWatchBotEquityPctStopNotice({ policyBasis: "entry_pct", strategyBasis: "equity_pct", dryRun: false }),
+    null,
+  );
+  assert.equal(describeWatchBotEquityPctStopNotice({ dryRun: true }), null);
 });
