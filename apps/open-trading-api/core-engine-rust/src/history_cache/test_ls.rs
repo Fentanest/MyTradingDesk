@@ -10,7 +10,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
-pub(crate) use super::provider::TEST_COORDINATOR;
+pub(crate) use super::provider::{TEST_BUDGET_EXPIRED, TEST_COORDINATOR};
 
 pub(crate) struct Model {
     /// (bar start epoch, close). Visible rows are the ones with `start <= now`.
@@ -22,20 +22,32 @@ pub(crate) struct Model {
     /// Bar starts whose served row carries an unparsable price (a damaged page row).
     pub corrupt: Mutex<std::collections::HashSet<i64>>,
     /// Deterministic cycle control (no wall-clock dependence). `0` disables it. With `N > 0`
-    /// the `1..=N`th request of a cycle answers at once and the `N + 1`th request stalls for
-    /// 60 s, so the caller's cycle budget expires at exactly that request.
+    /// the `1..=N`th request of a cycle answers at once and the `N + 1`th request triggers the
+    /// cycle's budget signal (or stalls for 60 s for wall-clock deadline callers).
     pub stall_after_pages: AtomicUsize,
     /// Requests received since the last [`Model::begin_cycle`].
     pub cycle_hits: AtomicUsize,
     /// Per cycle, the `"cts_date|cts_time"` cursor of every received request, in order.
     pub seen_cursors: Mutex<Vec<Vec<String>>>,
+    /// Optional signal for the current cycle, fired when `cycle_hit > stall_after_pages`.
+    cycle_budget_tx: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl Model {
     /// Start a new request cycle: resets the per-cycle count and opens a cursor record.
     pub(crate) fn begin_cycle(&self) {
         self.cycle_hits.store(0, Ordering::SeqCst);
+        *self.cycle_budget_tx.lock().unwrap() = None;
         self.seen_cursors.lock().unwrap().push(Vec::new());
+    }
+
+    /// Start a deterministic request cycle whose budget expires strictly when the `(N + 1)`th
+    /// request arrives (`stall_after_pages = N`), with zero wall-clock timer dependence.
+    pub(crate) fn begin_cycle_budget(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.begin_cycle();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        *self.cycle_budget_tx.lock().unwrap() = Some(tx);
+        rx
     }
 
     pub(crate) fn cursors(&self) -> Vec<Vec<String>> {
@@ -111,6 +123,7 @@ fn build(first: NaiveDate, last: NaiveDate, now: i64, step: i64, daytime: bool) 
         stall_after_pages: AtomicUsize::new(0),
         cycle_hits: AtomicUsize::new(0),
         seen_cursors: Mutex::new(Vec::new()),
+        cycle_budget_tx: Mutex::new(None),
     })
 }
 
@@ -136,7 +149,14 @@ pub(crate) async fn serve(model: Arc<Model>) -> (String, tokio::task::JoinHandle
                 }
                 let stall_after = model.stall_after_pages.load(Ordering::SeqCst);
                 if stall_after > 0 && cycle_hit > stall_after {
-                    // The caller's budget expires here; the handler is dropped with the request.
+                    let tx = model.cycle_budget_tx.lock().unwrap().clone();
+                    if let Some(tx) = tx {
+                        // Signal the caller's deterministic cycle budget immediately (zero wall-clock
+                        // sleep) and park until the cancelled HTTP request drops this handler.
+                        tx.send_replace(true);
+                        std::future::pending::<()>().await;
+                    }
+                    // Fallback for wall-clock deadline callers: the handler is dropped with the request.
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 }
                 let delay = model.delay_ms.load(Ordering::SeqCst);

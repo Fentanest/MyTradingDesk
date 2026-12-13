@@ -128,10 +128,13 @@ async fn watch_bot_tail_call_count_scales_with_symbols_not_with_window() {
             futures::future::join_all(reads).await
         }
     };
+    let cold_clocks: Vec<_> = symbols.iter().map(|s| crate::test_chart_clock::Enabled::freeze(now, s)).collect();
     let cold = read_all(now).await;
+    drop(cold_clocks);
     let cold_pages = model.hits.swap(0, Ordering::SeqCst);
     assert!(cold.iter().all(|r| r.health == Health::Healthy), "{:?}", cold.iter().map(|r| r.health).collect::<Vec<_>>());
     model.now.store(now + 300, Ordering::SeqCst);
+    let _warm_clocks: Vec<_> = symbols.iter().map(|s| crate::test_chart_clock::Enabled::freeze(now + 300, s)).collect();
     let warm = read_all(now + 300).await;
     let warm_pages = model.hits.swap(0, Ordering::SeqCst);
     eprintln!("V3 {} symbols: cold {cold_pages} pages, warm {warm_pages} pages", symbols.len());
@@ -210,31 +213,38 @@ fn assert_contiguous(response: &Response, step: i64) {
 }
 
 /// Run budget-limited watch-bot cycles until `Healthy`; returns (cycles, pages per cycle, last response).
-/// The cycle ends deterministically: `Model::stall_after_pages` stalls the request after the
-/// first N, so only the stalled request (never the wall clock) exhausts the cycle budget.
+/// The cycle ends strictly on the fake LS's deterministic signal (`Model::stall_after_pages` ->
+/// `TEST_BUDGET_EXPIRED`), with zero wall-clock timer dependence under any host load.
 async fn cold_start_cycles(
     root: &str, base: &str, model: &Arc<crate::history_cache::test_ls::Model>, r: &Request,
-    budget_ms: u64, max_cycles: usize, mut between: impl FnMut(usize),
+    max_cycles: usize, mut between: impl FnMut(usize),
 ) -> (usize, Vec<usize>, Response) {
     let mut pages = Vec::new();
     loop {
-        let budget = tokio::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
-        let mut p = provider(base, Some(budget));
-        model.begin_cycle();
+        let mut p = provider(base, None);
+        let budget_rx = model.begin_cycle_budget();
         let before = model.hits.load(Ordering::SeqCst);
-        let response = read_for_consumer(root, r, &mut p, true).await.unwrap();
+        let response = crate::history_cache::test_ls::TEST_BUDGET_EXPIRED
+            .scope(budget_rx, read_for_consumer(root, r, &mut p, true))
+            .await
+            .unwrap();
         pages.push(model.hits.load(Ordering::SeqCst) - before);
         if response.health == Health::Healthy || pages.len() >= max_cycles {
             return (pages.len(), pages, response);
         }
+        assert_eq!(
+            response.reason.as_deref(),
+            Some("history_consumer_expired"),
+            "partial cycle {} must end by cycle budget expiry, got {:?} ({:?})",
+            pages.len(),
+            response.health,
+            response.reason
+        );
         between(pages.len());
     }
 }
 
-/// Per-cycle budget of the deterministic V1 regressions: generous enough that the `N` answered
-/// requests of a cycle never time out under any host load, so only the stalled `N + 1`th does.
-const V1_CYCLE_BUDGET_MS: u64 = 4000;
-/// Requests a cycle answers before the fake LS stalls.
+/// Requests a cycle answers before the fake LS expires the cycle budget.
 const V1_PAGES_PER_CYCLE: usize = 3;
 // Deterministic: the fake LS answers 3 requests per cycle; counts follow from the window size.
 const EXPECTED_V1_CYCLES: usize = 2;
@@ -242,7 +252,7 @@ const EXPECTED_V1_DAMAGED_CYCLES: usize = 3;
 
 /// V1 regression: the progress cursor of a v2-stored US minute key survives the storage check,
 /// so a budget-limited cold start finishes within a few cycles instead of never. The cycle
-/// split is deterministic (no wall-clock delay): the fake LS answers three requests per cycle.
+/// split is deterministic (no wall-clock timer): the fake LS answers three requests per cycle.
 #[tokio::test]
 async fn v1_budget_limited_cold_start_resumes_through_the_v2_store() {
     let root = FixtureRoot::new();
@@ -254,7 +264,7 @@ async fn v1_budget_limited_cold_start_resumes_through_the_v2_store() {
     let _clock = crate::test_chart_clock::Enabled::freeze(now, "V1FAST");
     let r = all_request("V1FAST", day, now, 100);
     let started = std::time::Instant::now();
-    let (cycles, pages, response) = cold_start_cycles(root.root(), &base, &model, &r, V1_CYCLE_BUDGET_MS, 8, |_| {}).await;
+    let (cycles, pages, response) = cold_start_cycles(root.root(), &base, &model, &r, 8, |_| {}).await;
     eprintln!("V1 fast regression: {cycles} cycles, pages per cycle {pages:?}, {:.1}s", started.elapsed().as_secs_f64());
     assert_eq!(response.health, Health::Healthy);
     assert_eq!(cycles, EXPECTED_V1_CYCLES, "deterministic resumed cycles {pages:?}");
@@ -280,12 +290,15 @@ async fn v1_damaged_v2_part_discards_the_cursor_and_recollects_safely() {
         .join("history-cache/segments-v2")
         .join(r.key.file_id().unwrap());
     let mut damaged = false;
-    let (cycles, pages, response) = cold_start_cycles(root.root(), &base, &model, &r, V1_CYCLE_BUDGET_MS, 10, |cycle| {
+    let (cycles, pages, response) = cold_start_cycles(root.root(), &base, &model, &r, 10, |cycle| {
         if cycle == 1 && !damaged {
-            let part = std::fs::read_dir(&dir).expect("v2 store exists after the first cycle")
+            let mut parts: Vec<_> = std::fs::read_dir(&dir)
+                .expect("v2 store exists after the first cycle")
                 .filter_map(|e| e.ok().map(|e| e.path()))
-                .find(|p| p.file_name().is_some_and(|n| n != "index.json"))
-                .expect("a stored v2 part");
+                .filter(|p| p.file_name().is_some_and(|n| n != "index.json"))
+                .collect();
+            parts.sort();
+            let part = parts.into_iter().next().expect("a stored v2 part");
             std::fs::remove_file(part).unwrap();
             damaged = true;
         }
@@ -295,6 +308,7 @@ async fn v1_damaged_v2_part_discards_the_cursor_and_recollects_safely() {
     assert!(damaged, "the first cycle must stay partial for the damage to matter");
     assert_eq!(response.health, Health::Healthy);
     assert_eq!(cycles, EXPECTED_V1_DAMAGED_CYCLES, "deterministic cycles {pages:?}");
+    assert_eq!(&pages[..cycles - 1], &vec![V1_PAGES_PER_CYCLE + 1; cycles - 1][..], "every stalled cycle: 3 answered + the stalled request");
     crate::history_cache::test_ls::assert_cursor_discarded(&model.cursors(), 1);
     assert_contiguous(&response, STEP);
     server.abort();
