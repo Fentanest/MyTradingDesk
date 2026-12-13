@@ -354,6 +354,7 @@
   "time_window": {
    "allow_entry_after_hhmm": "09:00",
    "allow_entry_before_hhmm": "15:20",
+   "force_exit_at_hhmm": "15:20",
    "allow_overnight": false
   },
   "note": "본전이동: 고점이 진입가 +1.5% 도달 후 진입가까지 되돌아오면 본전 청산. 1분봉 급등 포착."

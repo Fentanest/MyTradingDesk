@@ -42,6 +42,10 @@ fn check_risk_policy(
             push_unique(errors, message.clone());
         }
     }
+    // Same rule set the watch bot applies on job save (`watch_bot/effective_policy.rs`).
+    if let Err(err) = effective.validate_policy_rules(true) {
+        push_unique(errors, err);
+    }
     match job.apply(doc) {
         Ok(applied) => Some(applied),
         Err(err) => {
@@ -250,6 +254,43 @@ strategy:
         assert_eq!(both.warnings.len(), single.warnings.len().max(state_only.warnings.len()));
         let unique: std::collections::BTreeSet<_> = both.warnings.iter().collect();
         assert_eq!(unique.len(), both.warnings.len());
+    }
+
+    /// allow_overnight=false 단독(강제 청산 시각 없음)은 validate·import 에서도 job 저장과 같이 거절된다.
+    #[test]
+    fn allow_overnight_false_alone_is_rejected_on_all_import_paths() {
+        let yamls = [
+            ("watch_bot:\n  time_window:\n    allow_overnight: false\n", "watch_bot:\n  time_window:\n    allow_overnight: false\n    force_exit_at_hhmm: \"15:20\"\n"),
+            ("risk:\n  entry_window:\n    enabled: true\n    allow_overnight: false\n", "risk:\n  entry_window:\n    enabled: true\n    allow_overnight: false\n  time_stop:\n    enabled: true\n    force_exit_at_hhmm: \"15:20\"\n"),
+        ];
+        let graph = json!({"algorithm": {"graph": {"entryTrigger": "bar_close", "nodes": [], "edges": []}}});
+        let state = |window: Value| {
+            let mut s = graph.clone();
+            s["risk"] = json!({"entryWindow": window});
+            s
+        };
+        let expect_rejected = |report: &ValidationReport, path: &str| {
+            assert!(!report.valid, "{path}: {:?}", report.errors);
+            assert!(
+                report.errors.iter().any(|e| e.contains("RISK_POLICY_UNRESOLVED") && e.contains("force_exit_at_hhmm")),
+                "{path}: {:?}", report.errors,
+            );
+        };
+        for (alone, with_exit) in yamls {
+            let (alone, with_exit) = (with(alone), with(with_exit));
+            expect_rejected(&validate_import_yaml(&alone), "validate_import_yaml");
+            expect_rejected(&validate_request_body(&json!({"yaml": alone}).to_string()), "validate_request_body");
+            let ok = validate_import_yaml(&with_exit);
+            assert!(ok.valid, "{:?}", ok.errors);
+            assert!(validate_request_body(&json!({"yaml": with_exit}).to_string()).valid);
+        }
+        let alone = state(json!({"enabled": true, "allowOvernight": false}));
+        expect_rejected(&validate_import_builder_state(&alone), "validate_import_builder_state");
+        expect_rejected(&validate_request_body(&json!({"builder_state": alone}).to_string()), "builder_state body");
+        let mut with_exit = alone.clone();
+        with_exit["risk"]["timeStop"] = json!({"enabled": true, "forceExitAtHhmm": "15:20"});
+        let ok = validate_import_builder_state(&with_exit);
+        assert!(ok.valid, "{:?}", ok.errors);
     }
 
     #[test]

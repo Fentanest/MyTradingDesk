@@ -1021,11 +1021,6 @@ fn candle_session_key(candle: &Candle) -> Option<(i32, u32, u32)> {
     Some((ts.year(), ts.month(), ts.day()))
 }
 
-fn candle_hhmm(candle: &Candle) -> Option<usize> {
-    let ts = DateTime::from_timestamp(candle.ts.checked_add(KST_OFFSET_SECONDS)?, 0)?;
-    Some((ts.hour() as usize) * 100 + ts.minute() as usize)
-}
-
 fn hhmm_in_window(hhmm: usize, allow_after_hhmm: usize, allow_before_hhmm: usize) -> bool {
     match (allow_after_hhmm > 0, allow_before_hhmm > 0) {
         (false, false) => true,
@@ -1048,6 +1043,38 @@ fn time_window_guard_components(
     force_exit_at_hhmm: usize,
     allow_overnight: bool,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    time_window_guard_components_in_tz(
+        candles,
+        allow_entry_after_hhmm,
+        allow_entry_before_hhmm,
+        force_exit_at_hhmm,
+        allow_overnight,
+        None,
+    )
+}
+
+fn candle_hhmm_in_tz(candle: &Candle, tz: chrono_tz::Tz) -> Option<usize> {
+    use chrono::TimeZone;
+    let local = chrono::Utc
+        .timestamp_opt(candle.ts, 0)
+        .single()?
+        .with_timezone(&tz);
+    Some((local.hour() as usize) * 100 + local.minute() as usize)
+}
+
+/// Same as the KST-based guard but reads the wall clock in the selected market
+/// timezone (e.g. `America/New_York`, DST-aware). Missing/invalid timezone → KST.
+pub(crate) fn time_window_guard_components_in_tz(
+    candles: &[Candle],
+    allow_entry_after_hhmm: usize,
+    allow_entry_before_hhmm: usize,
+    force_exit_at_hhmm: usize,
+    allow_overnight: bool,
+    timezone: Option<&str>,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let tz = timezone
+        .and_then(|z| z.trim().parse::<chrono_tz::Tz>().ok())
+        .unwrap_or(chrono_tz::Asia::Seoul);
     let n = candles.len();
     let mut allow_entry_out = vec![NAN; n];
     let mut force_exit_out = vec![NAN; n];
@@ -1058,7 +1085,7 @@ fn time_window_guard_components(
 
     let overnight_value = if allow_overnight { 1.0 } else { 0.0 };
     for (i, candle) in candles.iter().enumerate() {
-        let Some(hhmm) = candle_hhmm(candle) else {
+        let Some(hhmm) = candle_hhmm_in_tz(candle, tz) else {
             continue;
         };
         allow_entry_out[i] =

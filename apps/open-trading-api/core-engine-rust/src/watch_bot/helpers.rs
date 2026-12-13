@@ -374,7 +374,7 @@ pub(super) fn refresh_runtime_context(
         Some(params) => {
             let bundle = indicators::adaptive_exit_components(
                 candles,
-                json_param_u64(params, "lookback_bars", 12) as usize,
+                json_param_u64(params, "lookback_bars", 20) as usize,
                 json_param_u64(params, "offset_bars", 1) as usize,
                 json_param_u64(params, "trend_period", 20) as usize,
                 json_param_u64(params, "rsi_period", 14) as usize,
@@ -438,7 +438,52 @@ pub(super) fn refresh_runtime_context(
 
 #[cfg(test)]
 mod track2_helper_tests {
-    use super::{next_stream_reconnect_backoff_seconds, STREAM_RECONNECT_INITIAL_SECONDS};
+    use super::{
+        latest_finite, next_stream_reconnect_backoff_seconds, refresh_runtime_context,
+        STREAM_RECONNECT_INITIAL_SECONDS,
+    };
+    use crate::{candle::Candle, indicators};
+    use crate::watch_bot::{WatchBotJobConfig, WatchBotStockRuntime};
+
+    /// Without an explicit `lookback_bars`, the runtime context must use the same
+    /// default (20) as `indicator_map.rs` adaptive_exit, not a drifted 12.
+    #[test]
+    fn adaptive_exit_runtime_context_defaults_lookback_bars_to_twenty() {
+        let candles: Vec<Candle> = (0..40)
+            .map(|i| {
+                let base = 100.0 + ((i * 7) % 11) as f64 + i as f64 * 0.3;
+                // One spike at bar 24 lies inside a 20-bar reference window but
+                // outside a 12-bar one when evaluated at the last bar.
+                let high = if i == 24 { base + 40.0 } else { base + 2.0 };
+                Candle::new(1_780_000_000 + i * 900, base, high, base - 3.0 - (i % 5) as f64, base + 0.5, 100.0)
+            })
+            .collect();
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id": "job", "name": "job", "strategy_name": "adaptive",
+            "params": { "offset_bars": 1 },
+            "signal_timeframe": "15m"
+        }))
+        .expect("minimal config");
+        let mut row = WatchBotStockRuntime {
+            code: "005930".to_string(),
+            name: "t".to_string(),
+            strategy_qty: Some(1),
+            ..WatchBotStockRuntime::default()
+        };
+        refresh_runtime_context(&mut row, &config, &candles, 110.0);
+
+        let trail = |lookback: usize| {
+            latest_finite(
+                indicators::adaptive_exit_components(
+                    &candles, lookback, 1, 20, 14, 10, 40.0, 2.5, 4.5, 72.0,
+                )
+                .0,
+            )
+        };
+        assert!(trail(20).is_some());
+        assert_ne!(trail(20), trail(12), "inputs must discriminate 12 from 20");
+        assert_eq!(row.trailing_reference_price, trail(20));
+    }
 
     #[test]
     fn fill_and_quote_stream_backoff_keeps_the_previous_sequence() {

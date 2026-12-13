@@ -446,7 +446,14 @@ fn indicator_node_series_for_mode(
         ) {
             price_series(&mapped.name, source_candles)
         } else if let Some(series) = state
-            .and_then(|state| opening_range_session_series(&mapped.name, &mapped.params, source_candles, state))
+            .and_then(|state| {
+                opening_range_session_series(&mapped.name, &mapped.params, source_candles, state)
+                    .or_else(|| {
+                        time_window_guard_session_series(
+                            &mapped.name, &mapped.params, source_candles, series_context, state,
+                        )
+                    })
+            })
         {
             series
         } else {
@@ -558,6 +565,112 @@ fn session_opening_range_cache(
         }
         // Calendar-aligned replay keeps original bar labels for the calculation and
         // aligns on the visible decision axis, exactly like the indicator cache it replaces.
+        let resolved = match (replay_alignment, series_context) {
+            (Some((decisions, original)), Some(visible)) => indicator_node_series_for_mode(
+                node, &plan.params, candles, Some(original), true, None,
+                Some(ReplayAlignment { context: visible, base: decisions, output: decisions }), Some(state), 0,
+            ),
+            _ => indicator_node_series_with_state(node, &plan.params, candles, series_context, state),
+        };
+        if let Some((alias, series)) = resolved {
+            replaced.get_or_insert_with(|| base.clone()).insert(alias, series);
+        }
+    }
+    replaced
+}
+
+/// Zone name `time_window_guard_*` reads: the run's `__n2_session_timezone`
+/// first, else the series context's market. Date bars and unknown/invalid
+/// zones return `None` (plain KST computation).
+fn time_window_guard_timezone<'a>(
+    series_context: Option<&RuntimeSeriesContext>,
+    state: &'a BTreeMap<String, Value>,
+) -> Option<&'a str> {
+    use crate::indicator_context::MarketTimezone;
+    if state.get("__historical_date_bars").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    state
+        .get("__n2_session_timezone")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            series_context.and_then(|c| c.market.as_ref()).map(|m| match m.tz {
+                MarketTimezone::Kr => "Asia/Seoul",
+                MarketTimezone::Us => crate::us_session::ZONE_NAME,
+            })
+        })
+        .filter(|zone| zone.trim().parse::<chrono_tz::Tz>().is_ok())
+}
+
+/// `time_window_guard_*` indicators read the wall clock of the selected market
+/// timezone (ET for US, DST-aware) instead of the KST default. Date bars and
+/// unselected/invalid timezones return `None` and keep the plain KST computation.
+fn time_window_guard_session_series(
+    name: &str,
+    params: &[f64],
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    state: &BTreeMap<String, Value>,
+) -> Option<Vec<f64>> {
+    let timezone = time_window_guard_timezone(series_context, state)?;
+    let p = |i: usize| params.get(i).copied().unwrap_or(0.0).max(0.0) as usize;
+    let (allow_entry, force_exit, overnight) = indicators::time_window_guard_components_in_tz(
+        candles,
+        p(0),
+        p(1),
+        p(2),
+        params.get(3).copied().unwrap_or(0.0) >= 0.5,
+        Some(timezone),
+    );
+    match name.to_lowercase().as_str() {
+        "time_window_guard_allow_entry" => Some(allow_entry),
+        "time_window_guard_force_exit" => Some(force_exit),
+        "time_window_guard_overnight_allowed" => Some(overnight),
+        _ => None,
+    }
+}
+
+/// `base` with every `time_window_guard_*` alias recomputed in the selected
+/// non-KST market timezone, or `None` when nothing needs replacing (KST/unset
+/// timezone, date bars, or no such node). KST stays allocation-free.
+fn session_time_window_guard_cache(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    state: &BTreeMap<String, Value>,
+    base: &HashMap<String, Vec<f64>>,
+    replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
+) -> Option<HashMap<String, Vec<f64>>> {
+    let market_context = series_context
+        .filter(|c| c.market.is_some())
+        .or_else(|| replay_alignment.map(|(_, original)| original));
+    let zone = time_window_guard_timezone(market_context, state)
+        .and_then(|value| value.trim().parse::<chrono_tz::Tz>().ok())?;
+    if zone == chrono_tz::Asia::Seoul {
+        return None;
+    }
+    let mut replaced: Option<HashMap<String, Vec<f64>>> = None;
+    for node in plan.nodes.values().filter(|node| node.kind == "indicator") {
+        let Some(indicator_id) = read_string(&node.data, "indicator_id") else {
+            continue;
+        };
+        let output = read_string(&node.data, "output").unwrap_or_else(|| "value".to_string());
+        let named_params = node
+            .data
+            .get("params")
+            .and_then(Value::as_object)
+            .map(|params| {
+                params
+                    .iter()
+                    .map(|(name, value)| (name.clone(), resolve_param_value(value, &plan.params)))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let is_guard = resolve_indicator(&indicator_id, &output, &named_params)
+            .is_some_and(|resolved| resolved.name.to_lowercase().starts_with("time_window_guard_"));
+        if !is_guard {
+            continue;
+        }
         let resolved = match (replay_alignment, series_context) {
             (Some((decisions, original)), Some(visible)) => indicator_node_series_for_mode(
                 node, &plan.params, candles, Some(original), true, None,
@@ -2252,6 +2365,10 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     let session_indicator_cache =
         session_opening_range_cache(plan, candles, series_context, &effective_state, indicator_cache, replay_alignment);
     let indicator_cache = session_indicator_cache.as_ref().unwrap_or(indicator_cache);
+    let session_guard_cache = session_time_window_guard_cache(
+        plan, candles, series_context, &effective_state, indicator_cache, replay_alignment,
+    );
+    let indicator_cache = session_guard_cache.as_ref().unwrap_or(indicator_cache);
     let mut actions = plan
         .nodes
         .values()

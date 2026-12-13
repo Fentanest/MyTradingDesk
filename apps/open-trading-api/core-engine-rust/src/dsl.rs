@@ -746,16 +746,47 @@ pub fn eval_condition(cond: &Condition, candles: &[Candle]) -> Option<bool> {
     if cond.exprs.is_empty() {
         return Some(false);
     }
-    let mut acc: Option<bool> = None;
+    // Three-valued (Kleene) logic: an undefined operand (None) must not mask a
+    // decisive one (Some(true) for OR, Some(false) for AND).
+    let mut any_none = false;
+    let mut all_true = true;
+    let mut any_true = false;
+    let mut any_false = false;
     for e in &cond.exprs {
-        let v = eval_expr(e, candles)?;
-        acc = Some(match (acc, &cond.logic) {
-            (None, _) => v,
-            (Some(p), Logic::And) => p && v,
-            (Some(p), Logic::Or) => p || v,
-        });
+        match eval_expr(e, candles) {
+            Some(true) => {
+                any_true = true;
+            }
+            Some(false) => {
+                any_false = true;
+                all_true = false;
+            }
+            None => {
+                any_none = true;
+                all_true = false;
+            }
+        }
     }
-    acc
+    match cond.logic {
+        Logic::Or => {
+            if any_true {
+                Some(true)
+            } else if any_none {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Logic::And => {
+            if any_false {
+                Some(false)
+            } else if any_none {
+                None
+            } else {
+                Some(all_true)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -811,6 +842,37 @@ mod tests {
         // previous bar: MA(2) of [2,5]=3.5, MA(3) of [1,2,5]... wait need to check.
         // Just sanity-check we get *some* boolean (not None) — full numeric assertion in indicator tests.
         assert!(r.is_some());
+    }
+
+    fn kleene(logic: Logic, a: &str, b: &str) -> Option<bool> {
+        // 2 candles: close=60 → "close > 50" true, "close < 50" false,
+        // "ma(5) > 1" undefined (warm-up NaN → None).
+        let cond = Condition {
+            logic,
+            exprs: vec![
+                parse_condition(a, Logic::And).unwrap().exprs.remove(0),
+                parse_condition(b, Logic::And).unwrap().exprs.remove(0),
+            ],
+        };
+        eval_condition(&cond, &[c(40.0), c(60.0)])
+    }
+
+    #[test]
+    fn eval_condition_or_uses_kleene_logic() {
+        let (t, f, n) = ("close > 50", "close < 50", "ma(5) > 1");
+        assert_eq!(kleene(Logic::Or, t, n), Some(true));
+        assert_eq!(kleene(Logic::Or, n, t), Some(true));
+        assert_eq!(kleene(Logic::Or, f, n), None);
+        assert_eq!(kleene(Logic::Or, f, f), Some(false));
+    }
+
+    #[test]
+    fn eval_condition_and_uses_kleene_logic() {
+        let (t, f, n) = ("close > 50", "close < 50", "ma(5) > 1");
+        assert_eq!(kleene(Logic::And, f, n), Some(false));
+        assert_eq!(kleene(Logic::And, n, f), Some(false));
+        assert_eq!(kleene(Logic::And, t, n), None);
+        assert_eq!(kleene(Logic::And, t, t), Some(true));
     }
 
     #[test]
