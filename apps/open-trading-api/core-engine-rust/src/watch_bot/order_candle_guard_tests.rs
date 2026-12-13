@@ -557,10 +557,13 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
         job.ownership.positions.get_mut("005930").unwrap().runtime.broker_stop_order_no = stop_order.clone();
         job.stocks[0].broker_stop_order_no = stop_order;
         assert!(ownership::execution_scope_block_reason(&job, "KRW", "kiwoom", "prod", "10000000").is_none());
-        // Quote-only protection emits HOLD:0 before its SELL override. Use the
-        // ordinary saved approval; a blocked cycle must not consume or replace it.
+        // Quote-only protection keys its SELL by position state (W1/B2), not by
+        // the constant HOLD:0. Use the ordinary saved approval; a blocked cycle
+        // must not consume or replace it.
+        let protective_key = protect_ledger::protective_signal_key(
+            "PROTECTIVE_SELL", false, 0, 2, &job.fills, "005930");
         assert!(matches!(
-            approval::gate_candidate(&mut job.approval_candidates, "HOLD:0", "005930", "SELL", 2),
+            approval::gate_candidate(&mut job.approval_candidates, &protective_key, "005930", "SELL", 2),
             approval::ApprovalGate::Awaiting
         ));
         let approval_id = job.approval_candidates[0].id.clone();
@@ -606,12 +609,12 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             let before = durable();
             let fill = before.jobs[0].fills.iter().find(|f| f.side == "SELL" && !f.is_broker_stop_ledger).unwrap();
             let intent_id = fill.client_intent_id.as_deref().unwrap();
-            assert_eq!(fill.signal_key.as_deref(), Some("HOLD:0"));
+            assert_eq!(fill.signal_key.as_deref(), Some(protective_key.as_str()));
             assert_eq!(fill.reconciliation_status.as_deref(), Some("intent_persisted"));
             assert!(fill.order_id.is_none());
             assert_eq!(fill.cancel_operation_id.is_some(), with_stop);
             let assert_approval = |job: &WatchBotPersistedJob, status: &str| {
-                assert_eq!(job.approval_candidates[0].signal_key, "HOLD:0");
+                assert_eq!(job.approval_candidates[0].signal_key, protective_key);
                 assert_eq!(job.approval_candidates[0].status, status);
                 assert_eq!(serde_json::to_value(&job.approval_candidates[1]).unwrap(),
                     serde_json::to_value(&approved[1]).unwrap());

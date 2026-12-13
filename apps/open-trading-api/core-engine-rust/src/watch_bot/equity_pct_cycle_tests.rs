@@ -132,7 +132,7 @@ async fn cycle(equity: Equity, held_first: bool, protective_sell: bool) -> Outco
     }
     if protective_sell {
         assert!(matches!(
-            approval::gate_candidate(&mut job.approval_candidates, "HOLD:0", "005930", "SELL", 2),
+            approval::gate_candidate(&mut job.approval_candidates, &protect_ledger::protective_signal_key("PROTECTIVE_SELL", false, 0, 2, &job.fills, "005930"), "005930", "SELL", 2),
             approval::ApprovalGate::Awaiting
         ));
         let id = job.approval_candidates[0].id.clone();

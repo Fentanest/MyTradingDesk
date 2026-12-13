@@ -398,7 +398,7 @@ async fn split_p3b_f2_b2_protection_between_slow_history_cycles() {
     let now: chrono::DateTime<Utc> = "2026-10-02T01:00:00Z".parse().unwrap();
     let today = now.with_timezone(&crate::util::kst_offset()).date_naive();
     let mut entries = Vec::new();
-    for ago in (0..20).rev() {
+    for ago in (0..400).rev() {
         let date = today - chrono::Duration::days(ago);
         entries.push(if date.weekday().num_days_from_monday() < 5 {
             crate::candle_expectations::tests::ordinary("kr", "krx", date)
@@ -435,6 +435,15 @@ async fn split_p3b_f2_b2_protection_between_slow_history_cycles() {
                         {"code":"000660","price":if quote_cycle.load(Ordering::SeqCst) == 0 { 100.0 } else {90.0},"recv_ts":Utc::now().timestamp_millis()},
                         {"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()},
                         {"code":"035420","price":100.0,"recv_ts":Utc::now().timestamp_millis()}]})
+                } else if request.uri().path().contains("/history-cache/")
+                    && request.uri().path().rsplit('/').next().is_some_and(|symbol|
+                        symbol == "005930" || (symbol == "000660" && quote_cycle.load(Ordering::SeqCst) == 1))
+                {
+                    // W8-a: a dry-run protective SELL needs a verified recent bar like a
+                    // live one, so the protected (breaching) position's bars are answered
+                    // at once. Every other symbol, and 000660 until it breaches, keeps the
+                    // slow provider: the F1 ordering assertions below are unchanged.
+                    super::w1_safety_tests::fresh_daily_history(request.uri(), "20261001", 90.0)
                 } else if request.uri().path().contains("/history-cache/") {
                     history_symbols
                         .lock()

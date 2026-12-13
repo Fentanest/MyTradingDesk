@@ -299,6 +299,31 @@ pub(super) fn protective_exit_reason(
     .priority_exit(holding_qty.min(i64::MAX as u64) as i64, market_price, None)
 }
 
+/// Which absolute protective price was breached. A stop is a hard risk exit; a
+/// target (take-profit) is not, so it keeps cooldown and manual approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProtectiveExitKind {
+    Stop,
+    TakeProfit,
+}
+
+/// `protective_exit_reason` plus the breached kind. The stop is evaluated alone
+/// first, mirroring the shared policy's stop-before-target precedence.
+pub(super) fn protective_exit(
+    holding_qty: u64,
+    market_price: f64,
+    stop_price: Option<f64>,
+    take_profit_price: Option<f64>,
+) -> Option<(&'static str, ProtectiveExitKind)> {
+    let reason = protective_exit_reason(holding_qty, market_price, stop_price, take_profit_price)?;
+    let kind = if protective_exit_reason(holding_qty, market_price, stop_price, None).is_some() {
+        ProtectiveExitKind::Stop
+    } else {
+        ProtectiveExitKind::TakeProfit
+    };
+    Some((reason, kind))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
