@@ -872,6 +872,9 @@ impl WatchBotManager {
                             .to_string(),
                     );
                 }
+                // 접수·불명이 한 건도 없으면(전부 확정 거절) 원주문은 그대로이므로 평가를 멈추지
+                // 않고 아래 대사·정상 평가로 계속한다(체결 갱신·다른 종목 보호 청산이 동결되면 안 됨).
+                let mut cancel_in_flight = false;
                 for cancellation in timeout_cancellations {
                     // 국내는 기존 게이트웨이 취소(KIS 는 원주문 구분 확인, 미확인이면 빈 값).
                     // 미장은 원주문 세션·거래소로만 취소하며 기록이 없으면 fail-closed 한다.
@@ -917,6 +920,7 @@ impl WatchBotManager {
                         confirmed,
                     )?;
                     use super::execution_policy::CancelDisposition;
+                    cancel_in_flight |= disposition != CancelDisposition::Rejected;
                     push_event(
                         &mut updated.events,
                         new_event(
@@ -944,22 +948,24 @@ impl WatchBotManager {
                         ),
                     );
                 }
-                set_runtime_checkpoint(
-                    &mut updated.runtime,
-                    "limit_timeout_cancelled",
-                    "시간 초과된 미체결 잔량 취소 요청을 저장했습니다. 브로커 대사로 잔량을 확정한 뒤 다음 주기에 모든 확인을 다시 거칩니다.",
-                );
-                self.persist_job_update(
-                    &state.data_root,
-                    user_id,
-                    mode,
-                    workspace_kind,
-                    expected_revision,
-                    &execution_account,
-                    updated,
-                )
-                .await?;
-                return Ok(());
+                if cancel_in_flight {
+                    set_runtime_checkpoint(
+                        &mut updated.runtime,
+                        "limit_timeout_cancelled",
+                        "시간 초과된 미체결 잔량 취소 요청을 저장했습니다. 브로커 대사로 잔량을 확정한 뒤 다음 주기에 모든 확인을 다시 거칩니다.",
+                    );
+                    self.persist_job_update(
+                        &state.data_root,
+                        user_id,
+                        mode,
+                        workspace_kind,
+                        expected_revision,
+                        &execution_account,
+                        updated,
+                    )
+                    .await?;
+                    return Ok(());
+                }
             }
             if let Some(record) = runtime_event.filter(|record| record.event.kind == "order_fill") {
                 let strategy_qty_before = super::ownership::owned_quantity_for_symbol(
@@ -1021,13 +1027,15 @@ impl WatchBotManager {
                 super::protect_ledger::release_from_history(fill, history, &today, money.is_us());
             }
         }
-        super::execution_policy::finalize_cancelled_replace_plans(&mut updated.fills, &mut updated.execution_plans);
         let protection_fill_deferred = !updated.config.dry_run && super::protect_ledger::apply_fill_changes(&state, &mut updated, &fills_before, &protect_config, money, &protection_session, reconcile_at).await.is_err();
         if protection_fill_deferred {
             // Keep the durable event accepted and retain the pre-fill accounting.
             // Completed prefix bars/gap survive; the event is retried after history recovers.
             updated.fills = fills_before.clone();
             close_transition = None;
+        } else {
+            // 롤백되지 않은 대사 결과로만 재주문 계획을 연다(계획만 남는 불일치 방지).
+            super::execution_policy::finalize_cancelled_replace_plans(&mut updated.fills, &mut updated.execution_plans);
         }
         let mut next_rows =
             merge_stock_runtime_rows(&updated.config.stocks, updated.stocks.clone());
@@ -3957,6 +3965,7 @@ impl WatchBotManager {
                                 broker_org_no.as_deref(),
                                 persisted_venue,
                                 broker_ord_dvsn.as_deref(),
+                                us_route.as_ref().map(|(session, venue)| (session.as_str(), venue.as_str())),
                             )
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {

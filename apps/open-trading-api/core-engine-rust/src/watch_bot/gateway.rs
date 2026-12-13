@@ -1270,6 +1270,28 @@ pub(super) async fn cancel_gateway_overseas_order(
         execution_profile,
     );
     let dv = if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" };
+    // KIS 는 게이트웨이가 요청 본문을 그대로 KIS 로 넘기므로 KIS 필드만 보낸다
+    // (`session`·`ord_dv` 미포함, `CTAC_TLNO` 는 주간 취소에만). 키움·토스는 게이트웨이의
+    // 통합 해외 변환이 `session`·`ord_dv` 를 읽는다(unified_orders.go·overseas_broker.go).
+    let mut body = serde_json::json!({
+        "OVRS_EXCG_CD": venue,
+        "PDNO": stock_code.trim().to_ascii_uppercase(),
+        "ORGN_ODNO": order_no,
+        "RVSE_CNCL_DVSN_CD": "02",
+        "ORD_QTY": quantity.to_string(),
+        "OVRS_ORD_UNPR": "0",
+    });
+    let fields = body.as_object_mut().expect("object literal");
+    if execution_provider == "kis" {
+        fields.insert("ORD_SVR_DVSN_CD".into(), "0".into());
+        fields.insert("MGCO_APTM_ODNO".into(), "".into());
+        if session == "daytime" {
+            fields.insert("CTAC_TLNO".into(), "".into());
+        }
+    } else {
+        fields.insert("ord_dv".into(), dv.into());
+        fields.insert("session".into(), session.into());
+    }
     let response = client
         .post(url)
         .header("X-User-Id", sanitize_user_id(user_id))
@@ -1278,20 +1300,7 @@ pub(super) async fn cancel_gateway_overseas_order(
             if execution_profile.eq_ignore_ascii_case("paper") { "vps" } else { "prod" },
         )
         .header("X-Confirm-Live", "yes")
-        .json(&serde_json::json!({
-            "OVRS_EXCG_CD": venue,
-            "PDNO": stock_code.trim().to_ascii_uppercase(),
-            "ORGN_ODNO": order_no,
-            "RVSE_CNCL_DVSN_CD": "02",
-            "ORD_QTY": quantity.to_string(),
-            "OVRS_ORD_UNPR": "0",
-            "ORD_SVR_DVSN_CD": "0",
-            "CTAC_TLNO": "",
-            "MGCO_APTM_ODNO": "",
-            "ord_dv": dv,
-            "order_dv": dv,
-            "session": session,
-        }))
+        .json(&body)
         .send()
         .await
         .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;

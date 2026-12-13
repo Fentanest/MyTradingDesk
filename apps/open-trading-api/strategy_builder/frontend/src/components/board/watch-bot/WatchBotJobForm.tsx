@@ -1769,7 +1769,7 @@ export function WatchBotJobForm({
             <input
               className="ds-input"
               type="number"
-              min={0}
+              min={form.partialFillPolicy === "replace_remaining" ? 1 : 0}
               max={3}
               disabled={
                 form.orderPriceType !== "limit" ||
