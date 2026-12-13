@@ -308,7 +308,7 @@ risk: {max_position_size: 0}
             ),
             super::super::OrderDecision::Blocked { .. }
         ));
-        let builder = json!({"risk":{"entryWindow":{"enabled":true,"allowOvernight":false}}, "positionSizing":{"enabled":false,"basis":"fixed_qty","value":5}});
+        let builder = json!({"risk":{"entryWindow":{"enabled":true,"allowOvernight":false},"timeStop":{"enabled":true,"forceExitAtHhmm":"15:20"}}, "positionSizing":{"enabled":false,"basis":"fixed_qty","value":5}});
         let doc = crate::graph_runtime::model::builder_policy_document(&builder).unwrap();
         assert!(doc.strategy.position_sizing.is_none());
         assert!(!resolve(&doc, &omitted).unwrap().1.allow_overnight);
@@ -338,9 +338,9 @@ risk: {max_position_size: 0}
         let doc = crate::parser::parse_yaml_str(
             "metadata: {name: policy}\nstrategy: {id: policy}\nwatch_bot:\n  time_window: {allow_overnight: false}\n"
         ).unwrap();
-        // N1 is scoped to an explicit request; YAML-only false stays compatible.
-        let inherited = resolve(&doc, &config(json!({}))).unwrap().1;
-        assert!(!inherited.allow_overnight && inherited.force_exit.is_none());
+        // #137 S2B-1: allow_overnight=false without a force-exit clock is fail-closed, YAML-only too.
+        assert!(resolve(&doc, &config(json!({})))
+            .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
         assert!(resolve(&doc, &config(json!({"allow_overnight":false})))
             .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
         let explicit = config(json!({"allow_overnight":false,"force_exit_at_hhmm":"15:15"}));
