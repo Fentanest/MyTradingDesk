@@ -125,6 +125,9 @@ pub struct RuntimeSeriesContext {
     /// Live activation performs the same checks up front and reports these
     /// messages as a capability error.
     pub benchmark_errors: HashMap<String, String>,
+    /// Market of the evaluated candles. Minute `obv`/`*_divergence`/`higher_tf_*`
+    /// need it for the trading-day boundary; `None` keeps the daily definition.
+    pub market: Option<crate::indicator_context::EvalMarket>,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +214,18 @@ pub struct RuntimeRiskSettings {
     pub break_even_pct: Option<f64>,
     /// 손절을 무엇에 대비해 재는가.
     pub stop_loss_basis: StopLossBasis,
+}
+
+pub(crate) fn condition_uses_indicator(condition: &RuntimeGraphNode, indicator: &RuntimeGraphNode) -> bool {
+    let Some(alias) = read_json_string(indicator.data.get("alias")) else {
+        return false;
+    };
+    read_json_string(condition.data.get("mode")).as_deref() == Some("expression")
+        || ["left_indicator_alias", "right_indicator_alias"]
+            .iter()
+            .any(|key| {
+                read_json_string(condition.data.get(*key)).as_deref() == Some(alias.as_str())
+            })
 }
 
 fn read_json_string(value: Option<&Value>) -> Option<String> {

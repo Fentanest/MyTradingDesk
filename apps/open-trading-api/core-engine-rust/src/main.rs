@@ -62,6 +62,7 @@ mod domestic_stock_code;
 mod history_cache;
 mod http_error;
 mod indicator_map;
+mod indicator_context;
 mod indicators;
 mod intraday_adapter;
 mod intraday_evidence;

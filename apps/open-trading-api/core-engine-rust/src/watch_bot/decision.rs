@@ -340,6 +340,74 @@ pub(super) fn validate_moving_average_periods(
     Ok(())
 }
 
+/// Save/create/start-time refusal of minute strategies whose indicators cannot
+/// be reproduced from a bounded input window (BT #108 rule table). Deliberately
+/// NOT part of `validate_session_activation`: restart bootstrap must not switch
+/// off a job that is already running (its holdings keep their protection loop);
+/// the evaluation cycle blocks only new entries through `runtime_minimum`.
+pub(super) fn validate_minute_reproducibility_activation(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<(), String> {
+    if crate::candle_time::minute_ncnt(&config.signal_timeframe).is_none() {
+        // Daily strategies may still carry minute auxiliary series.
+        if !matches!(resolve_job_runtime(state, config)?, ResolvedJobRuntime::Graph(_)) {
+            return Ok(());
+        }
+    }
+    let session = config.market_session.as_deref().unwrap_or_default();
+    let (market, venue) = match super::history::minute_line_for_session(session) {
+        crate::c1_preparation::requirements::MinuteLine::Us => ("us", None),
+        _ => ("kr", Some(session)),
+    };
+    let interval = config.signal_timeframe.as_str();
+    let runtime = resolve_job_runtime(state, config)?;
+    match &runtime {
+        ResolvedJobRuntime::Graph(plan) => crate::c1_preparation::preparation::validate_minute_reproducibility(
+            interval, market, venue, [None, None], Some(plan),
+        )?,
+        ResolvedJobRuntime::Legacy { entry, trading, exit, .. } => {
+            crate::c1_preparation::preparation::validate_minute_reproducibility(
+                interval, market, venue, [entry.as_ref(), trading.as_ref()], None,
+            )?;
+            crate::c1_preparation::preparation::validate_minute_reproducibility(
+                interval, market, venue, [exit.as_ref(), None], None,
+            )?;
+        }
+    }
+    // The rule table's bars are only part of what a cycle asks for: the run-time minimum
+    // adds the indicator's own warmup, and the history store keeps `MAX_BARS` minute bars.
+    // Compute exactly the numbers the cycle will use so save/start refuse what it would
+    // refuse on every cycle (e.g. `ema(240)`: table 1932, run-time 2049+).
+    let limit = crate::history_cache::MAX_BARS;
+    let too_many = |what: &str, bars: usize| {
+        format!(
+            "MINUTE_REPRODUCIBILITY: {what}에 필요한 분봉이 {bars}개로 보관 상한 {limit}개를 넘습니다. 기간을 줄이거나 지표 설정을 낮추세요."
+        )
+    };
+    if crate::candle_time::minute_ncnt(interval).is_some() {
+        let bars = super::history::runtime_minimum(&runtime, config)?;
+        if bars > limit {
+            return Err(too_many("전략", bars));
+        }
+    }
+    if let ResolvedJobRuntime::Graph(plan) = &runtime {
+        let line = super::history::minute_line_for_session(session);
+        for series in crate::graph_runtime::model::collect_indicator_series_refs(plan, interval) {
+            if crate::candle_time::minute_ncnt(&series.timeframe).is_none()
+                || (series.target == "self" && series.timeframe == interval)
+            {
+                continue;
+            }
+            let bars = super::history::graph_minimum_line(plan, interval, &series.target, &series.timeframe, line)?;
+            if bars > limit {
+                return Err(too_many(&format!("보조 시리즈 {}@{}", series.target, series.timeframe), bars));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Disabled jobs remain editable. This gate is called only at activation/run
 /// boundaries, where dry-run cannot synthesize native quote or fill events.
 pub(super) fn validate_dry_run_live_only_activation(

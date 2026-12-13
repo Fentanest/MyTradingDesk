@@ -254,7 +254,8 @@ fn job(id: &str, graph_action: &str, extra: serde_json::Value) -> WatchBotPersis
     serde_json::from_value(value).unwrap()
 }
 
-async fn run(h: &Harness, job: WatchBotPersistedJob) -> WatchBotPersistedJob {
+async fn run(h: &Harness, mut job: WatchBotPersistedJob) -> WatchBotPersistedJob {
+    observation_inputs::fixture_activated(&mut job);
     let id = job.config.id.clone();
     let manager = h.state.watch_bot.clone();
     let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);

@@ -243,14 +243,11 @@ fn period_and_divergence_visibility_table_s3_s4() {
         let mut plan = plan(target, tf, false, 0);
         let rows = if divergence {
             let prices = [100., 90., 80., 95., 85., 70., 90.];
-            // Explicitly prove this input exposes full-range pivot backfill.
+            // No divergence value reads a later bar (BT #108): the full range and
+            // the prefix agree at bar 5.
             assert_eq!(
-                crate::indicators::rsi_divergence_bull(&prices, 2, 1, 6)[5],
-                1.
-            );
-            assert_eq!(
-                crate::indicators::rsi_divergence_bull(&prices[..6], 2, 1, 6)[5],
-                0.
+                crate::indicators::rsi_divergence_with(&prices, 2, 1, 6, true, None)[5],
+                crate::indicators::rsi_divergence_with(&prices[..6], 2, 1, 6, true, None)[5]
             );
             for node in plan.nodes.values_mut().filter(|n| n.kind == "indicator") {
                 node.data.insert(

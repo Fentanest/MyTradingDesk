@@ -9,8 +9,11 @@ pub(super) fn instant(value: &str) -> DateTime<Utc> {
 }
 pub(super) async fn install_fixture_workspace(
     manager: &super::super::WatchBotManager,
-    workspace: super::super::WatchBotWorkspaceFile,
+    mut workspace: super::super::WatchBotWorkspaceFile,
 ) {
+    for job in &mut workspace.jobs {
+        super::super::observation_inputs::fixture_activated(job);
+    }
     let key = super::super::workspace_key(&workspace.user_id, &workspace.mode, &workspace.workspace_kind);
     manager.inner.lock().await.workspaces.insert(key, workspace);
 }
@@ -1160,6 +1163,7 @@ async fn watch_bot_evaluation_uses_closed_and_forming_rows_and_the_quote_receipt
             venue: "J".into(), tr: "S3_".into(), source_period: "1m".into(), label: "interval_start.v1".into(), price: "trade".into() };
         let source = source_key(&identity);
         let start = instant("2026-11-11T00:00:00Z").timestamp_millis();
+        super::super::observation_inputs::fixture_activated(&mut job);
         job.runtime.observation_sources = Some([(source.clone(), identity)].into());
         job.runtime.observation_anchors = Some(Anchors([(source, Anchor {
             first_valid_received_at_ms: start, effective_start_ms: start, source_generation: "fixture".into(),
