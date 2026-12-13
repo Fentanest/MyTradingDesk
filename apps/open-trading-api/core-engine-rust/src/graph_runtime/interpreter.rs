@@ -306,18 +306,6 @@ pub(crate) fn benchmark_indicator_series(
     out
 }
 
-/// Resolve one indicator node against the evaluation base `candles`: the alias and
-/// its value series aligned to `candles`. Returns `None` when the node has no
-/// alias / indicator id (matching the skip behaviour of the cache builder).
-fn indicator_node_series(
-    node: &RuntimeGraphNode,
-    plan_params: &BTreeMap<String, Value>,
-    candles: &[Candle],
-    series_context: Option<&RuntimeSeriesContext>,
-) -> Option<(String, Vec<f64>)> {
-    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None, None, 0)
-}
-
 fn consumed_index_year(target: &str, timeframe: &str) -> bool {
     timeframe == "1y" && matches!(target, "spx" | "comp" | "dji")
 }
@@ -2557,3 +2545,7 @@ mod u9_f1_tests;
 #[cfg(test)]
 #[path = "u11_wts_tests.rs"]
 mod u11_wts_tests;
+
+#[cfg(test)]
+#[path = "w134_p2_tests.rs"]
+mod w134_p2_tests;

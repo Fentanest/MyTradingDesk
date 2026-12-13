@@ -37,6 +37,8 @@ mod management_tests;
 #[cfg(test)]
 mod d513_tests;
 #[cfg(test)]
+mod w134_p2_tests;
+#[cfg(test)]
 mod job_idempotency_tests;
 #[cfg(test)]
 mod strategy_snapshot_tests;

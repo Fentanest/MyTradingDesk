@@ -1050,6 +1050,7 @@ impl WatchBotManager {
             if existing.config.enabled {
                 crate::live_orders::require_workspace(&workspace_kind)?;
                 super::decision::validate_session_activation(&state, &existing.config)?;
+                super::decision::validate_minute_reproducibility_activation(&state, &existing.config)?;
                 super::decision::validate_dry_run_live_only_activation(&state, &existing.config)?;
                 super::fill_runtime::validate_fill_entrypoint_startability(&state, &existing)?;
                 existing.config.benchmark_resolutions =
@@ -1229,6 +1230,7 @@ impl WatchBotManager {
             super::fingerprint::validate_duplicate(&state, &candidate, &peers)?;
             super::decision::validate_moving_average_periods(&state, &candidate.config)?;
             super::decision::validate_session_activation(&state, &candidate.config)?;
+            super::decision::validate_minute_reproducibility_activation(&state, &candidate.config)?;
             super::decision::validate_dry_run_live_only_activation(&state, &candidate.config)?;
             super::fill_runtime::validate_fill_entrypoint_startability(&state, &candidate)?;
             let benchmark_resolutions = benchmark_capability_snapshot(&state, &candidate.config)?;
@@ -1423,6 +1425,7 @@ impl WatchBotManager {
         super::api::validate_confirmed_listings(&snapshot.config.stocks)?;
         super::decision::validate_moving_average_periods(&state, &snapshot.config)?;
         super::decision::validate_session_activation(&state, &snapshot.config)?;
+        super::decision::validate_minute_reproducibility_activation(&state, &snapshot.config)?;
         super::decision::validate_dry_run_live_only_activation(&state, &snapshot.config)?;
         super::fill_runtime::validate_fill_entrypoint_startability(&state, &snapshot)?;
         let benchmark_resolutions = benchmark_capability_snapshot(&state, &snapshot.config)?;

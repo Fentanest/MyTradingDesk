@@ -390,6 +390,7 @@ async fn actual_evaluation_applies_configured_us_daily_signal_timing() {
         }
         let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         workspace.kill_switch = false;
+        observation_inputs::fixture_activated(&mut job);
         upsert_workspace_job(&mut workspace, job);
         manager.inner.lock().await.workspaces.insert(
             workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),

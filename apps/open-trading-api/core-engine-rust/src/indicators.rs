@@ -1501,6 +1501,7 @@ pub fn macd_divergence_bull(
 }
 
 /// `macd_divergence_{bull,bear}` with the minute definition selectable.
+#[allow(clippy::too_many_arguments)]
 pub fn macd_divergence_with(
     values: &[f64],
     fast: usize,
@@ -1663,6 +1664,7 @@ pub fn macd_divergence_bear(
     macd_divergence_signal(values, fast, slow, signal_p, pivot_span, lookback, false)
 }
 
+#[allow(clippy::needless_range_loop)]
 fn rsi_divergence_signal(
     values: &[f64],
     period: usize,
@@ -1714,6 +1716,7 @@ fn rsi_divergence_signal(
     out
 }
 
+#[allow(clippy::needless_range_loop)]
 fn stochastic_divergence_signal(
     candles: &[Candle],
     k_period: usize,

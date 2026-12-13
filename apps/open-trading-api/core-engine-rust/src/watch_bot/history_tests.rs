@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 async fn seed_fixture_workspace(
     manager: &WatchBotManager,
     mut workspace: WatchBotWorkspaceFile,
-    job: WatchBotPersistedJob,
+    mut job: WatchBotPersistedJob,
 ) {
+    observation_inputs::fixture_activated(&mut job);
     upsert_workspace_job(&mut workspace, job);
     manager.inner.lock().await.workspaces.insert(
         workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),

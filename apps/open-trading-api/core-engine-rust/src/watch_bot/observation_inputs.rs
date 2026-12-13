@@ -138,15 +138,13 @@ pub(super) async fn acquire(
     result
 }
 
-/// Bind an existing candle response to the fixed durable anchor. This function
-/// checks the actual visible prefix length before walking rows, so a small
-/// indicator period cannot hide an oversized epoch prefix.
-pub(super) fn observed_rows<'a>(
-    job: &WatchBotPersistedJob,
+/// The durable anchor of the symbol's observation source, or the same
+/// `Unavailable` class `observed_rows` reports while the start is pending.
+fn anchor_for<'a>(
+    job: &'a WatchBotPersistedJob,
     symbol: &str,
-    rows: &'a [crate::candle::Candle],
     fact: Option<&Checked<FirstTrade>>,
-) -> Checked<&'a [crate::candle::Candle]> {
+) -> Checked<&'a crate::c1_preparation::observation::Anchor> {
     let symbol = symbol.trim().to_ascii_uppercase();
     let session = job.config.market_session.as_deref().unwrap_or_default();
     let live_identity = match fact {
@@ -174,25 +172,34 @@ pub(super) fn observed_rows<'a>(
         .or_else(|| (retained.len() == 1).then(|| retained[0].clone()))
         .ok_or(Unavailable::ObservationStartPending)?;
     let key = crate::c1_preparation::observation::source_key(&identity);
-    let anchor = job
-        .runtime
+    job.runtime
         .observation_anchors
         .as_ref()
         .and_then(|anchors| anchors.0.get(&key))
-        .ok_or(Unavailable::ObservationStartPending)?;
-    let start = rows.partition_point(|row| {
-        row.ts
-            .checked_mul(1000)
-            .is_some_and(|at| at < anchor.effective_start_ms)
-    });
-    let visible = &rows[start..];
+        .ok_or(Unavailable::ObservationStartPending)
+}
+
+/// Bind an existing candle response to the durable anchor. Confirmed bars from
+/// before the activation are indicator warmup (user decision 2026-12-12): every
+/// row is returned once the whole response passes the integrity checks, and the
+/// "orders only after activation" rule is the settlement gate below, not a cut of
+/// the input. Every `Unavailable` except `ObservationStartPending` still blocks.
+pub(super) fn observed_rows<'a>(
+    job: &WatchBotPersistedJob,
+    symbol: &str,
+    rows: &'a [crate::candle::Candle],
+    fact: Option<&Checked<FirstTrade>>,
+) -> Checked<&'a [crate::candle::Candle]> {
+    anchor_for(job, symbol, fact)?;
+    // The response length is checked before the row walk, so a small indicator
+    // period cannot hide an oversized prefix.
     crate::c1_preparation::requirements::count(
-        u64::try_from(visible.len()).map_err(|_| Unavailable::RequirementLimit)?,
+        u64::try_from(rows.len()).map_err(|_| Unavailable::RequirementLimit)?,
     )?;
-    if visible.windows(2).any(|pair| pair[0].ts >= pair[1].ts) {
+    if rows.windows(2).any(|pair| pair[0].ts >= pair[1].ts) {
         return Err(Unavailable::InvalidInput);
     }
-    if visible.iter().any(|row| {
+    if rows.iter().any(|row| {
         ![row.open, row.high, row.low, row.close, row.volume]
             .iter()
             .all(|value| value.is_finite())
@@ -207,7 +214,51 @@ pub(super) fn observed_rows<'a>(
     }) {
         return Err(Unavailable::InvalidInput);
     }
-    Ok(visible)
+    Ok(rows)
+}
+
+/// `max(activated_at, effective_start)` in epoch ms: a new strategy order is only
+/// allowed for a bar whose canonical settlement is at or after it. An anchor that
+/// is not fixed yet leaves `activated_at`; an absent observation context fails closed.
+pub(super) fn order_gate_ms(
+    job: &WatchBotPersistedJob,
+    symbol: &str,
+    fact: Option<&Checked<FirstTrade>>,
+) -> Checked<i64> {
+    let context = job
+        .runtime
+        .observation_context
+        .as_ref()
+        .ok_or(Unavailable::ObservationStartPending)?;
+    // An anchor that is not fixed yet leaves the activation time as the gate.
+    match anchor_for(job, symbol, fact) {
+        Ok(anchor) => Ok(context.activated_at_ms.max(anchor.effective_start_ms)),
+        Err(Unavailable::ObservationStartPending) => Ok(context.activated_at_ms),
+        Err(error) => Err(error),
+    }
+}
+
+/// The single order gate: `bar_settlement_ms >= gate_ms`.
+pub(super) fn settled_since_activation(bar_settlement_ms: i64, gate_ms: i64) -> bool {
+    bar_settlement_ms >= gate_ms
+}
+
+/// Fixture jobs are seeded straight into a workspace and never go through
+/// `explicit_start`, so they carry no observation context. A started job always
+/// has one (the order gate fails closed without it); this gives a fixture the
+/// context of a job activated long before its first bar.
+#[cfg(test)]
+pub(super) fn fixture_activated(job: &mut WatchBotPersistedJob) {
+    if job.runtime.observation_context.is_none() {
+        job.runtime.observation_context = Some(crate::c1_preparation::lifecycle::Context {
+            schema_version: 1,
+            epoch_id: "fixture".into(),
+            activated_at_ms: 0,
+            reason: "explicit_start".into(),
+            policy_revision: "fixture".into(),
+            requirements_revision: "fixture".into(),
+        });
+    }
 }
 
 pub(super) fn source_failure(reason: &str) -> Unavailable {

@@ -1862,14 +1862,36 @@ impl WatchBotManager {
                             }
                         }
                         ResolvedJobRuntime::Graph(plan) => {
+                            let observed_ok = observed_signal_candles.as_ref().ok().copied();
+                            let graph_candles = observed_signal_candles.unwrap_or(signal_candles);
+                            let trimmed = signal_candles.len() - graph_candles.len();
+                            // Auxiliary series (other timeframes, indexes, benchmarks) are loaded
+                            // and freshness-registered first, so the dependency guard can judge
+                            // each node by what was actually received, not by a blanket refusal.
+                            let series_result = super::history::context(
+                                &state,
+                                crate::series_fetch::RuntimeSeriesContextRequest {
+                                    plan,
+                                    symbol: &stock_code,
+                                    base_timeframe: &updated.config.signal_timeframe,
+                                    base_candles: graph_candles,
+                                    market_session: updated.config.market_session.as_deref(),
+                                    feed_batch: Some(&feed_batch),
+                                    now: candle_now,
+                                    us_daily_signal_timing: updated.config.us_daily_signal_timing,
+                                    base_clocks: Some(&primary_clocks),
+                                },
+                                Some(history_deadline),
+                                Some(&mut order_candle_inputs),
+                            )
+                            .await;
                             let mut guarded_plan =
                                 crate::graph_runtime::interpreter::guard_observation_dependencies(
                                     plan,
                                     &updated.config.signal_timeframe,
-                                    observed_signal_candles.as_ref().ok().copied(),
+                                    observed_ok,
+                                    series_result.as_ref().ok(),
                                 );
-                            let graph_candles = observed_signal_candles.unwrap_or(signal_candles);
-                            let trimmed = signal_candles.len() - graph_candles.len();
                             super::history::align_primary_condition_cursors(
                                 &mut guarded_plan, &updated.config.signal_timeframe, graph_candles, closed_count.saturating_sub(trimmed),
                             );
@@ -1890,24 +1912,7 @@ impl WatchBotManager {
                             if plan.requires_account_equity() {
                                 account_equity_gate = Some(account_equity);
                             }
-                            match super::history::context(
-                                &state,
-                                crate::series_fetch::RuntimeSeriesContextRequest {
-                                    plan,
-                                    symbol: &stock_code,
-                                    base_timeframe: &updated.config.signal_timeframe,
-                                    base_candles: graph_candles,
-                                    market_session: updated.config.market_session.as_deref(),
-                                    feed_batch: Some(&feed_batch),
-                                    now: candle_now,
-                                    us_daily_signal_timing: updated.config.us_daily_signal_timing,
-                                    base_clocks: Some(&primary_clocks),
-                                },
-                                Some(history_deadline),
-                                Some(&mut order_candle_inputs),
-                            )
-                            .await
-                            {
+                            match series_result {
                                 Ok(series_context) => {
                                     let mut benchmark_errors = series_context
                                         .benchmark_errors
@@ -2076,6 +2081,42 @@ impl WatchBotManager {
                             strength: 0.0,
                             reason,
                             action: Action::Hold,
+                        },
+                    }
+                } else {
+                    signal
+                };
+                // Orders only after activation: a strategy Buy/Sell is placed only when the
+                // evaluated bar's canonical settlement is at or after
+                // `max(activated_at, effective_start)`. Bars confirmed before the activation
+                // are indicator warmup, never an order trigger (a daily bar settled at
+                // 15:30 cannot buy after a 16:00 activation). Protective exits (stop, target,
+                // trailing, break-even, force exit, broker stops) do not pass through
+                // `signal` and are never held back by this gate.
+                let signal = if !protection_only && matches!(signal.action, Action::Buy | Action::Sell) {
+                    let gate = super::observation_inputs::order_gate_ms(
+                        &updated, &normalized_code, observation_facts.get(&normalized_code),
+                    )
+                    .map_err(|_| "관찰 시작 대기 중이라 주문하지 않습니다".to_string())
+                    .and_then(|gate_ms| {
+                        let last = signal_candles.last().ok_or_else(|| "평가한 봉이 없어 주문하지 않습니다".to_string())?;
+                        let key = super::history::coordinate(
+                            &state.data_root, &stock_code, "self", &updated.config.signal_timeframe, candle_session,
+                        )?;
+                        let (_, settled) = crate::history_cache::bar_timing_for_us_daily_signal(
+                            &key, last.ts, updated.config.us_daily_signal_timing,
+                        ).map_err(|e| e.to_string())?;
+                        if super::observation_inputs::settled_since_activation(settled.saturating_mul(1000), gate_ms) {
+                            Ok(())
+                        } else {
+                            Err("활성화 이전에 마감된 봉이라 주문하지 않습니다".to_string())
+                        }
+                    });
+                    match gate {
+                        Ok(()) => signal,
+                        Err(reason) => strategy::SignalResult {
+                            code: signal.code, name: signal.name, strength: 0.0,
+                            reason, action: Action::Hold,
                         },
                     }
                 } else {

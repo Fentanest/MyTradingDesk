@@ -340,6 +340,42 @@ pub(super) fn validate_moving_average_periods(
     Ok(())
 }
 
+/// Save/create/start-time refusal of minute strategies whose indicators cannot
+/// be reproduced from a bounded input window (BT #108 rule table). Deliberately
+/// NOT part of `validate_session_activation`: restart bootstrap must not switch
+/// off a job that is already running (its holdings keep their protection loop);
+/// the evaluation cycle blocks only new entries through `runtime_minimum`.
+pub(super) fn validate_minute_reproducibility_activation(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<(), String> {
+    if crate::candle_time::minute_ncnt(&config.signal_timeframe).is_none() {
+        // Daily strategies may still carry minute auxiliary series.
+        if !matches!(resolve_job_runtime(state, config)?, ResolvedJobRuntime::Graph(_)) {
+            return Ok(());
+        }
+    }
+    let session = config.market_session.as_deref().unwrap_or_default();
+    let (market, venue) = match super::history::minute_line_for_session(session) {
+        crate::c1_preparation::requirements::MinuteLine::Us => ("us", None),
+        _ => ("kr", Some(session)),
+    };
+    let interval = config.signal_timeframe.as_str();
+    match resolve_job_runtime(state, config)? {
+        ResolvedJobRuntime::Graph(plan) => crate::c1_preparation::preparation::validate_minute_reproducibility(
+            interval, market, venue, [None, None], Some(&plan),
+        ),
+        ResolvedJobRuntime::Legacy { entry, trading, exit, .. } => {
+            crate::c1_preparation::preparation::validate_minute_reproducibility(
+                interval, market, venue, [entry.as_ref(), trading.as_ref()], None,
+            )?;
+            crate::c1_preparation::preparation::validate_minute_reproducibility(
+                interval, market, venue, [exit.as_ref(), None], None,
+            )
+        }
+    }
+}
+
 /// Disabled jobs remain editable. This gate is called only at activation/run
 /// boundaries, where dry-run cannot synthesize native quote or fill events.
 pub(super) fn validate_dry_run_live_only_activation(
