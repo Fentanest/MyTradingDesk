@@ -1337,7 +1337,7 @@ fn operand_label(data: &Map<String, Value>, prefix: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::needless_option_as_deref)]
 fn evaluate_condition_core(
     node: &RuntimeGraphNode,
     candles: &[Candle],
