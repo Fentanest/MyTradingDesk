@@ -80,6 +80,8 @@ pub(super) fn new_live_order_intent(
             venue: venue.map(str::to_string),
             broker_ord_dvsn: None,
             broker_org_no: None,
+            order_session: None,
+            pending_replace_after_cancel: false,
             cancel_replace_count,
             submitted_quantity: Some(submitted_quantity),
             remaining_quantity: Some(submitted_quantity),
@@ -539,7 +541,25 @@ pub(super) fn reconcile_live_fill_records(
                 .abs_diff(actual_price)
                 .saturating_mul(actual_quantity),
         );
-        fill.remaining_quantity = Some(history.unfilled_qty);
+        let cancel_requested = matches!(
+            fill.reconciliation_status.as_deref(),
+            Some("cancel_pending" | "cancel_unknown")
+        );
+        if cancel_requested && matches!(status.as_str(), "submitted" | "pending" | "partial") {
+            // 브로커가 아직 주문을 미종결로 보고한다. 취소 접수는 최종 확정이 아니므로
+            // 취소 상태를 유지해 재주문·중복 취소가 나가지 않게 하고 체결 누적만 반영한다.
+            fill.remaining_quantity = Some(history.unfilled_qty);
+            fill.reconciled_at = Some(reconciled_at.clone());
+            continue;
+        }
+        // 취소 요청 뒤 브로커가 취소 종결을 확정하면 그 주문의 미체결은 더 없다.
+        fill.remaining_quantity = Some(
+            if cancel_requested && matches!(status.as_str(), "cancelled" | "partial_cancelled") {
+                0
+            } else {
+                history.unfilled_qty
+            },
+        );
         fill.reconciliation_status = Some(status);
         fill.reconciled_at = Some(reconciled_at.clone());
     }
@@ -1185,6 +1205,42 @@ mod tests {
             assert!(super::super::event_runtime::accept_runtime_event(&mut job, event).unwrap_err().contains("시장"));
             assert!(job.runtime_events.is_empty());
         }
+    }
+
+    // W2: 취소 접수(cancel_pending) 뒤 브로커 대사가 종결을 확정해야 잔량이 0 이 되고
+    // 재주문 계획이 열린다. 아직 미종결로 보이면 취소 상태를 유지한다.
+    #[test]
+    fn w2_cancel_pending_waits_for_broker_terminal_then_opens_replace_plan() {
+        let mut fill = intent("12345");
+        fill.submitted_quantity = Some(10);
+        fill.remaining_quantity = Some(10);
+        fill.reconciliation_status = Some("cancel_pending".into());
+        fill.pending_replace_after_cancel = true;
+        fill.signal_key = Some("sig".into());
+        let mut order = GatewayOrderHistoryOrder {
+            order_no: "1001".into(),
+            stock_code: "005930".into(),
+            order_date: "20260825".into(),
+            order_qty: 10,
+            filled_qty: 4,
+            unfilled_qty: 6,
+            avg_price: 70_000,
+            total_filled_amount: 280_000,
+            ..Default::default()
+        };
+        let mut fills = vec![fill];
+        let mut plans = Vec::new();
+        reconcile_live_fill_records(&mut fills, std::slice::from_ref(&order), &costs());
+        super::super::execution_policy::finalize_cancelled_replace_plans(&mut fills, &mut plans);
+        assert_eq!(fills[0].reconciliation_status.as_deref(), Some("cancel_pending"));
+        assert!(plans.is_empty());
+        order.cancelled = true;
+        reconcile_live_fill_records(&mut fills, std::slice::from_ref(&order), &costs());
+        assert_eq!(fills[0].reconciliation_status.as_deref(), Some("partial_cancelled"));
+        assert_eq!(fills[0].remaining_quantity, Some(0));
+        super::super::execution_policy::finalize_cancelled_replace_plans(&mut fills, &mut plans);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].remaining_quantity, 6);
     }
 
     #[test]

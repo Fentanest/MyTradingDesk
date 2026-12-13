@@ -63,3 +63,14 @@ test("broker protection follows server support and is cleared in the saved paylo
     assert.equal(request.use_broker_stop, broker_stop === true);
   }
 });
+
+test("US cancel support: replace_remaining with zero count sends the core default 1; unsupported (ls/us) clears", () => {
+  const values = { ...configured, maxCancelReplace: 0, stocks: [{ code: "AAPL", exchange: "NAS", name: "AAPL" }] };
+  const supported = normalizeWatchBotExecutionForm(values, { slicing: true, cancel: true, venue_candidates: [] });
+  const payload = buildWatchBotJobRequest({ kind: "dry-run", values: { ...values, ...supported }, strategy,
+    params: {}, enabled: false, liveConfirmed: false });
+  assert.equal(payload.execution_policy?.max_cancel_replace, 1);
+  const lsUs = normalizeWatchBotExecutionForm(values, { slicing: true, cancel: false, venue_candidates: [] });
+  assert.equal(lsUs.limitTimeoutSeconds, 0);
+  assert.equal(lsUs.maxCancelReplace, 0);
+});

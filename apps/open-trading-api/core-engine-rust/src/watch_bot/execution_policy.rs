@@ -3,6 +3,10 @@ use super::{GatewayOrderbook, WatchBotExecutionPlan, WatchBotExecutionPolicy};
 use super::execution_quality::{execution_limit_price, PriceRules};
 use super::market::{WatchBotMarket, WatchBotMoney};
 
+pub(super) const MAX_CANCEL_REPLACE: u32 = 3;
+/// 남은 수량 재주문을 고르고 횟수를 안 정했을 때의 기본 횟수.
+const DEFAULT_CANCEL_REPLACE: u32 = 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OrderAdapter {
     GatewayDomestic,
@@ -80,9 +84,12 @@ pub(super) fn execution_capabilities(
             // (contracts/broker-stop-contract.json)으로 판정한다: 현재 kiwoom/us
             // (trde_tp "34", 정규장 한정)·toss/us(조건주문 STOP, 미국 개장 전 세션)
             // 지원, kis/us·ls/us 미지원.
+            // 취소 어댑터: kis·kiwoom·toss 는 게이트웨이 해외 취소 명세(TTTS6038U/
+            // TTTT1004U·ust20003·toss cancel)를 확인했다. ls(COSAT00301)는 성공코드
+            // 미확정·AMEX 미기재라 Unsupported(fail-closed)를 유지한다.
             (WatchBotMarket::UnitedStates, "kis" | "ls" | "kiwoom" | "toss") => (
                 GatewayOverseas,
-                Unsupported,
+                if provider == "ls" { Unsupported } else { GatewayOverseas },
                 MarketOrderExecution::MarketableLimit,
                 true,
                 true,
@@ -117,6 +124,9 @@ impl ExecutionCapabilities {
         }
         if policy.limit_timeout_seconds.is_some() && self.cancel == OrderAdapter::Unsupported {
             return Err("선택한 증권사는 시간 초과 주문 취소를 지원하지 않습니다".into());
+        }
+        if policy.max_cancel_replace.is_some_and(|n| n > MAX_CANCEL_REPLACE) {
+            return Err("최대 취소·재주문 횟수는 3회 이하여야 합니다".into());
         }
         if policy.venue_routing.as_deref() == Some("best_explicit")
             && self.venue_candidates.len() < 2
@@ -223,6 +233,9 @@ pub(super) struct TimeoutCancellation {
     pub venue: Option<String>,
     pub broker_ord_dvsn: Option<String>,
     pub stock_code: String,
+    pub side: String,
+    /// 원주문 미장 세션(미장만). 없으면 해외 취소는 fail-closed.
+    pub order_session: Option<String>,
     pub remaining_quantity: u64,
     pub next_replace_count: u32,
     pub replace_remaining: bool,
@@ -236,7 +249,10 @@ pub(super) fn timed_out_limit_orders(
     let Some(timeout) = policy.limit_timeout_seconds else {
         return Vec::new();
     };
-    let max_replace = policy.max_cancel_replace.unwrap_or(0);
+    let max_replace = policy
+        .max_cancel_replace
+        .unwrap_or(DEFAULT_CANCEL_REPLACE)
+        .min(MAX_CANCEL_REPLACE);
     fills
         .iter()
         .filter_map(|fill| {
@@ -278,6 +294,11 @@ pub(super) fn timed_out_limit_orders(
                     .clone()
                     .filter(|dvsn| !dvsn.trim().is_empty()),
                 stock_code: fill.stock_code.clone(),
+                side: fill.side.clone(),
+                order_session: fill
+                    .order_session
+                    .clone()
+                    .filter(|session| !session.trim().is_empty()),
                 remaining_quantity: remaining,
                 next_replace_count: fill.cancel_replace_count.saturating_add(1),
                 replace_remaining,
@@ -286,60 +307,97 @@ pub(super) fn timed_out_limit_orders(
         .collect()
 }
 
+/// 취소 호출 결과를 원주문 기록에 반영한다. 취소 접수(HTTP 200)는 최종 미체결 잔량이
+/// 아니므로 재주문 계획을 열지 않고 `cancel_pending` 으로 두어 브로커 대사를 기다린다.
+/// 확정 거절은 원주문 상태를 보존하고, 불명(타임아웃·5xx)은 `cancel_unknown` 으로
+/// 미해결 주문 게이트를 유지한다.
 pub(super) fn complete_timeout_cancellation(
     fills: &mut [super::WatchBotFill],
-    plans: &mut Vec<WatchBotExecutionPlan>,
     cancellation: &TimeoutCancellation,
     confirmed: Result<(), String>,
-) -> Result<(), String> {
-    confirmed?;
-    commit_timeout_cancellation(fills, plans, cancellation)
-}
-
-pub(super) fn commit_timeout_cancellation(
-    fills: &mut [super::WatchBotFill],
-    plans: &mut Vec<WatchBotExecutionPlan>,
-    cancellation: &TimeoutCancellation,
-) -> Result<(), String> {
+) -> Result<CancelDisposition, String> {
     let fill = fills
         .iter_mut()
         .find(|fill| fill.id == cancellation.fill_id)
         .ok_or_else(|| "시간 초과로 취소할 주문 기록을 찾을 수 없습니다".to_string())?;
-    fill.reconciliation_status = Some(if fill.quantity > 0 {
-        "partial_cancelled".to_string()
-    } else {
-        "cancelled".to_string()
-    });
-    fill.remaining_quantity = Some(0);
-    fill.reconciled_at = Some(chrono::Utc::now().to_rfc3339());
-    if cancellation.replace_remaining {
-        if let Some(plan) = plans
-            .iter_mut()
-            .find(|plan| plan.signal_key == cancellation.signal_key)
-        {
-            plan.remaining_quantity = cancellation.remaining_quantity;
+    let disposition = match confirmed {
+        Ok(()) => CancelDisposition::Accepted,
+        Err(error) => match super::order_outcome::error_outcome(&error) {
+            super::order_outcome::Outcome::Rejected(_) | super::order_outcome::Outcome::NotSent => {
+                CancelDisposition::Rejected
+            }
+            _ => CancelDisposition::Unknown,
+        },
+    };
+    match disposition {
+        CancelDisposition::Accepted => {
+            fill.reconciliation_status = Some("cancel_pending".to_string());
+            fill.pending_replace_after_cancel = cancellation.replace_remaining;
+        }
+        CancelDisposition::Unknown => {
+            fill.reconciliation_status = Some("cancel_unknown".to_string());
+            fill.pending_replace_after_cancel = cancellation.replace_remaining;
+        }
+        CancelDisposition::Rejected => {}
+    }
+    Ok(disposition)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CancelDisposition {
+    Accepted,
+    Rejected,
+    Unknown,
+}
+
+/// 브로커 대사가 취소 종결(잔량 0)을 확정한 행만 남은 수량 재주문 계획을 연다.
+/// 취소 중 전량 체결됐거나 실제 미체결이 0이면 계획을 만들지 않는다.
+pub(super) fn finalize_cancelled_replace_plans(
+    fills: &mut [super::WatchBotFill],
+    plans: &mut Vec<WatchBotExecutionPlan>,
+) {
+    for fill in fills.iter_mut().filter(|fill| fill.pending_replace_after_cancel) {
+        let status = fill.reconciliation_status.as_deref().unwrap_or_default();
+        match status {
+            "cancelled" | "partial_cancelled" if fill.remaining_quantity == Some(0) => {}
+            "filled" | "expired" | "rejected" => {
+                fill.pending_replace_after_cancel = false;
+                continue;
+            }
+            // cancel_pending/cancel_unknown/미종결: 계속 대사를 기다린다.
+            _ => continue,
+        }
+        fill.pending_replace_after_cancel = false;
+        let Some(submitted) = fill.submitted_quantity else { continue };
+        let unfilled = submitted.saturating_sub(fill.quantity);
+        let (Some(signal_key), true) = (fill.signal_key.clone(), unfilled > 0) else { continue };
+        let next_count = fill.cancel_replace_count.saturating_add(1);
+        if let Some(plan) = plans.iter_mut().find(|plan| plan.signal_key == signal_key) {
+            plan.remaining_quantity = unfilled;
             plan.status = "active".to_string();
-            plan.replace_count = cancellation.next_replace_count;
+            plan.replace_count = next_count;
             plan.last_submitted_at = None;
         } else {
             plans.push(WatchBotExecutionPlan {
-                signal_key: cancellation.signal_key.clone(),
-                stock_code: cancellation.stock_code.clone(),
+                signal_key,
+                stock_code: fill.stock_code.clone(),
                 side: fill.side.clone(),
-                total_quantity: cancellation.remaining_quantity,
-                remaining_quantity: cancellation.remaining_quantity,
+                total_quantity: unfilled,
+                remaining_quantity: unfilled,
                 next_slice: 0,
                 total_slices: 1,
                 status: "active".to_string(),
-                replace_count: cancellation.next_replace_count,
-                root_client_intent_id: Some(cancellation.root_client_intent_id.clone()),
+                replace_count: next_count,
+                root_client_intent_id: fill
+                    .root_client_intent_id
+                    .clone()
+                    .or_else(|| fill.client_intent_id.clone()),
                 last_submitted_at: None,
                 selected_venue: fill.venue.clone(),
-                venue_evidence: Some("시간 초과 취소 뒤 남은 수량 재주문".to_string()),
+                venue_evidence: Some("시간 초과 취소 확정 뒤 남은 수량 재주문".to_string()),
             });
         }
     }
-    Ok(())
 }
 
 pub(super) fn has_remaining_plan(plans: &[WatchBotExecutionPlan], signal_key: &str) -> bool {
@@ -572,22 +630,10 @@ mod tests {
             assert_eq!(cancellation.venue.as_deref(), Some("NXT"));
             assert_eq!(cancellation.broker_ord_dvsn.as_deref(), Some("00"));
             let mut fills = vec![fill];
-            let before = serde_json::to_value((&fills, &plans)).unwrap();
-            assert!(complete_timeout_cancellation(
-                &mut fills,
-                &mut plans,
-                &cancellation,
-                Err("mock cancel unknown".into())
-            )
-            .is_err());
-            assert_eq!(
-                serde_json::to_value((&fills, &plans)).unwrap(),
-                before,
-                "pending lock and slice state survive failure"
-            );
-            complete_timeout_cancellation(&mut fills, &mut plans, &cancellation, Ok(())).unwrap();
-            assert_eq!(fills[0].remaining_quantity, Some(0));
-            assert_eq!(fills[0].reconciliation_status.as_deref(), Some("cancelled"));
+            // 불명(타임아웃·5xx): 미해결 게이트 유지, 잔량 보존.
+            complete_timeout_cancellation(&mut fills, &cancellation, Err("mock cancel unknown".into())).unwrap();
+            assert_eq!(fills[0].reconciliation_status.as_deref(), Some("cancel_unknown"));
+            assert_eq!(fills[0].remaining_quantity, Some(5));
         }
     }
 
@@ -670,12 +716,128 @@ mod tests {
         assert_eq!(rows[0].root_client_intent_id, "i1");
         let mut fills = vec![fill];
         let mut plans = Vec::new();
-        commit_timeout_cancellation(&mut fills, &mut plans, &rows[0]).unwrap();
-        assert_eq!(
-            fills[0].reconciliation_status.as_deref(),
-            Some("partial_cancelled")
-        );
+        // 취소 접수 직후에는 재주문 계획을 열지 않는다(cancel_pending).
+        complete_timeout_cancellation(&mut fills, &rows[0], Ok(())).unwrap();
+        assert_eq!(fills[0].reconciliation_status.as_deref(), Some("cancel_pending"));
+        assert_eq!(fills[0].remaining_quantity, Some(3));
+        assert!(fills[0].pending_replace_after_cancel);
+        finalize_cancelled_replace_plans(&mut fills, &mut plans);
+        assert!(plans.is_empty());
+        // 브로커 대사가 partial_cancelled/remaining 0 을 확정하면 실제 미체결(5-2=3)만 재주문.
+        fills[0].reconciliation_status = Some("partial_cancelled".into());
+        fills[0].remaining_quantity = Some(0);
+        finalize_cancelled_replace_plans(&mut fills, &mut plans);
         assert_eq!(plans[0].remaining_quantity, 3);
         assert_eq!(plans[0].replace_count, 1);
+        assert!(!fills[0].pending_replace_after_cancel);
+    }
+
+    fn us_fill(status: &str) -> super::super::WatchBotFill {
+        super::super::WatchBotFill {
+            id: "f".into(),
+            timestamp: "1970-01-01T00:00:00+00:00".into(),
+            stock_code: "AAPL".into(),
+            side: "BUY".into(),
+            order_id: Some("o".into()),
+            signal_key: Some("s".into()),
+            order_type: Some("limit".into()),
+            submitted_quantity: Some(10),
+            remaining_quantity: Some(10),
+            reconciliation_status: Some(status.into()),
+            order_session: Some("regular".into()),
+            venue: Some("NASD".into()),
+            ..Default::default()
+        }
+    }
+
+    fn us_replace_policy(max: Option<u32>) -> WatchBotExecutionPolicy {
+        WatchBotExecutionPolicy {
+            limit_timeout_seconds: Some(30),
+            max_cancel_replace: max,
+            partial_fill_policy: Some("replace_remaining".into()),
+            ..WatchBotExecutionPolicy::default()
+        }
+    }
+
+    #[test]
+    fn us_cancel_capability_matrix_keeps_ls_fail_closed() {
+        let usd = WatchBotMoney::USD;
+        for provider in ["kis", "kiwoom", "toss"] {
+            assert_eq!(execution_capabilities(provider, usd).cancel, OrderAdapter::GatewayOverseas);
+            assert_eq!(execution_capability_input(provider, "us").unwrap()["cancel"], true);
+        }
+        let ls = execution_capabilities("ls", usd);
+        assert_eq!(ls.cancel, OrderAdapter::Unsupported);
+        assert_eq!(execution_capability_input("ls", "us").unwrap()["cancel"], false);
+        assert!(ls.validate_policy(&us_replace_policy(Some(1))).is_err());
+        assert!(execution_capabilities("kis", usd).validate_policy(&us_replace_policy(Some(3))).is_ok());
+        assert!(execution_capabilities("kis", usd).validate_policy(&us_replace_policy(Some(4))).is_err());
+    }
+
+    #[test]
+    fn replace_count_defaults_to_one_and_zero_disables_replace() {
+        let fill = us_fill("submitted");
+        let default = timed_out_limit_orders(&[fill.clone()], &us_replace_policy(None), 31);
+        assert!(default[0].replace_remaining);
+        assert_eq!(default[0].order_session.as_deref(), Some("regular"));
+        assert_eq!(default[0].side, "BUY");
+        let zero = timed_out_limit_orders(&[fill], &us_replace_policy(Some(0)), 31);
+        assert!(!zero[0].replace_remaining);
+    }
+
+    fn pending_us(replace: bool) -> Vec<super::super::WatchBotFill> {
+        let policy = us_replace_policy(replace.then_some(1).or(Some(0)));
+        let c = timed_out_limit_orders(&[us_fill("submitted")], &policy, 31).remove(0);
+        let mut fills = vec![us_fill("submitted")];
+        complete_timeout_cancellation(&mut fills, &c, Ok(())).unwrap();
+        fills
+    }
+
+    #[test]
+    fn cancel_fault_injection_ack_then_partial_cancelled_replaces_only_unfilled() {
+        let mut fills = pending_us(true);
+        let mut plans = Vec::new();
+        finalize_cancelled_replace_plans(&mut fills, &mut plans);
+        assert!(plans.is_empty(), "ACK alone never opens a replace plan");
+        fills[0].quantity = 4;
+        fills[0].reconciliation_status = Some("partial_cancelled".into());
+        fills[0].remaining_quantity = Some(0);
+        finalize_cancelled_replace_plans(&mut fills, &mut plans);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].remaining_quantity, 6);
+    }
+
+    #[test]
+    fn cancel_fault_injection_fill_race_opens_no_plan() {
+        let mut fills = pending_us(true);
+        let mut plans = Vec::new();
+        fills[0].quantity = 10;
+        fills[0].reconciliation_status = Some("filled".into());
+        fills[0].remaining_quantity = Some(0);
+        finalize_cancelled_replace_plans(&mut fills, &mut plans);
+        assert!(plans.is_empty());
+        assert!(!fills[0].pending_replace_after_cancel);
+    }
+
+    #[test]
+    fn cancel_fault_injection_unknown_and_rejected_keep_original_order() {
+        for (error, expect_status, expect_disposition) in [
+            ("timeout", "cancel_unknown", CancelDisposition::Unknown),
+            (
+                r#"{"sent":false,"blocked":true,"phase":"admission_rejected","code":"order_input_unavailable","message":"x"}"#,
+                "submitted",
+                CancelDisposition::Rejected,
+            ),
+        ] {
+            let c = timed_out_limit_orders(&[us_fill("submitted")], &us_replace_policy(Some(1)), 31).remove(0);
+            let mut fills = vec![us_fill("submitted")];
+            let mut plans = Vec::new();
+            let got = complete_timeout_cancellation(&mut fills, &c, Err(error.into())).unwrap();
+            assert_eq!(got, expect_disposition);
+            assert_eq!(fills[0].reconciliation_status.as_deref(), Some(expect_status));
+            assert_eq!(fills[0].remaining_quantity, Some(10));
+            finalize_cancelled_replace_plans(&mut fills, &mut plans);
+            assert!(plans.is_empty());
+        }
     }
 }
