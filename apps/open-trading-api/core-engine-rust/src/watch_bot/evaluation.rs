@@ -2105,7 +2105,10 @@ impl WatchBotManager {
                 let protective_exit_of_held = matches!(signal.action, Action::Sell)
                     && graph_protective_exit
                     && decision_holding_qty > 0;
-                let signal = if protection_only {
+                // With an unhealthy candle source there is no evaluated bar to judge; the order
+                // candle guard below blocks the order and records the visible risk event, so the
+                // gate must not turn the signal into a silent Hold first.
+                let signal = if protection_only || (signal_candles.is_empty() && candle_health.is_err()) {
                     signal
                 } else {
                     let gate = super::observation_inputs::activation_gate(

@@ -1326,6 +1326,27 @@ pub(crate) fn closed_prefix_len_with_timing(
     Ok(candles.len())
 }
 
+/// Market (KR KST day vs US ET trading date) of a symbol, by the same code rule as
+/// `order_coordinate` / `benchmark_market_for_symbol`. It reads no master file; the real
+/// `"self"` bar lookup (`coordinate`) keeps its own fail-closed exchange validation.
+pub(crate) fn eval_market_for_symbol(
+    symbol: &str,
+) -> Result<crate::indicator_context::EvalMarket, String> {
+    let code = symbol.trim().to_ascii_uppercase();
+    let domestic = code.strip_prefix('A').unwrap_or(&code);
+    if crate::domestic_stock_code::is_short_code(domestic) {
+        return Ok(crate::indicator_context::EvalMarket::new(false));
+    }
+    if !code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'/' | b'_'))
+    {
+        return Ok(crate::indicator_context::EvalMarket::new(true));
+    }
+    Err(format!("{symbol}의 시장을 판별할 수 없습니다"))
+}
+
 pub(crate) async fn context(
     state: &EngineState,
     request: series::RuntimeSeriesContextRequest<'_>,
@@ -1348,8 +1369,7 @@ pub(crate) async fn context(
     let base = normalize_signal_timeframe(base_timeframe);
     // The market decides the trading-day boundary of minute `obv`/divergence/
     // `higher_tf_*` (KST calendar day vs ET trading date); the order session does not.
-    let eval_market = coordinate(&state.data_root, symbol, "self", &base, session)
-        .map(|key| crate::indicator_context::EvalMarket::new(key.market == "us"))?;
+    let eval_market = eval_market_for_symbol(symbol)?;
     let mut context = RuntimeSeriesContext {
         base_timeframe: base.clone(),
         series: HashMap::new(),
@@ -1539,6 +1559,20 @@ mod w125_p2_tests;
 #[cfg(test)]
 mod wb_base_tests {
     use super::*;
+
+    #[test]
+    fn eval_market_for_symbol_splits_kr_us_and_rejects_unknown() {
+        use crate::indicator_context::EvalMarket;
+        for kr in ["005930", "A005930", " a005930 ", "0030R0"] {
+            assert_eq!(eval_market_for_symbol(kr).unwrap(), EvalMarket::new(false), "{kr}");
+        }
+        for us in ["AAPL", "BRK.B", "brk-b"] {
+            assert_eq!(eval_market_for_symbol(us).unwrap(), EvalMarket::new(true), "{us}");
+        }
+        for bad in ["", "  ", "AA PL", "삼성전자"] {
+            assert!(eval_market_for_symbol(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn wb_base_preserves_closed_native_values_and_receipts() {
