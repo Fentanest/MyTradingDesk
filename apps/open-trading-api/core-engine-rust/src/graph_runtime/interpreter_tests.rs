@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn graph_plan_flow_without_flow_key_defaults_to_if() {
-        // gate = AND of its incoming predicates: buy only when BOTH conditions hold.
+        // flow 노드에 `flow` 키가 없으면 "if"(OR)로 평가한다: 한 조건만 참이어도 매수.
         let cond = |id: &str, expr: &str| RuntimeGraphNode {
             id: id.to_string(),
             kind: "condition".to_string(),

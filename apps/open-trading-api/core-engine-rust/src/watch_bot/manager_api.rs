@@ -160,7 +160,8 @@ impl WatchBotManager {
                         && job.config.builder_state.is_none()
                         && !job.config.strategy_id.trim().is_empty()
                     {
-                        let had_snapshot = job.config.strategy_snapshot_yaml.is_some();
+                        let had_snapshot = job.config.strategy_snapshot_yaml.is_some()
+                            || job.config.strategy_snapshot_sha256.is_some();
                         let outcome = super::decision::preserve_or_capture_strategy_snapshot(
                             &state,
                             &mut job.config,
@@ -1217,7 +1218,12 @@ impl WatchBotManager {
             // 시작(비활성→활성)은 모든 검증보다 먼저 디스크에서 새 스냅샷을 고정한다.
             {
                 let job = staged.jobs.iter_mut().find(|job| job.config.id == job_id).unwrap();
-                super::decision::capture_strategy_snapshot(&state, &mut job.config)?;
+                if job.config.enabled {
+                    // 이미 실행 중인 작업의 재시작 요청은 고정된 스냅샷을 바꾸지 않는다.
+                    super::decision::preserve_or_capture_strategy_snapshot(&state, &mut job.config)?;
+                } else {
+                    super::decision::capture_strategy_snapshot(&state, &mut job.config)?;
+                }
             }
             let candidate = staged.jobs.iter().find(|job| job.config.id == job_id).unwrap().clone();
             super::fingerprint::validate_duplicate(&state, &candidate, &peers)?;

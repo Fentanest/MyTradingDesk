@@ -227,6 +227,13 @@ fn sha256_hex(raw: &str) -> String {
 /// 해시가 없거나 다르면 fail-closed.
 fn verified_snapshot(config: &WatchBotJobConfig) -> Result<Option<&str>, String> {
     let Some(yaml) = config.strategy_snapshot_yaml.as_deref() else {
+        // 해시만 남은 반쪽 손상은 레거시(없음)가 아니라 무결성 실패다.
+        if config.strategy_snapshot_sha256.is_some() {
+            return Err(format!(
+                "전략 스냅샷 무결성 검증에 실패했습니다: {}",
+                config.strategy_id
+            ));
+        }
         return Ok(None);
     };
     match config.strategy_snapshot_sha256.as_deref() {
@@ -281,7 +288,7 @@ pub(super) fn preserve_or_capture_strategy_snapshot(
 ) -> Result<(), String> {
     if config.builder_state.is_none()
         && !config.strategy_id.trim().is_empty()
-        && config.strategy_snapshot_yaml.is_some()
+        && (config.strategy_snapshot_yaml.is_some() || config.strategy_snapshot_sha256.is_some())
     {
         verified_snapshot(config)?;
         return Ok(());

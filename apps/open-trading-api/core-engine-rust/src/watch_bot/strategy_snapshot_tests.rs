@@ -36,7 +36,7 @@ fn request(id: &str, strategy_id: &str) -> UpsertWatchBotJobRequest {
         "workspace_kind": WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
         "id": id, "name": "스냅샷 작업",
         "strategy_id": strategy_id, "strategy_name": "Snap", "strategy_kind": "yaml",
-        "stocks": [{"code": "005930", "name": "삼성전자"}],
+        "stocks": [{"code": "005930", "name": "삼성전자", "exchange": "kospi"}],
         "quantity_per_trade": 1, "signal_timeframe": "1d", "market_session": "J",
         "execution_provider": "kis", "dry_run": true, "enabled": false,
         "live_confirmed": false
@@ -185,17 +185,16 @@ async fn start_job_recaptures_before_validation_and_rejects_missing_file() {
     let stored = state.watch_bot
         .get_job("snap-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, &created.config.id)
         .await;
-    if let Some(job) = stored {
-        assert!(!job.config.enabled);
-        assert_eq!(job.config.strategy_snapshot_sha256.as_deref(), Some(pinned.as_str()));
-    }
+    let job = stored.expect("job must still exist");
+    assert!(!job.config.enabled);
+    assert_eq!(job.config.strategy_snapshot_sha256.as_deref(), Some(pinned.as_str()));
 }
 
 /// 비활성 작업을 만든 뒤 파일을 직접 "실행 중이던 작업"으로 바꾸고, 새 프로세스처럼 bootstrap 한다.
-async fn bootstrap_after(
+async fn bootstrap_running(
     mutate: impl FnOnce(&mut WatchBotPersistedJob),
     disk_change: bool,
-) -> WatchBotPersistedJob {
+) -> (Arc<EngineState>, WatchBotPersistedJob, crate::test_temp::TestTempDir) {
     let dir = crate::test_temp::TestTempDir::new("snap-bootstrap");
     let first = state_with_strategy(dir.path());
     first.watch_bot.bootstrap(first.clone()).await;
@@ -221,7 +220,14 @@ async fn bootstrap_after(
         .get_job("snap-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, &created.config.id)
         .await
         .unwrap();
-    job
+    (second, job, dir)
+}
+
+async fn bootstrap_after(
+    mutate: impl FnOnce(&mut WatchBotPersistedJob),
+    disk_change: bool,
+) -> WatchBotPersistedJob {
+    bootstrap_running(mutate, disk_change).await.1
 }
 
 #[tokio::test]
@@ -253,4 +259,80 @@ async fn bootstrap_backfills_legacy_job_snapshot() {
     .await;
     assert!(filled.config.strategy_snapshot_sha256.is_some());
     assert_eq!(filled.runtime.last_error, None);
+}
+
+fn disk_edit(state: &EngineState) {
+    let mut changed = fixture_doc();
+    changed["metadata"]["name"] = json!("changed-on-disk");
+    write_strategy(state, "snap-sma", &changed);
+}
+
+#[tokio::test]
+async fn restart_request_on_running_job_keeps_pinned_snapshot() {
+    let (state, running, _dir) = bootstrap_running(|_| {}, false).await;
+    assert!(running.config.enabled, "fixture must be a running job");
+    let pinned = running.config.strategy_snapshot_sha256.clone().unwrap();
+    disk_edit(&state);
+    let _ = state
+        .watch_bot
+        .start_job(state.clone(), "snap-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, &running.config.id, false, "kis", "")
+        .await;
+    let after = state.watch_bot
+        .get_job("snap-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, &running.config.id)
+        .await
+        .unwrap();
+    assert_eq!(after.config.strategy_snapshot_sha256.as_deref(), Some(pinned.as_str()));
+    assert_eq!(after.config.strategy_snapshot_yaml, running.config.strategy_snapshot_yaml);
+}
+
+#[tokio::test]
+async fn running_edit_with_same_strategy_keeps_pinned_snapshot() {
+    let (state, running, _dir) = bootstrap_running(|_| {}, false).await;
+    assert!(running.config.enabled, "fixture must be a running job");
+    let pinned = running.config.strategy_snapshot_sha256.clone().unwrap();
+    disk_edit(&state);
+    let mut edit = request(&running.config.id, "snap-sma");
+    edit.enabled = true;
+    let _ = state.watch_bot.upsert_job(state.clone(), edit).await;
+    let after = state.watch_bot
+        .get_job("snap-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, &running.config.id)
+        .await
+        .unwrap();
+    assert_eq!(after.config.strategy_snapshot_sha256.as_deref(), Some(pinned.as_str()));
+}
+
+#[tokio::test]
+async fn half_corrupt_snapshot_is_rejected_and_stops_bootstrap() {
+    let dir = crate::test_temp::TestTempDir::new("snap-half");
+    let state = state_with_strategy(dir.path());
+    let mut config = config_for("snap-sma");
+    decision::capture_strategy_snapshot(&state, &mut config).unwrap();
+    config.strategy_snapshot_yaml = None;
+    assert!(decision::load_job_strategy_raw(&state, &config).is_err());
+    assert!(decision::preserve_or_capture_strategy_snapshot(&state, &mut config).is_err());
+
+    let stopped = bootstrap_after(|job| job.config.strategy_snapshot_yaml = None, false).await;
+    assert!(!stopped.config.enabled);
+    assert_eq!(stopped.runtime.status, "error");
+    assert!(stopped.runtime.last_error.is_some());
+}
+
+#[tokio::test]
+async fn api_view_hides_snapshot_yaml_but_storage_keeps_it() {
+    let dir = crate::test_temp::TestTempDir::new("snap-api");
+    let state = state_with_strategy(dir.path());
+    state.watch_bot.bootstrap(state.clone()).await;
+    let created = state.watch_bot.upsert_job(state.clone(), request("", "snap-sma")).await.unwrap();
+    let view = crate::watch_bot_api::public_json(&created);
+    assert!(!view.to_string().contains("strategy_snapshot_yaml"));
+    assert_eq!(
+        view["config"]["strategy_snapshot_sha256"],
+        json!(created.config.strategy_snapshot_sha256)
+    );
+    let stored = persistence::load_all_workspaces(&state.data_root)
+        .workspaces
+        .remove(0)
+        .jobs
+        .remove(0);
+    assert!(stored.config.strategy_snapshot_yaml.is_some());
 }
