@@ -82,9 +82,7 @@ pub(super) fn digest(state: &EngineState, config: &WatchBotJobConfig) -> Result<
     } else {
         // Read the normalized document itself: the AST intentionally discards
         // some preserved document keys and must not be used as the hash source.
-        let raw = crate::strategy_candidates(&state.data_root, &config.strategy_id).into_iter()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .ok_or_else(|| format!("전략을 찾을 수 없습니다: {}", config.strategy_id))?;
+        let raw = super::decision::load_job_strategy_raw(state, config)?;
         serde_yaml::from_str::<Value>(&raw).map_err(|e| e.to_string())?
     };
     let timing = (config.us_daily_signal_timing

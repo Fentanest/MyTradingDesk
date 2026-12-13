@@ -555,6 +555,26 @@ pub fn validate(s: &KisStrategy) -> ValidationReport {
         }
     }
 
+    if let Some(watch_bot) = &s.watch_bot {
+        // AU-W-COST: 이 값들은 워치봇 실행에 암묵적으로 덮어쓰지 않는다 — 안내만 한다.
+        if watch_bot.execution_costs.is_some() {
+            warnings.push(
+                "watch_bot.execution_costs는 워치봇 실행에 자동 적용되지 않습니다. 비용은 워치봇 작업 설정에서 직접 지정하세요."
+                    .to_string(),
+            );
+        }
+        if watch_bot
+            .signal_timeframe
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+        {
+            warnings.push(
+                "watch_bot.signal_timeframe은 워치봇 실행에 자동 적용되지 않습니다. 신호 봉 주기는 워치봇 작업 설정에서 직접 지정하세요."
+                    .to_string(),
+            );
+        }
+    }
+
     validate_graph_contract(s, &mut errors, &mut warnings);
 
     ValidationReport {
@@ -647,7 +667,10 @@ pub fn runtime_graph_limitations(s: &KisStrategy) -> Vec<String> {
             }
             "flow" => {
                 let flow = yaml_string(node.data.get("flow")).unwrap_or_else(|| "if".to_string());
-                if !matches!(flow.as_str(), "if" | "trading_window") {
+                if !matches!(
+                    flow.as_str(),
+                    "if" | "gate" | "parallel" | "merge" | "trading_window" | "cooldown"
+                ) {
                     unsupported_flows += 1;
                 }
             }
@@ -679,7 +702,7 @@ pub fn runtime_graph_limitations(s: &KisStrategy) -> Vec<String> {
     }
     if unsupported_flows > 0 {
         warnings.push(format!(
-            "graph contains {unsupported_flows} unsupported flow node(s); only if/trading_window are native today"
+            "graph contains {unsupported_flows} unsupported flow node(s); only if/gate/parallel/merge/trading_window/cooldown are native today"
         ));
     }
     if loop_edges > 0 {
@@ -1764,5 +1787,59 @@ strategy:
                 panic!("runtime guard failed for curated template {template_id}: {err}")
             });
         }
+    }
+
+    fn graph_with_nodes(nodes: &str, extra: &str) -> KisStrategy {
+        let yaml = format!(
+            r#"
+version: "1.0"
+metadata:
+  name: "S2"
+strategy:
+  id: "s2"
+  category: "custom"
+  builder_mode: algorithm_graph
+  graph:
+    nodes:
+{nodes}
+    edges: []
+  entry:
+    logic: AND
+    conditions:
+      - indicator: close
+        operator: greater_than
+        value: 0
+{extra}"#
+        );
+        parse_yaml_str(&yaml).expect("parse")
+    }
+
+    #[test]
+    fn runtime_graph_limitations_accept_break_even_and_interpreter_flows_but_() {
+        let nodes = r#"      - { id: r, kind: risk, title: "R", data: { rule: break_even } }
+      - { id: f1, kind: flow, title: "g", data: { flow: gate } }
+      - { id: f2, kind: flow, title: "p", data: { flow: parallel } }
+      - { id: f3, kind: flow, title: "m", data: { flow: merge } }
+      - { id: f4, kind: flow, title: "c", data: { flow: cooldown } }
+      - { id: f5, kind: flow, title: "unknown", data: { flow: nonsense } }"#;
+        let warnings = runtime_graph_limitations(&graph_with_nodes(nodes, ""));
+        assert!(!warnings.iter().any(|w| w.contains("unsupported risk")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("1 unsupported flow")),
+            "only the unknown flow should warn: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn watch_bot_execution_costs_and_signal_timeframe_get_notice_warnings_only() {
+        let parsed = graph_with_nodes(
+            "      - { id: t, kind: trigger, title: T, data: { trigger: bar_close } }",
+            "watch_bot:\n  signal_timeframe: 1d\n  execution_costs:\n    commission_rate_pct: 0.015\n",
+        );
+        let report = validate(&parsed);
+        assert!(report.warnings.iter().any(|w| w.contains("watch_bot.execution_costs")), "{:?}", report.warnings);
+        assert!(report.warnings.iter().any(|w| w.contains("watch_bot.signal_timeframe")), "{:?}", report.warnings);
+        // 안내 경고는 실행 가능 판정(runtime_graph_limitations)에 섞이지 않는다.
+        assert!(runtime_graph_limitations(&parsed).is_empty());
     }
 }

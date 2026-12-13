@@ -572,6 +572,71 @@ mod tests {
     }
 
     #[test]
+    fn graph_plan_flow_without_flow_key_defaults_to_if() {
+        // gate = AND of its incoming predicates: buy only when BOTH conditions hold.
+        let cond = |id: &str, expr: &str| RuntimeGraphNode {
+            id: id.to_string(),
+            kind: "condition".to_string(),
+            title: id.to_string(),
+            data: Map::from_iter([
+                ("mode".to_string(), Value::String("expression".to_string())),
+                ("expression".to_string(), Value::String(expr.to_string())),
+            ]),
+        };
+        let nodes = vec![
+            RuntimeGraphNode {
+                id: "trigger".to_string(),
+                kind: "trigger".to_string(),
+                title: "bar_close".to_string(),
+                data: Map::from_iter([(
+                    "trigger".to_string(),
+                    Value::String("bar_close".to_string()),
+                )]),
+            },
+            cond("cond_a", "close > 50"),
+            cond("cond_b", "close > 200"),
+            RuntimeGraphNode {
+                id: "gate".to_string(),
+                kind: "flow".to_string(),
+                title: "Gate".to_string(),
+                data: Map::new(),
+            },
+            RuntimeGraphNode {
+                id: "buy".to_string(),
+                kind: "action".to_string(),
+                title: "Buy".to_string(),
+                data: Map::from_iter([("action".to_string(), Value::String("buy".to_string()))]),
+            },
+        ];
+        let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+            source: source.to_string(),
+            target: target.to_string(),
+            branch: branch.map(str::to_string),
+        };
+        let edges = vec![
+            edge("trigger", "cond_a", None),
+            edge("trigger", "cond_b", None),
+            edge("cond_a", "gate", None),
+            edge("cond_b", "gate", None),
+            edge("gate", "buy", Some("true")),
+        ];
+        let plan = crate::graph_runtime::model::build_plan(
+            "bar_close".to_string(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Default::default(),
+            nodes,
+            edges,
+        )
+        .expect("plan");
+
+        // 키 없는 flow 는 "if"(OR) — close=100: cond_a true, cond_b false -> buy.
+        let one_true = vec![Candle::new(1, 100.0, 100.0, 100.0, 100.0, 100.0)];
+        let s = evaluate_graph_plan(&plan, &WatchBotStockRuntime::default(), &one_true).expect("s");
+        assert!(matches!(s.action, Action::Buy { .. }));
+    }
+
+    #[test]
     fn graph_plan_cooldown_flow_gates_on_bars_since_entry() {
         let nodes = vec![
             RuntimeGraphNode {
