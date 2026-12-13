@@ -233,6 +233,20 @@ impl PositionSizingRule {
     }
 }
 
+/// `basis: atr` rule parameters (Wilder ATR period and multiplier).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AtrRule {
+    pub period: usize,
+    pub multiplier: f64,
+}
+
+/// `risk.reentry_cooldown`: bars to wait after a full exit (`loss_only` = only after a loss exit).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReentryCooldownRule {
+    pub bars: u64,
+    pub loss_only: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeRiskSettings {
     pub policy: super::risk_policy::EffectiveRiskPolicy,
@@ -247,6 +261,14 @@ pub struct RuntimeRiskSettings {
     pub break_even_pct: Option<f64>,
     /// 손절을 무엇에 대비해 재는가.
     pub stop_loss_basis: StopLossBasis,
+    pub stop_loss_atr: Option<AtrRule>,
+    pub take_profit_atr: Option<AtrRule>,
+    pub take_profit_r_multiple: Option<f64>,
+    pub trailing_stop_atr: Option<AtrRule>,
+    pub time_stop_max_bars: Option<u64>,
+    pub time_stop_max_days: Option<u64>,
+    pub reentry_cooldown: Option<ReentryCooldownRule>,
+    pub max_scale_in_count: Option<u64>,
 }
 
 fn read_json_string(value: Option<&Value>) -> Option<String> {
@@ -787,7 +809,8 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
             "stopLoss" => "stop_loss", "takeProfit" => "take_profit", "trailingStop" => "trailing_stop",
             "breakEven" => "break_even", "timeStop" => "time_stop", "entryWindow" => "entry_window",
             "adaptiveExit" => "adaptive_exit", "profitProtect" => "profit_protect", "regimeGuard" => "regime_guard",
-            "maxDailyBuysPerSymbol" => "max_daily_buys_per_symbol", "maxPositionSize" => "max_position_size", other => other,
+            "maxDailyBuysPerSymbol" => "max_daily_buys_per_symbol", "maxPositionSize" => "max_position_size",
+            "reentryCooldown" => "reentry_cooldown", "maxScaleInCount" => "max_scale_in_count", other => other,
         };
         let fields = if let Some(fields) = value.as_object() {
             Value::Object(fields.iter().map(|(k,v)| {
@@ -795,7 +818,9 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
                     "bullPercent" => "bull_percent", "activationProfitPct" => "activation_profit_pct", "protectProfitPct" => "protect_profit_pct",
                     "bullFloor" => "bull_floor", "regimeLookback" => "regime_lookback", "rsiPeriod" => "rsi_period", "trendPeriod" => "trend_period", "bullSellFraction" => "bull_sell_fraction",
                     "inhibitExitWhenBull" => "inhibit_exit_when_bull", "overheatRsi" => "overheat_rsi",
-                    "forceExitAtHhmm" => "force_exit_at_hhmm", "allowEntryAfterHhmm" => "allow_entry_after_hhmm", "allowEntryBeforeHhmm" => "allow_entry_before_hhmm", "allowOvernight" => "allow_overnight", other => other,
+                    "forceExitAtHhmm" => "force_exit_at_hhmm", "allowEntryAfterHhmm" => "allow_entry_after_hhmm", "allowEntryBeforeHhmm" => "allow_entry_before_hhmm", "allowOvernight" => "allow_overnight",
+                    "atrPeriod" => "atr_period", "atrMultiplier" => "atr_multiplier", "rMultiple" => "r_multiple",
+                    "maxBars" => "max_bars", "maxDays" => "max_days", other => other,
                 };
                 (k.to_string(),v.clone())
             }).collect())
@@ -822,6 +847,15 @@ fn collect_builder_risk_settings(state: &Value) -> Result<RuntimeRiskSettings, S
     collect_strategy_risk_settings(&builder_policy_document(state)?)
 }
 
+/// `basis: atr`(손절·익절·추적손절) 또는 `basis: r_multiple`(익절)이면 그 이름. %기준이 아니라 자기 파라미터로 판정한다.
+fn extended_basis(block: &str, config: &crate::parser::RiskConfig) -> Option<&'static str> {
+    match config.basis.as_deref().map(|b| b.trim().to_ascii_lowercase()).as_deref() {
+        Some("atr") if block != "break_even" => Some("atr"),
+        Some("r_multiple") if block == "take_profit" => Some("r_multiple"),
+        _ => None,
+    }
+}
+
 /// #127×#130: 파서를 거치지 않은 구조체도 `enabled` 손절·익절·트레일링·본전 블록의
 /// `percent` 누락/비정상, `basis` 오타를 조용한 `None`/`EntryPct` 로 흘리지 않게 거절한다
 /// (그러면 `requires_account_equity()` 가 꺼져 계좌 평가액 차단 게이트가 풀린다).
@@ -836,7 +870,13 @@ pub(crate) fn validate_strategy_risk_configs(strategy: &KisStrategy) -> Result<(
         ("break_even", risk.break_even.as_ref()),
     ] {
         let Some(config) = config else { continue };
-        if config.enabled && !config.percent.is_some_and(|p| p.is_finite() && p >= 0.0) {
+        if config.percent.is_some_and(|p| !p.is_finite() || p < 0.0) {
+            return Err(format!("RISK_FIELD_INVALID: risk.{block}.percent"));
+        }
+        if extended_basis(block, config).is_some() {
+            continue;
+        }
+        if config.enabled && config.percent.is_none() {
             return Err(format!("RISK_FIELD_INVALID: risk.{block}.percent"));
         }
         if let Some(raw) = config.basis.as_deref() {
@@ -881,61 +921,69 @@ pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> Result<R
     let Some(risk) = strategy.risk.as_ref() else {
         return Ok(RuntimeRiskSettings::default());
     };
-    // S1 계약 확장(ATR·R배수·보유 한도·재진입 대기·추가매수 한도)은 S2 실행 구현 전까지 조용히 무시하지 않고 명시 거부한다.
-    let s1_unsupported = |path: &str| format!("RISK_S1_EXECUTION_UNSUPPORTED: risk.{path} (S2 실행 구현 전)");
-    for (block, config) in [("stop_loss", &risk.stop_loss), ("take_profit", &risk.take_profit), ("trailing_stop", &risk.trailing_stop)] {
-        let Some(config) = config else { continue };
-        let basis = config.basis.as_deref().map(|b| b.trim().to_ascii_lowercase());
-        if config.enabled && matches!(basis.as_deref(), Some("atr" | "r_multiple")) {
-            return Err(s1_unsupported(&format!("{block}.basis")));
-        }
-    }
-    if risk.time_stop.as_ref().is_some_and(|t| t.max_bars.is_some() || t.max_days.is_some()) {
-        return Err(s1_unsupported("time_stop.max_bars/max_days"));
-    }
-    if risk.reentry_cooldown.as_ref().is_some_and(|c| c.enabled == Some(true)) {
-        return Err(s1_unsupported("reentry_cooldown"));
-    }
-    if risk.max_scale_in_count.is_some() {
-        return Err(s1_unsupported("max_scale_in_count"));
-    }
+    let invalid = |path: &str| format!("RISK_FIELD_INVALID: risk.{path}");
+    let ext_basis = extended_basis;
+    let atr_rule = |block: &str, config: &Option<crate::parser::RiskConfig>| -> Result<Option<AtrRule>, String> {
+        let Some(config) = config.as_ref().filter(|c| c.enabled && ext_basis(block, c) == Some("atr")) else {
+            return Ok(None);
+        };
+        let period = config.atr_period.filter(|n| *n >= 1).ok_or_else(|| invalid(&format!("{block}.atr_period")))?;
+        let multiplier = config.atr_multiplier.filter(|n| n.is_finite() && *n > 0.0)
+            .ok_or_else(|| invalid(&format!("{block}.atr_multiplier")))?;
+        Ok(Some(AtrRule { period: period as usize, multiplier }))
+    };
+    let stop_loss_atr = atr_rule("stop_loss", &risk.stop_loss)?;
+    let take_profit_atr = atr_rule("take_profit", &risk.take_profit)?;
+    let trailing_stop_atr = atr_rule("trailing_stop", &risk.trailing_stop)?;
+    let take_profit_r_multiple = match risk.take_profit.as_ref().filter(|c| c.enabled && ext_basis("take_profit", c) == Some("r_multiple")) {
+        Some(c) => Some(c.r_multiple.filter(|n| n.is_finite() && *n > 0.0).ok_or_else(|| invalid("take_profit.r_multiple"))?),
+        None => None,
+    };
+    let percent_of = |config: &Option<crate::parser::RiskConfig>, block: &str| -> Option<f64> {
+        config.as_ref().filter(|c| c.enabled && ext_basis(block, c).is_none()).and_then(|c| c.percent)
+    };
     let protect = risk.profit_protect.as_ref().filter(|c| c.enabled == Some(true)).map(profit_protect_config).transpose()?;
     let regime = risk.regime_guard.as_ref().filter(|c| c.enabled == Some(true)).map(regime_guard_config).transpose()?;
     Ok(RuntimeRiskSettings {
         policy: super::risk_policy::EffectiveRiskPolicy::default(),
         protection: super::protection::ProtectConfig {
-            trail: risk.trailing_stop.as_ref().filter(|c| c.enabled).and_then(|c| Some(super::protection::TrailConfig {
-                percent: c.percent?, bull_percent: c.bull_percent, activation_profit_pct: c.activation_profit_pct,
-            })),
+            trail: match trailing_stop_atr {
+                Some(rule) => risk.trailing_stop.as_ref().map(|c| super::protection::TrailConfig {
+                    percent: 0.0, bull_percent: None, activation_profit_pct: c.activation_profit_pct,
+                    atr_period: Some(rule.period), atr_multiplier: Some(rule.multiplier),
+                }),
+                None => risk.trailing_stop.as_ref().filter(|c| c.enabled).and_then(|c| Some(super::protection::TrailConfig {
+                    percent: c.percent?, bull_percent: c.bull_percent, activation_profit_pct: c.activation_profit_pct,
+                    atr_period: None, atr_multiplier: None,
+                })),
+            },
             protect,
             regime,
         },
         max_daily_buys_per_symbol: risk.max_daily_buys_per_symbol,
-        stop_loss_pct: risk
-            .stop_loss
-            .as_ref()
-            .filter(|config| config.enabled)
-            .and_then(|config| config.percent),
-        take_profit_pct: risk
-            .take_profit
-            .as_ref()
-            .filter(|config| config.enabled)
-            .and_then(|config| config.percent),
-        trailing_stop_pct: risk
-            .trailing_stop
-            .as_ref()
-            .filter(|config| config.enabled)
-            .and_then(|config| config.percent),
-        break_even_pct: risk
-            .break_even
-            .as_ref()
-            .filter(|config| config.enabled)
-            .and_then(|config| config.percent),
+        stop_loss_pct: percent_of(&risk.stop_loss, "stop_loss"),
+        take_profit_pct: percent_of(&risk.take_profit, "take_profit"),
+        trailing_stop_pct: percent_of(&risk.trailing_stop, "trailing_stop"),
+        break_even_pct: percent_of(&risk.break_even, "break_even"),
         stop_loss_basis: StopLossBasis::parse(
             risk.stop_loss
                 .as_ref()
                 .and_then(|config| config.basis.as_deref()),
         ),
+        stop_loss_atr,
+        take_profit_atr,
+        take_profit_r_multiple,
+        trailing_stop_atr,
+        time_stop_max_bars: risk.time_stop.as_ref().and_then(|t| t.max_bars),
+        time_stop_max_days: risk.time_stop.as_ref().and_then(|t| t.max_days),
+        reentry_cooldown: match risk.reentry_cooldown.as_ref().filter(|c| c.enabled == Some(true)) {
+            Some(c) => Some(ReentryCooldownRule {
+                bars: c.bars.filter(|n| *n >= 1).ok_or_else(|| invalid("reentry_cooldown.bars"))?,
+                loss_only: c.after.as_deref() == Some("loss_exit"),
+            }),
+            None => None,
+        },
+        max_scale_in_count: risk.max_scale_in_count,
     })
 }
 
@@ -1625,14 +1673,17 @@ fn build_plan_from_legacy_strategy(
         .as_ref()
         .map(LogicNode::has_any_condition)
         .unwrap_or(false);
-    let has_native_risk = risk.stop_loss_pct.is_some()
-        || risk.take_profit_pct.is_some()
+    let has_time_stop = risk.time_stop_max_bars.is_some() || risk.time_stop_max_days.is_some();
+    let has_native_risk = risk.stop_loss_pct.is_some() || risk.stop_loss_atr.is_some()
+        || risk.take_profit_pct.is_some() || risk.take_profit_atr.is_some() || risk.take_profit_r_multiple.is_some()
         || risk.break_even_pct.is_some()
+        || has_time_stop
         || (risk.trailing_stop_pct.is_some() && risk.protection.trail.is_none());
-    let has_risk = risk.stop_loss_pct.is_some()
-        || risk.take_profit_pct.is_some()
-        || risk.trailing_stop_pct.is_some()
+    let has_risk = risk.stop_loss_pct.is_some() || risk.stop_loss_atr.is_some()
+        || risk.take_profit_pct.is_some() || risk.take_profit_atr.is_some() || risk.take_profit_r_multiple.is_some()
+        || risk.trailing_stop_pct.is_some() || risk.trailing_stop_atr.is_some()
         || risk.break_even_pct.is_some()
+        || has_time_stop || risk.reentry_cooldown.is_some() || risk.max_scale_in_count.is_some()
         || risk.protection.enabled() || risk.protection.regime.is_some() || risk.max_daily_buys_per_symbol.is_some();
 
     if !has_entry && !has_trading && !has_exit && !has_risk {
@@ -1890,10 +1941,11 @@ fn build_plan_from_legacy_strategy(
     }
 
     for (rule, enabled) in [
-        ("stop_loss", risk.stop_loss_pct.is_some()),
-        ("take_profit", risk.take_profit_pct.is_some()),
+        ("stop_loss", risk.stop_loss_pct.is_some() || risk.stop_loss_atr.is_some()),
+        ("take_profit", risk.take_profit_pct.is_some() || risk.take_profit_atr.is_some() || risk.take_profit_r_multiple.is_some()),
         ("trailing_stop", risk.trailing_stop_pct.is_some() && risk.protection.trail.is_none()),
         ("break_even", risk.break_even_pct.is_some()),
+        ("time_stop", has_time_stop),
     ] {
         if !enabled {
             continue;
@@ -2070,11 +2122,12 @@ fn validate_risk_node_pairing(node: &RuntimeGraphNode, risk: &RuntimeRiskSetting
         return Err(missing("data.rule"));
     };
     let configured = match rule.as_str() {
-        "stop_loss" => risk.stop_loss_pct.is_some(),
-        "take_profit" => risk.take_profit_pct.is_some(),
-        "trailing_stop" => risk.trailing_stop_pct.is_some(),
+        "stop_loss" => risk.stop_loss_pct.is_some() || risk.stop_loss_atr.is_some(),
+        "take_profit" => risk.take_profit_pct.is_some() || risk.take_profit_atr.is_some() || risk.take_profit_r_multiple.is_some(),
+        "trailing_stop" => risk.trailing_stop_pct.is_some() || risk.trailing_stop_atr.is_some(),
         "break_even" => risk.break_even_pct.is_some(),
-        "time_stop" => value_as_f64(node.data.get("max_bars")).is_some_and(|v| v.is_finite() && v >= 1.0),
+        "time_stop" => ["max_bars", "max_days"].iter().any(|k| value_as_f64(node.data.get(*k)).is_some_and(|v| v.is_finite() && v >= 1.0))
+            || risk.time_stop_max_bars.is_some() || risk.time_stop_max_days.is_some(),
         "time_window_guard" => ["after", "before"].iter().any(|k| read_json_string(node.data.get(*k)).is_some()),
         _ => return Err(missing("data.rule")),
     };
@@ -2644,10 +2697,12 @@ pub fn build_plan_from_strategy(
                     .as_ref()
                     .map(LogicNode::has_any_condition)
                     .unwrap_or(false)
-                    || risk.stop_loss_pct.is_some()
-                    || risk.take_profit_pct.is_some()
+                    || risk.stop_loss_pct.is_some() || risk.stop_loss_atr.is_some()
+                    || risk.take_profit_pct.is_some() || risk.take_profit_atr.is_some() || risk.take_profit_r_multiple.is_some()
                     || risk.trailing_stop_pct.is_some()
                     || risk.break_even_pct.is_some()
+                    || risk.time_stop_max_bars.is_some() || risk.time_stop_max_days.is_some()
+                    || risk.reentry_cooldown.is_some() || risk.max_scale_in_count.is_some()
         || risk.protection.enabled() || risk.protection.regime.is_some() || risk.max_daily_buys_per_symbol.is_some();
                 if requires_native_synthesis || message.contains(EMPTY_INDICATOR_SERIES_RISK)
                     || message.starts_with("OUTPUT_UNSUPPORTED:")

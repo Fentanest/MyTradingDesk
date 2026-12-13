@@ -1451,6 +1451,7 @@ mod tests {
             Candle::new(day_minute_ts(0), 100.0, 101.0, 99.0, 100.0, 100.0),
             Candle::new(day_minute_ts(1), 100.0, 101.0, 99.0, 100.0, 100.0),
             Candle::new(day_minute_ts(2), 100.0, 101.0, 99.0, 100.0, 100.0),
+            Candle::new(day_minute_ts(3), 100.0, 101.0, 99.0, 100.0, 100.0),
         ];
         let mut row = WatchBotStockRuntime::default();
         row.graph_state = BTreeMap::from([
@@ -1461,7 +1462,7 @@ mod tests {
             ("entry_time".to_string(), Value::from(day_minute_ts(0))),
         ]);
 
-        // Bars held = 3 (entry bar + two more) reaches max_bars -> Sell, and the exit
+        // S2 (N-1 fix): max_bars=3 needs 3 completed bars after the entry bar -> Sell, and the exit
         // clears entry_time for the next position.
         let signal = evaluate_graph_plan(&plan, &row, &candles).expect("signal");
         assert!(matches!(signal.action, Action::Sell));
@@ -1471,7 +1472,7 @@ mod tests {
         );
 
         // Only two bars held so far -> still holding.
-        let early = evaluate_graph_plan(&plan, &row, &candles[..2]).expect("signal");
+        let early = evaluate_graph_plan(&plan, &row, &candles[..3]).expect("signal");
         assert!(matches!(early.action, Action::Hold));
     }
 

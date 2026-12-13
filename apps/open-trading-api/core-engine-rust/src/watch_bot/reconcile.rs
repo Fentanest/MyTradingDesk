@@ -581,6 +581,7 @@ pub(super) fn apply_reconciled_fill_to_row(
         return 0;
     }
     let previous_qty = row.strategy_qty.unwrap_or_default();
+    let prev_avg_entry = row.strategy_avg_entry_price;
     let previous_cost = row.strategy_cost_amount.unwrap_or_default();
     let gross_amount = fill
         .gross_amount
@@ -646,7 +647,12 @@ pub(super) fn apply_reconciled_fill_to_row(
                 row.strategy_losing_trades = row.strategy_losing_trades.saturating_add(1);
             }
             sync_builtin_state_from_fill(row, side, previous_qty, money.to_display(fill.price));
-            apply_graph_state_updates(row, &fill.graph_state_updates);
+            let mut sell_updates = fill.graph_state_updates.clone();
+            if row.strategy_qty.unwrap_or_default() > 0 {
+                crate::graph_runtime::state::strip_full_exit_updates(&mut sell_updates);
+            }
+            apply_graph_state_updates(row, &sell_updates);
+            super::ledger::record_full_exit(row, &fill.graph_state_updates, prev_avg_entry, money.to_display(fill.price));
             fill.realized_pnl = Some(pnl);
             fill.position_qty_after = row.strategy_qty;
             net_amount as i64
