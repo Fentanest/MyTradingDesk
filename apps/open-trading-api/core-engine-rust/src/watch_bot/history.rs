@@ -611,7 +611,9 @@ fn graph_input_health(
                     .get("operator")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|s| s.to_ascii_lowercase().contains("cross"));
-                let read_offset = closed_offset.saturating_add(usize::from(cross));
+                let read_offset = closed_offset
+                    .saturating_add(usize::from(cross))
+                    .saturating_add(crate::graph_runtime::model::condition_extra_lookback(&node.data));
                 offset = offset.max(read_offset);
                 if crate::graph_runtime::interpreter::auxiliary_closed_offset_ref(node, base)
                     .as_ref()

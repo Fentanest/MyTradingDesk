@@ -65,10 +65,11 @@ pub(super) fn tail_read_offsets(plan: &RuntimeGraphPlan) -> HashMap<String, usiz
                     }
                 } else {
                     let cross = read_string(&node.data, "operator").is_some_and(|op| op.contains("cross"));
+                    let reach = crate::graph_runtime::model::condition_extra_lookback(&node.data);
                     for (indicator, _) in &divergence {
                         if condition_uses_indicator(node, indicator) {
                             let slot = offsets.entry(indicator.id.clone()).or_default();
-                            *slot = (*slot).max(candle_offset + usize::from(cross) + 1);
+                            *slot = (*slot).max(candle_offset + usize::from(cross) + reach + 1);
                         }
                     }
                 }
@@ -155,6 +156,31 @@ mod tests {
         assert!(tail_read_offsets(&plan(vec![reader], "greater_than", 0)).is_empty());
         assert_eq!(tail_start(100, 4), 95);
         assert_eq!(tail_start(3, 10), 0);
+    }
+
+    #[test]
+    fn nested_between_negate_temporal_updates_divergence_tail_offsets() {
+        let yaml = "metadata:\n  name: s1c1_tail\nstrategy:\n  id: s1c1_tail\n  indicators:\n    - {id: rsi_divergence, alias: div, output: bull, params: {period: 14, pivot_span: 3, lookback_bars: 20}}\n  entry:\n    groups:\n      - negate: true\n        conditions:\n          - {indicator: close, operator: between, compare_low: div, compare_high: 100, temporal: {kind: within_bars, bars: 5}, slope_bars: 3}\n";
+        let strategy = crate::parser::parse_yaml_str(yaml).expect("parses");
+        let plan = crate::graph_runtime::model::build_plan_from_strategy(&strategy, &BTreeMap::new())
+            .expect("builds")
+            .expect("has plan");
+        let ind = plan
+            .nodes
+            .values()
+            .find(|n| n.kind == "indicator" && read_string(&n.data, "alias").as_deref() == Some("div"))
+            .expect("divergence indicator node");
+        // temporal (5-1) + slope (3-1) + margin 1 = 7
+        assert_eq!(tail_read_offsets(&plan)[&ind.id], 7);
+        // tail cache matches full cache across the computed window
+        let candles = minute_candles(400);
+        let ctx = context();
+        let tail = build_indicator_cache_tail(&plan, &candles, Some(&ctx), None, true);
+        let full = build_indicator_cache_tail(&plan, &candles, Some(&ctx), None, false);
+        let first = tail_start(candles.len(), 7);
+        for i in first..candles.len() {
+            assert_eq!(tail["div"][i].to_bits(), full["div"][i].to_bits(), "bar {i}");
+        }
     }
 
     #[test]
