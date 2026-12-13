@@ -19,19 +19,48 @@ async fn protective_stop_cycle(kill_switch: bool) -> WatchBotPersistedJob {
     let app = Router::new().fallback(move |request: axum::extract::Request| async move {
         // 모의 작업은 증권사 주문 경로를 쓰지 않는다. 주문 요청이 오면 시험을 실패시킨다.
         assert_eq!(request.method(), axum::http::Method::GET, "no order calls");
-        let value = match request.uri().path() {
-            "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()}]}),
-            "/api/domestic-stock/account/holdings" => json!({"data":[{"stock_code":"005930","quantity":2,"avg_price":100,"current_price":90,"eval_amount":180}]}),
-            "/api/domestic-stock/account/balance" => json!({"data":{"deposit":1000,"settlement_deposit":1000,"total_eval":1180,"purchase_amount":200,"eval_amount":180}}),
-            "/api/domestic-stock/order/pending" => json!({"data":{"orders":[]}}),
-            "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
-            _ => json!({}),
+        let value = if request.uri().path().contains("/history-cache/") {
+            super::w1_safety_tests::previous_day_history(request.uri(), Some(100.0))
+        } else {
+            match request.uri().path() {
+                "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()}]}),
+                "/api/domestic-stock/account/holdings" => json!({"data":[{"stock_code":"005930","quantity":2,"avg_price":100,"current_price":90,"eval_amount":180}]}),
+                "/api/domestic-stock/account/balance" => json!({"data":{"deposit":1000,"settlement_deposit":1000,"total_eval":1180,"purchase_amount":200,"eval_amount":180}}),
+                "/api/domestic-stock/order/pending" => json!({"data":{"orders":[]}}),
+                "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
+                _ => json!({}),
+            }
         };
         Json(value)
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+    // W1 이후 dry_run도 봉 신선도 검사를 통과해야 주문이 진행된다.
+    // 두 대조(kill_switch=true/false) 모두 동일한 신선 봉·달력을 깔아 킬스위치만 변수가 되게 한다.
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::create_dir_all(root.join("candle-store/krx/D")).unwrap();
+    let today = Utc::now().with_timezone(&crate::util::kst_offset()).date_naive();
+    let previous = today.pred_opt().unwrap();
+    let entries = super::w1_safety_tests::fixture_calendar();
+    crate::wts_calendar::write_fixture(&root, entries.clone());
+    std::fs::write(
+        root.join("shared/market-calendar/market-ledger.json"),
+        serde_json::to_vec(&json!({
+            "schema_version": 2,
+            "generated_at": Utc::now().to_rfc3339(),
+            "entries": entries
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let fresh = previous.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    let first = fresh - 500 * 86400;
+    std::fs::write(
+        root.join("candle-store/krx/D/005930.csv"),
+        format!("{first},100,100,100,100,10\n{fresh},100,100,100,100,10\n"),
+    )
+    .unwrap();
     let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
     let manager = &state.watch_bot;
     let now = now_rfc3339();
