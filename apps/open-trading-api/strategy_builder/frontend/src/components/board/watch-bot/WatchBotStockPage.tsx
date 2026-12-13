@@ -4,7 +4,7 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw } from "@/generated/frontend-shared/ui/icons";
-import { watchBotMarket } from "@/lib/watch-bot/stock-chart";
+import { validWatchBotPriceLines, watchBotMarket } from "@/lib/watch-bot/stock-chart";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { VIBadge } from "@/components/markets/shared/VIBadge";
@@ -22,7 +22,7 @@ import { WATCH_BOT_WORKSPACE_KIND } from "@/lib/watch-bot-profile";
 import type { WatchBotStockDetailData } from "@/types/watch-bot";
 import { WatchBotStockChart } from "./WatchBotStockChart";
 import { useVisiblePolling } from "./useVisiblePolling";
-import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotErrorText, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
 function Metric({
   label,
@@ -253,6 +253,24 @@ function StockDetail({
           {stale ? " · 마지막 성공 데이터를 유지합니다." : ""}
         </div>
       ) : null}
+      {detail?.job_last_error ? (
+        <div className="ds-card" style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}>
+          <strong>작업 실행 오류</strong>
+          <p className="ds-caption">{watchBotErrorText(detail.job_last_error)}</p>
+          {detail.job_last_error !== watchBotErrorText(detail.job_last_error) ? (
+              <details>
+                <summary>오류 원문</summary>
+                <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{detail.job_last_error}</pre>
+              </details>
+            ) : null}
+        </div>
+      ) : null}
+      {detail?.job_buy_halt ? (
+        <div className="ds-card" style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}>
+          <strong>매수 보류</strong>
+          <p className="ds-caption">{watchBotMessage(detail.job_buy_halt.reason)} · {formatDateTime(detail.job_buy_halt.since)}부터</p>
+        </div>
+      ) : null}
       {(detail?.ownership_issues ?? []).map((issue) => (
         <div
           key={`${issue.kind}:${issue.stock_code}:${issue.status}`}
@@ -283,7 +301,7 @@ function StockDetail({
               <div>
                 <strong>가격 차트</strong>
                 <p className="ds-caption">
-                  일봉·주봉·월봉 · 거래소별 매수·매도 체결
+                  분봉·일봉·주봉·월봉 · 거래소별 매수·매도 체결
                 </p>
               </div>
             </div>
@@ -295,7 +313,36 @@ function StockDetail({
               session={detail.market_session ?? (detail.currency === "USD" ? "regular" : "J")}
               theme={theme}
               fills={detail.fills}
+              signalTimeframe={detail.signal_timeframe}
+              priceLines={validWatchBotPriceLines([
+                { price: stock.strategy_avg_entry_price, label: "평단", kind: "avg" },
+                { price: stock.protect?.exit_level, label: "보호 청산", kind: "protect" },
+                { price: detail.protective_stop_price, label: "손절", kind: "stop" },
+                { price: detail.protective_take_profit_price, label: "익절", kind: "take" },
+                { price: stock.trailing_reference_price, label: "추적 기준", kind: "trail" },
+              ])}
             />
+          </div>
+          <div className="ds-card">
+            <div className="ds-card-head">
+              <strong>최근 차단·거절 이력</strong>
+            </div>
+            {(detail.recent_blocks ?? []).length === 0 ? (
+              <div className="ds-empty">최근 차단·거절 기록이 없습니다.</div>
+            ) : (
+              <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
+                {(detail.recent_blocks ?? []).map((block) => (
+                  <li key={`${block.first_seen_at}:${block.signal_label}:${block.status}`} style={{ overflowWrap: "anywhere" }}>
+                    <strong>{watchBotStatusLabel(block.signal_label)} · {watchBotStatusLabel(block.status)}</strong>
+                    {block.count > 1 ? ` · ${block.count}회 반복` : ""}
+                    <div className="ds-caption">
+                      최근 {formatDateTime(block.timestamp)} · 최초 {formatDateTime(block.first_seen_at)}
+                    </div>
+                    <div className="ds-caption">{watchBotMessage(block.message)}</div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
           <div className="ds-grid-4">
             <Metric

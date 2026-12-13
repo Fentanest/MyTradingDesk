@@ -91,6 +91,8 @@ pub(super) fn job_summary(job: &WatchBotPersistedJob) -> WatchBotJobSummary {
         ownership_adjustment_history: super::ownership::ownership_adjustment_history(job),
         protective_stop_price: job.config.protective_stop_price,
         protective_take_profit_price: job.config.protective_take_profit_price,
+        buy_halt: job.runtime.buy_halt.clone(),
+        last_cycle_metrics: job.runtime.last_cycle_metrics.clone(),
         status: job.runtime.status.clone(),
         last_run_at: job.runtime.last_run_at.clone(),
         next_run_at: job.runtime.next_run_at.clone(),
@@ -499,6 +501,12 @@ fn preserve_independently_owned_fields(
     updated.runtime.observation_context = current.runtime.observation_context.clone();
     updated.runtime.observation_anchors = current.runtime.observation_anchors.clone();
     updated.runtime.observation_sources = current.runtime.observation_sources.clone();
+
+    // Blocked/rejected attempt history is job-owned: keep the stored map (so
+    // intermediate saves survive the final CAS commit), then fold in this
+    // commit's own row transitions.
+    updated.runtime.recent_blocks_by_symbol = current.runtime.recent_blocks_by_symbol.clone();
+    super::lifecycle::record_cycle_block_transitions(current, updated);
 
     // Workspace-level reducers are the sole production owners of scope and
     // broker-observation axes. An evaluation snapshot may be older on these

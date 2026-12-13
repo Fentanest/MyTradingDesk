@@ -55,7 +55,7 @@ test("종목 차트의 끝나지 않는 요청은 실패 표시로 끝나고 화
     setLoading: (value: boolean) => { loading = value; }, setError: (value: string | null) => { error = value; },
     getDeskHistorySeries: (_args: Value, options: { signal: AbortSignal }) => { signal = options.signal; return pending.promise; },
     candlesRef: { current: [] }, candleRef: { current: null }, volumeRef: { current: null }, chartRef: { current: null },
-    directionColors: () => ({}), applyMarkers() {},
+    directionColors: () => ({}), applyMarkers() {}, applyCandles: (rows: unknown[]) => rows.length,
   });
   const cleanup = run();
   assert.equal(loading, true);
@@ -71,6 +71,13 @@ test("종목 차트의 끝나지 않는 요청은 실패 표시로 끝나고 화
   pending.resolve({ candles: [] });
   await flush();
   assert.equal(error, null, "이전 요청과 화면 이탈 뒤 응답은 상태를 바꾸지 않는다");
+});
+test("기준선 토글은 차트 조회 effect를 다시 돌리지 않는다", () => {
+  const text = source("WatchBotStockChart.tsx").getText();
+  const load = /\}, \[(applyCandles[^\]]*)\]\);/.exec(text);
+  assert.ok(load && !load[1].includes("showLines"));
+  assert.match(text, /\}, \[market, theme\]\);\n\n  \/\*\* Filters/);
+  assert.match(text, /showLinesRef\.current = showLines;/);
 });
 function controller(initialJobId: string, read: () => Promise<Value>) {
   const tree = source("useWatchBotWorkspaceController.ts");

@@ -44,7 +44,7 @@ import type {
 } from "@/types/watch-bot";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
-import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
+import { watchBotErrorText, watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 
@@ -887,6 +887,16 @@ export function WatchBotWorkspacePage({
                                 : " · 일봉 정산 뒤 신호"
                               : null}
                           </div>
+                          {job.buy_halt ? (
+                            <div className="ds-caption" style={{ color: "var(--ds-danger)" }}>
+                              매수 보류 · {watchBotMessage(job.buy_halt.reason)}
+                            </div>
+                          ) : null}
+                          {job.last_error ? (
+                            <div className="ds-caption" style={{ color: "var(--ds-danger)", overflowWrap: "anywhere" }}>
+                              실행 오류 · {watchBotErrorText(job.last_error)}
+                            </div>
+                          ) : null}
                           {sessionBlockReason ? (
                             <div className="ds-caption" style={{ color: "var(--ds-danger)" }}>
                               수정 필요 · {sessionBlockReason}
@@ -1071,7 +1081,7 @@ export function WatchBotWorkspacePage({
                           </div>
                         </td>
                         <td data-label="현재가" className="ds-t-right">
-                          {formatCount(stock.last_price)}
+                          {formatMoney(stock.last_price, stock.currency)}
                         </td>
                         <td data-label="수량" className="ds-t-right">
                           {formatCount(stock.strategy_qty ?? stock.holding_qty)}

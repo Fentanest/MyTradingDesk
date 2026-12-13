@@ -439,6 +439,24 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
         } else {
             assert!(ledger.is_none());
         }
+        // Failure/unconfirmed child outcomes enter the job-owned block history;
+        // pending and accepted ones never do.
+        let blocks = persisted
+            .runtime
+            .recent_blocks_by_symbol
+            .get("005930")
+            .cloned()
+            .unwrap_or_default();
+        match expected {
+            State::Submitted => assert!(blocks.is_empty(), "{blocks:?}"),
+            State::Rejected | State::NotSent | State::SubmissionUnknown => {
+                assert_eq!(blocks.len(), 1, "{blocks:?}");
+                assert_eq!(blocks[0].status, row.last_order_status.clone().unwrap());
+                assert!(blocks[0].status.starts_with("broker_stop_"));
+                assert_ne!(blocks[0].status, "broker_stop_submission_pending");
+            }
+            State::Pending => unreachable!(),
+        }
         assert_eq!(parent.broker_stop_intent.as_ref().unwrap().state, expected);
         assert!(!super::super::reconcile::has_unresolved_live_order_intent(
             &persisted.fills

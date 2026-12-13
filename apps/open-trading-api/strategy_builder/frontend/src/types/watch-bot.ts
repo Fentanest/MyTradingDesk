@@ -202,6 +202,15 @@ export interface WatchBotJobRuntime extends WatchBotProtection {
   order_attempts?: WatchBotOrderAttempt[];
 }
 
+export interface WatchBotBlockRecord {
+  timestamp: string;
+  first_seen_at: string;
+  count: number;
+  signal_label: string;
+  status: string;
+  message: string;
+}
+
 export interface WatchBotCycleMetrics {
   logical_cycle_total: number | null;
   evaluation_attempt_total: number;
@@ -597,6 +606,8 @@ export interface WatchBotJobSummary extends WatchBotProtection {
   approval_candidates?: WatchBotApprovalCandidate[];
   protective_stop_price?: number | null;
   protective_take_profit_price?: number | null;
+  buy_halt?: { reason: string; since: string } | null;
+  last_cycle_metrics?: WatchBotCycleMetrics | null;
   status: string;
   last_run_at?: string | null;
   next_run_at?: string | null;
@@ -739,6 +750,12 @@ export interface WatchBotStockDetailData {
   order_timeline: WatchBotOrderTimelineEntry[];
   journal_entries: WatchBotJournalEntry[];
   events: WatchBotEvent[];
+  recent_blocks?: WatchBotBlockRecord[];
+  job_last_error?: string | null;
+  job_buy_halt?: { reason: string; since: string } | null;
+  job_last_cycle_metrics?: WatchBotCycleMetrics | null;
+  protective_stop_price?: number | null;
+  protective_take_profit_price?: number | null;
 }
 
 export interface WatchBotJournalEntry {

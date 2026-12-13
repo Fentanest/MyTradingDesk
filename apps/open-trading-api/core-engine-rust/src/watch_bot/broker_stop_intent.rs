@@ -303,15 +303,22 @@ impl WatchBotManager {
         let mut projection = row.clone();
         project(&mut projection, child);
         add_accepted_sell_ledger(&mut job.fills, scope.parent_intent_id, child);
+        let mut prev_row = None;
         if let Some(stored) = job
             .stocks
             .iter_mut()
             .find(|stored| stored.code.eq_ignore_ascii_case(&row.code))
         {
+            prev_row = Some(stored.clone());
             project(stored, child);
         } else {
             job.stocks.push(projection.clone());
         }
+        super::lifecycle::record_stock_block_transition(
+            &mut job.runtime.recent_blocks_by_symbol,
+            prev_row.as_ref(),
+            &projection,
+        );
         if child.unresolved() {
             job.runtime.last_error = child.response.as_ref().map(serde_json::Value::to_string);
         }
