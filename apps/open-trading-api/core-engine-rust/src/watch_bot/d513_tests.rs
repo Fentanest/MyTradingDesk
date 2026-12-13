@@ -565,6 +565,7 @@ fn preview_visibility_shifts_us_daily_by_selected_timing() {
         series: HashMap::from([(reference.clone(), vec![row(mon, 100.0)])]),
         benchmarks: HashMap::new(),
         benchmark_errors: HashMap::new(),
+        market: None,
     };
     let after = history::preview_visibility(
         root, "AAPL", "regular", now, &plan, &[], &context,

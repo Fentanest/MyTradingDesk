@@ -1168,7 +1168,7 @@ async fn split_p3b_f4_b3_convergence_table() {
         config.signal_timeframe = "1m".into();
     }
     // Positive control: the existing EMA200 parity fixture remains below the cap.
-    assert!(minute_requirement("ema", &[200.0], 201).unwrap() <= crate::history_cache::MAX_BARS);
+    assert!(minute_requirement("ema", &[200.0], 201, crate::c1_preparation::requirements::MinuteLine::Us, 1).unwrap() <= crate::history_cache::MAX_BARS);
 }
 
 #[test]

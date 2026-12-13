@@ -315,7 +315,13 @@ pub(crate) async fn preview_subbars(
 // Claude's floors ceil(3.5*(n+1)) / ceil(14*n) are retained. The EMA floor
 // alone leaves exp(-7) ~= 9e-4, so use the larger exact residual bound.
 // This bounds seed weight, not arbitrary cancellation/zero-relative errors.
-fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usize, String> {
+fn minute_requirement(
+    name: &str,
+    params: &[f64],
+    minimum: usize,
+    line: crate::c1_preparation::requirements::MinuteLine,
+    tf_min: u64,
+) -> Result<usize, String> {
     let requirement = crate::c1_preparation::requirements::native(name, params, 0)
         .map_err(|e| format!("history_requirement:{e:?}"))?;
     let p = |i: usize| params.get(i).copied().unwrap_or(0.0) as usize;
@@ -336,10 +342,12 @@ fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usiz
         (n + updates + 1).max(14 * n)
     };
     let extra = match name {
-        // OBV has no reset. The reset/confirmation indicators are checked on
-        // the actual evaluation input below; their first-finite count is not proof.
+        // Minute `obv` resets at each trading day's first bar, the divergence
+        // family reseeds a fixed window and `higher_tf_*` groups by trading day
+        // (BT #108): the shared rule table gives the bars that make a bounded
+        // window bit-identical to the full history.
         "consecutive_up" | "consecutive_down" | "pivot_high" | "pivot_low" => 0,
-        "obv" => return Err(format!("과거 봉 한도로 재현 불가: {name}")),
+        "obv" => minute_table(name, params, line, tf_min)?,
         "ema" | "ema_distance_pct" => ema(p(0)),
         "rsi" | "atr" => wilder(p(0)),
         "adx" => 2 * wilder(p(0)), // two successive Wilder smoothers
@@ -349,13 +357,8 @@ fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usiz
         "keltner_middle" => ema(p(0)),
         "atr_trailing_stop" => wilder(p(0)),
         "rsi_regime_bull" | "rsi_regime_bear" => wilder(p(0)) + p(1),
-        // A bounded pivot search does not remove the oscillator's seed / float
-        // accumulation dependency. higher_tf also groups from the input start.
-        // No exact-value guarantee: retain the refusal (including stochastic %D).
         name if name.contains("divergence") || name.starts_with("higher_tf_") => {
-            return Err(format!(
-                "과거 봉 한도로 재현 불가: {name} (동일 값 보장 미확인)"
-            ));
+            minute_table(name, params, line, tf_min)?
         }
         // ma_gap_* uses SMA, despite the general registry's recursive flag.
         "ma_gap_pct" | "ma_gap_change_pct" => 0,
@@ -375,6 +378,30 @@ fn minute_requirement(name: &str, params: &[f64], minimum: usize) -> Result<usiz
     };
     // Include the existing offsets/lookbacks conservatively as well.
     Ok(minimum.max(extra.saturating_add(minimum)))
+}
+
+fn minute_table(
+    name: &str,
+    params: &[f64],
+    line: crate::c1_preparation::requirements::MinuteLine,
+    tf_min: u64,
+) -> Result<usize, String> {
+    use crate::c1_preparation::requirements::{minute_reproducibility_bars, MinuteRule};
+    match minute_reproducibility_bars(name, params, line, tf_min) {
+        Ok(bars) => Ok(bars as usize),
+        Err(MinuteRule::Reject(reason)) => Err(format!("MINUTE_REPRODUCIBILITY: {reason}")),
+        Err(MinuteRule::Unconfirmed) => Err(format!("과거 봉 한도로 재현 불가: {name} (수렴 범위 미확인)")),
+    }
+}
+
+/// Minute trading-day line of a job: the order session picks the Korean venue;
+/// every other selected session is the US `pre+regular+after` input line.
+pub(crate) fn minute_line_for_session(session: &str) -> crate::c1_preparation::requirements::MinuteLine {
+    use crate::c1_preparation::requirements::MinuteLine;
+    match session {
+        "premarket" | "regular" | "after" | "daytime" | "all" => MinuteLine::Us,
+        other => MinuteLine::kr(Some(other)),
+    }
 }
 
 fn resolved_node_indicator(
@@ -645,6 +672,19 @@ pub(crate) fn graph_minimum(
     target: &str,
     timeframe: &str,
 ) -> Result<usize, String> {
+    // Market unknown: take the stricter of the Korean and US lines.
+    let kr = graph_minimum_line(plan, base, target, timeframe, crate::c1_preparation::requirements::MinuteLine::KrAny)?;
+    let us = graph_minimum_line(plan, base, target, timeframe, crate::c1_preparation::requirements::MinuteLine::Us)?;
+    Ok(kr.max(us))
+}
+
+pub(crate) fn graph_minimum_line(
+    plan: &model::RuntimeGraphPlan,
+    base: &str,
+    target: &str,
+    timeframe: &str,
+    line: crate::c1_preparation::requirements::MinuteLine,
+) -> Result<usize, String> {
     let wanted = model::RuntimeSeriesRef::new(target, timeframe);
     let mut minimum = 1;
     for node in plan
@@ -654,9 +694,9 @@ pub(crate) fn graph_minimum(
     {
         let mut bars =
             crate::graph_runtime::interpreter::resolved_indicator_requirement_bars(node, plan)?;
-        if minute_ncnt(timeframe).is_some() {
+        if let Some(tf_min) = minute_ncnt(timeframe) {
             if let Some(resolved) = resolved_node_indicator(node, plan) {
-                bars = minute_requirement(&resolved.name, &resolved.params, bars)?;
+                bars = minute_requirement(&resolved.name, &resolved.params, bars, line, u64::from(tf_min))?;
             }
         }
         minimum = minimum.max(bars);
@@ -669,19 +709,21 @@ pub(super) fn runtime_minimum(
     config: &WatchBotJobConfig,
 ) -> Result<usize, String> {
     let mut minimum = match runtime {
-        ResolvedJobRuntime::Graph(plan) => graph_minimum(
+        ResolvedJobRuntime::Graph(plan) => graph_minimum_line(
             plan,
             &config.signal_timeframe,
             "self",
             &config.signal_timeframe,
+            minute_line_for_session(config.market_session.as_deref().unwrap_or_default()),
         )?,
         ResolvedJobRuntime::Legacy {
             entry,
             trading,
             exit, ..
-        } => legacy_minimum(
+        } => legacy_minimum_line(
             [entry.as_ref(), trading.as_ref(), exit.as_ref()],
             &config.signal_timeframe,
+            minute_line_for_session(config.market_session.as_deref().unwrap_or_default()),
         )?,
     };
     if config.risk_policy.max_pair_correlation.is_some() {
@@ -697,8 +739,18 @@ pub(super) fn runtime_minimum(
 
 /// The same warmup/convergence contract for watch-bot and execute conditions.
 pub(crate) fn legacy_minimum<'a>(
+    conditions: impl IntoIterator<Item = Option<&'a crate::dsl::Condition>> + Clone,
+    timeframe: &str,
+) -> Result<usize, String> {
+    use crate::c1_preparation::requirements::MinuteLine;
+    let kr = legacy_minimum_line(conditions.clone(), timeframe, MinuteLine::KrAny)?;
+    Ok(kr.max(legacy_minimum_line(conditions, timeframe, MinuteLine::Us)?))
+}
+
+pub(crate) fn legacy_minimum_line<'a>(
     conditions: impl IntoIterator<Item = Option<&'a crate::dsl::Condition>>,
     timeframe: &str,
+    line: crate::c1_preparation::requirements::MinuteLine,
 ) -> Result<usize, String> {
     let mut minimum = 1;
     for condition in conditions.into_iter().flatten() {
@@ -707,8 +759,16 @@ pub(crate) fn legacy_minimum<'a>(
                 if let crate::dsl::Operand::Indicator { name, params } = operand {
                     let required = crate::c1_preparation::requirements::native(name, params, 1)
                         .map_err(|e| format!("history_requirement:{e:?}"))?;
-                    let bars = if minute_ncnt(timeframe).is_some() {
-                        minute_requirement(name, params, required.bars as usize)?
+                    let bars = if let Some(tf_min) = minute_ncnt(timeframe) {
+                        // Legacy (condition-text) evaluation carries no market, so the
+                        // session-reset minute definitions cannot be applied to it.
+                        let lower = name.to_ascii_lowercase();
+                        if lower == "obv" || lower.contains("divergence") || lower.starts_with("higher_tf_") {
+                            return Err(format!(
+                                "과거 봉 한도로 재현 불가: {lower} (기존 방식 전략의 분봉에는 시장 정보가 없습니다. 그래프 전략으로 만들어 주세요)"
+                            ));
+                        }
+                        minute_requirement(name, params, required.bars as usize, line, u64::from(tf_min))?
                     } else {
                         required.bars as usize
                     };
@@ -1289,11 +1349,16 @@ pub(crate) async fn context(
     let session = market_session.ok_or("시장 세션 확인 안 됨")?;
     let readiness = inputs.as_ref().and_then(|inputs| inputs.minute_readiness());
     let base = normalize_signal_timeframe(base_timeframe);
+    // The market decides the trading-day boundary of minute `obv`/divergence/
+    // `higher_tf_*` (KST calendar day vs ET trading date); the order session does not.
+    let eval_market = coordinate(&state.data_root, symbol, "self", &base, session)
+        .map(|key| crate::indicator_context::EvalMarket::new(key.market == "us"))?;
     let mut context = RuntimeSeriesContext {
         base_timeframe: base.clone(),
         series: HashMap::new(),
         benchmarks: HashMap::new(),
         benchmark_errors: HashMap::new(),
+        market: Some(eval_market),
     };
     let base_count = if plan.nodes.values().any(|node| model::is_daily_moving_average_node(node, &base)
         && model::node_series_ref(node, &base) == model::RuntimeSeriesRef::new("self", &base)) {
@@ -1321,7 +1386,7 @@ pub(crate) async fn context(
             &series_ref.timeframe,
             session,
             now,
-            MinuteInput { minimum_bars: graph_minimum(plan, &base, &series_ref.target, &series_ref.timeframe)?, deadline, readiness },
+            MinuteInput { minimum_bars: graph_minimum_line(plan, &base, &series_ref.target, &series_ref.timeframe, minute_line_for_session(session))?, deadline, readiness },
         )
         .await?;
         entry_health(&response)?;

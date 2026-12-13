@@ -25,6 +25,7 @@ use super::{
 };
 
 mod c1_observation;
+mod tail_offsets;
 pub(crate) use c1_observation::guard_observation_dependencies;
 
 /// Maximum number of `set_state` convergence passes the interpreter runs within a
@@ -314,7 +315,7 @@ fn indicator_node_series(
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
 ) -> Option<(String, Vec<f64>)> {
-    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None, None)
+    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None, None, 0)
 }
 
 fn consumed_index_year(target: &str, timeframe: &str) -> bool {
@@ -330,6 +331,24 @@ pub(crate) struct ReplayAlignment<'a> {
     pub output: &'a [Candle],
 }
 
+/// Per-series context: the market comes from the run (`__n2_*` evaluation state
+/// first, else `RuntimeSeriesContext::market`); `is_intraday` comes from the
+/// evaluated series' own timeframe, so a daily `obv@1d` inside a minute strategy
+/// keeps the daily definition. `None` (market unknown) keeps the daily definition.
+fn indicator_eval_context(
+    series_context: Option<&RuntimeSeriesContext>,
+    state: Option<&BTreeMap<String, Value>>,
+    series_timeframe: &str,
+) -> Option<crate::indicator_context::IndicatorEvalContext> {
+    use crate::indicator_context::{IndicatorEvalContext, MarketTimezone};
+    let tz = state
+        .and_then(|s| s.get("__n2_session_timezone"))
+        .and_then(Value::as_str)
+        .and_then(MarketTimezone::from_zone_name)
+        .or_else(|| series_context.and_then(|c| c.market.as_ref()).map(|m| m.tz))?;
+    Some(IndicatorEvalContext::new(tz, series_timeframe))
+}
+
 fn indicator_node_series_for_mode(
     node: &RuntimeGraphNode,
     plan_params: &BTreeMap<String, Value>,
@@ -339,6 +358,7 @@ fn indicator_node_series_for_mode(
     through: Option<i64>,
     visibility: Option<ReplayAlignment<'_>>,
     state: Option<&BTreeMap<String, Value>>,
+    tail_from: usize,
 ) -> Option<(String, Vec<f64>)> {
     let base_timeframe = series_context
         .map(|context| context.base_timeframe.as_str())
@@ -347,6 +367,7 @@ fn indicator_node_series_for_mode(
     let indicator_id = read_string(&node.data, "indicator_id")?;
     let output = read_string(&node.data, "output").unwrap_or_else(|| "value".to_string());
     let series_ref = node_series_ref(node, base_timeframe);
+    let mut eval_ctx = indicator_eval_context(series_context, state, &series_ref.timeframe);
     if (crate::candlestick::native_warmup(&indicator_id).is_some() || crate::candlestick::warmup(&indicator_id).is_some())
         && (series_ref.target != "self" || series_ref.timeframe != base_timeframe)
         && !series_context.is_some_and(|context| context.series.contains_key(&series_ref)) {
@@ -356,6 +377,13 @@ fn indicator_node_series_for_mode(
         .and_then(|context| context.series.get(&series_ref))
         .map(Vec::as_slice)
         .unwrap_or(candles);
+    // The tail start indexes the evaluated base candles; any other source or a
+    // bounded `through` keeps the full range.
+    if let Some(ctx) = eval_ctx.as_mut() {
+        if through.is_none() && visibility.is_none() && std::ptr::eq(source_candles, candles) {
+            ctx.eval_from = tail_from;
+        }
+    }
     let alignment_base = visibility.map(|v| v.output).unwrap_or(candles);
     let cutoff = visibility.map(|v| v.base).unwrap_or(candles).last().map(|c| c.ts).unwrap_or(i64::MIN);
     let visible_source = visibility.and_then(|v| v.context.series.get(&series_ref));
@@ -430,21 +458,23 @@ fn indicator_node_series_for_mode(
         {
             series
         } else {
-            dsl::resolve_series(
+            dsl::resolve_series_with_context(
                 &Operand::Indicator {
                     name: mapped.name,
                     params: mapped.params,
                 },
                 source_candles,
+                eval_ctx.as_ref(),
             )
         }
     } else {
-        dsl::resolve_series(
+        dsl::resolve_series_with_context(
             &Operand::Indicator {
                 name: indicator_id,
                 params: Vec::new(),
             },
             source_candles,
+            eval_ctx.as_ref(),
         )
     };
     // Calculate on original labels (including exact benchmark intersections),
@@ -539,7 +569,7 @@ fn session_opening_range_cache(
         let resolved = match (replay_alignment, series_context) {
             (Some((decisions, original)), Some(visible)) => indicator_node_series_for_mode(
                 node, &plan.params, candles, Some(original), true, None,
-                Some(ReplayAlignment { context: visible, base: decisions, output: decisions }), Some(state),
+                Some(ReplayAlignment { context: visible, base: decisions, output: decisions }), Some(state), 0,
             ),
             _ => indicator_node_series_with_state(node, &plan.params, candles, series_context, state),
         };
@@ -557,7 +587,7 @@ fn indicator_node_series_with_state(
     series_context: Option<&RuntimeSeriesContext>,
     state: &BTreeMap<String, Value>,
 ) -> Option<(String, Vec<f64>)> {
-    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None, Some(state))
+    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None, Some(state), 0)
 }
 
 fn build_indicator_cache(
@@ -565,11 +595,37 @@ fn build_indicator_cache(
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
 ) -> HashMap<String, Vec<f64>> {
+    build_indicator_cache_with_state(plan, candles, series_context, None)
+}
+
+/// `state` only carries the `__n2_*` market keys that pick the minute indicator
+/// definitions (the evaluation's own state is not built yet at cache time).
+fn build_indicator_cache_with_state(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    state: Option<&BTreeMap<String, Value>>,
+) -> HashMap<String, Vec<f64>> {
+    build_indicator_cache_tail(plan, candles, series_context, state, true)
+}
+
+/// The cache is read at the last candle (the evaluation cursor) and at the look-back
+/// offsets the plan's conditions use, so a minute divergence only needs those bars
+/// (`use_tail`); `false` computes every bar (equivalence checks).
+fn build_indicator_cache_tail(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    state: Option<&BTreeMap<String, Value>>,
+    use_tail: bool,
+) -> HashMap<String, Vec<f64>> {
+    let tails = if use_tail { tail_offsets::tail_read_offsets(plan) } else { HashMap::new() };
     let mut cache = HashMap::new();
     for node in plan.nodes.values().filter(|node| node.kind == "indicator") {
-        if let Some((alias, series)) =
-            indicator_node_series(node, &plan.params, candles, series_context)
-        {
+        let tail_from = tails.get(&node.id).map_or(0, |offset| tail_offsets::tail_start(candles.len(), *offset));
+        if let Some((alias, series)) = indicator_node_series_for_mode(
+            node, &plan.params, candles, series_context, false, None, None, state, tail_from,
+        ) {
             cache.insert(alias, series);
         }
     }
@@ -724,6 +780,8 @@ pub(crate) struct ReplayIndicatorCache {
     cache: HashMap<String, Vec<f64>>,
     /// Node ids of indicator nodes whose alias must be recomputed per prefix.
     prefix_dependent: Vec<String>,
+    /// Look-back offsets of minute divergence nodes (see `tail_offsets`).
+    tails: HashMap<String, usize>,
 }
 
 #[cfg(test)]
@@ -791,7 +849,7 @@ pub(crate) fn build_replay_indicator_cache_with_visibility(
                 || dsl_indicator_prefix_stable(&runtime_name.to_lowercase()));
         if stable {
             if let Some((alias, series)) =
-                indicator_node_series_for_mode(node, &plan.params, candles, series_context, true, None, visibility, None)
+                indicator_node_series_for_mode(node, &plan.params, candles, series_context, true, None, visibility, None, 0)
             {
                 cache.insert(alias, series);
             }
@@ -802,6 +860,7 @@ pub(crate) fn build_replay_indicator_cache_with_visibility(
     ReplayIndicatorCache {
         cache,
         prefix_dependent,
+        tails: tail_offsets::tail_read_offsets(plan),
     }
 }
 
@@ -830,9 +889,13 @@ impl ReplayIndicatorCache {
             let Some(node) = plan.nodes.get(node_id) else {
                 continue;
             };
-            if let Some((alias, series)) =
-                indicator_node_series_for_mode(node, &plan.params, prefix, series_context, true, None, visibility, None)
-            {
+            let tail_from = self
+                .tails
+                .get(node_id)
+                .map_or(0, |offset| tail_offsets::tail_start(prefix.len(), *offset));
+            if let Some((alias, series)) = indicator_node_series_for_mode(
+                node, &plan.params, prefix, series_context, true, None, visibility, None, tail_from,
+            ) {
                 self.cache.insert(alias, series);
             }
         }
@@ -1036,10 +1099,10 @@ fn evaluate_scoped_condition_node(
         .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
         .filter_map(|n| match (replay_alignment, series_context) {
             (Some((_, original)), Some(visible)) => indicator_node_series_for_mode(
-                n, &plan.params, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), Some(state),
+                n, &plan.params, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), Some(state), 0,
             ),
             _ => indicator_node_series_for_mode(
-                n, &plan.params, candles, series_context, false, Some(end), None, Some(state),
+                n, &plan.params, candles, series_context, false, Some(end), None, Some(state), 0,
             ),
         })
         .collect();
