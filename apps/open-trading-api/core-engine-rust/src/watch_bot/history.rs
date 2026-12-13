@@ -1353,6 +1353,68 @@ pub(crate) fn eval_market_for_symbol(
     Err(format!("{symbol}의 시장을 판별할 수 없습니다"))
 }
 
+/// KR-only gate for the investor-flow indicators (foreign/institution/retail net buy).
+/// The only investor-flow source is KIS KR `FHPTJ04160001`; a US symbol is refused,
+/// never answered with zeros.
+pub(crate) fn validate_investor_flow_market(is_us: bool) -> Result<(), String> {
+    if is_us {
+        return Err("INVESTOR_FLOW_MARKET_UNSUPPORTED: 투자자 수급 지표(외국인·기관·개인 순매수)는 국내(KR) 시장 전용입니다. 미국(US) 시장은 투자자별 수급 원천을 제공하지 않습니다.".into());
+    }
+    Ok(())
+}
+
+/// Newest `YYYYMMDD` the investor-flow rows must reach for the last confirmed
+/// candle (KST). Daily bars need the candle's own day `D`. Intraday bars need `D`
+/// only once KIS's day figure is final (now on a later day, or `>= 15:40` KST);
+/// before that the indicator reads `< D`, so the previous confirmed trading day
+/// (`prior_candle_day`, else the previous weekday) is required. Pure.
+pub(crate) fn required_investor_flow_date(
+    last_candle_ts: i64,
+    prior_candle_day: Option<&str>,
+    intraday: bool,
+    now_ts: i64,
+) -> Option<String> {
+    use chrono::{Datelike, Timelike};
+    let kst = |ts: i64| {
+        chrono::DateTime::from_timestamp(ts, 0).map(|utc| utc.with_timezone(&chrono_tz::Asia::Seoul))
+    };
+    let last = kst(last_candle_ts)?;
+    let day = last.format("%Y%m%d").to_string();
+    if !intraday {
+        return Some(day);
+    }
+    let now = kst(now_ts)?;
+    let now_day = now.format("%Y%m%d").to_string();
+    if now_day > day || now.hour() * 100 + now.minute() >= 1540 {
+        return Some(day);
+    }
+    if let Some(prior) = prior_candle_day.filter(|prior| *prior < day.as_str()) {
+        return Some(prior.to_string());
+    }
+    let mut date = last.date_naive();
+    loop {
+        date = date.pred_opt()?;
+        if !matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+            return Some(date.format("%Y%m%d").to_string());
+        }
+    }
+}
+
+/// Rejects empty or stale KIS investor-flow rows (`rows` ascending by date).
+pub(crate) fn validate_investor_flow_freshness(
+    symbol: &str,
+    rows: &[model::RuntimeInvestorFlowRow],
+    required_date: &str,
+) -> Result<(), String> {
+    let Some(latest) = rows.last().map(|row| row.date.as_str()) else {
+        return Err(format!("INVESTOR_FLOW_UNAVAILABLE: {symbol}의 KIS 일별 투자자 수급(FHPTJ04160001) 데이터를 확보하지 못했습니다."));
+    };
+    if latest < required_date {
+        return Err(format!("INVESTOR_FLOW_STALE: {symbol}의 투자자 수급 데이터가 최신 기준일({required_date}) 대비 낡았습니다(확보 최신일: {latest})."));
+    }
+    Ok(())
+}
+
 pub(crate) async fn context(
     state: &EngineState,
     request: series::RuntimeSeriesContextRequest<'_>,
@@ -1376,12 +1438,17 @@ pub(crate) async fn context(
     // The market decides the trading-day boundary of minute `obv`/divergence/
     // `higher_tf_*` (KST calendar day vs ET trading date); the order session does not.
     let eval_market = eval_market_for_symbol(symbol)?;
+    let uses_investor_flow = model::plan_uses_investor_flow(plan);
+    if uses_investor_flow {
+        validate_investor_flow_market(eval_market.is_us())?;
+    }
     let mut context = RuntimeSeriesContext {
         base_timeframe: base.clone(),
         series: HashMap::new(),
         benchmarks: HashMap::new(),
         benchmark_errors: HashMap::new(),
         market: Some(eval_market),
+        investor_flow: None,
     };
     let base_count = if plan.nodes.values().any(|node| model::is_daily_moving_average_node(node, &base)
         && model::node_series_ref(node, &base) == model::RuntimeSeriesRef::new("self", &base)) {
@@ -1519,6 +1586,34 @@ pub(crate) async fn context(
         }
         context.series.insert(series_ref, candles);
     }
+    if uses_investor_flow {
+        let code = symbol.trim().to_ascii_uppercase();
+        let code = code.strip_prefix('A').unwrap_or(&code);
+        let to = chrono::DateTime::from_timestamp(now.timestamp(), 0)
+            .map(|utc| utc.with_timezone(&chrono_tz::Asia::Seoul))
+            .ok_or("INVESTOR_FLOW_UNAVAILABLE: 현재 시각을 확인할 수 없습니다.")?;
+        let from = to - chrono::Duration::days(400);
+        let rows = crate::ls_api::load_watch_bot_investor_flow(
+            state,
+            code,
+            "U",
+            &from.format("%Y%m%d").to_string(),
+            &to.format("%Y%m%d").to_string(),
+        )
+        .await?;
+        let confirmed = &base_candles[..base_count];
+        let kst_day = |ts: i64| {
+            chrono::DateTime::from_timestamp(ts, 0)
+                .map(|utc| utc.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string())
+        };
+        let last_ts = confirmed.last().map(|candle| candle.ts).ok_or("INVESTOR_FLOW_UNAVAILABLE: 확정 봉이 없어 수급 기준일을 정할 수 없습니다.")?;
+        let last_day = kst_day(last_ts).unwrap_or_default();
+        let prior_day = confirmed.iter().rev().filter_map(|c| kst_day(c.ts)).find(|d| *d < last_day);
+        let required = required_investor_flow_date(last_ts, prior_day.as_deref(), minute_ncnt(&base).is_some(), now.timestamp())
+            .ok_or("INVESTOR_FLOW_UNAVAILABLE: 수급 기준일을 계산할 수 없습니다.")?;
+        validate_investor_flow_freshness(symbol, &rows, &required)?;
+        context.investor_flow = Some(rows);
+    }
     model::validate_daily_moving_average_periods_with_bars(plan, &base, &available_bars)?;
     for request in model::collect_runtime_benchmark_requests(plan, &base) {
         let result = async {
@@ -1557,6 +1652,10 @@ pub(crate) async fn context(
 #[cfg(test)]
 #[path = "history_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "investor_flow_tests.rs"]
+mod investor_flow_tests;
 
 #[cfg(test)]
 #[path = "w125_p2_tests.rs"]

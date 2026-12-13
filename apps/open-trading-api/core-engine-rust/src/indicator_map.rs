@@ -180,6 +180,7 @@ pub fn resolve_indicator(
         "adaptive_exit" => matches!(output, "trail_level" | "inhibit_exit" | "allow_exit" | "overheat_exit" | "bull_mode" | "trail_pct"),
         "supercycle_regime" => matches!(output, "active" | "score"),
         "recent_extrema_band" => matches!(output, "high_ref" | "low_ref" | "high_trigger" | "low_trigger"),
+        "foreign_net_buy" | "inst_net_buy" | "retail_net_buy" => matches!(output, "qty" | "consecutive_days"),
         _ => false,
     } { return None; }
     let resolved = match indicator_id {
@@ -286,6 +287,17 @@ pub fn resolve_indicator(
         "volume_sma" => ResolvedIndicator::new("volume_sma", vec![param(params, "period", 20.0)]),
         "volume_ema" => ResolvedIndicator::new("volume_ema", vec![param(params, "period", 20.0)]),
         "turnover" => ResolvedIndicator::new("turnover", vec![param(params, "period", 1.0)]),
+        // #138 Slice C: KR-only investor flow (KIS FHPTJ04160001). Evaluated by
+        // graph_runtime::interpreter from `RuntimeSeriesContext::investor_flow`;
+        // the DSL has no series for them. Output selects the registry name.
+        "foreign_net_buy" | "inst_net_buy" | "retail_net_buy" => {
+            let name = match output {
+                "qty" => format!("{indicator_id}_qty"),
+                "consecutive_days" => format!("{indicator_id}_days"),
+                _ => indicator_id.to_string(),
+            };
+            ResolvedIndicator::new(name, vec![param(params, "period", 1.0)])
+        }
         "session_vwap" => ResolvedIndicator::new("session_vwap", vec![]),
         "volume_ratio" => ResolvedIndicator::new(
             "volume_ratio",
@@ -797,6 +809,7 @@ const PARAM_SPECS: &[(&str, &[(&str, ParamKind)])] = &[
     ("stochastic", &[("k_period", Num), ("d_period", Num), ("smooth_k", Num)]),
     ("stoch", &[("k_period", Num), ("d_period", Num), ("smooth_k", Num)]),
     ("volume_sma", &[P]), ("volume_ema", &[P]), ("turnover", &[P]),
+    ("foreign_net_buy", &[P]), ("inst_net_buy", &[P]), ("retail_net_buy", &[P]),
     ("session_vwap", &[]),
     ("volume_ratio", &[P, OFFSET]),
     ("volume_spike", &[P, ("threshold_ratio", Num)]),
@@ -1060,6 +1073,9 @@ mod tests {
             ("session_vwap", "value", "session_vwap", &[]),
             ("volume_ema", "value", "volume_ema", &[20.0]),
             ("turnover", "value", "turnover", &[1.0]),
+            ("foreign_net_buy", "value", "foreign_net_buy", &[1.0]),
+            ("inst_net_buy", "qty", "inst_net_buy_qty", &[1.0]),
+            ("retail_net_buy", "consecutive_days", "retail_net_buy_days", &[1.0]),
             ("std", "value", "std", &[20.0]),
             ("variance", "value", "variance", &[20.0]),
             ("disparity", "value", "disparity", &[20.0]),

@@ -2542,6 +2542,78 @@ pub fn turnover(candles: &[Candle], period: usize) -> Vec<f64> {
     }
 }
 
+/// Which side of the KR investor-flow row an indicator reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvestorFlowSide {
+    Foreign,
+    Institution,
+    Retail,
+}
+
+/// Which output of the investor-flow indicator is requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvestorFlowOutput {
+    /// Net-buy amount, million KRW (sum over `period` trading days).
+    Value,
+    /// Net-buy quantity, shares (sum over `period` trading days).
+    Qty,
+    /// Consecutive trading days with a positive net-buy amount.
+    ConsecutiveDays,
+}
+
+/// KR investor net-buy series aligned to `candles`, without look-ahead.
+///
+/// Each bar sees only rows dated `<= D` (its KST calendar day) for daily bars.
+/// Intraday bars see `< D` before 15:40 KST (the day's KIS investor figure is not
+/// final yet) and `<= D` from 15:40 KST. A bar with fewer than `period` visible
+/// rows is NaN. `period` sums value/qty over the last `period` rows;
+/// `ConsecutiveDays` counts back from the latest visible row while amount > 0.
+pub fn investor_flow_indicator_series(
+    candles: &[Candle],
+    rows: &[crate::graph_runtime::model::RuntimeInvestorFlowRow],
+    side: InvestorFlowSide,
+    output: InvestorFlowOutput,
+    period: usize,
+    intraday: bool,
+) -> Vec<f64> {
+    let mut out = vec![NAN; candles.len()];
+    if period == 0 || rows.is_empty() {
+        return out;
+    }
+    let pick = |row: &crate::graph_runtime::model::RuntimeInvestorFlowRow| match side {
+        InvestorFlowSide::Foreign => (row.foreign_value, row.foreign_qty),
+        InvestorFlowSide::Institution => (row.inst_value, row.inst_qty),
+        InvestorFlowSide::Retail => (row.retail_value, row.retail_qty),
+    };
+    for (i, candle) in candles.iter().enumerate() {
+        let Some(local) = chrono::DateTime::from_timestamp(candle.ts, 0)
+            .map(|utc| utc.with_timezone(&chrono_tz::Asia::Seoul))
+        else {
+            continue;
+        };
+        let day = local.format("%Y%m%d").to_string();
+        let hhmm = local.hour() * 100 + local.minute();
+        let inclusive = !intraday || hhmm >= 1540;
+        let visible = rows.partition_point(|row| {
+            if inclusive { row.date.as_str() <= day.as_str() } else { row.date.as_str() < day.as_str() }
+        });
+        if visible < period {
+            continue;
+        }
+        let window = &rows[visible - period..visible];
+        out[i] = match output {
+            InvestorFlowOutput::Value => window.iter().map(|row| pick(row).0).sum(),
+            InvestorFlowOutput::Qty => window.iter().map(|row| pick(row).1).sum(),
+            InvestorFlowOutput::ConsecutiveDays => rows[..visible]
+                .iter()
+                .rev()
+                .take_while(|row| pick(row).0 > 0.0)
+                .count() as f64,
+        };
+    }
+    out
+}
+
 pub fn volume_ratio(volume: &[f64], period: usize, offset: usize) -> Vec<f64> {
     let n = volume.len();
     let mut out = vec![NAN; n];

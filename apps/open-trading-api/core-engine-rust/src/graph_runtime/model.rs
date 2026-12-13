@@ -128,6 +128,39 @@ pub struct RuntimeSeriesContext {
     /// Market of the evaluated candles. Minute `obv`/`*_divergence`/`higher_tf_*`
     /// need it for the trading-day boundary; `None` keeps the daily definition.
     pub market: Option<crate::indicator_context::EvalMarket>,
+    /// KR daily investor net-buy rows (KIS `FHPTJ04160001`), ascending by date.
+    /// `None` means the plan did not load them; the investor-flow indicators then
+    /// stay NaN (activation/evaluation reject such plans before this point).
+    pub investor_flow: Option<Vec<RuntimeInvestorFlowRow>>,
+}
+
+/// One KIS daily investor net-buy row. Amounts are million KRW (`*_ntby_tr_pbmn`),
+/// quantities are shares (`*_ntby_qty`); `date` is `YYYYMMDD`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeInvestorFlowRow {
+    pub date: String,
+    pub foreign_value: f64,
+    pub foreign_qty: f64,
+    pub inst_value: f64,
+    pub inst_qty: f64,
+    pub retail_value: f64,
+    pub retail_qty: f64,
+}
+
+pub fn is_investor_flow_indicator_id(indicator_id: &str) -> bool {
+    matches!(
+        indicator_id.trim().to_ascii_lowercase().as_str(),
+        "foreign_net_buy" | "inst_net_buy" | "retail_net_buy"
+    )
+}
+
+/// True when any indicator node of `plan` reads KR investor flow.
+pub fn plan_uses_investor_flow(plan: &RuntimeGraphPlan) -> bool {
+    plan.nodes.values().any(|node| {
+        node.kind == "indicator"
+            && read_json_string(node.data.get("indicator_id"))
+                .is_some_and(|id| is_investor_flow_indicator_id(&id))
+    })
 }
 
 #[derive(Debug, Clone)]

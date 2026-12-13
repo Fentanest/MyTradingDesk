@@ -2450,6 +2450,7 @@ mod tests {
             series: HashMap::new(),
             benchmarks: HashMap::new(),
             benchmark_errors: HashMap::new(),
+            investor_flow: None,
             market: None,
         };
         let replaced = session_opening_range_cache(
@@ -2566,6 +2567,7 @@ mod tests {
             series: HashMap::new(),
             benchmarks: HashMap::new(),
             benchmark_errors: HashMap::new(),
+            investor_flow: None,
             market: None,
         };
         let replaced = session_time_window_guard_cache(

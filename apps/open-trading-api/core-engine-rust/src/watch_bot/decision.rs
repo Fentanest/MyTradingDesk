@@ -491,6 +491,20 @@ pub(super) fn benchmark_capability_snapshot(
     let ResolvedJobRuntime::Graph(plan) = resolve_job_runtime(state, config)? else {
         return Ok(BTreeMap::new());
     };
+    // #138 Slice C: investor-flow indicators are KR-only. Refuse activation for a
+    // US (or unresolvable) symbol; data presence/freshness is judged per evaluation.
+    if crate::graph_runtime::model::plan_uses_investor_flow(&plan) {
+        for stock in &config.stocks {
+            if stock.code.trim_start().starts_with('@') {
+                return Err(format!(
+                    "투자자 수급 지표는 유니버스 티커 {}에 쓸 수 없습니다 — 국내 종목을 직접 지정하세요",
+                    stock.code
+                ));
+            }
+            let market = super::history::eval_market_for_symbol(&stock.code)?;
+            super::history::validate_investor_flow_market(market.is_us())?;
+        }
+    }
     let requests = crate::graph_runtime::model::collect_runtime_benchmark_requests(
         &plan,
         &config.signal_timeframe,

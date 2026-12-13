@@ -584,6 +584,15 @@ fn indicator_node_series_for_mode(
                 )
             })
             .unwrap_or_else(|| vec![f64::NAN; source_candles.len()])
+    } else if super::model::is_investor_flow_indicator_id(&indicator_id) {
+        investor_flow_series(
+            &indicator_id,
+            &output,
+            &named_params,
+            source_candles,
+            series_context.and_then(|context| context.investor_flow.as_deref()),
+            crate::candle_time::minute_ncnt(&series_ref.timeframe).is_some(),
+        )
     } else if indicator_id == "price_source" {
         price_series(&output, source_candles)
     } else if let Some(series) = mapped.as_ref().and_then(|mapped| {
@@ -640,6 +649,41 @@ fn indicator_node_series_for_mode(
         align_series_to_base(source_axis, &source_series, alignment_base, year_visibility)
     };
     Some((alias, series))
+}
+
+/// KR investor net-buy indicators (`foreign_net_buy`/`inst_net_buy`/`retail_net_buy`).
+/// Rows come only from `RuntimeSeriesContext::investor_flow`; without them the
+/// series is NaN (never 0) so no condition can pass on missing flow data.
+fn investor_flow_series(
+    indicator_id: &str,
+    output: &str,
+    params: &BTreeMap<String, Value>,
+    candles: &[Candle],
+    rows: Option<&[super::model::RuntimeInvestorFlowRow]>,
+    intraday: bool,
+) -> Vec<f64> {
+    use indicators::{InvestorFlowOutput, InvestorFlowSide};
+    let side = match indicator_id.trim().to_ascii_lowercase().as_str() {
+        "foreign_net_buy" => InvestorFlowSide::Foreign,
+        "inst_net_buy" => InvestorFlowSide::Institution,
+        _ => InvestorFlowSide::Retail,
+    };
+    let output = match output {
+        "qty" => InvestorFlowOutput::Qty,
+        "consecutive_days" => InvestorFlowOutput::ConsecutiveDays,
+        _ => InvestorFlowOutput::Value,
+    };
+    let period = params
+        .get("period")
+        .and_then(value_as_f64)
+        .filter(|value| value.is_finite() && *value >= 1.0 && value.fract() == 0.0)
+        .map(|value| value as usize);
+    match (rows, period) {
+        (Some(rows), Some(period)) => {
+            indicators::investor_flow_indicator_series(candles, rows, side, output, period, intraday)
+        }
+        _ => vec![f64::NAN; candles.len()],
+    }
 }
 
 /// `opening_range_*` is the one indicator whose value depends on the selected
@@ -3361,6 +3405,10 @@ mod candlestick_u10e_tests;
 #[cfg(test)]
 #[path = "u5_tests.rs"]
 mod u5_tests;
+
+#[cfg(test)]
+#[path = "investor_flow_tests.rs"]
+mod investor_flow_tests;
 
 #[cfg(test)]
 #[path = "u9_f1_tests.rs"]

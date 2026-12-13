@@ -160,6 +160,7 @@ fn u36_parameter_rule(id: &str) -> Option<&'static str> {
         "coppock" => "short_roc, long_roc and wma must be positive integers",
         "mass_index" => "ema_period and sum_period must be positive integers",
         "bop" => "no constructor parameters",
+        "foreign_net_buy" | "inst_net_buy" | "retail_net_buy" => "period must be a positive integer (KR daily investor flow)",
         "chop" => "period must be an integer >= 2 (log10(period) denominator must be nonzero)",
         "dema" | "kama" | "lwma" | "t3" | "tema" | "trima" | "vidya" | "wma"
         | "cmo" | "dpo" | "fisher" | "logr" | "trix" =>
@@ -348,6 +349,9 @@ pub fn native(name: &str, params: &[f64], offset: u64) -> Checked<Requirement> {
         | "cci" | "williams_r" | "disparity" | "ema_distance_pct" | "vwap" | "vwma"
         | "bb_upper" | "bb_middle" | "bb_lower" | "bb_percent_b" | "bb_bandwidth"
         | "volume_ema" | "turnover" | "donchian_upper" | "donchian_lower"
+        | "foreign_net_buy" | "foreign_net_buy_qty" | "foreign_net_buy_days"
+        | "inst_net_buy" | "inst_net_buy_qty" | "inst_net_buy_days"
+        | "retail_net_buy" | "retail_net_buy_qty" | "retail_net_buy_days"
         | "keltner_upper" | "keltner_middle" | "keltner_lower" | "accbands_upper"
         | "accbands_middle" | "accbands_lower" | "highest" | "lowest" | "max" | "min"
         | "maximum" | "minimum" | "atr" => p(0)?,
