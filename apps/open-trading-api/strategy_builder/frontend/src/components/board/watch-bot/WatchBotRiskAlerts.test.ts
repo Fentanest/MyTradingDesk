@@ -4,7 +4,14 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { NotificationControl, readNotificationPermission } from "./WatchBotRiskAlerts";
+import { readFileSync } from "node:fs";
+import {
+  KILL_SWITCH_BADGE_TEXT,
+  KILL_SWITCH_CONFIRM_ON_TEXT,
+  KILL_SWITCH_WARNING_TEXT,
+  NotificationControl,
+  readNotificationPermission,
+} from "./WatchBotRiskAlerts";
 
 function withWindow(win: Record<string, unknown> | undefined, run: () => void) {
   const had = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -44,4 +51,16 @@ test("보안 문맥에서는 Notification.permission 을 그대로 쓴다", () =
       assert.equal(readNotificationPermission(), "denied");
     });
   } finally { delete (globalThis as { Notification?: unknown }).Notification; }
+});
+
+test("WTS #140 R1 D538: 킬스위치 문구는 손절·익절(보호 청산) 중지를 모달·배지·경고에 밝힌다", () => {
+  for (const text of [KILL_SWITCH_BADGE_TEXT, KILL_SWITCH_WARNING_TEXT, KILL_SWITCH_CONFIRM_ON_TEXT]) {
+    assert.ok(text.includes("손절") && text.includes("익절"), text);
+  }
+  assert.ok(KILL_SWITCH_CONFIRM_ON_TEXT.includes("잔류 스톱"));
+  // 확인 모달·배지·경고 카드가 실제로 이 문구를 쓴다(옛 「기존 보유분을 매도하지 않습니다」 문구 부활 방지).
+  const page = readFileSync(new URL("./WatchBotWorkspacePage.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("KILL_SWITCH_CONFIRM_ON_TEXT"));
+  const alerts = readFileSync(new URL("./WatchBotRiskAlerts.tsx", import.meta.url), "utf8");
+  assert.ok(alerts.includes("{KILL_SWITCH_BADGE_TEXT}") && alerts.includes("{KILL_SWITCH_WARNING_TEXT}"));
 });

@@ -549,6 +549,11 @@ export interface WatchBotEffectivePolicy {
   force_exit_at_hhmm?: string | null;
   buy_sizing_basis?: string | null;
   buy_sizing_value?: number | null;
+  /** 전략 YAML position_sizing 원본(작업이 덮어써도 그대로). */
+  strategy_buy_sizing_basis?: string | null;
+  strategy_buy_sizing_value?: number | null;
+  /** 작업 사이징이 전략 YAML position_sizing 을 덮어쓰는 중. */
+  sizing_overridden_by_job?: boolean;
   /** 전략 risk.stop_loss 가 켜져 있을 때의 손절 기준(entry_pct | equity_pct)과 비율. */
   stop_loss_basis?: string | null;
   stop_loss_pct?: number | null;

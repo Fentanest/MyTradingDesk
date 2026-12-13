@@ -14,6 +14,7 @@ import {
   collectWatchBotJobSafetyWarnings,
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
+  watchBotSizingOverrideNotice,
   describeWatchBotEquityPctStopNotice,
   watchBotStrategyStopLossBasis,
   isValidHhmm,
@@ -832,4 +833,33 @@ test("validateWatchBotJobForm: 50 stocks pass, 51 blocked with count and limit",
   const over = validateWatchBotJobForm(validInput({ stockCount: 51 })).stocks ?? "";
   assert.match(over, /최대 50종목/);
   assert.match(over, /51종목/);
+});
+
+test("WTS #140 R1: 작업 사이징이 전략 YAML 진입 크기를 덮어쓰면 원본 값과 안내를 낸다", () => {
+  const base = {
+    allow_overnight: false,
+    buy_sizing_basis: "fixed_quantity",
+    buy_sizing_value: 7,
+    strategy_buy_sizing_basis: "equity_pct",
+    strategy_buy_sizing_value: 5,
+    sources: { buy_sizing: "request" },
+  };
+  const overridden = describeWatchBotEffectivePolicy({ ...base, sizing_overridden_by_job: true });
+  assert.ok(overridden);
+  assert.equal(overridden.sizingOverriddenByJob, true);
+  assert.equal(overridden.strategySizing, "총자산 5%");
+  const notice = watchBotSizingOverrideNotice({ ...base, sizing_overridden_by_job: true });
+  assert.ok(notice?.includes("총자산 5%") && notice.includes(overridden.sizing), String(notice));
+  // 덮어쓰지 않으면 안내 없음, YAML 값이 없어도 없음.
+  assert.equal(watchBotSizingOverrideNotice({ ...base, sizing_overridden_by_job: false }), null);
+  assert.equal(
+    watchBotSizingOverrideNotice({
+      allow_overnight: false,
+      buy_sizing_basis: "fixed_quantity",
+      buy_sizing_value: 7,
+      sizing_overridden_by_job: true,
+      sources: {},
+    }),
+    null,
+  );
 });

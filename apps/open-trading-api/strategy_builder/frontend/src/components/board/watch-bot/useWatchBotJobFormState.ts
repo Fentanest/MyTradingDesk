@@ -1387,9 +1387,21 @@ export function describeWatchBotEquityPctStopNotice(input: {
 
 export interface WatchBotEffectivePolicyText {
   sizing: string;
+  /** 전략 YAML 진입 크기(없으면 null). 작업이 덮어써도 원본 값. */
+  strategySizing: string | null;
+  sizingOverriddenByJob: boolean;
   overnight: string;
   entryWindow: string;
   forceExit: string;
+}
+
+/** 작업 상세용: 작업 사이징이 전략 YAML 진입 크기를 덮어쓰는 중이면 안내 문구, 아니면 null. */
+export function watchBotSizingOverrideNotice(
+  policy: WatchBotEffectivePolicy | null | undefined,
+): string | null {
+  const text = policy ? describeWatchBotEffectivePolicy(policy) : null;
+  if (!text?.sizingOverriddenByJob || !text.strategySizing) return null;
+  return `전략 YAML 진입 크기(${text.strategySizing})를 작업 설정(${text.sizing})이 덮어쓰고 있습니다`;
 }
 
 /** 서버 유효 정책 → 「현재 적용: 값 · 출처」 문구. 오류면 null(호출부가 오류 문구 표시). */
@@ -1401,6 +1413,10 @@ export function describeWatchBotEffectivePolicy(
   const before = policy.entry_allowed_before_hhmm;
   return {
     sizing: formatEffectiveSizing(policy.buy_sizing_basis, policy.buy_sizing_value),
+    strategySizing: policy.strategy_buy_sizing_basis
+      ? formatEffectiveSizing(policy.strategy_buy_sizing_basis, policy.strategy_buy_sizing_value)
+      : null,
+    sizingOverriddenByJob: policy.sizing_overridden_by_job === true,
     overnight: policy.allow_overnight ? "허용" : "허용 안 함",
     entryWindow:
       after || before

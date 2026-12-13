@@ -416,6 +416,30 @@ export interface WatchBotJobFormProps {
   dailyBarObservation?: WatchBotDailyBarObservation;
 }
 
+/** 작업 사이징이 전략 YAML 진입 크기를 덮어쓸 때의 경고와 1클릭 복귀(D: WTS #140 R1). */
+function SizingOverrideNotice({
+  policy,
+  draftOverrides,
+  onRevert,
+}: {
+  policy: WatchBotEffectivePolicy | null | undefined;
+  draftOverrides: boolean;
+  onRevert: () => void;
+}) {
+  const text = policy ? describeWatchBotEffectivePolicy(policy) : null;
+  if (!text?.strategySizing) return null;
+  if (!text.sizingOverriddenByJob && !draftOverrides) return null;
+  return (
+    <span className="ds-caption" style={{ color: "var(--ds-warning)" }}>
+      전략 YAML 진입 크기({text.strategySizing})가 작업 설정
+      ({text.sizingOverriddenByJob ? text.sizing : "새로 지정한 값"})으로 덮어씌워졌습니다.{" "}
+      <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={onRevert}>
+        전략 기본값 따름으로 복귀
+      </button>
+    </span>
+  );
+}
+
 /** 서버가 해석한 현재 적용값·출처 한 줄. 화면은 규칙을 계산하지 않는다. */
 function EffectiveNote({
   policy,
@@ -1140,6 +1164,11 @@ export function WatchBotJobForm({
               </span>
             ) : null}
             <EffectiveNote policy={effectivePolicy} pick={(t) => t.sizing} />
+            <SizingOverrideNotice
+              policy={effectivePolicy}
+              draftOverrides={!form.buySizingFollowsStrategy}
+              onRevert={() => form.setBuySizingFollowsStrategy(true)}
+            />
           </Field>
           {/* 이 값은 **수량 계산에만** 쓴다 — 실제 손절 주문을 걸지 않는다
               (`sizing.rs`: 트레이드당 리스크 ÷ 손절 거리 = 살 주수).
