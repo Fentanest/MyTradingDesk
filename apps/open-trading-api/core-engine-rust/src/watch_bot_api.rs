@@ -645,7 +645,10 @@ pub(crate) async fn auto_trading_rebase_protection(
 pub(crate) async fn auto_trading_notification_settings(
     State(state): State<Arc<EngineState>>,
 ) -> Json<Value> {
-    Json(json!({"status": "success", "data": watch_bot::notifier::settings_view(&state.data_root)}))
+    match watch_bot::notifier::settings_view(&state.data_root) {
+        Ok(data) => Json(json!({"status": "success", "data": data})),
+        Err(message) => Json(json!({"status": "error", "message": message})),
+    }
 }
 
 pub(crate) async fn auto_trading_set_notification_settings(

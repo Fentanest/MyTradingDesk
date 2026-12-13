@@ -58,14 +58,26 @@ fn payload(message: &str) -> ExternalAlertPayload {
 
 // ───────── 이벤트 ID·순번·피드 ─────────
 
+fn commit(ws: &mut WatchBotWorkspaceFile) {
+    crate::watch_bot::lifecycle::assign_pending_event_seqs(ws);
+}
+
 #[test]
-fn event_ids_are_unique_and_numeric_seq_increases_even_within_one_millisecond() {
+fn new_events_are_pending_until_commit_then_get_unique_increasing_numeric_seq() {
     let events: Vec<_> = (0..200).map(|_| new_event("system", "info", None, None, "x".into(), false, None)).collect();
-    let ids: std::collections::HashSet<_> = events.iter().map(|e| e.id.clone()).collect();
+    assert!(events.iter().all(|e| e.seq.is_none() && e.needs_seq && e.id.starts_with("evt_pending_")));
+    // 목록은 최신순(앞이 최신)이므로 마지막이 가장 먼저 만들어진 이벤트다.
+    let mut ws = workspace_with(vec![job_with(events.into_iter().rev().collect())]);
+    commit(&mut ws);
+    let stored = &ws.jobs[0].events;
+    let ids: std::collections::HashSet<_> = stored.iter().map(|e| e.id.clone()).collect();
     assert_eq!(ids.len(), 200);
-    let seqs: Vec<u64> = events.iter().map(|e| e.seq.unwrap()).collect();
-    assert!(seqs.windows(2).all(|w| w[0] < w[1]));
-    assert!(events[0].id.starts_with(&format!("evt_{}_", seqs[0])));
+    let seqs: Vec<u64> = stored.iter().map(|e| e.seq.unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[0] > w[1]), "최신 이벤트일수록 순번이 크다");
+    assert!(stored.iter().all(|e| !e.needs_seq && e.id.starts_with(&format!("evt_{}_", e.seq.unwrap()))));
+    let again = stored.clone();
+    commit(&mut ws);
+    assert_eq!(ws.jobs[0].events.iter().map(|e| e.seq).collect::<Vec<_>>(), again.iter().map(|e| e.seq).collect::<Vec<_>>(), "커밋은 멱등");
 }
 
 #[test]
@@ -74,6 +86,10 @@ fn legacy_event_without_seq_loads_as_none_and_is_not_serialized_with_new_keys() 
         "id":"evt_1700000000000","timestamp":"t","level":"info","kind":"system","message":"m"
     })).unwrap();
     assert_eq!(legacy.seq, None);
+    assert!(!legacy.needs_seq, "디스크에서 읽은 레거시 이벤트는 순번 부여 대상이 아니다");
+    let mut ws = workspace_with(vec![job_with(vec![legacy.clone()])]);
+    commit(&mut ws);
+    assert_eq!(ws.jobs[0].events[0].seq, None);
     let out = serde_json::to_value(&legacy).unwrap();
     for key in ["seq", "alert_kind", "job_id", "job_name", "price", "quantity"] {
         assert!(out.get(key).is_none(), "{key}");
@@ -84,7 +100,7 @@ fn legacy_event_without_seq_loads_as_none_and_is_not_serialized_with_new_keys() 
 fn recent_events_sorts_numerically_not_lexically_caps_30_and_skips_legacy() {
     let mut events = Vec::new();
     for seq in [9u64, 10, 100, 2] {
-        let mut e = new_event("system", "info", None, None, format!("e{seq}"), false, None);
+        let mut e = new_event("system", "info", None, None, format!("e{seq}"), false, None).alert("system_error");
         e.seq = Some(seq);
         events.push(e);
     }
@@ -95,8 +111,16 @@ fn recent_events_sorts_numerically_not_lexically_caps_30_and_skips_legacy() {
     let feed = recent_events(&ws);
     assert_eq!(feed.iter().map(|e| e.seq.unwrap()).collect::<Vec<_>>(), vec![100, 10, 9, 2]);
     assert_eq!(feed[0].job_name.as_deref(), Some("작업A"));
+    // 정보성(알림 분류 없는) 이벤트는 피드를 채우지 않는다.
+    let mut info: Vec<_> = (0..40u64).map(|n| { let mut e = new_event("system","info",None,None,"i".into(),false,None); e.seq = Some(500 + n); e }).collect();
+    let mut keep = new_event("order","info",None,None,"fill".into(),false,None).alert("order_filled");
+    keep.seq = Some(1);
+    info.push(keep);
+    let only = recent_events(&workspace_with(vec![job_with(info)]));
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].alert_kind.as_deref(), Some("order_filled"));
 
-    let many: Vec<_> = (0..45u64).map(|n| { let mut e = new_event("system","info",None,None,"x".into(),false,None); e.seq = Some(1000 + n); e }).collect();
+    let many: Vec<_> = (0..45u64).map(|n| { let mut e = new_event("system","info",None,None,"x".into(),false,None).alert("system_error"); e.seq = Some(1000 + n); e }).collect();
     assert_eq!(recent_events(&workspace_with(vec![job_with(many)])).len(), 30);
 }
 
@@ -159,7 +183,7 @@ fn secrets_file_is_0600_and_api_view_never_contains_raw_values() {
     }).unwrap();
     let mode = std::fs::metadata(settings_path(&root)).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
-    let text = view.to_string() + &settings_view(&root).to_string();
+    let text = view.to_string() + &settings_view(&root).unwrap().to_string();
     for secret in [WEBHOOK_SECRET_URL, "SECRETPATHVALUE", TOKEN, "AAHdqTcvCH1v", "1001234567890", "services/T000"] {
         assert!(!text.contains(secret), "leaked {secret}");
     }
@@ -167,7 +191,7 @@ fn secrets_file_is_0600_and_api_view_never_contains_raw_values() {
     assert_eq!(view["telegram_configured"], true);
     assert!(view["webhook_url_masked"].as_str().unwrap().starts_with("http…("));
     // 갱신(상태 저장)도 권한을 유지한다.
-    let mut file = read_file(&root);
+    let mut file = read_file_checked(&root).unwrap();
     file.last_dispatched_event_seq = 7;
     write_file(&root, &file).unwrap();
     assert_eq!(std::fs::metadata(settings_path(&root)).unwrap().permissions().mode() & 0o777, 0o600);
@@ -186,11 +210,11 @@ fn omitted_values_keep_secrets_and_clear_flags_remove_them() {
         ..Default::default()
     }).unwrap();
     update_settings(&root, NotificationSettingsRequest { webhook_url: Some("".into()), webhook_enabled: Some(true), ..Default::default() }).unwrap();
-    assert_eq!(read_file(&root).webhook_url, WEBHOOK_SECRET_URL);
+    assert_eq!(read_file_checked(&root).unwrap().webhook_url, WEBHOOK_SECRET_URL);
     let view = update_settings(&root, NotificationSettingsRequest { clear_webhook_url: true, ..Default::default() }).unwrap();
     assert_eq!(view["webhook_configured"], false);
     assert_eq!(view["webhook_enabled"], false);
-    assert!(read_file(&root).webhook_url.is_empty());
+    assert!(read_file_checked(&root).unwrap().webhook_url.is_empty());
 }
 
 #[test]
@@ -213,16 +237,16 @@ fn settings_reject_bad_input_and_enabling_without_values() {
 
 #[test]
 fn private_and_reserved_addresses_are_blocked_public_allowed() {
-    for v4 in ["0.0.0.1", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1", "239.1.1.1", "240.0.0.1", "255.255.255.255"] {
+    for v4 in ["0.0.0.1", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "192.88.99.1", "224.0.0.1", "239.1.1.1", "240.0.0.1", "255.255.255.255"] {
         assert!(blocked_ip(v4.parse().unwrap()), "{v4}");
     }
-    for v6 in ["::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::7f00:1", "64:ff9b::a00:1", "100::1", "2001:db8::1", "fc00::1", "fd12::1", "fe80::1", "febf::1", "ff02::1"] {
+    for v6 in ["::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::7f00:1", "64:ff9b::a00:1", "100::1", "2001:db8::1", "fc00::1", "fd12::1", "fe80::1", "febf::1", "ff02::1", "2002:0808:0808::1", "2002:7f00:1::1", "2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "64:ff9b:1::1", "64:ff9b:1:ffff::8.8.8.8"] {
         assert!(blocked_ip(v6.parse().unwrap()), "{v6}");
     }
     for ok in ["8.8.8.8", "1.1.1.1", "172.15.0.1", "172.32.0.1", "100.63.255.255", "100.128.0.1", "198.17.0.1", "198.20.0.1", "223.255.255.255"] {
         assert!(!blocked_ip(ok.parse().unwrap()), "{ok}");
     }
-    for ok in ["2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808"] {
+    for ok in ["2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808", "2001:db9::1", "2003::1"] {
         assert!(!blocked_ip(ok.parse().unwrap()), "{ok}");
     }
     assert!(blocked_v4(Ipv4Addr::LOCALHOST) && blocked_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
@@ -273,6 +297,10 @@ fn payload_never_contains_account_hts_balance_token_webhook_or_paths() {
         "01234567890123",
         &format!("키 {} 사용", "A".repeat(40)),
         &format!("{TOKEN}"),
+        "CANO 12345678 주문",
+        "account 12345678 rejected",
+        "acnt_no=12345678",
+        "계좌 12345678",
         "hook https://hooks.example.com/services/T000/B000/SECRETPATHVALUE",
     ];
     for message in nasty {
@@ -282,6 +310,12 @@ fn payload_never_contains_account_hts_balance_token_webhook_or_paths() {
             assert!(!body.contains(pattern), "{message:?} leaked {pattern}: {body}");
         }
     }
+}
+
+#[test]
+fn sanitizer_keeps_stock_codes_dates_and_prices_without_account_context() {
+    let p = payload("005930 20261213 매수 70,000원 12:30:45 주문 접수");
+    assert!(p.reason.contains("005930") && p.reason.contains("20261213") && p.reason.contains("70,000원"), "{}", p.reason);
 }
 
 #[test]
@@ -411,16 +445,16 @@ async fn process_item_records_success_failure_and_advances_cursor() {
     let bad = mock_server("500 Internal Server Error", "").await;
     raw_config(&root, &format!("{}/hook", good.base), TOKEN);
     process_item(&dispatch_item(&root, 5, "order_filled"), NetPolicy::TestLoopback, &bad.base).await;
-    let file = read_file(&root);
+    let file = read_file_checked(&root).unwrap();
     assert_eq!(file.last_dispatched_event_seq, 5);
     assert!(file.webhook_status.last_success_at.is_some() && file.webhook_status.consecutive_failures == 0);
     assert_eq!(file.telegram_status.last_error.as_deref(), Some("HTTP 500"));
     assert_eq!(file.telegram_status.consecutive_failures, 1);
     process_item(&dispatch_item(&root, 6, "order_filled"), NetPolicy::TestLoopback, &bad.base).await;
-    assert_eq!(read_file(&root).telegram_status.consecutive_failures, 2);
-    let view = settings_view(&root).to_string();
+    assert_eq!(read_file_checked(&root).unwrap().telegram_status.consecutive_failures, 2);
+    let view = settings_view(&root).unwrap().to_string();
     assert!(!view.contains(TOKEN) && !view.contains(&good.base));
-    assert_eq!(settings_view(&root)["delivery_status"]["telegram"]["consecutive_failures"], 2);
+    assert_eq!(settings_view(&root).unwrap()["delivery_status"]["telegram"]["consecutive_failures"], 2);
     // 커서 이하(재기동 뒤 중복) 항목은 다시 보내지 않는다.
     let before = good.seen.lock().unwrap().len();
     process_item(&dispatch_item(&root, 6, "order_filled"), NetPolicy::TestLoopback, &bad.base).await;
@@ -437,7 +471,7 @@ async fn process_item_skips_kinds_not_enabled_but_still_advances_cursor() {
     write_file(&root, &file).unwrap();
     process_item(&dispatch_item(&root, 3, "order_filled"), NetPolicy::TestLoopback, TELEGRAM_BASE).await;
     assert!(good.seen.lock().unwrap().is_empty());
-    assert_eq!(read_file(&root).last_dispatched_event_seq, 3);
+    assert_eq!(read_file_checked(&root).unwrap().last_dispatched_event_seq, 3);
 }
 
 // ───────── 수집·큐 ─────────
@@ -449,7 +483,9 @@ fn collect_pending_skips_legacy_old_cursor_and_disabled_and_sorts_by_number() {
     let legacy: WatchBotEvent = serde_json::from_value(json!({
         "id":"evt_1","timestamp":"t","level":"info","kind":"order","message":"old","alert_kind":"order_filled"})).unwrap();
     let old = alert_event("order_filled", "과거");
-    let ws_old = workspace_with(vec![job_with(vec![old.clone(), legacy.clone()])]);
+    let mut ws_old = workspace_with(vec![job_with(vec![old, legacy.clone()])]);
+    commit(&mut ws_old);
+    let old = ws_old.jobs[0].events[0].clone();
     // 꺼져 있을 때: 아무것도 모으지 않고 커서만 올린다.
     assert!(collect_pending(&root, &ws_old).is_empty());
     update_settings(&root, NotificationSettingsRequest { webhook_url: Some(WEBHOOK_SECRET_URL.into()), webhook_enabled: Some(true), ..Default::default() }).unwrap();
@@ -501,4 +537,103 @@ fn after_commit_without_runtime_or_config_never_panics() {
     update_settings(&tmp.root(), NotificationSettingsRequest { webhook_url: Some(WEBHOOK_SECRET_URL.into()), webhook_enabled: Some(true), ..Default::default() }).unwrap();
     after_commit(&tmp.root(), &ws);
     let _ = push_event;
+}
+
+// ───────── r2: 커밋 시점 순번 · 재기동 시드 · 손상 파일 ─────────
+
+fn commit_to_disk(root: &str, kind: &str, events: Vec<WatchBotEvent>) -> WatchBotWorkspaceFile {
+    let mut ws = workspace_with(vec![job_with(events)]);
+    ws.workspace_kind = kind.to_string();
+    let durable = ws.clone();
+    crate::watch_bot::persistence::save_workspace_file_or_restore(root, &mut ws, durable).unwrap();
+    ws
+}
+
+#[tokio::test]
+async fn event_created_first_but_committed_last_still_gets_the_larger_seq_and_both_alerts_are_sent() {
+    let tmp = TempRoot::new("order");
+    let root = tmp.root();
+    let mock = mock_server("200 OK", "").await;
+    raw_config(&root, &format!("{}/hook", mock.base), "");
+    let (tx, mut rx) = mpsc::channel::<DispatchItem>(16);
+    TEST_SENDER.with(|cell| *cell.borrow_mut() = Some(tx));
+
+    // 작업 A 가 이벤트를 먼저 만들고, 작업 B 가 나중에 만들어 먼저 저장한다.
+    let event_a = alert_event("order_filled", "A 체결");
+    let event_b = alert_event("order_rejected", "B 거절");
+    let ws_b = commit_to_disk(&root, "live-order", vec![event_b]);
+    let ws_a = commit_to_disk(&root, "dry-run", vec![event_a]);
+    let seq_b = ws_b.jobs[0].events[0].seq.unwrap();
+    let seq_a = ws_a.jobs[0].events[0].seq.unwrap();
+    assert!(seq_a > seq_b, "나중에 저장된 A 의 순번이 더 크다: a={seq_a} b={seq_b}");
+
+    let mut delivered = Vec::new();
+    while let Ok(item) = rx.try_recv() {
+        process_item(&item, NetPolicy::TestLoopback, TELEGRAM_BASE).await;
+        delivered.push(item.payload.reason.clone());
+    }
+    TEST_SENDER.with(|cell| *cell.borrow_mut() = None);
+    assert_eq!(delivered, vec!["B 거절".to_string(), "A 체결".to_string()]);
+    let bodies: Vec<String> = mock.seen.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+    assert_eq!(bodies.len(), 2, "두 알림 모두 누락 없이 발송");
+    assert!(bodies.iter().any(|b| b.contains("A 체결")) && bodies.iter().any(|b| b.contains("B 거절")));
+    assert_eq!(read_file_checked(&root).unwrap().last_dispatched_event_seq, seq_a);
+}
+
+#[test]
+fn local_copy_of_an_already_committed_event_adopts_its_seq_instead_of_getting_a_new_one() {
+    let mut stored = workspace_with(vec![job_with(vec![alert_event("order_filled", "체결")])]);
+    let mut local_events = stored.jobs[0].events.clone(); // 평가가 들고 있는 로컬 사본(아직 미확정)
+    commit(&mut stored);
+    let committed = stored.jobs[0].events[0].clone();
+    local_events.insert(0, alert_event("order_rejected", "새 이벤트"));
+    crate::watch_bot::lifecycle::adopt_assigned_event_seqs(&stored.jobs[0].events, &mut local_events);
+    assert_eq!(local_events[1].seq, committed.seq);
+    assert_eq!(local_events[1].id, committed.id);
+    assert!(!local_events[1].needs_seq);
+    assert!(local_events[0].needs_seq && local_events[0].seq.is_none());
+    let job = job_with(local_events);
+    let mut ws = workspace_with(vec![job]);
+    commit(&mut ws);
+    assert_eq!(ws.jobs[0].events[1].seq, committed.seq, "재저장해도 같은 순번 — 알림 중복 없음");
+    assert!(ws.jobs[0].events[0].seq > committed.seq);
+}
+
+#[test]
+fn restart_seed_honors_notification_cursor_even_when_stored_events_are_gone() {
+    let tmp = TempRoot::new("seed");
+    let root = tmp.root();
+    let cursor = crate::watch_bot::lifecycle::current_event_seq() + 10_000;
+    let mut file = NotificationFile { webhook_enabled: true, webhook_url: "https://hooks.example.com/x".into(), ..NotificationFile::default() };
+    file.last_dispatched_event_seq = cursor;
+    write_file(&root, &file).unwrap();
+    // 저장된 작업 이벤트가 0건인 재기동.
+    let report = crate::watch_bot::persistence::load_all_workspaces(&root);
+    assert!(report.workspaces.is_empty());
+    assert!(crate::watch_bot::lifecycle::current_event_seq() >= cursor);
+    let (tx, mut rx) = mpsc::channel::<DispatchItem>(4);
+    TEST_SENDER.with(|cell| *cell.borrow_mut() = Some(tx));
+    let ws = commit_to_disk(&root, "dry-run", vec![alert_event("order_filled", "재기동 뒤 체결")]);
+    TEST_SENDER.with(|cell| *cell.borrow_mut() = None);
+    let seq = ws.jobs[0].events[0].seq.unwrap();
+    assert!(seq > cursor, "seq={seq} cursor={cursor}");
+    let item = rx.try_recv().expect("커서보다 큰 순번이라 큐에 올라간다");
+    assert_eq!(item.seq, seq);
+}
+
+#[test]
+fn corrupt_settings_file_is_reported_and_never_overwritten() {
+    let tmp = TempRoot::new("corrupt");
+    let root = tmp.root();
+    update_settings(&root, NotificationSettingsRequest { webhook_url: Some(WEBHOOK_SECRET_URL.into()), webhook_enabled: Some(true), ..Default::default() }).unwrap();
+    let path = settings_path(&root);
+    std::fs::write(&path, b"{ not json").unwrap();
+    assert!(settings_view(&root).is_err());
+    let err = update_settings(&root, NotificationSettingsRequest { clear_webhook_url: true, ..Default::default() }).unwrap_err();
+    assert!(err.contains("손상"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"{ not json", "손상된 파일을 덮어쓰지 않는다");
+    assert_eq!(load_dispatched_cursor(&root), 0);
+    // 파일이 아예 없으면 정상(기본값).
+    std::fs::remove_file(&path).unwrap();
+    assert!(settings_view(&root).is_ok());
 }

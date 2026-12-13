@@ -39,13 +39,14 @@ fn all_kinds() -> Vec<String> {
 
 // ─────────────────────────── 대시보드 피드 ───────────────────────────
 
-/// 최근 알림 이벤트 30건 — 숫자 순번이 있는 이벤트만, `(seq, timestamp)` 내림차순.
+/// 최근 알림 이벤트 30건 — 순번과 알림 분류가 모두 있는 이벤트만(정보성 이벤트가 알림을 밀어내지 않게),
+/// `(seq, timestamp)` 내림차순.
 pub(super) fn recent_events(workspace: &WatchBotWorkspaceFile) -> Vec<WatchBotEvent> {
     let mut rows: Vec<WatchBotEvent> = workspace
         .jobs
         .iter()
         .flat_map(|job| {
-            job.events.iter().filter(|e| e.seq.is_some()).map(move |e| {
+            job.events.iter().filter(|e| e.seq.is_some() && e.alert_kind.is_some()).map(move |e| {
                 let mut e = e.clone();
                 e.job_id = Some(job.config.id.clone());
                 e.job_name = Some(job.config.name.clone());
@@ -128,11 +129,20 @@ fn settings_path(data_root: &str) -> PathBuf {
     PathBuf::from(data_root).join("auto-trading").join("notification-settings.json")
 }
 
-fn read_file(data_root: &str) -> NotificationFile {
-    std::fs::read(settings_path(data_root))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default()
+/// 파일이 없으면 기본값, 있는데 읽기·해석에 실패하면 오류 — 손상된 파일을 기본값으로 덮어 비밀값을 지우지 않는다.
+fn read_file_checked(data_root: &str) -> Result<NotificationFile, String> {
+    match std::fs::read(settings_path(data_root)) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|_| "알림 설정 파일이 손상되어 읽을 수 없습니다. 파일을 확인하세요".to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(NotificationFile::default()),
+        Err(_) => Err("알림 설정 파일을 읽지 못했습니다".to_string()),
+    }
+}
+
+/// 재기동 시 이벤트 순번 시드용: 마지막으로 발송한 순번(읽을 수 없으면 0).
+pub(super) fn load_dispatched_cursor(data_root: &str) -> u64 {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    read_file_checked(data_root).map(|f| f.last_dispatched_event_seq).unwrap_or(0)
 }
 
 /// 임시 파일(`0600`) → fsync → 원자 교체. 비밀값 파일이므로 권한을 항상 `0600`으로 맞춘다.
@@ -198,9 +208,9 @@ fn view(file: &NotificationFile) -> Value {
     })
 }
 
-pub(crate) fn settings_view(data_root: &str) -> Value {
+pub(crate) fn settings_view(data_root: &str) -> Result<Value, String> {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    view(&read_file(data_root))
+    read_file_checked(data_root).map(|file| view(&file))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -254,7 +264,7 @@ fn valid_chat_id(chat: &str) -> bool {
 
 pub(crate) fn update_settings(data_root: &str, request: NotificationSettingsRequest) -> Result<Value, String> {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut file = read_file(data_root);
+    let mut file = read_file_checked(data_root)?;
     let was_active = file.any_active();
 
     if request.clear_webhook_url {
@@ -330,7 +340,7 @@ fn in_v4(ip: Ipv4Addr, base: [u8; 4], prefix: u32) -> bool {
 }
 
 pub(crate) fn blocked_v4(ip: Ipv4Addr) -> bool {
-    const BLOCKED: [([u8; 4], u32); 14] = [
+    const BLOCKED: [([u8; 4], u32); 15] = [
         ([0, 0, 0, 0], 8),
         ([10, 0, 0, 0], 8),
         ([100, 64, 0, 0], 10),
@@ -339,6 +349,7 @@ pub(crate) fn blocked_v4(ip: Ipv4Addr) -> bool {
         ([172, 16, 0, 0], 12),
         ([192, 0, 0, 0], 24),
         ([192, 0, 2, 0], 24),
+        ([192, 88, 99, 0], 24),
         ([192, 168, 0, 0], 16),
         ([198, 18, 0, 0], 15),
         ([198, 51, 100, 0], 24),
@@ -362,6 +373,13 @@ pub(crate) fn blocked_ip(ip: IpAddr) -> bool {
             // ::ffff:0:0/96 (IPv4-mapped), 64:ff9b::/96 (NAT64), ::/96 (IPv4-compatible): 안의 IPv4 로 판정.
             if seg[..5] == [0, 0, 0, 0, 0] && seg[5] == 0xffff {
                 return embedded([octets[12], octets[13], octets[14], octets[15]]);
+            }
+            // 64:ff9b:1::/48 (로컬 NAT64), 2002::/16 (6to4), 2001::/32 (Teredo): 임의 IPv4 로 넘어가는 전환 대역.
+            if (seg[0] == 0x64 && seg[1] == 0xff9b && seg[2] == 1)
+                || seg[0] == 0x2002
+                || (seg[0] == 0x2001 && seg[1] == 0)
+            {
+                return true;
             }
             if seg[0] == 0x64 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
                 return embedded([octets[12], octets[13], octets[14], octets[15]]);
@@ -584,9 +602,9 @@ impl ExternalAlertPayload {
     }
 }
 
-const SENSITIVE_WORDS: [&str; 16] = [
+const SENSITIVE_WORDS: [&str; 20] = [
     "잔고", "예수금", "총자산", "평가금", "자산 총액", "계좌", "hts", "비밀", "토큰", "token", "secret",
-    "password", "appkey", "app_key", "apikey", "webhook",
+    "password", "appkey", "app_key", "apikey", "webhook", "account", "cano", "acnt", "acct",
 ];
 
 fn is_path_start(rest: &str) -> bool {
@@ -670,6 +688,12 @@ struct Entry {
     kinds: Vec<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 시험 전용: 이 스레드의 커밋 훅이 실제 발송 작업 대신 시험 큐로 항목을 넘긴다.
+    static TEST_SENDER: std::cell::RefCell<Option<mpsc::Sender<DispatchItem>>> = const { std::cell::RefCell::new(None) };
+}
+
 static ENTRIES: Mutex<Option<HashMap<String, Entry>>> = Mutex::new(None);
 static SENDER: Mutex<Option<mpsc::Sender<DispatchItem>>> = Mutex::new(None);
 
@@ -692,7 +716,10 @@ fn collect_pending(data_root: &str, workspace: &WatchBotWorkspaceFile) -> Vec<Di
         None
     } else {
         let _lock = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        Some(read_file(data_root))
+        match read_file_checked(data_root) {
+            Ok(file) => Some(file),
+            Err(_) => return Vec::new(), // 손상된 설정은 발송하지 않고 다음 커밋에서 다시 읽는다.
+        }
     };
     let mut guard = ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -759,6 +786,10 @@ fn enqueue(items: Vec<DispatchItem>, tx: &mpsc::Sender<DispatchItem>, data_root:
 }
 
 fn sender() -> Option<mpsc::Sender<DispatchItem>> {
+    #[cfg(test)]
+    if let Some(tx) = TEST_SENDER.with(|cell| cell.borrow().clone()) {
+        return Some(tx);
+    }
     let mut guard = SENDER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(tx) = guard.as_ref() {
         if !tx.is_closed() {
@@ -804,7 +835,13 @@ fn success_status(status: &mut ChannelStatus, now: &str) {
 async fn process_item(item: &DispatchItem, policy: NetPolicy, telegram_base: &str) {
     let config = {
         let _lock = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        read_file(&item.data_root)
+        match read_file_checked(&item.data_root) {
+            Ok(file) => file,
+            Err(_) => {
+                tracing::warn!("notification settings unreadable; alert not sent");
+                return;
+            }
+        }
     };
     if item.seq <= config.last_dispatched_event_seq {
         return;
@@ -823,7 +860,10 @@ async fn process_item(item: &DispatchItem, policy: NetPolicy, telegram_base: &st
         }
     }
     let _lock = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut file = read_file(&item.data_root);
+    let Ok(mut file) = read_file_checked(&item.data_root) else {
+        tracing::warn!("notification settings unreadable; status not saved");
+        return;
+    };
     let now = now_rfc3339();
     match webhook_result {
         Some(Ok(())) => success_status(&mut file.webhook_status, &now),

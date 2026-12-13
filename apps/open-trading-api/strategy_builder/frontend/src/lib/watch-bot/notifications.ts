@@ -50,18 +50,18 @@ export function alertText(event: WatchBotEvent): { title: string; body: string }
 
 /**
  * 대시보드 폴링 결과에서 새 알림 이벤트만 고른다. 첫 호출은 기준선만 잡고 아무것도 돌려주지 않아
- * 화면을 처음 열 때 과거 이벤트가 쏟아지지 않는다. 순번은 숫자로 비교한다(문자열 정렬 금지).
+ * 화면을 처음 열 때 과거 이벤트가 쏟아지지 않는다. 첫 폴링이 빈 배열이어도 기준선(0)을 확정해, 그 직후
+ * 처음 들어오는 실제 알림이 기준선으로 삼켜지지 않는다. 순번은 숫자로 비교한다(문자열 정렬 금지).
  */
 export function pickFreshAlerts(
   events: readonly WatchBotEvent[] | undefined,
   cursor: AlertCursor,
 ): { fresh: WatchBotEvent[]; cursor: AlertCursor } {
-  const numbered = (events ?? []).filter(
+  // 아직 대시보드를 받지 못했거나 구 백엔드(필드 없음)면 기준선을 정하지 않는다.
+  if (events === undefined) return { fresh: [], cursor };
+  const numbered = events.filter(
     (event): event is WatchBotEvent & { seq: number } => typeof event.seq === "number",
   );
-  if (numbered.length === 0 && !cursor.initialized) {
-    return { fresh: [], cursor };
-  }
   const maxSeq = numbered.reduce((max, event) => Math.max(max, event.seq), cursor.lastSeq);
   if (!cursor.initialized) {
     return { fresh: [], cursor: { initialized: true, lastSeq: maxSeq } };

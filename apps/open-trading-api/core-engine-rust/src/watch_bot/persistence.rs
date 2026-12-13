@@ -578,7 +578,7 @@ pub(super) fn load_all_workspaces(data_root: &str) -> WorkspaceLoadReport {
         .filter_map(|e| e.seq)
         .max()
         .unwrap_or(0);
-    super::lifecycle::seed_event_seq(max_seq);
+    super::lifecycle::seed_event_seq(max_seq.max(super::notifier::load_dispatched_cursor(data_root)));
     report
 }
 
@@ -641,6 +641,24 @@ pub(super) fn save_workspace_file_with_head(
     data_root: &str,
     workspace: &mut WatchBotWorkspaceFile,
 ) -> std::io::Result<()> {
+    let _seq_order = event_seq_commit_lock();
+    super::lifecycle::assign_pending_event_seqs(workspace);
+    save_workspace_file_with_head_inner(data_root, workspace)?;
+    super::notifier::after_commit(data_root, workspace);
+    Ok(())
+}
+
+/// 순번 부여 → 저장 → 알림 큐 투입을 프로세스 전체에서 한 번에 하나씩 하게 해, 다른 워크스페이스가 더 큰
+/// 순번을 먼저 큐에 올려 작은 순번의 알림이 커서 아래로 떨어지는 일을 막는다.
+fn event_seq_commit_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn save_workspace_file_with_head_inner(
+    data_root: &str,
+    workspace: &mut WatchBotWorkspaceFile,
+) -> std::io::Result<()> {
     let raw_value = workspace_persistence_value(workspace)?;
     let typed_sha256 = workspace_value_hash(&raw_value)?;
     let chain_sha256 = bytes_sha256(&serde_json::to_vec_pretty(&raw_value)?);
@@ -652,7 +670,6 @@ pub(super) fn save_workspace_file_with_head(
         typed_sha256,
         delta_records: 0,
     });
-    super::notifier::after_commit(data_root, workspace);
     Ok(())
 }
 
@@ -1410,7 +1427,7 @@ fn save_workspace_delta_at(
         &after.workspace_kind,
     );
     if !path.exists() {
-        return save_workspace_file_with_head(data_root, after);
+        return save_workspace_file_with_head_inner(data_root, after);
     }
     let before_value = workspace_persistence_value(before)?;
     let after_value = workspace_persistence_value(after)?;
@@ -1606,6 +1623,8 @@ pub(super) fn save_workspace_file_or_restore_locked(
     durable_snapshot: WatchBotWorkspaceFile,
 ) -> Result<(), String> {
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::Persistence);
+    let _seq_order = event_seq_commit_lock();
+    super::lifecycle::assign_pending_event_seqs(workspace);
     if let Err(error) = save_workspace_delta(data_root, &durable_snapshot, workspace) {
         *workspace = durable_snapshot;
         tracing::warn!(%error, "workspace durable commit failed; in-memory state restored");

@@ -89,6 +89,9 @@ export function WatchBotNotificationSettingsView(props: ViewProps) {
       <div className="ds-card-head">
         <strong>외부 알림 (웹훅·텔레그램)</strong>
       </div>
+      <p className="ds-caption" style={{ margin: "0 0 8px", fontWeight: 600 }}>
+        이 설정은 모든 워치봇 작업 공간(모의·실전)에 공용으로 적용됩니다. 한 곳에서 바꾸면 다른 작업 공간의 알림에도 같은 채널·유형이 쓰입니다.
+      </p>
       <p className="ds-caption" style={{ margin: "0 0 8px" }}>
         체결·거절·보호 청산·서킷·매수 중지·전체 주문 중지·시스템 오류를 알립니다. 본문에는 종목·작업명·가격·수량·사유·시각만
         담기며 계좌번호·잔고·키는 보내지 않습니다. URL·토큰은 저장 후 마스킹으로만 표시됩니다.

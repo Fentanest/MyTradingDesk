@@ -1619,6 +1619,12 @@ pub struct WatchBotEvent {
     pub price: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantity: Option<u64>,
+    /// 새로 만든 이벤트: 저장(커밋) 시점에 순번을 받는다. 디스크에서 읽은 이벤트는 항상 false.
+    #[serde(skip)]
+    pub(super) needs_seq: bool,
+    /// 같은 이벤트의 로컬 사본·저장본을 짝짓는 메모리 전용 표식(0 = 없음).
+    #[serde(skip)]
+    pub(super) pending_token: u64,
 }
 
 /// 요청 DTO 전용: 최상위 오타 키는 `deny_unknown_fields` 로 거절한다. 영속 `WatchBotJobConfig` 와

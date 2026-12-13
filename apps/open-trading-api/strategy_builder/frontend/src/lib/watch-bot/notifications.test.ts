@@ -43,13 +43,17 @@ test("새 이벤트만 순번 오름차순으로 한 번 알린다(숫자 비교
   assert.deepEqual(again.fresh, []);
 });
 
-test("이벤트가 아직 없는 첫 폴링 뒤 생긴 이벤트도 기준선 이후면 알린다", () => {
+test("첫 폴링이 빈 배열이어도 기준선을 확정해 직후 첫 알림이 삼켜지지 않는다", () => {
   const empty = pickFreshAlerts([], initialAlertCursor());
-  assert.equal(empty.cursor.initialized, false);
-  const seeded = pickFreshAlerts(undefined, empty.cursor);
-  assert.equal(seeded.cursor.initialized, false);
-  // 이벤트가 하나도 없던 상태에서 처음 보이는 이벤트는 기준선으로만 쓴다(스팸 방지).
-  assert.deepEqual(pickFreshAlerts([ev(5)], seeded.cursor).fresh, []);
+  assert.deepEqual(empty.cursor, { initialized: true, lastSeq: 0 });
+  const first = pickFreshAlerts([ev(5)], empty.cursor);
+  assert.deepEqual(first.fresh.map((e) => e.seq), [5]);
+});
+
+test("대시보드 미수신(undefined)이면 기준선을 정하지 않는다", () => {
+  const unloaded = pickFreshAlerts(undefined, initialAlertCursor());
+  assert.equal(unloaded.cursor.initialized, false);
+  assert.deepEqual(pickFreshAlerts([ev(7)], unloaded.cursor).fresh, [], "첫 실제 폴링은 기준선만 잡는다");
 });
 
 test("seq 없는 레거시 이벤트와 알림 분류 없는 이벤트는 알리지 않는다", () => {
@@ -113,5 +117,6 @@ test("설정 화면은 마스킹 값만 보여 주고 입력칸은 비밀번호 
   );
   for (const part of ["http…(60)", "1234…(46)", "-100…(14)", "HTTPS 웹훅 사용", "텔레그램 봇 사용", "주문 체결", "시스템 오류", "URL 삭제"]) assert.ok(html.includes(part), part);
   assert.ok(html.includes('type="password"'));
+  assert.ok(html.includes("모든 워치봇 작업 공간(모의·실전)에 공용"));
   assert.ok(!html.includes('value="https') && !html.includes("123456789"));
 });
