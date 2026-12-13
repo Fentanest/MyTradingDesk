@@ -168,6 +168,8 @@ export function buildWatchBotJobRequest({
     limit_slippage_cap_pct:
       values.orderPriceType === "limit" ? values.limitSlippageCapPct : null,
     approval_mode: values.approvalMode,
+    allow_auto_protective_exit:
+      values.approvalMode === "manual" && values.allowAutoProtectiveExit,
     execution_policy: {
       limit_timeout_seconds:
         values.orderPriceType === "limit" && values.limitTimeoutSeconds > 0

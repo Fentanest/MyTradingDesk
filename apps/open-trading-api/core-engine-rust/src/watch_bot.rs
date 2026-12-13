@@ -232,4 +232,8 @@ mod equity_pct_stop_tests;
 #[path = "watch_bot/u7_legacy_activation_tests.rs"]
 mod u7_legacy_activation_tests;
 
+#[cfg(test)]
+#[path = "watch_bot/w1_safety_tests.rs"]
+mod w1_safety_tests;
+
 mod effective_policy;

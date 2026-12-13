@@ -258,9 +258,13 @@ mod tests {
             .and_utc()
             .timestamp();
         let first = stale - 500 * 86400;
+        // W1/B1: dry-run honours the stale-candle gate like live orders, so the
+        // N7-F quote outage/recovery runs on a fresh previous-session daily bar.
+        // The stale-bar block is asserted in w1_safety_tests.
+        let fresh_bar = previous.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
         std::fs::write(
             root.join("candle-store/krx/D/005930.csv"),
-            format!("{first},90,90,90,90,10\n{stale},90,90,90,90,10\n"),
+            format!("{first},90,90,90,90,10\n{stale},90,90,90,90,10\n{fresh_bar},90,90,90,90,10\n"),
         )
         .unwrap();
         // Explicit test state: no credential loader, broker auth, updater or supervisor.
@@ -390,11 +394,11 @@ mod tests {
             assert_eq!(
                 forced.fills.len(),
                 usize::from(enabled),
-                "force exit needs a fresh quote, never fresh candles"
+                "force exit needs a fresh quote, fresh candles never stand in for it"
             );
         }
         assert_eq!(non_get.load(Ordering::SeqCst), 0);
-        println!("N7-F force-exit actual mock: no quote fills=0, fresh quote with stale candles fills=1; broker_requests=0");
+        println!("N7-F force-exit actual mock: no quote fills=0, fresh quote fills=1; broker_requests=0");
         let fresh_end = previous.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
         std::fs::write(
             root.join("candle-store/krx/D/005930.csv"),

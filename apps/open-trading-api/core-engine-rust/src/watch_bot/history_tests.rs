@@ -1754,7 +1754,14 @@ async fn l2_72_forming_bar_is_excluded_from_held_correlation() {
     // window to a 1.000 correlation against the held series.
     let outcome = l2_72_correlation_cycle(true, false, false).await;
     assert_eq!(outcome.action, "BUY");
-    assert_eq!(outcome.fills, 1, "closed-prefix correlation must pass: {:?}", outcome.message);
+    // W1/B1: dry-run now honours the order-time freshness gate like a live order, and
+    // this mock history carries no forming-bar source receipt. Passing correlation
+    // therefore shows as that gate's block (never as a correlation block).
+    assert_eq!(outcome.fills, 0);
+    assert!(
+        outcome.message.as_deref().is_some_and(|message| message.contains("형성 중 봉의 원천 수신 시각 없음")),
+        "closed-prefix correlation must pass and reach the order-time gate: {:?}", outcome.message
+    );
     assert!(
         outcome.message.as_deref().is_none_or(|message| !message.contains("상관")),
         "correlation must not block: {:?}",

@@ -832,4 +832,34 @@ test("validateWatchBotJobForm: 50 stocks pass, 51 blocked with count and limit",
   const over = validateWatchBotJobForm(validInput({ stockCount: 51 })).stocks ?? "";
   assert.match(over, /최대 50종목/);
   assert.match(over, /51종목/);
+
+test("U1 allow_auto_protective_exit: 기본 false, 수동 승인에서만 켜진 값이 페이로드로 간다", () => {
+  const serialize = (values: ReturnType<typeof buildInitialFormState>) =>
+    JSON.parse(JSON.stringify(buildWatchBotJobRequest({
+      kind: "live-order",
+      values,
+      strategy: S8UI_STRATEGY,
+      params: {},
+      enabled: false,
+      liveConfirmed: false,
+    })));
+  const defaults = buildInitialFormState();
+  assert.equal(defaults.allowAutoProtectiveExit, false);
+  assert.equal(serialize(defaults).allow_auto_protective_exit, false);
+  assert.equal(
+    serialize({ ...defaults, allowAutoProtectiveExit: true }).allow_auto_protective_exit,
+    true,
+  );
+  // 자동 승인 모드에서는 이 옵션이 의미가 없어 켜진 채 저장되지 않는다.
+  assert.equal(
+    serialize({ ...defaults, approvalMode: "automatic", allowAutoProtectiveExit: true })
+      .allow_auto_protective_exit,
+    false,
+  );
+  assert.equal(watchBotJobConfigToFormValues(makeConfig()).allowAutoProtectiveExit, false);
+  assert.equal(
+    watchBotJobConfigToFormValues(makeConfig({ allow_auto_protective_exit: true }))
+      .allowAutoProtectiveExit,
+    true,
+  );
 });

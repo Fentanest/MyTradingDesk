@@ -76,6 +76,7 @@ pub(super) fn job_summary(job: &WatchBotPersistedJob) -> WatchBotJobSummary {
         risk_policy: job.config.risk_policy.clone(),
         risk_usage: job.runtime.risk_usage.clone(),
         approval_mode: job.config.approval_mode.clone(),
+        allow_auto_protective_exit: job.config.allow_auto_protective_exit,
         approval_policy_version: job.config.approval_policy_version,
         approval_policy_status: super::approval::policy_status(job).to_string(),
         execution_policy: job.config.execution_policy.clone(),

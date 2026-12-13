@@ -273,10 +273,10 @@ impl EffectiveRiskPolicy {
             return None;
         }
         if self.protective_stop_price.filter(|p| p.is_finite() && *p > 0.0).is_some_and(|p| price <= p) {
-            return Some("보호 손절가 도달");
+            return Some(PROTECTIVE_STOP_REASON);
         }
         if self.protective_take_profit_price.filter(|p| p.is_finite() && *p > 0.0).is_some_and(|p| price >= p) {
-            return Some("보호 익절가 도달");
+            return Some(PROTECTIVE_TAKE_PROFIT_REASON);
         }
         if !self.allow_overnight && self.force_exit.zip(minutes).is_some_and(|(force, now)| now >= force) {
             return Some("FORCE_SELL");
@@ -289,3 +289,8 @@ impl EffectiveRiskPolicy {
             && self.entry_before.is_none_or(|x| minutes <= x)
     }
 }
+
+/// Typed reasons returned by [`EffectiveRiskPolicy::priority_exit`]; callers
+/// distinguish stop from target by these constants, never by free-form text.
+pub const PROTECTIVE_STOP_REASON: &str = "보호 손절가 도달";
+pub const PROTECTIVE_TAKE_PROFIT_REASON: &str = "보호 익절가 도달";

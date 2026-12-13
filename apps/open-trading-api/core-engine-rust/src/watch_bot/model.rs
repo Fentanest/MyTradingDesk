@@ -440,6 +440,8 @@ pub struct WatchBotJobConfig {
     /// bypasses the ordinary risk, liquidity, session, or dedupe gates.
     #[serde(default = "default_approval_mode")]
     pub approval_mode: String,
+    #[serde(default)]
+    pub allow_auto_protective_exit: bool,
     /// Version 0 means the job predates the safe-default approval contract and
     /// requires an operator admission. New jobs are written at version 1.
     #[serde(default)]
@@ -1701,6 +1703,8 @@ pub struct UpsertWatchBotJobRequest {
     #[serde(default = "default_approval_mode")]
     pub approval_mode: String,
     #[serde(default)]
+    pub allow_auto_protective_exit: bool,
+    #[serde(default)]
     pub execution_policy: WatchBotExecutionPolicy,
     #[serde(default = "default_paper_starting_cash")]
     pub paper_starting_cash: u64,
@@ -1943,6 +1947,8 @@ pub struct WatchBotJobSummary {
     #[serde(default)]
     pub risk_usage: WatchBotRiskUsage,
     pub approval_mode: String,
+    #[serde(default)]
+    pub allow_auto_protective_exit: bool,
     pub approval_policy_version: u32,
     pub approval_policy_status: String,
     pub execution_policy: WatchBotExecutionPolicy,

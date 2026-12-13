@@ -159,5 +159,7 @@ pub(super) struct PendingOrderCandidate {
     /// back to a (possibly stale) candle close because the live quote was
     /// missing. Used to gate limit live orders off a stale reference price.
     pub(super) price_is_live: bool,
+    /// W1: hard protective exit (stop/trail/break-even/time exit/force exit).
+    pub(super) is_protective_exit: bool,
 }
 

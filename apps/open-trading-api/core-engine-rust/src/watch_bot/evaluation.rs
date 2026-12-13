@@ -2213,6 +2213,12 @@ impl WatchBotManager {
                 let order_decision = protection_order_decision(row, &updated.fills, base_order_decision,
                     &signal.reason, &protect_config, protect_bull, decision_holding_qty, price_is_live,
                     force_exit_due, protective_reason, long_horizon_exit);
+                let take_profit_exit = !force_exit_due
+                    && protective_reason == Some(crate::graph_runtime::risk_policy::PROTECTIVE_TAKE_PROFIT_REASON);
+                if let OrderDecision::Ready { side: Side::Sell, signal_label: label @ ("PROTECTIVE_SELL" | "FORCE_SELL"), .. } = &order_decision {
+                    signal_key = super::protect_ledger::protective_signal_key(
+                        label, take_profit_exit, candle_ts, decision_holding_qty, &updated.fills, &stock_code);
+                }
                 let order_decision = {
                     match order_decision {
                         OrderDecision::Ready {
@@ -2730,8 +2736,14 @@ impl WatchBotManager {
                 ) {
                     continue;
                 }
+                let hard_protective_exit = match &order_decision {
+                    OrderDecision::Ready { side, signal_label, .. } => super::protect_ledger::is_hard_protective_exit(
+                        *side, row.protect.latched, signal_label, &signal.reason, take_profit_exit),
+                    _ => false,
+                };
                 if let Some(last_attempt) = row.last_attempt_at.as_deref() {
-                    if !row.protect.latched && is_within_cooldown(last_attempt, updated.config.cooldown_seconds) {
+                    if !row.protect.latched && !hard_protective_exit
+                        && is_within_cooldown(last_attempt, updated.config.cooldown_seconds) {
                         continue;
                     }
                 }
@@ -2787,6 +2799,8 @@ impl WatchBotManager {
                             holding_ratio_pct: sizing.as_ref().and_then(|s| s.holding_ratio_pct),
                             graph_state_updates: graph_post_fill_state_updates.clone(),
                             price_is_live,
+                            is_protective_exit: super::protect_ledger::is_hard_protective_exit(
+                                side, row.protect.latched, signal_label, &signal.reason, take_profit_exit),
                         });
                     }
                     OrderDecision::Blocked {
@@ -2954,8 +2968,52 @@ impl WatchBotManager {
                         continue;
                     }
                 }
-                row.last_attempt_at = Some(now_rfc3339());
+                // Freeze the evaluated candle expiry before any broker venue
+                // lookup. Every later wait and every child uses the same bound.
+                // N7-F/F1: a dry-run quote-only protection pass never waits for
+                // candle history (no history fetch, no freshness gate).
+                let quote_only_dry_run = updated.config.dry_run && protection_only;
+                let candle_inputs = if protection_only && !quote_only_dry_run {
+                    let readiness = if primary_minute_grid.is_some() {
+                        if let Some(view) = minute_views.get(&candidate.stock_code) { view.clone() } else {
+                            let view = minute_for(&candidate.stock_code, history_deadline).await;
+                            minute_views.insert(candidate.stock_code.clone(), view.clone());
+                            view
+                        }
+                    } else { Ok(None) };
+                    super::order_candle_guard::protection_inputs(
+                        &state, &candidate.stock_code, &updated.config.signal_timeframe,
+                        candle_session, feed_batch.get(&candidate.stock_code),
+                        readiness,
+                        updated.config.us_daily_signal_timing,
+                    ).await
+                } else {
+                    candidate.candle_inputs.clone()
+                };
+                let input_check = if quote_only_dry_run {
+                    Ok(i64::MAX)
+                } else {
+                    candle_inputs.valid_until(
+                        &state.data_root, &candidate.stock_code, candle_session,
+                        super::order_candle_guard::now(),
+                    )
+                };
+                if let Err(reason) = input_check.clone() {
+                    if !(updated.config.dry_run && protection_only) {
+                        // A blocked attempt must not start the cooldown clock.
+                        let previous_attempt = row.last_attempt_at.clone();
+                        record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
+                        row.last_attempt_at = previous_attempt;
+                        push_event(&mut updated.events, new_event("risk", "warning",
+                            Some(&row.code), Some(&row.name), reason, updated.config.dry_run, None));
+                        if matches!(candidate.side, Side::Buy) {
+                            remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
+                        }
+                        continue;
+                    }
+                }
                 if updated.config.dry_run {
+                    row.last_attempt_at = Some(now_rfc3339());
                     let before_qty = row.strategy_qty.unwrap_or_default();
                     let before_cost = row.strategy_cost_amount.unwrap_or_default();
                     let before_market = row.strategy_market_value.unwrap_or_default();
@@ -3056,37 +3114,7 @@ impl WatchBotManager {
                     continue;
                 }
 
-                // Freeze the evaluated candle expiry before any broker venue
-                // lookup. Every later wait and every child uses the same bound.
-                let candle_inputs = if protection_only {
-                    let readiness = if primary_minute_grid.is_some() {
-                        if let Some(view) = minute_views.get(&candidate.stock_code) { view.clone() } else {
-                            let view = minute_for(&candidate.stock_code, history_deadline).await;
-                            minute_views.insert(candidate.stock_code.clone(), view.clone());
-                            view
-                        }
-                    } else { Ok(None) };
-                    super::order_candle_guard::protection_inputs(
-                        &state, &candidate.stock_code, &updated.config.signal_timeframe,
-                        candle_session, feed_batch.get(&candidate.stock_code),
-                        readiness,
-                        updated.config.us_daily_signal_timing,
-                    ).await
-                } else {
-                    candidate.candle_inputs.clone()
-                };
-                let input_until = match candle_inputs.valid_until(
-                    &state.data_root, &candidate.stock_code, candle_session,
-                    super::order_candle_guard::now(),
-                ) {
-                    Ok(until) => until,
-                    Err(reason) => {
-                        record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
-                        push_event(&mut updated.events, new_event("risk", "warning",
-                            Some(&row.code), Some(&row.name), reason, false, None));
-                        continue;
-                    }
-                };
+                let Ok(input_until) = input_check else { continue };
                 // Read the exact J/NX/UN orderbook axis immediately before each live
                 // BUY. A cycle may spend time evaluating many symbols, so a snapshot
                 // captured at cycle start would already be stale here. SELL exits do
@@ -3555,6 +3583,7 @@ impl WatchBotManager {
                     &candidate.stock_code,
                     action,
                     quantity,
+                    candidate.is_protective_exit,
                 ) {
                     super::approval::ApprovalGate::Awaiting => {
                         row.last_order_status = Some("approval_pending".to_string());
@@ -3579,8 +3608,28 @@ impl WatchBotManager {
                     super::approval::ApprovalGate::Rejected => continue,
                     super::approval::ApprovalGate::Approved(approved) => {
                         quantity = quantity.min(approved);
+                        if updated.config.approval_mode != "automatic" {
+                            push_event(
+                                &mut updated.events,
+                                new_event(
+                                    "approval",
+                                    "warning",
+                                    Some(&row.code),
+                                    Some(&row.name),
+                                    format!(
+                                        "수동 승인 예외(자동 보호 청산 옵션): {} {}주를 승인 없이 전송합니다.",
+                                        candidate.signal_label, quantity
+                                    ),
+                                    false,
+                                    None,
+                                ),
+                            );
+                        }
                     }
                 }
+                // The cooldown clock starts only once the order has passed the
+                // stale-candle and approval gates, never for a blocked/awaiting one.
+                row.last_attempt_at = Some(now_rfc3339());
                 let mut protected_deadline = None;
                 if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some()
                     && row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents())
