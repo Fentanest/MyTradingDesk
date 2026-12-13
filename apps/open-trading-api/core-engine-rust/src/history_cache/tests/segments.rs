@@ -2821,11 +2821,29 @@ async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_i
     let owner = ownership::owner(&root.0, &r.key).unwrap();
     let lease = Arc::new(ownership::Lease::new(owner.clone(), Arc::new(ownership::Timing::default())));
     lease.acquire(None).await.unwrap();
+    let write_completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel::<()>();
+    let (wait_tx, wait_rx) = std::sync::mpsc::channel::<()>();
+    let wait_key = (c.owner_id.clone(), c.request_id.clone());
+    super::super::control::CANCEL_WAIT.lock().unwrap().insert(wait_key.clone(), wait_tx);
+    struct WaitGuard((String, String));
+    impl Drop for WaitGuard {
+        fn drop(&mut self) {
+            super::super::control::CANCEL_WAIT.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+    let _wait_guard = WaitGuard(wait_key);
     let work = ownership::LEASE.scope(lease.clone(), {
-        let (root_s, r2) = (root.0.clone(), r.clone());
+        let (root_s, r2, done) = (root.0.clone(), r.clone(), write_completed.clone());
         async move {
             let respond = Response::new(&r2);
-            super::super::blocking(move || segments::write_received(&root_s, &r2, &batch(9), None)).await?;
+            super::super::blocking(move || {
+                let out = segments::write_received(&root_s, &r2, &batch(9), None);
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+                let _ = exited_tx.send(());
+                out
+            })
+            .await?;
             Ok(respond)
         }
     });
@@ -2837,9 +2855,11 @@ async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_i
     // Cancel makes the request future drop; the write is still running.
     let _ = running.await;
     drop(lease);
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let waiting = tokio::task::spawn_blocking(move || wait_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+    assert!(waiting.await.unwrap(), "cancel never started waiting for the store write");
     assert!(!cancel.is_finished(), "cancel ACK returned while a store write was still running");
     assert!(owner.try_lock().is_err(), "coordinate lease released while a store write was still running");
+    assert!(!write_completed.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(std::fs::read(index_at(&dir)).unwrap(), before);
     *HOLD_WRITE.lock().unwrap() = None;
     {
@@ -2849,9 +2869,11 @@ async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_i
     }
     cancel.await.unwrap().unwrap();
     // ACK is final: the write finished first, the next owner enters, and nothing lands later.
+    assert!(write_completed.load(std::sync::atomic::Ordering::SeqCst), "ACK came before the write finished");
     let at_ack = std::fs::read(index_at(&dir)).unwrap();
+    assert_ne!(at_ack, before, "ACK came before the write reached the index");
     let _next = owner.try_lock().expect("lease must be free once the write ended");
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(exited_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "write thread never finished");
     assert_eq!(std::fs::read(index_at(&dir)).unwrap(), at_ack, "a detached write landed after the cancel ACK");
 }
 
