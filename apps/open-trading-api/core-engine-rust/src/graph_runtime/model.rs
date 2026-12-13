@@ -939,6 +939,18 @@ pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> Result<R
         Some(c) => Some(c.r_multiple.filter(|n| n.is_finite() && *n > 0.0).ok_or_else(|| invalid("take_profit.r_multiple"))?),
         None => None,
     };
+    if take_profit_r_multiple.is_some() && !risk.stop_loss.as_ref().is_some_and(|c| c.enabled) {
+        return Err(invalid("take_profit.r_multiple"));
+    }
+    if risk.time_stop.as_ref().is_some_and(|t| t.max_bars == Some(0)) {
+        return Err(invalid("time_stop.max_bars"));
+    }
+    if risk.time_stop.as_ref().is_some_and(|t| t.max_days == Some(0)) {
+        return Err(invalid("time_stop.max_days"));
+    }
+    if risk.max_scale_in_count == Some(0) {
+        return Err(invalid("max_scale_in_count"));
+    }
     let percent_of = |config: &Option<crate::parser::RiskConfig>, block: &str| -> Option<f64> {
         config.as_ref().filter(|c| c.enabled && ext_basis(block, c).is_none()).and_then(|c| c.percent)
     };

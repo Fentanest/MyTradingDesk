@@ -604,6 +604,11 @@ pub(super) fn apply_reconciled_fill_to_row(
                 Some(money.to_display(next_cost) / next_qty.max(1) as f64);
             sync_builtin_state_from_fill(row, side, previous_qty, money.to_display(fill.price));
             apply_graph_state_updates(row, &fill.graph_state_updates);
+            // The initial-entry order carries `entry_time`; a later partial fill of that same
+            // order has `previous_qty > 0` but is not a scale-in, so keep the count at 0.
+            if previous_qty > 0 && fill.graph_state_updates.contains_key(crate::graph_runtime::state::STATE_ENTRY_TIME) {
+                row.graph_state.insert(crate::graph_runtime::state::STATE_SCALE_IN_COUNT.to_string(), serde_json::Value::from(0));
+            }
             fill.realized_pnl = None;
             fill.position_qty_after = row.strategy_qty;
             -(total_cost as i64)

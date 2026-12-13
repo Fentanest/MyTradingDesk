@@ -164,3 +164,25 @@ async fn s2_exits_are_blocked_on_stale_bars_and_fill_on_fresh_bars() {
     }
     let _ = Ordering::SeqCst;
 }
+
+/// A broker that splits the initial entry order into two partial fills must not make the
+/// second partial look like a scale-in; a genuine later add (no entry stamp) still counts.
+#[test]
+fn s2_split_initial_entry_fill_does_not_count_as_scale_in() {
+    let entry_updates = BTreeMap::from([("entry_time".to_string(), serde_json::Value::from(T0))]);
+    let fill = |qty: u64, updates: BTreeMap<String, serde_json::Value>| WatchBotFill {
+        side: "BUY".into(), quantity: qty, price: 100, gross_amount: Some(100 * qty),
+        fee_amount: Some(0), tax_amount: Some(0), graph_state_updates: updates, ..Default::default()
+    };
+    let mut row = WatchBotStockRuntime::default();
+    row.strategy_qty = Some(0);
+    row.strategy_cost_amount = Some(0);
+    let count = |row: &WatchBotStockRuntime| row.graph_state.get("scale_in_count").cloned();
+    reconcile::apply_reconciled_fill_to_row(&mut row, &mut fill(4, entry_updates.clone()), WatchBotMoney::KRW);
+    assert_eq!(count(&row), Some(serde_json::Value::from(0)));
+    reconcile::apply_reconciled_fill_to_row(&mut row, &mut fill(6, entry_updates), WatchBotMoney::KRW);
+    assert_eq!(row.strategy_qty, Some(10));
+    assert_eq!(count(&row), Some(serde_json::Value::from(0)), "second partial of the initial order");
+    reconcile::apply_reconciled_fill_to_row(&mut row, &mut fill(2, BTreeMap::new()), WatchBotMoney::KRW);
+    assert_eq!(count(&row), Some(serde_json::Value::from(1)), "a real add is a scale-in");
+}
