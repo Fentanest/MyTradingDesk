@@ -22,6 +22,7 @@ COPY contracts/broker-stop-contract.json /usr/src/contracts/broker-stop-contract
 COPY contracts/order-response-contract.json /usr/src/contracts/order-response-contract.json
 COPY contracts/order-session-routing-contract.json /usr/src/contracts/order-session-routing-contract.json
 COPY contracts/us-minute-chronological-parity-v1.json /usr/src/contracts/us-minute-chronological-parity-v1.json
+COPY contracts/us-minute-daytime-inclusion-contract.json /usr/src/contracts/us-minute-daytime-inclusion-contract.json
 COPY core-engine-rust/src ./src
 RUN find src -name "*.rs" -exec touch {} + \
     && cargo build --release --locked --bin core-engine-rust
@@ -54,6 +55,7 @@ COPY contracts/order-reconcile-v1.json /app/contracts/
 COPY contracts/broker-stop-contract.json /app/contracts/
 COPY contracts/order-session-routing-contract.json /app/contracts/
 COPY contracts/us-minute-chronological-parity-v1.json /app/contracts/
+COPY contracts/us-minute-daytime-inclusion-contract.json /app/contracts/
 COPY docker/runtime-entrypoint.sh /usr/local/bin/runtime-entrypoint.sh
 COPY backtester/templates /opt/mytradingdesk/default-templates
 

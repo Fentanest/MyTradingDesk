@@ -160,13 +160,44 @@ pub(super) struct VolatilitySizingDecision {
     pub(super) quantity: u64,
 }
 
+/// Minutes per trading day of the minute input line a US stock strategy reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MinuteSessionSpan {
+    /// KR minutes and any non-chronological input: the 390-minute regular session.
+    Regular,
+    /// US pre/regular/after chronological line (`"all"`): 04:00–20:00 ET, 960 minutes a day.
+    Chronological,
+    /// D528 `daytime` selection (`"all_with_daytime"`): 20:00–20:00 ET, 1,440 minutes a day.
+    ChronologicalWithDaytime,
+}
+
+impl MinuteSessionSpan {
+    pub(super) fn of(key: &crate::history_cache::Key) -> Self {
+        if key.all_sessions_with_daytime() {
+            Self::ChronologicalWithDaytime
+        } else if key.all_sessions() {
+            Self::Chronological
+        } else {
+            Self::Regular
+        }
+    }
+
+    fn minutes_per_day(self) -> f64 {
+        match self {
+            Self::Regular => 390.0,
+            Self::Chronological => 960.0,
+            Self::ChronologicalWithDaytime => 1440.0,
+        }
+    }
+}
+
 /// Annualisation factor for close-to-close returns. Intraday factors are keyed by the
-/// stored timeframe instead of host time. `us_chronological_minute` counts the
-/// 04:00–20:00 ET line (960 minutes a day) that US stock minute bars now follow, instead
-/// of the 390-minute regular session. Unknown/calendar frames fail closed when volatility
-/// targeting is enabled.
-pub(super) fn bars_per_year_for(timeframe: &str, us_chronological_minute: bool) -> Option<f64> {
-    let session_minutes = if us_chronological_minute { 960.0 } else { 390.0 };
+/// stored timeframe instead of host time. `span` counts the minutes a day the input line
+/// holds: the 390-minute regular session, the 960-minute chronological line (04:00–20:00 ET)
+/// or the 1,440-minute line that includes the weekly-daytime session. Unknown/calendar frames
+/// fail closed when volatility targeting is enabled.
+pub(super) fn bars_per_year_for(timeframe: &str, span: MinuteSessionSpan) -> Option<f64> {
+    let session_minutes = span.minutes_per_day();
     let minutes = match timeframe.trim().to_ascii_lowercase().as_str() {
         "1m" => 1.0,
         "3m" => 3.0,
@@ -196,9 +227,9 @@ pub(super) fn volatility_target_quantity(
     target_annual_pct: f64,
     lookback: usize,
     max_scale: f64,
-    us_chronological_minute: bool,
+    span: MinuteSessionSpan,
 ) -> Result<VolatilitySizingDecision, String> {
-    let annual_bars = bars_per_year_for(timeframe, us_chronological_minute)
+    let annual_bars = bars_per_year_for(timeframe, span)
         .ok_or_else(|| "이 전략 캔들 기준은 변동성 계산을 지원하지 않습니다".to_string())?;
     if !(target_annual_pct.is_finite() && target_annual_pct > 0.0) {
         return Err("변동성 목표가 유한한 양수여야 합니다".to_string());
@@ -963,13 +994,13 @@ mod tests {
     #[test]
     fn volatility_target_scales_and_fails_closed_on_bad_series() {
         let series = candles(&[100.0, 102.0, 101.0, 104.0, 103.0, 106.0]);
-        let decision = volatility_target_quantity(&series, 100, "1d", 15.0, 5, 1.0, false).unwrap();
+        let decision = volatility_target_quantity(&series, 100, "1d", 15.0, 5, 1.0, MinuteSessionSpan::Regular).unwrap();
         assert!(decision.realised_annual_pct > 0.0);
         assert!(decision.scale > 0.0 && decision.scale <= 1.0);
         assert!(decision.quantity > 0 && decision.quantity <= 100);
-        assert!(volatility_target_quantity(&series[..3], 100, "1d", 15.0, 5, 1.0, false).is_err());
+        assert!(volatility_target_quantity(&series[..3], 100, "1d", 15.0, 5, 1.0, MinuteSessionSpan::Regular).is_err());
         assert!(
-            volatility_target_quantity(&candles(&[100.0; 6]), 100, "1d", 15.0, 5, 1.0, false).is_err()
+            volatility_target_quantity(&candles(&[100.0; 6]), 100, "1d", 15.0, 5, 1.0, MinuteSessionSpan::Regular).is_err()
         );
     }
 
@@ -1099,29 +1130,34 @@ mod tests {
 
     #[test]
     fn bars_per_year_for_counts_the_us_chronological_line_only_when_asked() {
-        for (tf, regular, chronological) in [
-            ("1m", 390.0, 960.0),
-            ("3m", 130.0, 320.0),
-            ("5m", 78.0, 192.0),
-            ("10m", 39.0, 96.0),
-            ("15m", 26.0, 64.0),
-            ("30m", 13.0, 32.0),
-            ("60m", 6.5, 16.0),
-            ("1h", 6.5, 16.0),
+        use MinuteSessionSpan::{Chronological, ChronologicalWithDaytime, Regular};
+        for (tf, regular, chronological, with_daytime) in [
+            ("1m", 390.0, 960.0, 1440.0),
+            ("3m", 130.0, 320.0, 480.0),
+            ("5m", 78.0, 192.0, 288.0),
+            ("10m", 39.0, 96.0, 144.0),
+            ("15m", 26.0, 64.0, 96.0),
+            ("30m", 13.0, 32.0, 48.0),
+            ("60m", 6.5, 16.0, 24.0),
+            ("1h", 6.5, 16.0, 24.0),
         ] {
-            assert_eq!(bars_per_year_for(tf, false), Some(252.0 * regular), "{tf} regular");
-            assert_eq!(bars_per_year_for(tf, true), Some(252.0 * chronological), "{tf} chronological");
+            assert_eq!(bars_per_year_for(tf, Regular), Some(252.0 * regular), "{tf} regular");
+            assert_eq!(bars_per_year_for(tf, Chronological), Some(252.0 * chronological), "{tf} chronological");
+            assert_eq!(bars_per_year_for(tf, ChronologicalWithDaytime), Some(252.0 * with_daytime), "{tf} with daytime");
         }
-        assert_eq!(bars_per_year_for("5m", true), Some(252.0 * 192.0));
-        assert_eq!(bars_per_year_for("5m", false), Some(252.0 * 78.0));
-        for flag in [false, true] {
-            assert_eq!(bars_per_year_for("1d", flag), Some(252.0));
-            assert_eq!(bars_per_year_for("1w", flag), Some(52.0));
-            assert_eq!(bars_per_year_for("1mo", flag), Some(12.0));
+        assert_eq!(bars_per_year_for("5m", Chronological), Some(252.0 * 192.0));
+        assert_eq!(bars_per_year_for("5m", Regular), Some(252.0 * 78.0));
+        assert_eq!(bars_per_year_for("5m", ChronologicalWithDaytime), Some(252.0 * 288.0));
+        for span in [Regular, Chronological, ChronologicalWithDaytime] {
+            assert_eq!(bars_per_year_for("1d", span), Some(252.0));
+            assert_eq!(bars_per_year_for("1w", span), Some(52.0));
+            assert_eq!(bars_per_year_for("1mo", span), Some(12.0));
         }
-        assert_eq!(bars_per_year_for("120m", false), Some(252.0 * 3.25));
-        assert_eq!(bars_per_year_for("120m", true), Some(252.0 * 8.0));
-        assert_eq!(bars_per_year_for("240m", false), Some(252.0 * 1.625));
-        assert_eq!(bars_per_year_for("240m", true), Some(252.0 * 4.0));
+        assert_eq!(bars_per_year_for("120m", Regular), Some(252.0 * 3.25));
+        assert_eq!(bars_per_year_for("120m", Chronological), Some(252.0 * 8.0));
+        assert_eq!(bars_per_year_for("120m", ChronologicalWithDaytime), Some(252.0 * 12.0));
+        assert_eq!(bars_per_year_for("240m", Regular), Some(252.0 * 1.625));
+        assert_eq!(bars_per_year_for("240m", Chronological), Some(252.0 * 4.0));
+        assert_eq!(bars_per_year_for("240m", ChronologicalWithDaytime), Some(252.0 * 6.0));
     }
 }

@@ -206,17 +206,11 @@ pub(crate) fn replay_execute_preview_with_session(
                 indicator_cache.for_prefix(plan, history, series_context), session_context.as_ref(),
             )?
         };
-        if let (Some(config), Some(context)) = (replay_session, &session_context) {
+        if let (Some(_), Some(context)) = (replay_session, &session_context) {
             if matches!(signal.action, Action::Buy) {
                 // Same entry gate as the live minute evaluation: official calendar and the
-                // selected session window. The daytime selection has no chronological
-                // input, so it never admits a new entry (matches the live order guard).
-                let blocked = if config.market_session == crate::us_session::DAYTIME {
-                    Some("주간거래 시간 · 시간순 분봉 입력 없음".to_string())
-                } else {
-                    context.entry_allowed_for_intraday_evaluation(true).err()
-                };
-                if let Some(reason) = blocked {
+                // selected session window (the D528 daytime selection included).
+                if let Some(reason) = context.entry_allowed_for_intraday_evaluation(true).err() {
                     signal.action = Action::Hold;
                     signal.position_adjustment = false;
                     signal.post_fill_state_updates = Default::default();
@@ -733,6 +727,26 @@ mod tests {
         dir
     }
 
+    /// Like [`us_calendar_root`] but the open days carry no explicit boundary override window
+    /// list (the contract's default selected-session windows apply).
+    fn us_plain_calendar_root(open: &[&str], closed: &[&str]) -> crate::test_temp::TestTempDir {
+        let dir = crate::test_temp::TestTempDir::new("w125-replay-plain");
+        let day = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        let mut entries: Vec<_> = open
+            .iter()
+            .map(|d| crate::candle_expectations::tests::entry(
+                "us", "regular", day(d), crate::candle_expectations::CalendarState::ConfirmedOpen,
+            ))
+            .collect();
+        entries.extend(closed.iter().map(|d| {
+            crate::candle_expectations::tests::entry(
+                "us", "regular", day(d), crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )
+        }));
+        crate::wts_calendar::write_fixture(dir.path(), entries);
+        dir
+    }
+
     fn et_epoch(date: &str, hour: u32, minute: u32) -> i64 {
         let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
         crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, 0).unwrap())
@@ -802,7 +816,8 @@ mod tests {
         // Official holiday: known closed -> no entry.
         let holiday = five_minute_bars("2026-11-13", (9, 30), (11, 0));
         assert_eq!(replay_in(&root, "regular", &always, &holiday).simulated_orders, 0);
-        // The daytime selection has no chronological input and never admits an entry.
+        // A `daytime` selection admits entries only inside its own ET 20:00~04:00 window
+        // (D528; pinned in `d528_replay_*`), never on a regular-hours history.
         assert_eq!(replay_in(&root, "daytime", &always, &through_open).simulated_orders, 0);
         // Without a session config the replay is untouched (KR and the unit-test default).
         let plain = replay_execute_preview_with_session(&always, "AAPL", &premarket, None, None, None, None).unwrap();
@@ -932,6 +947,111 @@ mod tests {
         assert_eq!(replay_in(&root, "regular", &plan, &candles).simulated_orders, 1);
         // The premarket selection's range is the 04:00 fold (high 502): the condition stays false.
         assert_eq!(replay_in(&root, "premarket", &plan, &candles[..66]).simulated_orders, 0);
+    }
+
+    // ---- WTS #125 piece 3 (D528): the `daytime` selection replays its own midnight-wrapping window ----
+
+    /// `count` 5m bars starting at `date` 20:00 ET (the weekly-daytime window crosses ET midnight),
+    /// volume 10 each, high `high(i)`.
+    fn night_bars(date: &str, count: i64, high: impl Fn(i64) -> f64) -> Vec<Candle> {
+        let start = et_epoch(date, 20, 0);
+        (0..count)
+            .map(|i| Candle::new(start + i * 300, 100.0, high(i), 99.0, 100.0, 10.0))
+            .collect()
+    }
+
+    #[test]
+    fn d528_replay_daytime_admits_entries_inside_its_window_across_midnight_only() {
+        // Monday 20:00 ET opens Tuesday's trading date; Tuesday is an open day.
+        let root = us_calendar_root(&["2026-11-17"], &[]);
+        let always = buy_when("state.position_state == \"flat\"");
+        // 20:00~04:00 ET = 96 bars; the bar at 03:55 completes at the premarket open.
+        let night = night_bars("2026-11-16", 96, |_| 101.0);
+        assert_eq!(replay_in(&root, "daytime", &always, &night).simulated_orders, 1);
+        // A regular-hours selection never enters on night bars (outside its window).
+        assert_eq!(replay_in(&root, "regular", &always, &night).simulated_orders, 0);
+        // The 04:00 premarket bar is outside the daytime window: no entry on it.
+        let past_window = night_bars("2026-11-16", 97, |_| 101.0);
+        assert_eq!(replay_in(&root, "daytime", &always, &past_window[96..]).simulated_orders, 0);
+        assert_eq!(replay_in(&root, "daytime", &always, &past_window[95..96]).simulated_orders, 1, "03:55 is inside");
+    }
+
+    #[test]
+    fn d528_replay_session_aggregates_run_across_et_midnight() {
+        let root = us_calendar_root(&["2026-11-17"], &[]);
+        // 10 per bar: 50 bars (04:10 ET... i.e. 00:05 ET) are needed to reach 500, so the
+        // aggregate must have carried over ET midnight (bar 48) instead of resetting there.
+        let plan = buy_when("session.volume >= 500 && state.position_state == \"flat\"");
+        let night = night_bars("2026-11-16", 96, |_| 101.0);
+        assert_eq!(replay_in(&root, "daytime", &plan, &night[..48]).simulated_orders, 0, "480 before midnight");
+        assert_eq!(replay_in(&root, "daytime", &plan, &night[..50]).simulated_orders, 1, "500 once past midnight");
+    }
+
+    #[test]
+    fn d528_replay_session_boundaries_fire_at_20_00_and_03_55() {
+        // Plain open-day entries: an entry that carries explicit US boundary overrides names its
+        // daytime windows `daytime_previous`/`daytime_current`, which the selected-session
+        // lookup in `effective_activity_windows` does not map (reported, not covered here).
+        let root = us_plain_calendar_root(&["2026-11-17"], &[]);
+        let night = night_bars("2026-11-16", 96, |_| 101.0);
+        let open = boundary_plan("session_open");
+        assert_eq!(replay_in(&root, "daytime", &open, &night[..1]).simulated_orders, 1, "the 20:00 bar opens the session");
+        assert_eq!(replay_in(&root, "daytime", &open, &night[..2]).simulated_orders, 2, "the next bar closes it");
+        assert_eq!(replay_in(&root, "daytime", &open, &night).simulated_orders, 2, "never fires twice");
+        let close = boundary_plan("session_close");
+        assert_eq!(replay_in(&root, "daytime", &close, &night[..95]).simulated_orders, 0, "03:50 is not the close");
+        assert_eq!(replay_in(&root, "daytime", &close, &night).simulated_orders, 1, "the 03:55 bar closes the session");
+    }
+
+    #[test]
+    fn d528_replay_opening_range_is_the_first_daytime_bars_from_et_20_00() {
+        let root = us_calendar_root(&["2026-11-17"], &[]);
+        // The first three 5m bars (20:00~20:15 ET) carry the range high 152; later bars stay lower.
+        let night = night_bars("2026-11-16", 96, |i| if i < 3 { 150.0 + i as f64 } else { 100.0 });
+        let plan = build_plan(
+            "bar_close".to_string(), Default::default(), Default::default(), Default::default(),
+            vec![
+                trigger("bar", "bar_close"),
+                gnode("n1", "indicator", vec![
+                    ("alias", Value::String("orb".into())),
+                    ("indicator_id", Value::String("opening_range".into())),
+                    ("output", Value::String("high".into())),
+                    ("params", serde_json::json!({"opening_bars": 3})),
+                ]),
+                gnode("cond", "condition", vec![
+                    ("mode", Value::String("expression".into())),
+                    ("expression", Value::String("orb == 152 && state.position_state == \"flat\"".into())),
+                ]),
+                action("buy", "buy"),
+            ],
+            vec![gedge("bar", "cond", None), gedge("cond", "buy", Some("true"))],
+        )
+        .expect("plan");
+        assert_eq!(replay_in(&root, "daytime", &plan, &night).simulated_orders, 1);
+    }
+
+    /// Weekend and holiday: the closed hours and a known-closed trading date never admit an entry.
+    #[test]
+    fn d528_replay_daytime_never_enters_on_a_holiday_or_the_weekend_closure() {
+        // Monday 2026-11-16 is a US holiday: Sunday 20:00 ET opens that closed trading date.
+        let root = us_calendar_root(&["2026-11-17"], &["2026-11-16"]);
+        let always = buy_when("state.position_state == \"flat\"");
+        assert_eq!(replay_in(&root, "daytime", &always, &night_bars("2026-11-15", 96, |_| 101.0)).simulated_orders, 0);
+        // The same instants on an open Monday do enter (the block is the calendar, not the clock).
+        let open_root = us_calendar_root(&["2026-11-16", "2026-11-17"], &[]);
+        assert_eq!(replay_in(&open_root, "daytime", &always, &night_bars("2026-11-15", 96, |_| 101.0)).simulated_orders, 1);
+        // Friday 20:00 ET to Sunday 20:00 ET is closed: not one entry.
+        let weekend = night_bars("2026-11-13", 100, |_| 101.0);
+        let outcome = replay_execute_preview_with_session(
+            &always, "AAPL", &weekend, None, None, None,
+            Some(ReplaySessionConfig {
+                data_root: open_root.path().to_str().unwrap(),
+                market_session: "daytime",
+                timeframe_minutes: 5,
+                chronological: true,
+            }),
+        );
+        assert!(outcome.map_or(true, |o| o.simulated_orders == 0), "weekend closure admits nothing");
     }
 }
 

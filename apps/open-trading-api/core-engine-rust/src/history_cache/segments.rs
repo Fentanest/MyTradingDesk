@@ -1512,7 +1512,7 @@ fn write_locked(
                 Ok(part) => Some(part),
                 Err(e) if unavailable(&e) => {
                     issue(root, &dir.join(&info.file), "segment_replacement", &e);
-                    if r.key.all_sessions() {
+                    if r.key.chronological_us_minutes() {
                         // A replacement page does not repair an older full
                         // coverage claim for the lost bucket.
                         let missing = bucket_span(&r.key, &bucket)?;
@@ -1597,7 +1597,7 @@ fn write_locked(
     if let Some(mut coverage) = coverage {
         coverage.complete &= batch.failure.is_none()
             && batch.pending_before.is_none()
-            && (!r.key.all_sessions() || !batch.damaged_rows)
+            && (!r.key.chronological_us_minutes() || !batch.damaged_rows)
             && batch
                 .observation
                 .as_ref()

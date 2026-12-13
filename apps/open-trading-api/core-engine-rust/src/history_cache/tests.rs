@@ -21,6 +21,7 @@ mod after_window_read;
 mod provider_received;
 mod index_board;
 mod w125_piece2;
+mod w125_piece3;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {

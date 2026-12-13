@@ -92,6 +92,23 @@ impl Key {
     pub(crate) fn all_sessions(&self) -> bool {
         self.market == "us" && self.session == "all" && self.timeframe.ends_with('m') && !self.index()
     }
+    /// D528 (#125 piece 3): the weekly-daytime-inclusive chronological line. Only a strategy that
+    /// selected the `daytime` session reads it; the desk and non-daytime strategies keep `"all"`.
+    pub(crate) fn all_sessions_with_daytime(&self) -> bool {
+        self.market == "us" && self.session == "all_with_daytime" && self.timeframe.ends_with('m') && !self.index()
+    }
+    /// Both chronological US minute lines (`"all"` 960 min/day, `"all_with_daytime"` 1,440 min/day).
+    pub(crate) fn chronological_us_minutes(&self) -> bool {
+        self.all_sessions() || self.all_sessions_with_daytime()
+    }
+    /// The single membership predicate for a bar of the chronological line this key names.
+    pub(crate) fn admits_chronological_minute_bar(&self, ts: i64, minutes: u32) -> bool {
+        if self.all_sessions_with_daytime() {
+            crate::us_minute::is_us_chronological_minute_bar_with_daytime(ts, minutes)
+        } else {
+            crate::us_minute::is_us_chronological_minute_bar(ts, minutes)
+        }
+    }
     fn validate(&self) -> Result<()> {
         if !(matches!(
             self.timeframe.as_str(),
@@ -107,7 +124,7 @@ impl Key {
                 | "W"
                 | "M"
                 | "Y"
-        ) || ((self.all_sessions() || (self.market == "us" && !self.index() && self.session == "daytime"))
+        ) || ((self.chronological_us_minutes() || (self.market == "us" && !self.index() && self.session == "daytime"))
             && self.timeframe.strip_suffix('m')
             .and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=240).contains(&n)))) {
             bail!("unsupported timeframe");
@@ -130,7 +147,7 @@ impl Key {
                 if !matches!(
                     self.session.as_str(),
                     "daytime" | "premarket" | "regular" | "after"
-                ) && !self.all_sessions() {
+                ) && !self.chronological_us_minutes() {
                     bail!("invalid US session");
                 }
                 if self.index() {
@@ -388,7 +405,7 @@ async fn fetch_chart(state: &crate::state::EngineState, request: &Request, perio
         http: provider::PAGE_HTTP.clone(),
         gateway: state.gateway_internal_url.clone(),
         coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
-        deadline: if request.key.all_sessions() {
+        deadline: if request.key.chronological_us_minutes() {
             Some(control::deadline().map(|end| end - std::time::Duration::from_millis(500))
                 .unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_secs(15)))
         } else { control::deadline() },
@@ -512,7 +529,7 @@ pub(crate) fn warmed_watch_minute_history(root: &str, request: &Request) -> Resu
         let date = provider::bar_date(&request.key, candle.ts)?;
         // A pre-existing "all" cache may still hold daytime rows. Read-side filter only:
         // the stored file is untouched, and single-session keys keep their rows as-is.
-        if request.key.all_sessions() && !provider::in_minute_window(request, candle.ts) {
+        if request.key.chronological_us_minutes() && !provider::in_minute_window(request, candle.ts) {
             continue;
         }
         if (request.from..=request.to).contains(&date) {
@@ -745,7 +762,7 @@ pub(crate) fn requires_settlement_receipt(key: &Key, timing: UsDailySignalTiming
 pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
     let (start, settlement_at) = if key.timeframe.ends_with('m') {
         let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
-        let end = if key.all_sessions() {
+        let end = if key.chronological_us_minutes() {
             crate::us_minute::chronological_minute_end(ts, minutes)
         } else {
             ts + i64::from(minutes) * 60
@@ -1043,7 +1060,7 @@ async fn read_with_intent<P: provider::Provider>(
 async fn read_owned<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
 ) -> Result<Response> {
-    if request.key.all_sessions() {
+    if request.key.chronological_us_minutes() {
         let mut response = Response::new(request);
         // The existing multi-page display protocol keeps its own acquisition
         // intent and lifecycle. C1 applies to the common desk history read.
@@ -1111,7 +1128,7 @@ async fn read_owned<P: provider::Provider>(
         response.observation = batch.observation.map(|mut observation| {
             let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe)
                 .expect("validated US minute interval");
-            observation.candles.retain(|c| crate::us_minute::is_us_chronological_minute_bar(c.ts, minutes));
+            observation.candles.retain(|c| request.key.admits_chronological_minute_bar(c.ts, minutes));
             observation
         });
         response.observation_check = check;

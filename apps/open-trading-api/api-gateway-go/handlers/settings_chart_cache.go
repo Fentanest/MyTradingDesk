@@ -189,7 +189,7 @@ func validChartViewKey(key chartCacheKey) bool {
 		usIndex = true
 	}
 	minute := strings.HasSuffix(key.Timeframe, "m")
-	all := key.Market == "us" && key.Session == "all" && minute && !usIndex
+	all := key.Market == "us" && (key.Session == "all" || key.Session == "all_with_daytime") && minute && !usIndex
 	switch key.Timeframe {
 	case "1m", "3m", "5m", "10m", "15m", "30m", "60m", "120m", "240m", "D", "W", "M", "Y":
 	default:

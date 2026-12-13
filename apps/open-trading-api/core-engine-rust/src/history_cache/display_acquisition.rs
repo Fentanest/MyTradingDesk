@@ -274,7 +274,7 @@ impl Acquisition {
                 .map(|c| observed_bar_received(&self.request, c, official.row_received.get(&c.ts).copied()))
                 .collect::<Result<_>>()?;
         }
-        let rows = if self.request.key.all_sessions() || direct_v2 {
+        let rows = if self.request.key.chronological_us_minutes() || direct_v2 {
             batch.bars.into_values().filter(|c| valid_bar(c)
                 && provider::in_minute_window(&self.request, c.ts)
                 && bar_timing(&self.request.key, c.ts).is_ok_and(|(_, end)| end <= before)).collect()
@@ -283,7 +283,7 @@ impl Acquisition {
                 && (self.request.key.market != "us" || {
                     let session = crate::us_session::at(c.ts);
                     session.trading_date.parse::<NaiveDate>().is_ok_and(|d| d >= self.request.from && d <= self.request.to)
-                        && (self.request.key.all_sessions() || (session.code != "closed" && session.code == self.request.key.session))
+                        && (self.request.key.chronological_us_minutes() || (session.code != "closed" && session.code == self.request.key.session))
                 })).collect()
         } else { vec![] };
         response.chart_acquisition = Some(crate::chart_observation::ChartAcquisition {

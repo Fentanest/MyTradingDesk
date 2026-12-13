@@ -63,6 +63,22 @@ pub(crate) fn is_us_chronological_minute_bar(start: i64, minutes: u32) -> bool {
     chronological(first.code) && chronological(last.code) && first.trading_date == last.trading_date
 }
 
+/// D528 (#125 piece 3): the chronological line of a strategy that selected `daytime`. Same shape
+/// as [`is_us_chronological_minute_bar`] with the weekly-daytime session admitted; `closed`
+/// (Friday 20:00 ET to Sunday 19:59 ET) and bars that straddle a trading-date boundary stay out.
+pub(crate) fn is_us_chronological_minute_bar_with_daytime(start: i64, minutes: u32) -> bool {
+    let end = chronological_minute_end(start, minutes);
+    let first = us_session::at(start);
+    let last = us_session::at(end - 1);
+    let chronological = |code| {
+        matches!(
+            code,
+            us_session::DAYTIME | us_session::PREMARKET | us_session::REGULAR | us_session::AFTER
+        )
+    };
+    chronological(first.code) && chronological(last.code) && first.trading_date == last.trading_date
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +272,136 @@ mod tests {
             assert_eq!(is_us_chronological_minute_bar(at(start), minutes), expected, "{start} {minutes}m");
         }
         assert_eq!(chronological_minute_end(at("2024-07-01T19:56:00-04:00"), 5), at("2024-07-01T20:01:00-04:00"));
+    }
+
+    const DAYTIME_CONTRACT: &str = include_str!("../../contracts/us-minute-daytime-inclusion-contract.json");
+
+    /// D528 sibling contract, byte-identical to BT `#106`: all 23 cases, unconditionally.
+    #[test]
+    fn daytime_inclusion_contract_cases_match_both_predicates() {
+        let contract: serde_json::Value = serde_json::from_str(DAYTIME_CONTRACT).unwrap();
+        let cases = contract["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 23);
+        for case in cases {
+            let id = case["id"].as_str().unwrap();
+            let start = parity_epoch(case["start_et"].as_str().unwrap());
+            let minutes = case["minutes"].as_u64().unwrap() as u32;
+            let state = us_session::at(start);
+            assert_eq!(state.code, case["expected_session_code"].as_str().unwrap(), "{id}");
+            assert_eq!(state.trading_date, case["expected_trading_date"].as_str().unwrap(), "{id}");
+            assert_eq!(
+                is_us_chronological_minute_bar_with_daytime(start, minutes),
+                case["include_when_daytime"].as_bool().unwrap(),
+                "{id} with daytime",
+            );
+            assert_eq!(
+                is_us_chronological_minute_bar(start, minutes),
+                case["include_when_non_daytime"].as_bool().unwrap(),
+                "{id} without daytime",
+            );
+        }
+        // N-r5-2: the DST Sunday early morning is closed for both modes, the effective daytime
+        // rows are Sunday 20:00 ET and the Monday 03:55 ET that follows.
+        for id in [
+            "dst_spring_sunday_0155_est_5m_closed", "dst_spring_sunday_0355_edt_5m_closed",
+            "dst_fall_sunday_0355_est_5m_closed",
+        ] {
+            let case = cases.iter().find(|c| c["id"] == id).unwrap();
+            assert_eq!(case["include_when_daytime"], false, "{id}");
+            assert_eq!(case["include_when_non_daytime"], false, "{id}");
+        }
+        for id in [
+            "dst_spring_sunday_2000_edt_5m_daytime", "dst_spring_monday_0355_edt_5m_daytime",
+            "dst_fall_sunday_2000_est_5m_daytime", "dst_fall_monday_0355_est_5m_daytime",
+        ] {
+            let case = cases.iter().find(|c| c["id"] == id).unwrap();
+            assert_eq!(case["include_when_daytime"], true, "{id}");
+            assert_eq!(case["include_when_non_daytime"], false, "{id}");
+        }
+    }
+
+    /// The Monday 20:00 ET to Tuesday 04:00 ET rows cross ET midnight; both filters produce the
+    /// contract SHA-256 and the daytime session volume matches BT `historical_session_series`.
+    #[test]
+    fn daytime_midnight_wrap_parity_matches_contract_hashes_and_session_volume() {
+        use crate::candle::Candle;
+        let contract: serde_json::Value = serde_json::from_str(DAYTIME_CONTRACT).unwrap();
+        let parity = &contract["daytime_midnight_wrap_parity"];
+        let minutes = parity["minutes"].as_u64().unwrap() as u32;
+        let rows = parity["rows"].as_array().unwrap();
+        for (with_daytime, include_key, digest_key) in [
+            (true, "include_when_daytime", "expected_sha256_daytime"),
+            (false, "include_when_non_daytime", "expected_sha256_non_daytime"),
+        ] {
+            let mut bytes = Vec::new();
+            let mut bars = Vec::new();
+            let mut expected_volumes = Vec::new();
+            for row in rows {
+                let start = parity_epoch(row["start_et"].as_str().unwrap());
+                let kept = if with_daytime {
+                    is_us_chronological_minute_bar_with_daytime(start, minutes)
+                } else {
+                    is_us_chronological_minute_bar(start, minutes)
+                };
+                assert_eq!(kept, row[include_key].as_bool().unwrap(), "{} {digest_key}", row["start_et"]);
+                if !kept {
+                    continue;
+                }
+                let visible = parity_epoch(row["visible_et"].as_str().unwrap());
+                assert_eq!(visible, start + i64::from(minutes) * 60);
+                assert!(visible <= parity_epoch(parity["as_of_et"].as_str().unwrap()));
+                let ohlcv: Vec<f64> = row["ohlcv"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                bytes.extend_from_slice(&start.to_le_bytes());
+                bytes.extend_from_slice(&visible.to_le_bytes());
+                for value in &ohlcv {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                bars.push(Candle::new(start, ohlcv[0], ohlcv[1], ohlcv[2], ohlcv[3], ohlcv[4]));
+                expected_volumes.push(row["daytime_session_volume"].as_f64());
+            }
+            assert_eq!(crate::calendar_contract::hash(&bytes), parity[digest_key].as_str().unwrap(), "{digest_key}");
+            if with_daytime {
+                let state = std::collections::BTreeMap::from([
+                    ("__n2_session_timezone".to_string(), serde_json::json!("America/New_York")),
+                    ("__n2_market_session".to_string(), serde_json::json!("daytime")),
+                ]);
+                let volumes = crate::graph_runtime::expression::historical_session_series(&bars, "volume", &state);
+                assert_eq!(volumes.len(), expected_volumes.len());
+                for (volume, want) in volumes.iter().zip(&expected_volumes) {
+                    match want {
+                        Some(want) => assert_eq!(volume, want),
+                        None => assert!(volume.is_nan(), "{volume}"),
+                    }
+                }
+                assert_eq!(
+                    volumes.iter().map(|v| if v.is_nan() { None } else { Some(*v) }).collect::<Vec<_>>(),
+                    vec![None, Some(10.0), Some(25.0), Some(45.0), Some(52.0), None],
+                );
+            }
+        }
+    }
+
+    /// R7: the sibling contract replaces only the v1 `daytime` order window; v1 itself stays
+    /// untouched and still lists `daytime` as an excluded window.
+    #[test]
+    fn daytime_inclusion_supersedes_only_the_v1_daytime_order_window() {
+        let sibling: serde_json::Value = serde_json::from_str(DAYTIME_CONTRACT).unwrap();
+        let v1: serde_json::Value = serde_json::from_str(PARITY_CONTRACT).unwrap();
+        assert_eq!(sibling["supersedes"]["file"], "us-minute-chronological-parity-v1.json");
+        assert_eq!(sibling["supersedes"]["order_windows"], serde_json::json!(["daytime"]));
+        assert_eq!(sibling["supersedes"]["decision"], "D528");
+        let v1_windows: Vec<&str> = v1["order_windows"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(v1_windows.contains(&"daytime"));
+        let modes = sibling["strategy_input_modes"].as_object().unwrap();
+        for (window, mode) in modes {
+            let daytime = window == "daytime";
+            assert_eq!(mode["daytime_included"], daytime, "{window}");
+            assert_eq!(mode["minutes_per_day"], if daytime { 1440 } else { 960 }, "{window}");
+            assert_eq!(
+                mode["history_cache_session"],
+                if daytime { "all_with_daytime" } else { "all" },
+                "{window}",
+            );
+        }
     }
 }

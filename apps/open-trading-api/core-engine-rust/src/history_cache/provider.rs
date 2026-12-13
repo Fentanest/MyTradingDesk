@@ -145,7 +145,7 @@ impl BrokerProvider {
         let Some(p) = store.get(&id) else { return Ok(None) };
         if p.day < r.from || p.day > r.to || day.is_some_and(|d| d != p.day)
             || matches!(&p.cursor, MinuteCursor::Ls { from, .. }
-                if Some(*from) != if matches!(r.key.session.as_str(), "daytime" | "all") { r.from.pred_opt() } else { Some(r.from) })
+                if Some(*from) != if matches!(r.key.session.as_str(), "daytime" | "all" | "all_with_daytime") { r.from.pred_opt() } else { Some(r.from) })
         {
             return Ok(None);
         }
@@ -325,7 +325,7 @@ fn local_ts(d: &str, t: &str, zone: chrono_tz::Tz) -> std::result::Result<i64, F
 }
 pub(super) fn bar_date(key: &Key, ts: i64) -> Result<NaiveDate> {
     let instant = DateTime::from_timestamp(ts, 0).context("invalid bar timestamp")?;
-    Ok(if key.all_sessions() {
+    Ok(if key.chronological_us_minutes() {
         // Desk range bounds are trading dates; evening belongs to the next date.
         NaiveDate::parse_from_str(&crate::us_session::at(ts).trading_date, "%Y-%m-%d")?
     } else if key.timeframe.ends_with('m') {
@@ -403,7 +403,7 @@ fn end_of_received(r: &Request, batch: &Batch) -> NaiveDate {
 impl BrokerProvider {
     fn page_deadline(&self, r: &Request) -> Option<tokio::time::Instant> {
         super::control::PAGE_END.try_with(|&end| {
-            if r.key.all_sessions() { end - std::time::Duration::from_millis(500) } else { end }
+            if r.key.chronological_us_minutes() { end - std::time::Duration::from_millis(500) } else { end }
         }).ok().or(self.deadline)
     }
 
@@ -914,7 +914,7 @@ impl BrokerProvider {
         let coordinator_failure = || if repair { Failure { health: Health::QueryFailed, reason: "minute_repair_coordinator_unavailable" }} else { Failure::query() };
         let coordinator = self.coordinator.as_ref().ok_or_else(coordinator_failure)?;
         let minute = r.key.timeframe.ends_with('m');
-        let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all") {
+        let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all" | "all_with_daytime") {
             r.from.pred_opt().ok_or_else(Failure::invalid)?
         } else {
             r.from
@@ -1140,8 +1140,8 @@ impl BrokerProvider {
                 tail_reached = tail_since.is_some_and(|since| parsed.iter().any(|c| c.ts <= since));
                 let parse_errors = rows.len().saturating_sub(parsed.len());
                 let empty_page = parsed.is_empty();
-                if r.key.all_sessions() {
-                    parsed.retain(|c| crate::us_minute::is_us_chronological_minute_bar(c.ts, n));
+                if r.key.chronological_us_minutes() {
+                    parsed.retain(|c| r.key.admits_chronological_minute_bar(c.ts, n));
                 }
                 if let Some(observation) = batch.observation.as_mut() {
                     // Rechecked head rows validate saved anchors; their new values
@@ -1270,9 +1270,9 @@ impl BrokerProvider {
 
 pub(super) fn in_minute_window(r: &Request, ts: i64) -> bool {
     bar_date(&r.key, ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
-        && if r.key.all_sessions() {
+        && if r.key.chronological_us_minutes() {
             crate::candle_time::minute_ncnt(&r.key.timeframe)
-                .is_some_and(|n| crate::us_minute::is_us_chronological_minute_bar(ts, n))
+                .is_some_and(|n| r.key.admits_chronological_minute_bar(ts, n))
         } else {
             r.key.market != "us" || crate::us_session::at(ts).code == r.key.session
         }
