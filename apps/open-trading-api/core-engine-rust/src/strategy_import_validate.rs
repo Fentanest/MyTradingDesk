@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::graph_runtime::model::{
-    build_plan_from_builder_state, build_plan_from_strategy, builder_policy_document,
+    build_plan_from_builder_state, builder_policy_document,
 };
 use crate::graph_runtime::risk_policy::{EffectiveRiskPolicy, JobRiskPolicy};
 use crate::parser::{self, KisStrategy, ValidationReport, ValidationSummary};
@@ -61,16 +61,8 @@ pub(crate) fn validate_import_yaml(yaml: &str) -> ValidationReport {
     let mut warnings = report.warnings.clone();
     if check_risk_policy(&doc, &mut errors, &mut warnings).is_some() {
         let overrides = BTreeMap::new();
-        match build_plan_from_strategy(&doc, &overrides) {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let legacy = strategy::ensure_strategy_runtime_supported(&doc)
-                    .and_then(|_| strategy::conditions_from_strategy_staged_with_params(&doc, &overrides).map(|_| ()));
-                if let Err(err) = legacy {
-                    push_unique(&mut errors, err);
-                }
-            }
-            Err(err) => push_unique(&mut errors, err),
+        if let Err(err) = strategy::build_strategy_execution(&doc, &overrides) {
+            push_unique(&mut errors, err);
         }
     }
     finish(errors, warnings, report.summary)

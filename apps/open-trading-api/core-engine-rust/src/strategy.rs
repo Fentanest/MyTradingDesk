@@ -15,6 +15,29 @@ use crate::parser::KisStrategy;
 mod observation;
 pub use observation::evaluate_staged_observed;
 
+/// 전략이 실제로 어떤 실행 계획으로 만들어지는가. 워치봇 작업(`decision.rs`)과
+/// 가져오기 검증(`strategy_import_validate.rs`)이 같은 함수로 만든다.
+pub(crate) enum StrategyExecution {
+    Graph(Box<crate::graph_runtime::model::RuntimeGraphPlan>),
+    Legacy {
+        entry: Option<Condition>,
+        trading: Option<Condition>,
+        exit: Option<Condition>,
+    },
+}
+
+pub(crate) fn build_strategy_execution(
+    doc: &KisStrategy,
+    params: &BTreeMap<String, Value>,
+) -> Result<StrategyExecution, String> {
+    if let Some(plan) = crate::graph_runtime::model::build_plan_from_strategy(doc, params)? {
+        return Ok(StrategyExecution::Graph(Box::new(plan)));
+    }
+    ensure_strategy_runtime_supported(doc)?;
+    let (entry, trading, exit) = conditions_from_strategy_staged_with_params(doc, params)?;
+    Ok(StrategyExecution::Legacy { entry, trading, exit })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Action {
     #[serde(rename = "BUY")]

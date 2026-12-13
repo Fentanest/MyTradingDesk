@@ -1262,16 +1262,21 @@ pub(crate) async fn credentials_for_request(
     auth.credentials(mode, "execution").await
 }
 
+pub(crate) fn load_strategy_raw(state: &EngineState, id: &str) -> anyhow::Result<String> {
+    for path in strategy_candidates(&state.data_root, id) {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            return Ok(raw);
+        }
+    }
+    anyhow::bail!("전략을 찾을 수 없습니다: {}", id)
+}
+
 pub(crate) fn load_strategy_doc(
     state: &EngineState,
     id: &str,
 ) -> anyhow::Result<parser::KisStrategy> {
-    for path in strategy_candidates(&state.data_root, id) {
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            return parser::parse_yaml_str(&raw).map_err(|e| anyhow::anyhow!(e.to_string()));
-        }
-    }
-    anyhow::bail!("전략을 찾을 수 없습니다: {}", id)
+    let raw = load_strategy_raw(state, id)?;
+    parser::parse_yaml_str(&raw).map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
 pub(crate) fn load_symbol_name_map(data_root: &str) -> HashMap<String, String> {

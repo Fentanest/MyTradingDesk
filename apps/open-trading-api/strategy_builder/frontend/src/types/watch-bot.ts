@@ -568,6 +568,7 @@ export interface WatchBotJobSummary extends WatchBotProtection {
   strategy_id: string;
   strategy_name: string;
   strategy_kind: string;
+  strategy_snapshot_sha256?: string | null;
   strategy_description?: string | null;
   strategy_tags?: string[];
   strategy_params?: Record<string, unknown>;

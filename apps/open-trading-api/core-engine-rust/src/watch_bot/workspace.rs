@@ -48,6 +48,7 @@ pub(super) fn job_summary(job: &WatchBotPersistedJob) -> WatchBotJobSummary {
         strategy_id: job.config.strategy_id.clone(),
         strategy_name: job.config.strategy_name.clone(),
         strategy_kind: job.config.strategy_kind.clone(),
+        strategy_snapshot_sha256: job.config.strategy_snapshot_sha256.clone(),
         strategy_description: builder_state_strategy_description(job.config.builder_state.as_ref()),
         strategy_tags: builder_state_strategy_tags(job.config.builder_state.as_ref()),
         strategy_params: job.config.params.clone(),
@@ -138,7 +139,7 @@ pub(super) fn effective_policy_view(
     let doc = if let Some(builder_state) = &config.builder_state {
         crate::graph_runtime::model::builder_policy_document(builder_state)
     } else if !config.strategy_id.trim().is_empty() {
-        crate::load_strategy_doc(state, &config.strategy_id).map_err(|err| err.to_string())
+        super::decision::load_job_strategy_doc(state, config)
     } else {
         Err("전략을 선택해야 합니다".to_string())
     };

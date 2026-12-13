@@ -1118,6 +1118,8 @@ pub(super) fn build_upserted_job(
             strategy_kind: default_strategy_kind(),
             params: BTreeMap::<String, Value>::new(),
             builder_state: None,
+            strategy_snapshot_yaml: None,
+            strategy_snapshot_sha256: None,
             stocks: Vec::new(),
             interval_seconds: DEFAULT_INTERVAL_SECONDS,
             quantity_per_trade: Some(default_quantity_per_trade()),

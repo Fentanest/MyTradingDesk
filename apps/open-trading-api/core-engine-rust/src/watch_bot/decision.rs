@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::{
     graph_runtime::{
         interpreter::GraphOrderSize,
-        model::{build_plan_from_builder_state, build_plan_from_strategy, RuntimeGraphPlan},
+        model::{build_plan_from_builder_state, RuntimeGraphPlan},
     },
     state::EngineState,
     strategy::{self, Action},
@@ -212,21 +212,101 @@ pub(super) fn resolve_job_runtime(
         });
     }
     if !config.strategy_id.trim().is_empty() {
-        let doc = crate::load_strategy_doc(state, &config.strategy_id).map_err(|err| err.to_string())?;
+        let doc = load_job_strategy_doc(state, config)?;
         return runtime_from_strategy(&doc, config);
     }
     Err("전략을 고르세요".to_string())
 }
 
+fn sha256_hex(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(raw.as_bytes()))
+}
+
+/// 고정된 스냅샷이 있으면 SHA-256 을 검증해 YAML 을 돌려준다(없으면 `None`).
+/// 해시가 없거나 다르면 fail-closed.
+fn verified_snapshot(config: &WatchBotJobConfig) -> Result<Option<&str>, String> {
+    let Some(yaml) = config.strategy_snapshot_yaml.as_deref() else {
+        // 해시만 남은 반쪽 손상은 레거시(없음)가 아니라 무결성 실패다.
+        if config.strategy_snapshot_sha256.is_some() {
+            return Err(format!(
+                "전략 스냅샷 무결성 검증에 실패했습니다: {}",
+                config.strategy_id
+            ));
+        }
+        return Ok(None);
+    };
+    match config.strategy_snapshot_sha256.as_deref() {
+        Some(hash) if hash.eq_ignore_ascii_case(&sha256_hex(yaml)) => Ok(Some(yaml)),
+        _ => Err(format!(
+            "전략 스냅샷 무결성 검증에 실패했습니다: {}",
+            config.strategy_id
+        )),
+    }
+}
+
+/// 작업이 쓰는 전략 원문의 단일 진입점. 스냅샷이 있으면 디스크를 읽지 않는다.
+pub(super) fn load_job_strategy_raw(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<String, String> {
+    if let Some(yaml) = verified_snapshot(config)? {
+        return Ok(yaml.to_string());
+    }
+    crate::load_strategy_raw(state, &config.strategy_id).map_err(|err| err.to_string())
+}
+
+pub(super) fn load_job_strategy_doc(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<crate::parser::KisStrategy, String> {
+    let raw = load_job_strategy_raw(state, config)?;
+    crate::parser::parse_yaml_str(&raw).map_err(|err| err.to_string())
+}
+
+/// 디스크에서 새 스냅샷을 고정한다(파일 누락·파싱 실패 시 오류). 빌더 상태 작업은 스냅샷을 비운다.
+pub(super) fn capture_strategy_snapshot(
+    state: &EngineState,
+    config: &mut WatchBotJobConfig,
+) -> Result<(), String> {
+    if config.builder_state.is_some() || config.strategy_id.trim().is_empty() {
+        config.strategy_snapshot_yaml = None;
+        config.strategy_snapshot_sha256 = None;
+        return Ok(());
+    }
+    let raw = crate::load_strategy_raw(state, &config.strategy_id).map_err(|err| err.to_string())?;
+    crate::parser::parse_yaml_str(&raw).map_err(|err| err.to_string())?;
+    config.strategy_snapshot_sha256 = Some(sha256_hex(&raw));
+    config.strategy_snapshot_yaml = Some(raw);
+    Ok(())
+}
+
+/// 기존 스냅샷은 해시를 검증해 보존하고, 없을 때만(레거시) 디스크에서 새로 고정한다.
+pub(super) fn preserve_or_capture_strategy_snapshot(
+    state: &EngineState,
+    config: &mut WatchBotJobConfig,
+) -> Result<(), String> {
+    if config.builder_state.is_none()
+        && !config.strategy_id.trim().is_empty()
+        && (config.strategy_snapshot_yaml.is_some() || config.strategy_snapshot_sha256.is_some())
+    {
+        verified_snapshot(config)?;
+        return Ok(());
+    }
+    capture_strategy_snapshot(state, config)
+}
+
 pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &WatchBotJobConfig) -> Result<ResolvedJobRuntime, String> {
     let (doc, policy) = super::effective_policy::resolve(doc, config)?;
     crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
-    if let Some(mut plan) = build_plan_from_strategy(&doc, &config.params)? {
-        plan.risk.policy = policy;
-        return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
-    }
-    strategy::ensure_strategy_runtime_supported(&doc)?;
-    let (entry, trading, exit) = strategy::conditions_from_strategy_staged_with_params(&doc, &config.params)?;
+    let execution = strategy::build_strategy_execution(&doc, &config.params)?;
+    let (entry, trading, exit) = match execution {
+        strategy::StrategyExecution::Graph(mut plan) => {
+            plan.risk.policy = policy;
+            return Ok(ResolvedJobRuntime::Graph(plan));
+        }
+        strategy::StrategyExecution::Legacy { entry, trading, exit } => (entry, trading, exit),
+    };
     crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
     risk.policy = policy;
