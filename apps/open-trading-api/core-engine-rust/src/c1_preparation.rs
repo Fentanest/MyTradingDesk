@@ -13,3 +13,5 @@ pub(crate) mod preparation;
 pub(crate) mod requirements;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wts_compat_fixture_tests;

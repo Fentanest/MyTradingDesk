@@ -20,6 +20,7 @@ import {
 } from "@/lib/watch-bot/format";
 import { WATCH_BOT_WORKSPACE_KIND } from "@/lib/watch-bot-profile";
 import type { WatchBotStockDetailData } from "@/types/watch-bot";
+import { WatchBotExplainPanel } from "./WatchBotExplainPanel";
 import { WatchBotStockChart } from "./WatchBotStockChart";
 import { useVisiblePolling } from "./useVisiblePolling";
 import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotErrorText, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
@@ -307,6 +308,7 @@ function StockDetail({
             </div>
             <WatchBotStockChart
               key={`${stockCode}:${detail.currency}:${detail.market_session}`}
+              jobId={jobId}
               code={stockCode}
               market={watchBotMarket(detail.currency)}
               exchange={stock.exchange ?? undefined}
@@ -323,6 +325,7 @@ function StockDetail({
               ])}
             />
           </div>
+          <WatchBotExplainPanel explain={stock.last_explain} market={watchBotMarket(detail.currency)} />
           <div className="ds-card">
             <div className="ds-card-head">
               <strong>최근 차단·거절 이력</strong>

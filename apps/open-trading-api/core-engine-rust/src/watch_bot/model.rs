@@ -1578,6 +1578,11 @@ pub struct WatchBotStockRuntime {
     pub opening_range_range_pct: Option<f64>,
     #[serde(default)]
     pub graph_state: BTreeMap<String, Value>,
+    /// Why the last graph evaluation decided what it did (conditions, operand and
+    /// indicator values). Diagnostic only: shown in the stock detail, never copied
+    /// into the ownership checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_explain: Option<crate::graph_runtime::explain::SignalExplain>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

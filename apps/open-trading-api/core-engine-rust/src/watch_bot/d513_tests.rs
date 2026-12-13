@@ -332,7 +332,7 @@ fn seed_us_daily_settlement_rows(root: &std::path::Path, now: chrono::DateTime<U
 #[tokio::test]
 async fn actual_evaluation_applies_configured_us_daily_signal_timing() {
     use axum::{Json, Router};
-    async fn run(at_market_close: bool) -> (String, usize, usize) {
+    async fn run(at_market_close: bool) -> ((String, usize, usize), Option<(String, Vec<(String, String)>)>) {
         let test_temp = guard_root();
         let root = test_temp.path().to_path_buf();
         let candle_now = utc("2026-12-08T01:06:00Z"); // Mon 20:06 ET
@@ -437,21 +437,186 @@ async fn actual_evaluation_applies_configured_us_daily_signal_timing() {
         let job = &snapshot.jobs[0];
         let action = job.stocks[0].last_signal_action.clone().unwrap_or_default();
         let result = (action, job.fills.len(), job.runtime.order_attempts.len());
+        // WTS #135 S2: the stock row carries the decision record of this very evaluation.
+        let explain = job.stocks[0].last_explain.as_ref().map(|e| (
+            e.signal_action.clone(),
+            e.conditions.iter().map(|c| (c.node_id.clone(), c.status.clone())).collect::<Vec<_>>(),
+        ));
         server.abort();
-        result
+        (result, explain)
     }
 
-    let after_settlement = run(false).await;
+    let (after_settlement, explain) = run(false).await;
     assert_eq!(
         after_settlement, ("HOLD".to_string(), 0, 0),
         "after_settlement must ignore the Mon 16:05 ET partial row: no signal, no order"
     );
-    let at_market_close = run(true).await;
+    assert_eq!(explain, Some(("hold".to_string(), vec![("above".to_string(), "unmet".to_string())])));
+    let (at_market_close, explain) = run(true).await;
+    assert_eq!(explain, Some(("buy".to_string(), vec![("above".to_string(), "met".to_string())])));
     assert_eq!(at_market_close.0, "BUY", "at_market_close must evaluate the Mon 16:05 ET row");
     assert!(
         at_market_close.1 > 0 || at_market_close.2 > 0,
         "at_market_close must place the virtual order: {at_market_close:?}"
     );
+}
+
+/// WTS #135 S2 r2: a stock whose evaluation ends before the graph runs (here: no history
+/// coordinate for an unknown symbol) must not keep the previous cycle's decision record.
+#[tokio::test]
+async fn an_early_exit_before_the_graph_clears_the_previous_decision_record() {
+    use axum::{Json, Router};
+    let test_temp = guard_root();
+    let root = test_temp.path().to_path_buf();
+    let app = Router::new().fallback(|| async { Json(serde_json::json!({})) });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    state.ls_auth = Some(crate::ls_rest::LsAuth::test_fixture_at(&url));
+    let state = std::sync::Arc::new(state);
+    let manager = state.watch_bot.clone();
+    let mut job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+        "config": {
+            "id": "r2-early", "name": "r2-early", "strategy_name": "r2-early",
+            "strategy_kind": "graph", "execution_provider": "ls", "market_session": "regular",
+            "signal_timeframe": "1d", "dry_run": true, "allow_overnight": true,
+            "stocks": [{"code": "ZZZZ", "exchange": "NAS"}],
+            "builder_state": {"algorithm": {"graph": {
+                "entryTrigger": "bar_close",
+                "nodes": [
+                    {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                    {"id": "above", "kind": "condition", "data": {"mode": "expression", "expression": "close > 1"}},
+                    {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+                ],
+                "edges": [
+                    {"source": "trigger", "target": "above"},
+                    {"source": "above", "target": "buy", "branch": "true"}
+                ]
+            }}}
+        },
+        "stocks": [{"code": "ZZZZ", "last_explain": {
+            "signal_action": "buy", "signal_reason": "previous cycle", "conditions": [], "indicators": []}}],
+        "performance": {"initial_capital": 100_000_000, "cash_balance": 0}
+    }))
+    .unwrap();
+    assert!(job.stocks[0].last_explain.is_some());
+    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+    workspace.kill_switch = false;
+    observation_inputs::fixture_activated(&mut job);
+    upsert_workspace_job(&mut workspace, job);
+    manager.inner.lock().await.workspaces.insert(
+        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
+        workspace,
+    );
+    super::history::TEST_CANDLE_NOW
+        .scope(
+            utc("2026-12-08T01:06:00Z"),
+            manager.evaluate_job_once(state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, "r2-early"),
+        )
+        .await
+        .ok();
+    let snapshot = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).await;
+    server.abort();
+    assert!(snapshot.jobs[0].stocks[0].last_explain.is_none(), "stale record survived an early exit");
+}
+
+/// WTS #135 S2 r3: an event cycle for stock A skips stock B without evaluating it, so B's
+/// decision record (from its own last evaluation) must stay.
+#[tokio::test]
+async fn an_event_cycle_for_one_stock_keeps_the_decision_record_of_the_skipped_stock() {
+    use axum::{Json, Router};
+    let test_temp = guard_root();
+    let root = test_temp.path().to_path_buf();
+    let app = Router::new().fallback(|request: axum::extract::Request| async move {
+        Json(match request.uri().path() {
+            "/api/domestic-stock/order/history" | "/api/domestic-stock/order/pending" =>
+                serde_json::json!({"data": {"orders": []}}),
+            "/api/domestic-stock/account/holdings" => serde_json::json!({"data": []}),
+            "/api/domestic-stock/account/balance" => serde_json::json!({"data": {"deposit": 1000, "settlement_deposit": 1000,
+                "total_eval": 1000, "purchase_amount": 0, "eval_amount": 0}}),
+            "/api/markets/realtime/prices" => serde_json::json!({"quotes": [
+                {"code": "005930", "price": 70000.0, "recv_ts": Utc::now().timestamp_millis()},
+                {"code": "000660", "price": 70000.0, "recv_ts": Utc::now().timestamp_millis()}]}),
+            _ => serde_json::json!({}),
+        })
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut state = crate::series_fetch::tests::n7f_test_state(&root, &url);
+    state.ls_auth = Some(crate::ls_rest::LsAuth::test_fixture_at(&url));
+    let state = std::sync::Arc::new(state);
+    let manager = state.watch_bot.clone();
+    let record = |reason: &str| serde_json::json!({
+        "signal_action": "hold", "signal_reason": reason, "conditions": [], "indicators": []});
+    let mut job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+        "config": {
+            "id": "r3-skip", "name": "r3-skip", "strategy_name": "r3-skip",
+            "strategy_kind": "graph", "execution_provider": "toss", "execution_profile": "prod", "market_session": "UN",
+            "signal_timeframe": "1d", "dry_run": false, "enabled": true, "allow_overnight": true,
+            "stocks": [{"code": "005930"}, {"code": "000660"}],
+            "builder_state": {"algorithm": {"graph": {
+                "entryTrigger": "bar_close",
+                "nodes": [
+                    {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                    {"id": "above", "kind": "condition", "data": {"mode": "expression", "expression": "close > 1"}},
+                    {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+                ],
+                "edges": [
+                    {"source": "trigger", "target": "above"},
+                    {"source": "above", "target": "buy", "branch": "true"}
+                ]
+            }}}
+        },
+        "stocks": [
+            {"code": "005930", "last_explain": record("a")},
+            {"code": "000660", "last_explain": record("b")}
+        ],
+        "performance": {"initial_capital": 100_000_000, "cash_balance": 0}
+    }))
+    .unwrap();
+    let event = WatchBotRuntimeEventRecord {
+        dedupe_key: "r3-quote".into(),
+        status: "accepted".into(),
+        event: WatchBotRuntimeEventEnvelope {
+            kind: "quote_tick".into(), provider: "toss".into(), market: "kr".into(), session: Some("UN".into()),
+            symbol: "005930".into(), event_at: "2026-12-08T01:05:00+00:00".into(),
+            received_at: "2026-12-08T01:05:01+00:00".into(), source: "ls-redis-sse".into(),
+            data: [
+                ("price".to_string(), serde_json::json!(70_000.0)),
+                ("event_epoch".to_string(), serde_json::json!(1796691900i64)),
+                ("recv_ts".to_string(), serde_json::json!(1796691901000i64)),
+                ("local_date".to_string(), serde_json::json!("2026-12-08")),
+                ("timezone".to_string(), serde_json::json!("Asia/Seoul")),
+            ].into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    job.runtime_events.push(event.clone());
+    let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    workspace.kill_switch = false;
+    observation_inputs::fixture_activated(&mut job);
+    upsert_workspace_job(&mut workspace, job);
+    manager.inner.lock().await.workspaces.insert(
+        workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER),
+        workspace,
+    );
+    let outcome = super::history::TEST_CANDLE_NOW
+        .scope(
+            utc("2026-12-08T01:06:00Z"),
+            manager.evaluate_job_event_once(state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "r3-skip", &event),
+        )
+        .await;
+    eprintln!("event cycle result: {outcome:?}");
+    let snapshot = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await;
+    server.abort();
+    let rows = &snapshot.jobs[0].stocks;
+    let reason = |code: &str| rows.iter().find(|r| r.code == code).and_then(|r| r.last_explain.as_ref()).map(|e| e.signal_reason.clone());
+    // the evaluated stock's record was replaced (the stock loop really ran)
+    assert_ne!(reason("005930"), Some("a".to_string()), "the event stock was not evaluated: {outcome:?}");
+    assert_eq!(reason("000660"), Some("b".to_string()), "the skipped stock lost its record");
 }
 
 #[tokio::test]
