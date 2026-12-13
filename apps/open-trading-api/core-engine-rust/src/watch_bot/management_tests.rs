@@ -11,8 +11,8 @@ fn job(id: &str, input: &Value) -> WatchBotPersistedJob {
         "strategy_id": input["document"], "params": input["param_overrides"],
         "signal_timeframe": input["signal_timeframe"], "market_session": input["session"],
         "execution_provider": "kis", "execution_profile": "prod", "enabled": true, "dry_run": false,
-        "created_at": id, "stocks": [{"code":"005930"}]},
-        "stocks":[{"code":"005930", "strategy_qty": 1}]})).unwrap()
+        "created_at": id, "stocks": [{"code":"005930","exchange":"kospi"}]},
+        "stocks":[{"code":"005930", "exchange":"kospi", "strategy_qty": 1}]})).unwrap()
 }
 fn state(root: &std::path::Path, f: &Value) -> EngineState {
     let state = EngineState { data_root: root.to_string_lossy().into_owned(), ..Default::default() };

@@ -23,7 +23,7 @@ use super::{
     WatchBotDashboardResponse, WatchBotDashboardStockRow, WatchBotJobConfig, WatchBotJobRuntime,
     WatchBotMoney, WatchBotOrderTimelineEntry, WatchBotOwnershipLedger,
     WatchBotPerformanceSummary, WatchBotPersistedJob, WatchBotPortfolioAccount,
-    WatchBotPortfolioPosition, WatchBotRiskPolicy, WatchBotStockDetailResponse,
+    WatchBotPortfolioPosition, WatchBotRiskPolicy, WatchBotStock, WatchBotStockDetailResponse,
     WatchBotWorkspaceFile, WatchBotWorkspaceSettingsResponse, DEFAULT_COOLDOWN_SECONDS,
     DEFAULT_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
 };
@@ -37,8 +37,40 @@ pub(super) const CLIENT_REQUEST_ID_CONFLICT_ERR: &str =
 pub(super) const CLIENT_REQUEST_ID_DELETED_ERR: &str =
     "같은 생성 요청 식별자로 만들었던 작업이 이미 삭제되어 다시 만들 수 없습니다";
 
+/// Single source of truth for the per-job stock cap (user decision 4).
+pub const MAX_WATCH_BOT_STOCKS_PER_JOB: usize = 50;
+
+pub(super) fn validate_stock_cap(count: usize) -> Result<(), String> {
+    if count > MAX_WATCH_BOT_STOCKS_PER_JOB {
+        return Err(format!(
+            "{STOCK_CAP_ERR_PREFIX} {MAX_WATCH_BOT_STOCKS_PER_JOB}종목까지 넣을 수 있습니다. 현재 {count}종목이라 저장·시작할 수 없습니다. 종목을 줄이거나 작업을 나눠 주세요."
+        ));
+    }
+    Ok(())
+}
+
+/// Fail closed on stocks whose listing venue is not confirmed; an unconfirmed
+/// listing would otherwise poison the realtime demand file as unavailable.
+pub(super) fn validate_confirmed_listings(stocks: &[WatchBotStock]) -> Result<(), String> {
+    let kr = !super::resolve_job_money(stocks)?.is_us();
+    for stock in stocks {
+        if super::realtime_demand::confirmed_listing(&stock.exchange, &stock.exchange_name, kr).is_none() {
+            return Err(format!(
+                "{UNCONFIRMED_LISTING_ERR_PREFIX} {} 종목의 상장 거래소를 확인할 수 없어 활성화할 수 없습니다. 거래소를 지정해 주세요.",
+                stock.code
+            ));
+        }
+    }
+    Ok(())
+}
+
+const STOCK_CAP_ERR_PREFIX: &str = "작업당 최대";
+const UNCONFIRMED_LISTING_ERR_PREFIX: &str = "상장 미확인:";
+
 pub(crate) fn upsert_error_http_status(message: &str) -> Option<StatusCode> {
-    if message.contains("미장 일봉 신호 시점") || message == CLIENT_REQUEST_ID_INVALID_ERR {
+    if message.starts_with(STOCK_CAP_ERR_PREFIX)
+        || message.starts_with(UNCONFIRMED_LISTING_ERR_PREFIX)
+        || message.contains("미장 일봉 신호 시점") || message == CLIENT_REQUEST_ID_INVALID_ERR {
         Some(StatusCode::BAD_REQUEST)
     } else if message == CLIENT_REQUEST_ID_CONFLICT_ERR || message == CLIENT_REQUEST_ID_DELETED_ERR
     {
@@ -822,7 +854,11 @@ pub(super) fn normalize_upsert_request(
     if request.stocks.is_empty() {
         return Err("종목을 하나 이상 넣어야 합니다".to_string());
     }
+    validate_stock_cap(request.stocks.len())?;
     let money = super::resolve_job_money(&request.stocks)?;
+    if request.enabled {
+        validate_confirmed_listings(&request.stocks)?;
+    }
     request.market_session = normalize_market_session(request.market_session.as_deref(), money)?;
     if request.use_broker_stop {
         let market = if money.is_us() { "us" } else { "kr" };
@@ -1578,5 +1614,58 @@ mod b4_tests {
             let result = normalize_upsert_request(&mut request, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
             assert_eq!(result.is_ok(), allowed, "price {price}: {result:?}");
         }
+    }
+    fn s3b_request(stocks: Vec<serde_json::Value>, enabled: bool) -> UpsertWatchBotJobRequest {
+        serde_json::from_value(serde_json::json!({
+            "name":"fixture", "strategy_name":"fixture", "strategy_id":"fixture",
+            "stocks":stocks, "market_session":"J", "enabled":enabled, "execution_provider":"kis",
+        })).unwrap()
+    }
+
+    fn kr_rows(count: usize) -> Vec<serde_json::Value> {
+        (0..count)
+            .map(|i| serde_json::json!({"code":format!("{:06}", 100 + i),"exchange":"kospi"}))
+            .collect()
+    }
+
+    #[test]
+    fn s3b_stock_cap_allows_fifty_and_rejects_fifty_one_with_count_and_limit() {
+        let mut ok = s3b_request(kr_rows(MAX_WATCH_BOT_STOCKS_PER_JOB), false);
+        assert!(normalize_upsert_request(&mut ok, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).is_ok());
+        let mut over = s3b_request(kr_rows(MAX_WATCH_BOT_STOCKS_PER_JOB + 1), false);
+        let error = normalize_upsert_request(&mut over, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).unwrap_err();
+        assert!(error.contains("50") && error.contains("51"), "{error}");
+        assert_eq!(upsert_error_http_status(&error), Some(StatusCode::BAD_REQUEST));
+        assert!(validate_stock_cap(MAX_WATCH_BOT_STOCKS_PER_JOB + 1).is_err());
+    }
+
+    #[test]
+    fn s3b_duplicate_codes_collapse_before_the_cap_and_markets_cannot_mix() {
+        let mut dup = s3b_request(vec![serde_json::json!({"code":"005930","exchange":"kospi"}); 60], false);
+        normalize_upsert_request(&mut dup, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).unwrap();
+        assert_eq!(dup.stocks.len(), 1);
+        let mut mixed = s3b_request(vec![
+            serde_json::json!({"code":"005930","exchange":"kospi"}),
+            serde_json::json!({"code":"AAPL","exchange":"NAS"}),
+        ], false);
+        assert!(normalize_upsert_request(&mut mixed, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).is_err());
+    }
+
+    #[test]
+    fn s3b_unconfirmed_listing_is_rejected_on_enabled_upsert_and_by_the_activation_helper() {
+        let mut enabled = s3b_request(vec![serde_json::json!({"code":"005930"})], true);
+        let error = normalize_upsert_request(&mut enabled, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).unwrap_err();
+        assert!(error.starts_with("상장 미확인:"), "{error}");
+        assert_eq!(upsert_error_http_status(&error), Some(StatusCode::BAD_REQUEST));
+        let mut confirmed = s3b_request(vec![serde_json::json!({"code":"005930","exchange":"kospi"})], true);
+        assert!(normalize_upsert_request(&mut confirmed, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).is_ok());
+        let stock = |code: &str, exchange: &str| -> WatchBotStock {
+            serde_json::from_value(serde_json::json!({"code":code,"exchange":exchange})).unwrap()
+        };
+        assert!(validate_confirmed_listings(&[stock("AAPL", "")]).is_err());
+        assert!(validate_confirmed_listings(&[stock("AAPL", "nas")]).is_ok());
+        // A disabled save of an unconfirmed stock stays allowed; activation is the gate.
+        let mut saved = s3b_request(vec![serde_json::json!({"code":"005930"})], false);
+        assert!(normalize_upsert_request(&mut saved, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).is_ok());
     }
 }

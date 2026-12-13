@@ -1168,6 +1168,8 @@ impl WatchBotManager {
             let current = staged.jobs.iter().find(|job| job.config.id == job_id)
                 .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
             let account = super::fill_runtime::live_execution_account_scope(&state, execution_provider);
+            super::api::validate_stock_cap(current.config.stocks.len())?;
+            super::api::validate_confirmed_listings(&current.config.stocks)?;
             let money = resolve_job_money(&current.config.stocks)?;
             apply_job_execution_selection(&mut staged, job_id, execution_provider, execution_profile, &account, money.currency)?;
             let candidate = staged.jobs.iter().find(|job| job.config.id == job_id).unwrap().clone();
@@ -1364,6 +1366,8 @@ impl WatchBotManager {
             .get_job(user_id, mode, workspace_kind, job_id)
             .await
             .ok_or_else(|| "작업을 찾을 수 없습니다".to_string())?;
+        super::api::validate_stock_cap(snapshot.config.stocks.len())?;
+        super::api::validate_confirmed_listings(&snapshot.config.stocks)?;
         super::decision::validate_moving_average_periods(&state, &snapshot.config)?;
         super::decision::validate_session_activation(&state, &snapshot.config)?;
         super::decision::validate_dry_run_live_only_activation(&state, &snapshot.config)?;

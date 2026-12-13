@@ -826,3 +826,10 @@ test("전략 손절 기준: 서버 투영값 우선, 없으면 로컬 빌더 상
   );
   assert.equal(watchBotStrategyStopLossBasis(null), undefined);
 });
+
+test("validateWatchBotJobForm: 50 stocks pass, 51 blocked with count and limit", () => {
+  assert.equal(validateWatchBotJobForm(validInput({ stockCount: 50 })).stocks, undefined);
+  const over = validateWatchBotJobForm(validInput({ stockCount: 51 })).stocks ?? "";
+  assert.match(over, /최대 50종목/);
+  assert.match(over, /51종목/);
+});

@@ -16,6 +16,7 @@ import {
   strategyTimeframeLabel,
 } from "@/lib/markets/strategy-timeframes";
 import { normalizeWatchBotStocksForEditor } from "@/lib/watch-bot-stocks";
+import { MAX_WATCH_BOT_STOCKS_PER_JOB } from "@/lib/watch-bot/universe-import";
 import { formatRoundedWon } from "@/lib/markets/shared/desk-format";
 import {
   watchBotSessionBlockReason,
@@ -795,6 +796,8 @@ export function validateWatchBotJobForm(
   }
   if (input.stockCount <= 0) {
     errors.stocks = "감시 종목을 1개 이상 추가해주세요.";
+  } else if (input.stockCount > MAX_WATCH_BOT_STOCKS_PER_JOB) {
+    errors.stocks = `작업당 최대 ${MAX_WATCH_BOT_STOCKS_PER_JOB}종목까지 넣을 수 있습니다. 현재 ${input.stockCount}종목이라 저장할 수 없습니다. ${input.stockCount - MAX_WATCH_BOT_STOCKS_PER_JOB}종목을 줄여 주세요.`;
   }
   const sessionBlockReason = watchBotSessionBlockReason(
     input.market,
