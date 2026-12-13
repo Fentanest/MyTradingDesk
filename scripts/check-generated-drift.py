@@ -119,6 +119,7 @@ EXPECTED_GENERATED_PATHS = (
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/algorithmGraph.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/builder-shared.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/builder-types.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/conditionExpressiveness.test.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/constants.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/file-types.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/fixtures/scope-counterexample.yaml",
