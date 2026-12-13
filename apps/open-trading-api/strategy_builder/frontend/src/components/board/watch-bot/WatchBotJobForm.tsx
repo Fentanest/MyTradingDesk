@@ -1,4 +1,5 @@
 "use client";
+import { UniverseBulkImport } from "./UniverseBulkImport";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { watchBotErrorMessage, watchBotStrategyName, watchBotFormMessage } from "./workspace-display";
@@ -322,6 +323,7 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
       <p className="ds-caption">
         국장과 미장 종목은 별도 작업으로 설정하세요.
       </p>
+      <UniverseBulkImport value={value} onChange={onChange} />
       <div className="ds-table-scroll" style={{ maxHeight: 280 }}>
         <table className="ds-table">
           <thead>
@@ -1659,6 +1661,25 @@ export function WatchBotJobForm({
               <option value="automatic">조건 충족 시 자동 승인</option>
             </select>
           </Field>
+          {form.approvalMode === "manual" && (
+            <div style={{ gridColumn: "1 / -1" }}>
+              <label className="ds-row" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={form.allowAutoProtectiveExit}
+                  onChange={(event) =>
+                    form.setAllowAutoProtectiveExit(event.target.checked)
+                  }
+                />
+                <span>보호 청산은 승인 없이 자동 실행 (손절·추적·본전·시간청산)</span>
+              </label>
+              {form.allowAutoProtectiveExit && (
+                <div role="alert" className="ds-alert ds-alert--warning" style={{ marginTop: 6 }}>
+                  주의: 수동 승인 모드이지만 손절·추적손절·이익보호·본전·시간청산 등 하드 보호 청산은 사용자 승인 없이 즉시 실주문이 전송됩니다. 신규 매수·일반 매도·익절 목표가 매도는 계속 승인을 기다립니다.
+                </div>
+              )}
+            </div>
+          )}
           <details style={{ gridColumn: "1 / -1" }}>
             <summary className="ds-data-sm" style={{ cursor: "pointer", fontWeight: 600 }}>고급 주문 설정 (기본값으로 충분합니다)</summary>
             <div className="ds-grid-3" style={{ marginTop: 8 }}>

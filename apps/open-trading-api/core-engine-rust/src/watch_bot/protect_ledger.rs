@@ -250,9 +250,39 @@ pub(super) fn buy_block(
 }
 
 pub(super) fn risk_sell_reason(reason: &str) -> Option<&'static str> {
-    ["STOP_LOSS", "BREAK_EVEN", "TIME_STOP"]
+    ["STOP_LOSS", "BREAK_EVEN", "TRAILING_STOP", "TIME_STOP", "TIME_WINDOW_GUARD"]
         .into_iter()
         .find(|s| reason == *s)
+}
+
+/// Single source for "hard protective exit" (W1 / WTS #139 U1): used by the
+/// cooldown exemption, the duplicate-signal key and the manual-approval bypass.
+/// Absolute-price take-profit (`take_profit_exit`) is a target, not a hard stop,
+/// so it keeps cooldown and manual approval.
+pub(super) fn is_hard_protective_exit(
+    side: Side, protect_latched: bool, signal_label: &str, signal_reason: &str,
+    take_profit_exit: bool,
+) -> bool {
+    matches!(side, Side::Sell)
+        && !take_profit_exit
+        && (protect_latched
+            || matches!(signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT"
+                | "STOP_LOSS" | "BREAK_EVEN" | "TIME_STOP" | "TRAILING_STOP" | "TIME_WINDOW_GUARD")
+            || matches!(signal_reason, "STOP_LOSS" | "BREAK_EVEN" | "TIME_STOP" | "TRAILING_STOP" | "TIME_WINDOW_GUARD"))
+}
+
+/// Decision key for quote-driven protective exits. The protection pass has no
+/// bar (`candle_ts == 0`), so the plain `LABEL:ts` key would be a constant that
+/// later de-duplication and consumed approval rows block forever. Holding size
+/// and the newest fill id change after a partial exit or re-entry.
+pub(super) fn protective_signal_key(
+    label: &str, take_profit_exit: bool, candle_ts: i64, holding: u64,
+    fills: &[crate::watch_bot::WatchBotFill], code: &str,
+) -> String {
+    let last_fill = fills.iter().find(|f| f.stock_code.eq_ignore_ascii_case(code))
+        .map(|f| f.id.as_str()).unwrap_or("none");
+    let kind = if take_profit_exit { "TP" } else { "STOP" };
+    format!("{label}:{kind}:{candle_ts}:{holding}:{last_fill}")
 }
 
 pub(super) fn mismatch(job: &WatchBotPersistedJob, code: &str) -> Option<String> {

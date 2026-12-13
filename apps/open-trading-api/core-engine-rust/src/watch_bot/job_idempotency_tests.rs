@@ -45,7 +45,7 @@ fn create_request(
         "strategy_id": "idem-sma",
         "strategy_name": "Idempotency SMA",
         "strategy_kind": "yaml",
-        "stocks": [{"code": "005930", "name": "삼성전자"}],
+        "stocks": [{"code": "005930", "name": "삼성전자", "exchange": "kospi"}],
         "quantity_per_trade": quantity_per_trade,
         "signal_timeframe": "1d",
         "market_session": "J",

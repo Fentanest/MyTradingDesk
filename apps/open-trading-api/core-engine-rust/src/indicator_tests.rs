@@ -807,6 +807,84 @@ mod tests {
             }
         }
     }
+
+    fn golden_bars() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let mut close = Vec::new();
+        let mut high = Vec::new();
+        let mut low = Vec::new();
+        let mut volume = Vec::new();
+        for i in 0..40usize {
+            let c = 100.0 + i as f64 * 0.75 + ((i % 7) as f64 - 3.0) * 1.4;
+            close.push(c);
+            high.push(c + 1.5 + (i % 5) as f64 * 0.4);
+            low.push(c - 1.2 - (i % 4) as f64 * 0.3);
+            volume.push(1000.0 + i as f64 * 50.0);
+        }
+        (high, low, close, volume)
+    }
+
+    #[test]
+    fn sma_and_vwma_recover_after_nan_exits_window() {
+        let mut values: Vec<f64> = (0..12).map(|i| i as f64 + 1.0).collect();
+        values[4] = NAN;
+        let out = sma(&values, 3);
+        for i in 4..=6 {
+            assert!(out[i].is_nan(), "sma[{i}] must be NaN while NaN in window");
+        }
+        assert!(approx(out[7], (6.0 + 7.0 + 8.0) / 3.0, 1e-12));
+        assert!(approx(out[11], (10.0 + 11.0 + 12.0) / 3.0, 1e-12));
+
+        let close: Vec<f64> = (0..12).map(|i| 10.0 + i as f64).collect();
+        let mut volume = vec![2.0; 12];
+        volume[4] = NAN;
+        let v = vwma(&close, &volume, 3);
+        assert!(v[4].is_nan() && v[6].is_nan());
+        assert!(approx(v[7], (15.0 + 16.0 + 17.0) / 3.0, 1e-12));
+
+        // eom emits NaN on zero-volume bars; downstream sma must recover.
+        let (high, low, _close, mut vol) = golden_bars();
+        vol[20] = 0.0;
+        let e = eom(&high, &low, &vol, 1, 1.0);
+        let smoothed = sma(&e, 5);
+        assert!(smoothed[39].is_finite());
+    }
+
+    #[test]
+    fn golden_vectors_bt_wts_formula_parity() {
+        let (high, low, close, _volume) = golden_bars();
+        let eps = 1e-9;
+        let s = sma(&close, 10);
+        assert!(s[8].is_nan());
+        assert!(approx(s[9], 102.535, eps) && approx(s[39], 125.875, eps));
+        let e12 = ema(&close, 12);
+        assert!(approx(e12[11], 103.54166666666667, eps));
+        assert!(approx(e12[39], 124.98643568318224, eps));
+        let e26 = ema(&close, 26);
+        assert!(approx(e26[25], 109.10576923076923, eps));
+        assert!(approx(e26[39], 119.72619034354912, eps));
+        let m = macd(&close, 12, 26, 9);
+        assert!(m.signal[32].is_nan() && m.hist[32].is_nan());
+        assert!(approx(m.macd[33], 5.527143445703459, eps));
+        assert!(approx(m.signal[33], 5.3783440502327675, eps));
+        assert!(approx(m.hist[33], 0.1487993954706912, eps));
+        assert!(approx(m.macd[39], 5.260245339633116, eps));
+        assert!(approx(m.signal[39], 5.271010676486368, eps));
+        assert!(approx(m.hist[39], -0.010765336853252094, eps));
+        let a = atr(&high, &low, &close, 14);
+        assert!(a[12].is_nan());
+        assert!(approx(a[13], 4.703571428571431, eps));
+        assert!(approx(a[39], 5.139148406008646, eps));
+        let k = keltner(&high, &low, &close, 20, 2.0);
+        assert!(approx(k.upper[19], 116.67000000000002, eps));
+        assert!(approx(k.middle[19], 106.915, eps));
+        assert!(approx(k.lower[19], 97.16, eps));
+        assert!(approx(k.upper[39], 132.15503902134307, eps));
+        assert!(approx(k.middle[39], 121.96899674387663, eps));
+        assert!(approx(k.lower[39], 111.78295446641017, eps));
+        let v = volatility_ind(&close, 10);
+        assert!(approx(v[10], 2.746068755174388, eps));
+        assert!(approx(v[39], 2.2896337013095747, eps));
+    }
 }
 
 #[cfg(test)]
@@ -899,4 +977,5 @@ mod structural_count_tests {
         let values = higher_low_count(&candles, 4, 1);
         assert_eq!(values[4], 3.0);
     }
+
 }

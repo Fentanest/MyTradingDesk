@@ -25,7 +25,7 @@ pub(super) fn policy_revision() -> String {
 }
 
 fn requirement_value(config: &WatchBotJobConfig) -> Value {
-    json!({
+    let mut value = json!({
         "strategy_id": config.strategy_id,
         "strategy_kind": config.strategy_kind,
         "strategy_name": config.strategy_name,
@@ -35,7 +35,12 @@ fn requirement_value(config: &WatchBotJobConfig) -> Value {
         "signal_timeframe": config.signal_timeframe,
         "market_session": config.market_session,
         "benchmark_resolutions": config.benchmark_resolutions,
-    })
+    });
+    // 고정된 전략 스냅샷이 있을 때만 키를 넣어 기존 작업의 revision 은 그대로 둔다.
+    if let Some(hash) = &config.strategy_snapshot_sha256 {
+        value["strategy_snapshot_sha256"] = json!(hash);
+    }
+    value
 }
 
 pub(super) fn requirements_revision(config: &WatchBotJobConfig) -> String {

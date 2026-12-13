@@ -16,6 +16,7 @@ import {
   strategyTimeframeLabel,
 } from "@/lib/markets/strategy-timeframes";
 import { normalizeWatchBotStocksForEditor } from "@/lib/watch-bot-stocks";
+import { MAX_WATCH_BOT_STOCKS_PER_JOB } from "@/lib/watch-bot/universe-import";
 import { formatRoundedWon } from "@/lib/markets/shared/desk-format";
 import {
   watchBotSessionBlockReason,
@@ -83,6 +84,7 @@ export interface WatchBotJobFormStateValues {
   orderPriceType: "market" | "limit";
   limitSlippageCapPct: number;
   approvalMode: "manual" | "automatic";
+  allowAutoProtectiveExit: boolean;
   limitTimeoutSeconds: number;
   maxCancelReplace: number;
   partialFillPolicy: "keep" | "cancel_remaining" | "replace_remaining";
@@ -319,6 +321,7 @@ export function buildInitialFormState({
     orderPriceType: "market",
     limitSlippageCapPct: 0.5,
     approvalMode: "manual",
+    allowAutoProtectiveExit: false,
     limitTimeoutSeconds: 0,
     maxCancelReplace: 0,
     partialFillPolicy: "cancel_remaining",
@@ -516,6 +519,8 @@ export function useWatchBotJobFormState({
         patchFormState({ limitSlippageCapPct }),
       setApprovalMode: (approvalMode: "manual" | "automatic") =>
         patchFormState({ approvalMode }),
+      setAllowAutoProtectiveExit: (allowAutoProtectiveExit: boolean) =>
+        patchFormState({ allowAutoProtectiveExit }),
       setLimitTimeoutSeconds: (limitTimeoutSeconds: number) =>
         patchFormState({ limitTimeoutSeconds }),
       setMaxCancelReplace: (maxCancelReplace: number) =>
@@ -682,6 +687,7 @@ export function watchBotJobConfigToFormValues(
     orderPriceType: config.order_price_type === "limit" ? "limit" : "market",
     limitSlippageCapPct: config.limit_slippage_cap_pct ?? 0.5,
     approvalMode: config.approval_mode ?? "manual",
+    allowAutoProtectiveExit: config.allow_auto_protective_exit ?? false,
     limitTimeoutSeconds: config.execution_policy?.limit_timeout_seconds ?? 0,
     maxCancelReplace: config.execution_policy?.max_cancel_replace ?? 0,
     partialFillPolicy:
@@ -795,6 +801,8 @@ export function validateWatchBotJobForm(
   }
   if (input.stockCount <= 0) {
     errors.stocks = "감시 종목을 1개 이상 추가해주세요.";
+  } else if (input.stockCount > MAX_WATCH_BOT_STOCKS_PER_JOB) {
+    errors.stocks = `작업당 최대 ${MAX_WATCH_BOT_STOCKS_PER_JOB}종목까지 넣을 수 있습니다. 현재 ${input.stockCount}종목이라 저장할 수 없습니다. ${input.stockCount - MAX_WATCH_BOT_STOCKS_PER_JOB}종목을 줄여 주세요.`;
   }
   const sessionBlockReason = watchBotSessionBlockReason(
     input.market,

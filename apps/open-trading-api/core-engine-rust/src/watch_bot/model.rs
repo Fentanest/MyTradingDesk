@@ -341,6 +341,12 @@ pub struct WatchBotJobConfig {
     pub params: BTreeMap<String, Value>,
     #[serde(default)]
     pub builder_state: Option<Value>,
+    /// `strategy_id` 참조 작업이 시작·편집 시점에 고정한 전략 YAML 원문(디스크 영속화 전용,
+    /// API 응답에는 노출하지 않는다). 실행 중 디스크 파일 변경이 작업에 닿지 않게 한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_snapshot_yaml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_snapshot_sha256: Option<String>,
     #[serde(default)]
     pub stocks: Vec<WatchBotStock>,
     #[serde(default = "default_interval_seconds")]
@@ -440,6 +446,8 @@ pub struct WatchBotJobConfig {
     /// bypasses the ordinary risk, liquidity, session, or dedupe gates.
     #[serde(default = "default_approval_mode")]
     pub approval_mode: String,
+    #[serde(default)]
+    pub allow_auto_protective_exit: bool,
     /// Version 0 means the job predates the safe-default approval contract and
     /// requires an operator admission. New jobs are written at version 1.
     #[serde(default)]
@@ -1701,6 +1709,8 @@ pub struct UpsertWatchBotJobRequest {
     #[serde(default = "default_approval_mode")]
     pub approval_mode: String,
     #[serde(default)]
+    pub allow_auto_protective_exit: bool,
+    #[serde(default)]
     pub execution_policy: WatchBotExecutionPolicy,
     #[serde(default = "default_paper_starting_cash")]
     pub paper_starting_cash: u64,
@@ -1904,6 +1914,9 @@ pub struct WatchBotJobSummary {
     pub strategy_id: String,
     pub strategy_name: String,
     pub strategy_kind: String,
+    /// 고정된 전략 스냅샷의 SHA-256(본문 YAML은 노출하지 않는다).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strategy_snapshot_sha256: Option<String>,
     pub strategy_description: Option<String>,
     pub strategy_tags: Vec<String>,
     pub strategy_params: BTreeMap<String, Value>,
@@ -1943,6 +1956,8 @@ pub struct WatchBotJobSummary {
     #[serde(default)]
     pub risk_usage: WatchBotRiskUsage,
     pub approval_mode: String,
+    #[serde(default)]
+    pub allow_auto_protective_exit: bool,
     pub approval_policy_version: u32,
     pub approval_policy_status: String,
     pub execution_policy: WatchBotExecutionPolicy,

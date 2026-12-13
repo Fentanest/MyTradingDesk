@@ -160,7 +160,7 @@ export const DESK_INDICATOR_LEGEND = [
   { label: "MA20", key: "ma20" },
   { label: "MA60", key: "ma60" },
   { label: "MA120", key: "ma120" },
-  { label: "WMA30", key: "wma30" },
+  { label: "LWMA30", key: "wma30" },
   { label: "BB(20,2)", key: "bb" },
   { label: "RSI(14)", key: "rsi" },
   { label: "RS(시장)", key: "rs" },

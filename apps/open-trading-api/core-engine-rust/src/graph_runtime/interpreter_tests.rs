@@ -572,6 +572,71 @@ mod tests {
     }
 
     #[test]
+    fn graph_plan_flow_without_flow_key_defaults_to_if() {
+        // flow 노드에 `flow` 키가 없으면 "if"(OR)로 평가한다: 한 조건만 참이어도 매수.
+        let cond = |id: &str, expr: &str| RuntimeGraphNode {
+            id: id.to_string(),
+            kind: "condition".to_string(),
+            title: id.to_string(),
+            data: Map::from_iter([
+                ("mode".to_string(), Value::String("expression".to_string())),
+                ("expression".to_string(), Value::String(expr.to_string())),
+            ]),
+        };
+        let nodes = vec![
+            RuntimeGraphNode {
+                id: "trigger".to_string(),
+                kind: "trigger".to_string(),
+                title: "bar_close".to_string(),
+                data: Map::from_iter([(
+                    "trigger".to_string(),
+                    Value::String("bar_close".to_string()),
+                )]),
+            },
+            cond("cond_a", "close > 50"),
+            cond("cond_b", "close > 200"),
+            RuntimeGraphNode {
+                id: "gate".to_string(),
+                kind: "flow".to_string(),
+                title: "Gate".to_string(),
+                data: Map::new(),
+            },
+            RuntimeGraphNode {
+                id: "buy".to_string(),
+                kind: "action".to_string(),
+                title: "Buy".to_string(),
+                data: Map::from_iter([("action".to_string(), Value::String("buy".to_string()))]),
+            },
+        ];
+        let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+            source: source.to_string(),
+            target: target.to_string(),
+            branch: branch.map(str::to_string),
+        };
+        let edges = vec![
+            edge("trigger", "cond_a", None),
+            edge("trigger", "cond_b", None),
+            edge("cond_a", "gate", None),
+            edge("cond_b", "gate", None),
+            edge("gate", "buy", Some("true")),
+        ];
+        let plan = crate::graph_runtime::model::build_plan(
+            "bar_close".to_string(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Default::default(),
+            nodes,
+            edges,
+        )
+        .expect("plan");
+
+        // 키 없는 flow 는 "if"(OR) — close=100: cond_a true, cond_b false -> buy.
+        let one_true = vec![Candle::new(1, 100.0, 100.0, 100.0, 100.0, 100.0)];
+        let s = evaluate_graph_plan(&plan, &WatchBotStockRuntime::default(), &one_true).expect("s");
+        assert!(matches!(s.action, Action::Buy { .. }));
+    }
+
+    #[test]
     fn graph_plan_cooldown_flow_gates_on_bars_since_entry() {
         let nodes = vec![
             RuntimeGraphNode {
@@ -1209,7 +1274,7 @@ mod tests {
         .expect("plan")
     }
 
-    /// #129: 위험 청산(STOP_LOSS·BREAK_EVEN·TIME_STOP) 매도는 동시 충족한 매수보다 우선한다.
+    /// #129: 보호성 위험 청산(STOP_LOSS·BREAK_EVEN·TRAILING_STOP·TIME_STOP·TIME_WINDOW_GUARD) 매도는 동시 충족한 매수보다 우선한다(take_profit 제외).
     /// 공용 대조 픽스처 F20 (BT 저장소에 바이트 동일 복사).
     #[test]
     fn f20_risk_exit_priority_fixture_matches_expected_output() {
@@ -1218,7 +1283,7 @@ mod tests {
         ))
         .expect("F20 json");
         let cases = fixture["cases"].as_array().expect("cases");
-        assert_eq!(cases.len(), 7);
+        assert_eq!(cases.len(), 12);
         for case in cases {
             let id = case["id"].as_str().unwrap();
             let nodes = case["graph"]["nodes"].as_array().unwrap().iter().map(|n| RuntimeGraphNode {
@@ -1236,6 +1301,8 @@ mod tests {
             let risk = RuntimeRiskSettings {
                 stop_loss_pct: risk_json.get("stop_loss_pct").and_then(Value::as_f64),
                 break_even_pct: risk_json.get("break_even_pct").and_then(Value::as_f64),
+                trailing_stop_pct: risk_json.get("trailing_stop_pct").and_then(Value::as_f64),
+                take_profit_pct: risk_json.get("take_profit_pct").and_then(Value::as_f64),
                 ..RuntimeRiskSettings::default()
             };
             let plan = crate::graph_runtime::model::build_plan(
@@ -1252,6 +1319,7 @@ mod tests {
             let signal = evaluate_graph_plan(&plan, &row, &candles).unwrap_or_else(|e| panic!("{id}: {e}"));
             let expected = &case["expected"];
             assert_eq!(serde_json::to_value(&signal.action).unwrap(), expected["action"], "{id} action");
+            assert_eq!(expected["size"], "full", "{id} expected size");
             assert!(matches!(signal.size, GraphOrderSize::Full), "{id} size");
             assert_eq!(signal.position_adjustment, expected["position_adjustment"].as_bool().unwrap(), "{id} adj");
             assert_eq!(signal.reason, expected["reason"].as_str().unwrap(), "{id} reason");

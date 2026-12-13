@@ -128,6 +128,8 @@ test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오�
   assert.equal(watchBotErrorMessage(new Error("코어엔진 조회 실패: connection refused"), "작업 처리 실패"), "코어엔진 조회 실패");
   assert.equal(watchBotMessage("dial tcp 127.0.0.1:8080: connect: connection refused"), "");
   assert.equal(watchBotMessage("BREAK_EVEN"), "본전 청산");
+  assert.equal(watchBotMessage("TIME_WINDOW_GUARD"), "거래 시간 밖 청산");
+  assert.equal(watchBotMessage("TRAILING_STOP"), "추적 손절");
   assert.equal(watchBotErrorMessage("risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다", "작업 저장 실패"), "risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다");
   assert.equal(watchBotErrorMessage("STATE_SEMANTICS_UNRESOLVED: builder_state.stateScope: 상태 범위는 종목별만 지원합니다", "작업 저장 실패"), "상태 범위는 종목별만 지원합니다");
   for (const message of ["Failed to fetch", "HTTP 503 Service Unavailable", "Invalid period: 241 > 240"]) {

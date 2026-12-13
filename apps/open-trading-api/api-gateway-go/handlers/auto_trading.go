@@ -73,6 +73,9 @@ func autoTradingJSONProxy(d *Deps, upstreamPath string, workspaceKind string, mu
 		if live && activates && rejectDisabledLiveOrder(c, false) {
 			return nil
 		}
+		if status, message := guardAutoTradingActivation(c, d, resolveFiberPath(upstreamPath, c), payload, workspaceKind); status != 0 {
+			return errJSON(c, status, message)
+		}
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())

@@ -894,6 +894,15 @@ export function WatchBotWorkspacePage({
                                 : " · 일봉 정산 뒤 신호"
                               : null}
                           </div>
+                          {job.approval_mode === "manual" && job.allow_auto_protective_exit ? (
+                            <span
+                              className="ds-badge"
+                              style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}
+                              title="수동 승인 모드이지만 하드 보호 청산은 승인 없이 자동 실행됩니다"
+                            >
+                              보호 청산 자동
+                            </span>
+                          ) : null}
                           {job.buy_halt ? (
                             <div className="ds-caption" style={{ color: "var(--ds-danger)" }}>
                               매수 보류 · {watchBotMessage(job.buy_halt.reason)}
