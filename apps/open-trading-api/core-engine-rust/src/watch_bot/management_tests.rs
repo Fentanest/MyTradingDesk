@@ -111,7 +111,7 @@ async fn f19_save_start_restart_and_halt_lifecycle() {
     state.watch_bot.inner.lock().await.workspaces.insert(key.clone(), workspace.clone());
     let error = state.watch_bot.start_job(state.clone(), "s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J2", true, "kis", "prod").await.unwrap_err();
     assert!(error.contains("STRATEGY_DUPLICATE_ACTIVE") && error.contains("J1") && error.contains("005930"), "{error}");
-    let mut request = serde_json::to_value(&second.config).unwrap();
+    let mut request = request_json_from_config(&second.config);
     request["live_confirmed"] = json!(true);
     request["user_id"] = json!("s4b"); request["mode"] = json!("prod"); request["workspace_kind"] = json!("live-order");
     let error = state.watch_bot.upsert_job(state.clone(), serde_json::from_value(request).unwrap()).await.unwrap_err();
@@ -127,7 +127,7 @@ async fn f19_save_start_restart_and_halt_lifecycle() {
     }
     let error = state.watch_bot.start_job(state.clone(), "s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J2", true, "kis", "prod").await.unwrap_err();
     assert!(error.contains("STRATEGY_DUPLICATE_ACTIVE"));
-    let mut request = serde_json::to_value(&second.config).unwrap();
+    let mut request = request_json_from_config(&second.config);
     request["live_confirmed"] = json!(true); request["user_id"] = json!("s4b");
     request["mode"] = json!("prod"); request["workspace_kind"] = json!("live-order");
     let error = state.watch_bot.upsert_job(state.clone(), serde_json::from_value(request).unwrap()).await.unwrap_err();
@@ -239,7 +239,7 @@ async fn broker_fraction_allowed_at_start_save_restart() {
     state.watch_bot.inner.lock().await.workspaces.insert(workspace_key("s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER), workspace.clone());
     let started = state.watch_bot.start_job(state.clone(), "s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J1", true, "kis", "prod").await.unwrap();
     assert!(started.config.enabled && started.config.use_broker_stop);
-    let mut request = serde_json::to_value(&candidate.config).unwrap();
+    let mut request = request_json_from_config(&candidate.config);
     request["live_confirmed"] = json!(true);
     request["user_id"] = json!("s4b"); request["mode"] = json!("prod"); request["workspace_kind"] = json!("live-order");
     let saved = state.watch_bot.upsert_job(state.clone(), serde_json::from_value(request).unwrap()).await.unwrap();
@@ -284,4 +284,14 @@ async fn operator_rebase_preserves_protection_and_records_reason() {
     let loaded = load_all_workspaces(&state.data_root);
     assert!(loaded.unavailable_workspaces.is_empty());
     assert_eq!(loaded.workspaces[0].jobs[0].stocks[0].protect_rebases[0].reason, "공급원 복원 불가");
+}
+
+/// 영속 설정 → 요청 JSON. 요청 DTO 가 받지 않는 설정 전용 키(저장 메타·마이그레이션 표식)는 뺀다.
+fn request_json_from_config(config: &WatchBotJobConfig) -> serde_json::Value {
+    let mut value = serde_json::to_value(config).unwrap();
+    let object = value.as_object_mut().unwrap();
+    for key in ["approval_policy_version", "benchmark_resolutions", "created_at", "updated_at", "vi_block_migrated_from_market_halt"] {
+        object.remove(key);
+    }
+    value
 }
