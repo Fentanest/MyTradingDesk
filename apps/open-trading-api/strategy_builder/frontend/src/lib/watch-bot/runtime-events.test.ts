@@ -12,6 +12,8 @@ import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
 import { buildInitialFormState } from "@/components/board/watch-bot/useWatchBotJobFormState";
 import {
   watchBotEventSourceDescriptions,
+  watchBotDaytimeMinuteNotice,
+  watchBotMinuteInputNotice,
   eventSourceDisplayName,
   watchBotFillOnlyDeadStart,
   watchBotMarketForStocks,
@@ -202,4 +204,33 @@ test("영숫자 국내 단축코드와 명시적 미국 거래소를 구분한�
   assert.equal(watchBotMarketForStocks([stock("0068Y0", "NASDAQ")]), "us");
   assert.equal(watchBotMarketForStocks([stock("AAPL")]), "us");
   assert.equal(watchBotMarketForStocks([stock("A12345")]), "us");
+});
+
+test("watchBotMinuteInputNotice: 미장 분봉만 세션별 고정 안내, 국장·일봉은 null", () => {
+  for (const session of ["premarket", "regular", "after"]) {
+    const notice = watchBotMinuteInputNotice("us", "15m", session);
+    assert.ok(notice?.includes("프리·정규·애프터 시간순(주간거래 제외)"));
+    assert.ok(notice?.includes("경계 교차 봉"));
+  }
+  const daytime = watchBotMinuteInputNotice("us", "5m", "daytime");
+  assert.ok(daytime?.includes("ET 20:00~04:00"));
+  assert.ok(daytime?.includes("보호 손절 복원 예외는 유지됩니다"));
+  assert.equal(watchBotMinuteInputNotice("kr", "5m", "J"), null);
+  assert.equal(watchBotMinuteInputNotice("us", "1d", "regular"), null);
+  assert.equal(watchBotMinuteInputNotice("us", "1w", "daytime"), null);
+  assert.equal(watchBotMinuteInputNotice("us", "5m", ""), null);
+  assert.equal(watchBotMinuteInputNotice("mixed", "5m", "regular"), null);
+});
+
+test("watchBotDaytimeMinuteNotice: 목록·상세에는 주간거래 미장 분봉만, 같은 공용 문구", () => {
+  const form = watchBotMinuteInputNotice("us", "5m", "daytime");
+  assert.ok(form);
+  assert.equal(watchBotDaytimeMinuteNotice("daytime", "5m"), form);
+  assert.equal(watchBotDaytimeMinuteNotice("daytime", "15m"), watchBotMinuteInputNotice("us", "15m", "daytime"));
+  for (const session of ["premarket", "regular", "after", "J", "NX", "UN", "", null, undefined]) {
+    assert.equal(watchBotDaytimeMinuteNotice(session, "5m"), null, String(session));
+  }
+  for (const timeframe of ["1d", "1w", "1mo", "", null, undefined]) {
+    assert.equal(watchBotDaytimeMinuteNotice("daytime", timeframe), null, String(timeframe));
+  }
 });

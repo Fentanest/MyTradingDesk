@@ -6,6 +6,7 @@ import { watchBotErrorMessage, watchBotStrategyName, watchBotFormMessage } from 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/icons";
 import { useExecutionBroker } from "@/hooks";
+import { STRATEGY_TIMEFRAME_OPTIONS } from "@/lib/markets/strategy-timeframes";
 import { useStrategyExecutor } from "@/hooks/useStrategyExecutor";
 import { executeStrategy, getStrategyTemplate } from "@/lib/api";
 import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
@@ -28,6 +29,7 @@ import {
 import {
   watchBotEventSourceDescriptions,
   watchBotMarketForStocks,
+  watchBotMinuteInputNotice,
   watchBotRuntimeBlockReasons,
   watchBotSessionOptions,
 } from "@/lib/watch-bot/runtime-events";
@@ -66,16 +68,13 @@ const STEPS = [
   "비용·주문",
   "검토·확인",
 ];
-const TIMEFRAMES: Array<[StrategyTimeframe, string]> = [
-  ["1m", "1분"],
-  ["3m", "3분"],
-  ["5m", "5분"],
-  ["15m", "15분"],
-  ["30m", "30분"],
-  ["60m", "60분"],
-  ["1d", "일봉"],
-  ["1w", "주봉"],
+// 워치봇이 평가할 수 있는 전략 캔들 기준. 라벨은 공용 목록을 그대로 쓴다(시장별 복제 금지).
+const WATCH_BOT_TIMEFRAME_IDS: readonly string[] = [
+  "1m", "3m", "5m", "10m", "15m", "30m", "60m", "120m", "240m", "1d", "1w",
 ];
+const TIMEFRAMES = STRATEGY_TIMEFRAME_OPTIONS.filter((option) =>
+  WATCH_BOT_TIMEFRAME_IDS.includes(option.value),
+);
 
 function numberValue(raw: string): number {
   const value = Number(raw);
@@ -492,6 +491,7 @@ export function WatchBotJobForm({
   );
   const market = watchBotMarketForStocks(form.stocks);
   const usesUsMarket = market === "us";
+  const minuteInputNotice = watchBotMinuteInputNotice(market, form.signalTimeframe, form.marketSession);
   const currencyLabel = usesUsMarket ? "USD" : "KRW";
   const marketTimeZoneLabel = usesUsMarket ? "ET(미 동부)" : "KST";
   const executionKey = `${kind}:${provider}:${market}`;
@@ -867,7 +867,7 @@ export function WatchBotJobForm({
                 form.setSignalTimeframe(event.target.value as StrategyTimeframe)
               }
             >
-              {TIMEFRAMES.map(([id, label]) => (
+              {TIMEFRAMES.map(({ value: id, label }) => (
                 <option key={id} value={id}>
                   {label}
                 </option>
@@ -998,6 +998,16 @@ export function WatchBotJobForm({
                 </span>
               ) : null}
             </Field>
+          ) : null}
+          {minuteInputNotice ? (
+            <div
+              role="note"
+              className="ds-caption"
+              data-testid="watch-bot-minute-input-notice"
+              style={{ color: "var(--ds-text-secondary)" }}
+            >
+              {minuteInputNotice}
+            </div>
           ) : null}
           {usesUsMarket ? (
             <div

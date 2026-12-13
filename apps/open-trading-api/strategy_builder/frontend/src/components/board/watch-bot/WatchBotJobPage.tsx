@@ -30,6 +30,7 @@ import {
 import { WATCH_BOT_WORKSPACE_KIND } from "@/lib/watch-bot-profile";
 import {
   eventSourceDisplayName,
+  watchBotDaytimeMinuteNotice,
   watchBotPersistedSessionBlockReason,
 } from "@/lib/watch-bot/runtime-events";
 import type { WatchBotEvent, WatchBotPersistedJob } from "@/types/watch-bot";
@@ -611,6 +612,10 @@ function JobDetail({ jobId }: { jobId: string }) {
   const sessionBlockReason = watchBotPersistedSessionBlockReason(
     job?.config.market_session,
   );
+  const daytimeNotice = watchBotDaytimeMinuteNotice(
+    job?.config.market_session,
+    job?.config.signal_timeframe,
+  );
   const status = watchBotSyncLabel(controller.state.phase, controller.state.stale, controller.state.syncedAt);
   const selectTab = (next: Tab) =>
     router.replace(`/watch-bot/jobs/${encodeURIComponent(jobId)}?tab=${next}`, {
@@ -776,6 +781,16 @@ function JobDetail({ jobId }: { jobId: string }) {
           style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)", overflowWrap: "anywhere" }}
         >
           수정 필요 · {sessionBlockReason}
+        </div>
+      ) : null}
+      {job && daytimeNotice ? (
+        <div
+          className="ds-card ds-data-sm"
+          role="note"
+          data-testid="watch-bot-daytime-notice"
+          style={{ overflowWrap: "anywhere" }}
+        >
+          {daytimeNotice}
         </div>
       ) : null}
       {controller.state.error ? (

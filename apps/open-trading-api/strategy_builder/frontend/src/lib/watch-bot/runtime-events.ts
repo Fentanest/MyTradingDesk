@@ -77,6 +77,43 @@ export function watchBotSessionBlockReason(
   return allowed.includes(session) ? null : WATCH_BOT_SESSION_MISMATCH_MESSAGE;
 }
 
+const WATCH_BOT_US_CHRONOLOGICAL_MINUTE_NOTICE =
+  "미장 분봉 지표는 프리·정규·애프터 시간순(주간거래 제외)으로 계산하며, 선택한 세션은 주문·진입 허용 시간대와 session.* 기준입니다. 경계 교차 봉(예: 09:20 15분)은 시작 시각 세션에 귀속되며, 선택 세션 밖 무거래로 봉이 비면 신선도 미확인으로 신규 주문이 차단될 수 있습니다.";
+
+const WATCH_BOT_US_DAYTIME_MINUTE_NOTICE =
+  "주간거래 세션은 백테스트·주간 분봉 정합 완료 전까지 주간거래 시간대(ET 20:00~04:00)에 신규 판단 주문을 내지 않으며 session.*·ORB 지표가 비어 있습니다. 기존 보호 손절 복원 예외는 유지됩니다.";
+
+/** 미장 분봉 전략의 입력·세션 규칙 고정 안내. 국장과 일봉 이상은 안내가 없다(null). */
+export function watchBotMinuteInputNotice(
+  market: WatchBotMarket,
+  timeframe: string,
+  marketSession: string,
+): string | null {
+  if (market !== "us" || !/^\d+m$/.test(timeframe.trim().toLowerCase())) return null;
+  switch (marketSession.trim()) {
+    case "premarket":
+    case "regular":
+    case "after":
+      return WATCH_BOT_US_CHRONOLOGICAL_MINUTE_NOTICE;
+    case "daytime":
+      return WATCH_BOT_US_DAYTIME_MINUTE_NOTICE;
+    default:
+      return null;
+  }
+}
+
+/** 저장된 작업(목록·상세)용: 주간거래 미장 분봉 작업일 때만 고정 안내, 그 밖은 null. */
+export function watchBotDaytimeMinuteNotice(
+  marketSession: string | null | undefined,
+  timeframe: string | null | undefined,
+): string | null {
+  const session = marketSession?.trim() ?? "";
+  // `daytime` 은 미장에만 있는 세션이다.
+  return session === "daytime"
+    ? watchBotMinuteInputNotice("us", timeframe ?? "", session)
+    : null;
+}
+
 export function watchBotPersistedSessionBlockReason(
   marketSession: string | null | undefined,
 ): string | null {

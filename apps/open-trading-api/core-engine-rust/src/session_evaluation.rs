@@ -538,6 +538,41 @@ impl SessionEvaluationContext {
         })
     }
 
+    /// Preview replay context for one completed bar `[bar_start, evaluation_at)`.
+    /// The calendar is the same official live calendar (read only, no storage or
+    /// aggregation lock). Boundary evidence is the bar's own completion, offered only
+    /// when the whole bar lies inside the selected session window, and
+    /// `process_started_at = bar_start` so a boundary fires on its own bar once and an
+    /// earlier boundary can never fire retroactively on a later bar.
+    pub fn for_replay(
+        data_root: &str,
+        market_session: &str,
+        evaluation_at: i64,
+        bar_start: i64,
+        timeframe_minutes: u32,
+    ) -> Result<Self, String> {
+        let mut context = Self::live(data_root, market_session, evaluation_at, bar_start, None)?
+            .with_grace_seconds(i64::from(timeframe_minutes) * 60);
+        let inside = |at: i64| -> Result<bool, String> {
+            let mut probe = context.clone();
+            probe.evaluation_at = at;
+            probe.trading_date = probe
+                .definition
+                .trading_date(at)
+                .map_err(|error| error.to_string())?;
+            probe.is_within_selected_session_window()
+        };
+        if inside(bar_start)? && inside(evaluation_at - 1)? {
+            context.evidence = Some(BoundaryEvidence {
+                axis: context.definition.axis.clone(),
+                completed_at: evaluation_at,
+                available_at: evaluation_at,
+                source: "replay_bar_completion".to_string(),
+            });
+        }
+        Ok(context)
+    }
+
     /// Deterministic injected calendar for backtests. Callers cannot obtain a
     /// weekday-open default: the fixture chooses the state explicitly.
     #[cfg(test)]
@@ -1213,5 +1248,51 @@ mod tests {
                 .entry_allowed_for_intraday_evaluation(true),
             Err("outside_selected_session_window:regular".to_string())
         );
+    }
+
+    /// WTS #125 U3: a replayed day fires each session boundary on its own bar exactly once and
+    /// never retroactively on a later bar, for every minute timeframe that divides the session.
+    #[test]
+    fn replay_context_fires_each_boundary_once_and_never_retroactively() {
+        let dir = crate::test_temp::TestTempDir::new("w125-for-replay");
+        let day = NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+        crate::wts_calendar::write_fixture(
+            dir.path(),
+            vec![crate::candle_expectations::tests::ordinary("us", "regular", day)],
+        );
+        let root = dir.path().to_str().unwrap();
+        let et = |hour: u32, minute: u32| {
+            crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, 0).unwrap())
+        };
+        for minutes in [5_i64, 15] {
+            let (mut opens, mut closes) = (Vec::new(), Vec::new());
+            let mut start = et(4, 0);
+            while start < et(20, 0) {
+                let context = SessionEvaluationContext::for_replay(
+                    root, "regular", start + minutes * 60, start, minutes as u32,
+                )
+                .unwrap();
+                if context.boundary_due(BoundaryKind::Open, None).unwrap_or(false) {
+                    opens.push(start);
+                }
+                if context.boundary_due(BoundaryKind::Close, None).unwrap_or(false) {
+                    closes.push(start);
+                }
+                start += minutes * 60;
+            }
+            assert_eq!(opens, vec![et(9, 30)], "{minutes}m open");
+            assert_eq!(closes, vec![et(16, 0) - minutes * 60], "{minutes}m close");
+        }
+        // The calendar is the live read-only one: a known-closed day blocks entry.
+        let closed = NaiveDate::from_ymd_opt(2026, 11, 13).unwrap();
+        crate::wts_calendar::write_fixture(
+            dir.path(),
+            vec![crate::candle_expectations::tests::entry(
+                "us", "regular", closed, crate::candle_expectations::CalendarState::ConfirmedClosed,
+            )],
+        );
+        let at = crate::us_session::local_naive_to_epoch(closed.and_hms_opt(10, 5, 0).unwrap());
+        let context = SessionEvaluationContext::for_replay(root, "regular", at, at - 300, 5).unwrap();
+        assert!(context.entry_allowed_for_intraday_evaluation(true).is_err());
     }
 }

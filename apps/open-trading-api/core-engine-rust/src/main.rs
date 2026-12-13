@@ -919,7 +919,13 @@ async fn execute_strategy_at(
                                 && r.timeframe != signal_timeframe
                                 && candle_time::minute_ncnt(&r.timeframe).is_some()
                         });
-                let feed_batch = if needs_feed {
+                // US `daytime` minute bars are not an input line (WTS #125 piece 2): no
+                // auxiliary feed is read for them, exactly like the watch-bot evaluation.
+                let us_minute_preview = session_definition.is_us()
+                    && candle_time::minute_ncnt(&signal_timeframe).is_some();
+                let feed_batch = if needs_feed
+                    && !(us_minute_preview && selected_session == us_session::DAYTIME)
+                {
                     series_fetch::fetch_feed_minute_candles_batch_checked(
                         &state,
                         std::slice::from_ref(code),
@@ -997,8 +1003,17 @@ async fn execute_strategy_at(
                             let forming = history::preview_forming_rows(&state.data_root, code, selected_session,
                                 plan, &candles, &decisions, &series_context, &subbars,
                                 req.us_daily_signal_timing)?;
-                            graph_runtime::replay::replay_execute_preview_with_visibility(
+                            let replay_session = candle_time::minute_ncnt(&signal_timeframe)
+                                .filter(|_| session_definition.is_us())
+                                .map(|timeframe_minutes| graph_runtime::replay::ReplaySessionConfig {
+                                    data_root: &state.data_root,
+                                    market_session: selected_session,
+                                    timeframe_minutes,
+                                    chronological: true,
+                                });
+                            graph_runtime::replay::replay_execute_preview_with_session(
                                 plan, code, &candles, Some(&series_context), Some((&decisions, &visible)), Some(&forming),
+                                replay_session,
                             )
                         }.await;
                         match preview {

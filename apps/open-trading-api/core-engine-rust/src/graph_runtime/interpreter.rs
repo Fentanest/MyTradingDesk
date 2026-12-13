@@ -2064,6 +2064,7 @@ pub fn evaluate_graph_plan_for_event_with_session_context(
 /// MAY be longer than `candles` (replay precompute over the full range); every
 /// cache read in the interpreter and expression evaluator is cursor-bounded, so
 /// trailing entries beyond the current bar are never observed.
+#[cfg(test)]
 pub(crate) fn evaluate_graph_plan_with_prepared_cache(
     plan: &RuntimeGraphPlan,
     row: &WatchBotStockRuntime,
@@ -2071,6 +2072,22 @@ pub(crate) fn evaluate_graph_plan_with_prepared_cache(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     indicator_cache: &HashMap<String, Vec<f64>>,
+) -> Result<RuntimeGraphSignal, String> {
+    evaluate_graph_plan_with_prepared_cache_and_session(
+        plan, row, candles, series_context, fundamentals, indicator_cache, None,
+    )
+}
+
+/// Preview replay with the selected-session context of the evaluated bar. Preview is a
+/// paper evaluation, so an unknown calendar does not block (known-closed still does).
+pub(crate) fn evaluate_graph_plan_with_prepared_cache_and_session(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    indicator_cache: &HashMap<String, Vec<f64>>,
+    session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
 ) -> Result<RuntimeGraphSignal, String> {
     // This wrapper is preview-only. Direct price operands also need the U35
     // completion axis; indicator/benchmark calculations retain original labels
@@ -2101,15 +2118,16 @@ pub(crate) fn evaluate_graph_plan_with_prepared_cache(
         &active_entrypoints,
         &BTreeMap::new(),
         true,
+        session_context,
         None,
-        None,
-        false,
+        session_context.is_some(),
     )
 }
 
 /// Calendar-aligned preview entrypoint; live evaluation remains unchanged.
 /// Original bar labels drive all evaluation/state time semantics. Settlement
 /// timestamps are only the cutoff/alignment axis for auxiliary reads.
+#[cfg(test)]
 pub(crate) fn evaluate_graph_plan_with_visibility(
     plan: &RuntimeGraphPlan,
     row: &WatchBotStockRuntime,
@@ -2118,11 +2136,23 @@ pub(crate) fn evaluate_graph_plan_with_visibility(
     visible: &RuntimeSeriesContext,
     cache: &HashMap<String, Vec<f64>>,
 ) -> Result<RuntimeGraphSignal, String> {
+    evaluate_graph_plan_with_visibility_and_session(plan, row, decisions, original, visible, cache, None)
+}
+
+pub(crate) fn evaluate_graph_plan_with_visibility_and_session(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    decisions: &[Candle],
+    original: (&[Candle], &RuntimeSeriesContext),
+    visible: &RuntimeSeriesContext,
+    cache: &HashMap<String, Vec<f64>>,
+    session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
+) -> Result<RuntimeGraphSignal, String> {
     evaluate_graph_plan_with_prepared_cache_internal(
         plan, row, original.0, Some(visible), &BTreeMap::new(), cache,
-        &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, None,
+        &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, session_context,
         Some((decisions, original.1)),
-        false,
+        session_context.is_some(),
     )
 }
 

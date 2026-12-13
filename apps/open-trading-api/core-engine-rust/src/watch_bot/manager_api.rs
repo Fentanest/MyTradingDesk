@@ -1632,7 +1632,13 @@ mod runtime_safety_tests {
         let history = root.join("history-cache");
         std::fs::create_dir_all(&history).unwrap();
         let paths = ["5m", "1m"].map(|timeframe| {
-            let key = super::super::history::coordinate(data, "AAPL", "self", timeframe, "regular").unwrap();
+            // WTS #125: the 5m input reads the chronological line; the 1m repair key stays on
+            // the selected-session order coordinate.
+            let key = if timeframe == "1m" {
+                super::super::history::order_coordinate(data, "AAPL", "self", timeframe, "regular").unwrap()
+            } else {
+                super::super::history::coordinate(data, "AAPL", "self", timeframe, "regular").unwrap()
+            };
             assert!(protected.contains(&key));
             let id = crate::calendar_contract::hash(&serde_json::to_vec(&key).unwrap());
             history.join(format!("{id}.json"))
