@@ -9,7 +9,7 @@ import { INDICATORS, RUNTIME_UNSUPPORTED_INDICATOR_IDS } from "./constants";
 test("U36/WP1 indicators are executable with their approved output selectors", () => {
   const byId = new Map(INDICATORS.map((definition) => [definition.id, definition]));
 
-  assert.equal(INDICATORS.length, 106);
+  assert.equal(INDICATORS.length, 109);
   assert.equal(RUNTIME_UNSUPPORTED_INDICATOR_IDS.size, 0);
   const manifest = JSON.parse(fs.readFileSync(
     path.resolve(process.cwd(), "../../../../contracts/strategy/manifest.json"), "utf8",
@@ -19,7 +19,8 @@ test("U36/WP1 indicators are executable with their approved output selectors", (
     "wma", "frama", "vidya", "stochrsi", "ppo", "cmo", "ao", "cho", "ultosc",
     "trix", "tsi", "dpo", "kvo", "adxr", "chop", "kst", "coppock", "supertrend",
     "mass_index", "schaff", "fisher", "ad", "adl", "cmf", "mfi", "force", "natr",
-    "logr", "bop", "regression",
+    "logr", "bop", "regression", "bollinger", "stochastic", "session_vwap",
+    "volume_ema", "turnover",
   ]) {
     const definition = byId.get(id);
     assert.equal(definition?.implemented, true, id);
