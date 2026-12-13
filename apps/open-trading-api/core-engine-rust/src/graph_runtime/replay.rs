@@ -727,26 +727,6 @@ mod tests {
         dir
     }
 
-    /// Like [`us_calendar_root`] but the open days carry no explicit boundary override window
-    /// list (the contract's default selected-session windows apply).
-    fn us_plain_calendar_root(open: &[&str], closed: &[&str]) -> crate::test_temp::TestTempDir {
-        let dir = crate::test_temp::TestTempDir::new("w125-replay-plain");
-        let day = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
-        let mut entries: Vec<_> = open
-            .iter()
-            .map(|d| crate::candle_expectations::tests::entry(
-                "us", "regular", day(d), crate::candle_expectations::CalendarState::ConfirmedOpen,
-            ))
-            .collect();
-        entries.extend(closed.iter().map(|d| {
-            crate::candle_expectations::tests::entry(
-                "us", "regular", day(d), crate::candle_expectations::CalendarState::ConfirmedClosed,
-            )
-        }));
-        crate::wts_calendar::write_fixture(dir.path(), entries);
-        dir
-    }
-
     fn et_epoch(date: &str, hour: u32, minute: u32) -> i64 {
         let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
         crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, 0).unwrap())
@@ -989,10 +969,9 @@ mod tests {
 
     #[test]
     fn d528_replay_session_boundaries_fire_at_20_00_and_03_55() {
-        // Plain open-day entries: an entry that carries explicit US boundary overrides names its
-        // daytime windows `daytime_previous`/`daytime_current`, which the selected-session
-        // lookup in `effective_activity_windows` does not map (reported, not covered here).
-        let root = us_plain_calendar_root(&["2026-11-17"], &[]);
+        // The open day carries the official US `boundary_overrides` (`daytime_previous`,
+        // `daytime_current`, premarket, regular, after), exactly like the live calendar.
+        let root = us_calendar_root(&["2026-11-17"], &[]);
         let night = night_bars("2026-11-16", 96, |_| 101.0);
         let open = boundary_plan("session_open");
         assert_eq!(replay_in(&root, "daytime", &open, &night[..1]).simulated_orders, 1, "the 20:00 bar opens the session");

@@ -381,8 +381,16 @@ impl SessionContracts {
                     } else {
                         0
                     };
+                    // The official calendar names the two daytime halves `daytime_previous`
+                    // (20:00~24:00 of the previous date) and `daytime_current` (00:00~04:00),
+                    // so a calendar boundary override can only match them under those codes.
+                    let window_code = match (code.as_str(), offset < 0) {
+                        ("daytime", true) => "daytime_previous".to_string(),
+                        ("daytime", false) => "daytime_current".to_string(),
+                        _ => window.code.clone(),
+                    };
                     ActivityWindow {
-                        code: window.code.clone(),
+                        code: window_code,
                         start: window.start_min * 60 + offset,
                         end: window.end_min * 60 + offset,
                     }
@@ -958,7 +966,12 @@ fn parse_hhmmss(value: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("invalid HH:MM:SS: {value}"))?
         .parse()
         .map_err(|_| format!("invalid HH:MM:SS: {value}"))?;
-    if parts.next().is_some()
+    // The official calendar closes a window that ends at midnight with `24:00:00`.
+    let extra = parts.next().is_some();
+    if !extra && (hour, minute, second) == (24, 0, 0) {
+        return Ok(86_400);
+    }
+    if extra
         || !(0..24).contains(&hour)
         || !(0..60).contains(&minute)
         || !(0..60).contains(&second)
@@ -1294,5 +1307,121 @@ mod tests {
         let at = crate::us_session::local_naive_to_epoch(closed.and_hms_opt(10, 5, 0).unwrap());
         let context = SessionEvaluationContext::for_replay(root, "regular", at, at - 300, 5).unwrap();
         assert!(context.entry_allowed_for_intraday_evaluation(true).is_err());
+    }
+
+    // ---- WTS #125 piece 3 (D528): the official US `daytime_previous`/`daytime_current` overrides ----
+
+    fn bw(code: &str, start: &str, end: &str) -> crate::calendar_contract::BoundaryWindow {
+        crate::calendar_contract::BoundaryWindow {
+            window_code: code.into(), start: start.into(), end: end.into(),
+        }
+    }
+
+    /// A US trading date whose calendar entry carries the official `boundary_overrides`.
+    fn us_daytime_context(
+        windows: Vec<crate::calendar_contract::BoundaryWindow>,
+        suppressed: Vec<&str>,
+        evaluation_at: &str,
+        process_started_at: &str,
+    ) -> SessionEvaluationContext {
+        let row = contracts().session("daytime").unwrap().clone();
+        let at = ts(evaluation_at);
+        SessionEvaluationContext::injected(
+            row,
+            // Monday 2026-11-16 20:00 ET opens Tuesday's trading date.
+            NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
+            SessionCalendarState::KnownOpen {
+                axes: vec![SessionCalendarAxis {
+                    venue: "regular".into(),
+                    boundary_overrides: Some(BoundaryOverrides {
+                        suppressed_windows: suppressed.into_iter().map(String::from).collect(),
+                        timezone: "America/New_York".into(),
+                        windows,
+                        candle_slot_contract_sha256: String::new(),
+                        boundary_proof_id: String::new(),
+                    }),
+                }],
+            },
+            at,
+            ts(process_started_at),
+            Some(BoundaryEvidence {
+                axis: "daytime".into(), completed_at: at, available_at: at, source: "fixture_1m".into(),
+            }),
+        )
+    }
+
+    fn official_us_windows(with_previous: bool) -> Vec<crate::calendar_contract::BoundaryWindow> {
+        let mut windows = Vec::new();
+        if with_previous {
+            windows.push(bw("daytime_previous", "20:00:00", "24:00:00"));
+        }
+        windows.extend([
+            bw("daytime_current", "00:00:00", "04:00:00"),
+            bw("premarket", "04:00:00", "09:30:00"),
+            bw("regular", "09:30:00", "16:00:00"),
+            bw("after", "16:00:00", "20:00:00"),
+        ]);
+        windows
+    }
+
+    #[test]
+    fn parse_hhmmss_accepts_the_calendar_midnight_end_only_as_24_00_00() {
+        assert_eq!(parse_hhmmss("24:00:00"), Ok(86_400));
+        assert_eq!(parse_hhmmss("23:59:59"), Ok(86_399));
+        for bad in ["24:00:01", "24:01:00", "25:00:00", "24:00:00:00", "24:00"] {
+            assert!(parse_hhmmss(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn official_us_overrides_keep_the_daytime_window_and_fire_open_and_close() {
+        let probe = |at: &str| {
+            us_daytime_context(official_us_windows(true), vec![], at, "2026-11-16T19:00:00-05:00")
+                .is_within_selected_session_window()
+                .unwrap()
+        };
+        for inside in [
+            "2026-11-16T20:00:00-05:00", "2026-11-16T23:59:00-05:00",
+            "2026-11-17T00:00:00-05:00", "2026-11-17T03:59:00-05:00",
+        ] {
+            assert!(probe(inside), "{inside}");
+        }
+        for outside in ["2026-11-17T04:01:00-05:00", "2026-11-17T09:30:00-05:00", "2026-11-16T19:59:00-05:00"] {
+            assert!(!probe(outside), "{outside}");
+        }
+        // The effective windows the calendar yields: the whole 20:00~04:00 night, no error.
+        let effective = us_daytime_context(
+            official_us_windows(true), vec![], "2026-11-16T20:01:00-05:00", "2026-11-16T20:00:00-05:00",
+        )
+        .effective_activity_windows()
+        .unwrap();
+        assert_eq!(effective, vec![(-14_400, 0), (0, 14_400)]);
+        // Open fires on the 20:00 bar, close on the 03:55 bar completing at 04:00.
+        let open = us_daytime_context(
+            official_us_windows(true), vec![], "2026-11-16T20:01:00-05:00", "2026-11-16T20:00:00-05:00",
+        );
+        assert!(open.boundary_due(BoundaryKind::Open, None).unwrap());
+        assert!(!open.boundary_due(BoundaryKind::Close, None).unwrap());
+        let close = us_daytime_context(
+            official_us_windows(true), vec![], "2026-11-17T04:00:00-05:00", "2026-11-17T03:59:00-05:00",
+        );
+        assert!(close.boundary_due(BoundaryKind::Close, None).unwrap());
+        assert!(!close.boundary_due(BoundaryKind::Open, None).unwrap());
+    }
+
+    /// Special day: `daytime_previous` is suppressed, so only 00:00~04:00 is active — the open
+    /// moves to 00:00 and the 20:00~23:59 evening has no effective window.
+    #[test]
+    fn a_suppressed_daytime_previous_leaves_only_the_after_midnight_window() {
+        let context = |at: &str, started: &str| {
+            us_daytime_context(official_us_windows(false), vec!["daytime_previous"], at, started)
+        };
+        let evening = context("2026-11-16T20:01:00-05:00", "2026-11-16T20:00:00-05:00");
+        assert_eq!(evening.effective_activity_windows().unwrap(), vec![(0, 14_400)]);
+        assert!(!evening.boundary_due(BoundaryKind::Open, None).unwrap(), "no open at 20:00 when the evening is suppressed");
+        let after_midnight = context("2026-11-17T00:01:00-05:00", "2026-11-17T00:00:00-05:00");
+        assert!(after_midnight.boundary_due(BoundaryKind::Open, None).unwrap());
+        let close = context("2026-11-17T04:00:00-05:00", "2026-11-17T03:59:00-05:00");
+        assert!(close.boundary_due(BoundaryKind::Close, None).unwrap());
     }
 }
