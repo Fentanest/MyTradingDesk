@@ -250,7 +250,7 @@ pub(super) fn buy_block(
 }
 
 pub(super) fn risk_sell_reason(reason: &str) -> Option<&'static str> {
-    ["STOP_LOSS", "BREAK_EVEN", "TIME_STOP"]
+    ["STOP_LOSS", "BREAK_EVEN", "TRAILING_STOP", "TIME_STOP", "TIME_WINDOW_GUARD"]
         .into_iter()
         .find(|s| reason == *s)
 }

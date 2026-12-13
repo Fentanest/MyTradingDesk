@@ -973,3 +973,32 @@ fn every_contract_broker_releases_a_dead_buy_slot_and_keeps_live_ones() {
         }
     }
 }
+
+#[test]
+fn n1_full_risk_exits_ignore_bull_fraction_but_general_sells_do_not() {
+    let config = ProtectConfig {
+        regime: Some(protection::RegimeConfig {
+            bull_floor: 0.0,
+            regime_lookback: 1,
+            rsi_period: 1,
+            trend_period: 1,
+            bull_sell_fraction: Some(0.5),
+        }),
+        ..Default::default()
+    };
+    let ready = |label: &'static str| OrderDecision::Ready {
+        side: Side::Sell,
+        quantity: 10,
+        signal_label: label,
+        note: None,
+    };
+    let run = |reason: &str| match sell_decision(ready("SELL"), reason, &config, Some(true), 10) {
+        OrderDecision::Ready { quantity, signal_label, .. } => (quantity, signal_label),
+        other => panic!("unexpected {other:?}"),
+    };
+    for r in ["STOP_LOSS", "BREAK_EVEN", "TRAILING_STOP", "TIME_STOP", "TIME_WINDOW_GUARD"] {
+        assert_eq!(run(r), (10, r), "{r}");
+    }
+    assert_eq!(run("TAKE_PROFIT").0, 5);
+    assert_eq!(run("청산 조건 충족: 매도").0, 5);
+}
