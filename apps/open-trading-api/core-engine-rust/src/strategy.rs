@@ -836,6 +836,32 @@ mod tests {
         }
     }
 
+    /// `closed_offset` + `offsetBars: 0` means one closed bar back (semantics.md),
+    /// same as BT; 2 stays 2. Covers both staged conversion paths.
+    #[test]
+    fn staged_closed_offset_zero_is_one_and_two_stays_two() {
+        let candles: Vec<Candle> = vec![c(100.0), c(300.0), c(100.0)];
+        for (offset, expected_bars, expected) in [(0u64, 1usize, true), (2, 2, false)] {
+            let builder = serde_json::json!({"entry":{"logic":"AND","conditions":[{
+                "left":{"type":"price","priceField":"close"},"operator":"greater_than",
+                "right":{"type":"value","value":200},
+                "candleScope":{"reference":"closed_offset","offsetBars":offset}
+            }]}});
+            let (entry, _, _) = conditions_from_builder_state_staged(&builder).unwrap();
+            let entry = entry.unwrap();
+            assert_eq!(entry.exprs[0].candle_offset_bars, expected_bars, "builder offset={offset}");
+            assert_eq!(dsl::eval_condition(&entry, &candles), Some(expected));
+
+            let yaml = format!("metadata:\n  name: offset\nstrategy:\n  id: offset\n  entry:\n    conditions:\n      - indicator: price\n        operator: greater_than\n        value: 200\n        candle_reference: closed_offset\n        candle_offset_bars: {offset}\n");
+            let strategy = crate::parser::parse_yaml_str(&yaml).unwrap();
+            let (entry, _, _) =
+                conditions_from_strategy_staged_with_params(&strategy, &BTreeMap::new()).unwrap();
+            let entry = entry.unwrap();
+            assert_eq!(entry.exprs[0].candle_offset_bars, expected_bars, "yaml offset={offset}");
+            assert_eq!(dsl::eval_condition(&entry, &candles), Some(expected));
+        }
+    }
+
     #[test]
     fn evaluates_simple_buy() {
         let buy = dsl::parse_condition("close > 100", Logic::And).unwrap();

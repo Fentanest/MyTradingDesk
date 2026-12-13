@@ -557,6 +557,35 @@ mod tests {
     }
 
     #[test]
+    fn time_window_guard_in_tz_follows_new_york_dst() {
+        use chrono::TimeZone;
+        let et = |y: i32, mo: u32, d: u32, h: u32, mi: u32| {
+            chrono_tz::America::New_York
+                .with_ymd_and_hms(y, mo, d, h, mi, 0)
+                .unwrap()
+                .timestamp()
+        };
+        for (y, mo, d) in [(2026, 1, 15), (2026, 7, 15)] {
+            let candles = vec![
+                Candle::new(et(y, mo, d, 9, 0), 1.0, 1.0, 1.0, 1.0, 1.0),
+                Candle::new(et(y, mo, d, 9, 30), 1.0, 1.0, 1.0, 1.0, 1.0),
+                Candle::new(et(y, mo, d, 15, 55), 1.0, 1.0, 1.0, 1.0, 1.0),
+            ];
+            let (allow, force, _) = time_window_guard_components_in_tz(
+                &candles, 930, 1530, 1550, false, Some("America/New_York"),
+            );
+            assert_eq!(allow, vec![0.0, 1.0, 0.0], "{y}-{mo} allow_entry");
+            assert_eq!(force, vec![0.0, 0.0, 1.0], "{y}-{mo} force_exit");
+            // Unset / invalid timezone keeps the KST default.
+            let kst = time_window_guard_components_in_tz(&candles, 930, 1530, 1550, false, None);
+            let legacy = time_window_guard_allow_entry(&candles, 930, 1530, 1550, false);
+            assert_eq!(kst.0, legacy);
+            let bad = time_window_guard_components_in_tz(&candles, 930, 1530, 1550, false, Some("Not/AZone"));
+            assert_eq!(bad.0, legacy);
+        }
+    }
+
+    #[test]
     fn rsi_regime_detects_bull_and_bear_contexts() {
         let rising: Vec<f64> = (1..=40).map(|value| value as f64).collect();
         let falling: Vec<f64> = (1..=40).rev().map(|value| value as f64).collect();
