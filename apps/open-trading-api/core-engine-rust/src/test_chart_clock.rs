@@ -16,21 +16,22 @@
 //! 반드시 [`Enabled`] RAII 가드로 켜고, 가드가 드롭되면(패닉 포함) 벽시계·무통지로
 //! 돌아간다.
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 #[derive(Default)]
 struct Hooks {
-    // (종목, 고정 시각) — 같은 바이너리의 다른 시험·다른 종목 요청은 벽시계를
-    // 그대로 쓴다. 시험은 자기 종목만 고정한다.
-    frozen: Option<(String, i64)>,
-    // (종목, 통지) — 다른 시험이 낸 요청이 이 시험의 통지로 새지 않게 거른다.
-    captured: Option<(String, UnboundedSender<()>)>,
+    // 종목별 고정 시각 — 다른 종목 요청은 벽시계를 그대로 쓴다. 시험은 자기
+    // 종목 항목만 등록·갱신·제거하므로 병렬 시험끼리 서로의 시계를 건드리지 않는다.
+    frozen: BTreeMap<String, i64>,
+    // 종목별 통지 — 다른 시험이 낸 요청이 이 시험의 통지로 새지 않게 거른다.
+    captured: BTreeMap<String, UnboundedSender<()>>,
 }
 
 static HOOKS: Mutex<Hooks> = Mutex::new(Hooks {
-    frozen: None,
-    captured: None,
+    frozen: BTreeMap::new(),
+    captured: BTreeMap::new(),
 });
 
 fn hooks() -> MutexGuard<'static, Hooks> {
@@ -42,16 +43,13 @@ fn hooks() -> MutexGuard<'static, Hooks> {
 /// `symbol` 의 요청에 고정된 시각. 해당 종목이 아니거나 가드가 없으면 `None`.
 pub(crate) fn frozen_ts(symbol: &str) -> Option<i64> {
     let h = hooks();
-    let (only, ts) = h.frozen.as_ref()?;
-    (only == symbol).then_some(*ts)
+    h.frozen.get(symbol).copied()
 }
 
 /// 요청이 `request_now` 를 잡은 직후 통지한다(가드가 없거나 다른 종목이면 무시).
 pub(crate) fn captured(symbol: &str) {
-    if let Some((only, tx)) = hooks().captured.as_ref() {
-        if only == symbol {
-            let _ = tx.send(());
-        }
+    if let Some(tx) = hooks().captured.get(symbol) {
+        let _ = tx.send(());
     }
 }
 
@@ -66,8 +64,8 @@ impl Enabled {
         let symbol = symbol.to_ascii_uppercase();
         let (tx, rx) = unbounded_channel();
         let mut h = hooks();
-        h.frozen = Some((symbol.clone(), ts));
-        h.captured = Some((symbol.clone(), tx));
+        h.frozen.insert(symbol.clone(), ts);
+        h.captured.insert(symbol.clone(), tx);
         drop(h);
         Self {
             symbol,
@@ -77,7 +75,7 @@ impl Enabled {
 
     /// 실행 중인 요청이 다음에 잡을 시각으로 전진시킨다.
     pub(crate) fn set(&self, ts: i64) {
-        hooks().frozen = Some((self.symbol.clone(), ts));
+        hooks().frozen.insert(self.symbol.clone(), ts);
     }
 
     /// 다음 요청이 `request_now` 를 잡았다는 통지(슬롯 대기 전).
@@ -92,7 +90,28 @@ impl Enabled {
 impl Drop for Enabled {
     fn drop(&mut self) {
         let mut h = hooks();
-        h.frozen = None;
-        h.captured = None;
+        h.frozen.remove(&self.symbol);
+        h.captured.remove(&self.symbol);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_one_symbol_guard_keeps_the_other_symbol_clock() {
+        let a = Enabled::freeze(100, "SYM_A");
+        let b = Enabled::freeze(200, "SYM_B");
+        assert_eq!(frozen_ts("SYM_A"), Some(100));
+        assert_eq!(frozen_ts("SYM_B"), Some(200));
+        drop(a);
+        assert_eq!(frozen_ts("SYM_A"), None);
+        assert_eq!(frozen_ts("SYM_B"), Some(200));
+        assert!(hooks().captured.contains_key("SYM_B"));
+        b.set(300);
+        assert_eq!(frozen_ts("SYM_B"), Some(300));
+        drop(b);
+        assert_eq!(frozen_ts("SYM_B"), None);
     }
 }

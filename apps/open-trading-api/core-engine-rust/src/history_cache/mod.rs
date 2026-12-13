@@ -1834,7 +1834,9 @@ mod m1a_tests {
             http: provider::PAGE_HTTP.clone(), gateway: url.clone(),
             coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)), deadline: None,
         };
-        let one_minute = request(1, "NATIVE", Utc::now());
+        let base_as_of: DateTime<Utc> = "2026-10-02T15:00:30Z".parse().unwrap();
+        let clock = crate::test_chart_clock::Enabled::freeze(base_as_of.timestamp(), "NATIVE");
+        let one_minute = request(1, "NATIVE", base_as_of);
         let older = Candle::new(utc("08:00:00"), 1., 1., 1., 1., 0.);
         let page = provider::Batch { bars: [(older.ts, older)].into(), ..Default::default() };
         segments::write_received(root.path(), &one_minute, &page, None).unwrap();
@@ -1850,7 +1852,8 @@ mod m1a_tests {
             (5, "13:30:00", "13:35:00", "13:40:00"),
             (60, "12:00:00", "13:00:00", "14:00:00"),
         ] {
-            let mut r = request(minutes, "NATIVE", Utc::now());
+            clock.set(base_as_of.timestamp());
+            let mut r = request(minutes, "NATIVE", base_as_of);
             let legacy = cache.join(format!("{}.json", r.key.file_id().unwrap()));
             let old = Saved { key: r.key.clone(), bars: vec![older], pending_before: None,
                 covered_from: None, first_supplied_ts: Some(older.ts), krx_finality_version: 0,
@@ -1859,7 +1862,7 @@ mod m1a_tests {
             let legacy_bytes = std::fs::read(&legacy).unwrap();
             let legacy_clock = std::fs::metadata(&legacy).unwrap().modified().unwrap();
 
-            r.as_of = Utc::now();
+            r.as_of = base_as_of;
             let cold = read(root.path(), &r, &mut broker).await.unwrap();
             assert!(cold.verified);
             assert_eq!(cold.provider_calls, 1);
@@ -1876,6 +1879,7 @@ mod m1a_tests {
             assert_eq!(warm.provider_calls, 0);
             assert_eq!(starts(&warm), starts(&cold));
             r.as_of += chrono::Duration::minutes(1);
+            clock.set(r.as_of.timestamp());
             let tail = read(root.path(), &r, &mut broker).await.unwrap();
             assert_eq!(tail.provider_calls, 1);
             let check = tail.observation_check.as_ref().unwrap();
