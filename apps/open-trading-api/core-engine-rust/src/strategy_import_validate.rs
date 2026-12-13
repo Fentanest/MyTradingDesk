@@ -295,6 +295,58 @@ strategy:
         assert_eq!(count, 14);
     }
 
+    const BAD_EXPR_GRAPH: &str = r#"
+metadata:
+  name: bad expression
+strategy:
+  id: bad_expression
+  graph:
+    nodes:
+      - {id: trig, kind: trigger, data: {trigger: bar_close}}
+      - {id: gate, kind: condition, data: {mode: expression, expression: "close > ) 1"}}
+      - {id: buy, kind: action, data: {action: buy}}
+    edges:
+      - {id: e1, source: trig, target: gate}
+      - {id: e2, source: gate, target: buy, branch: "true"}
+"#;
+
+    /// F1-WTS 연동: 잘못된 expression 은 가져오기 검증에서 EXPRESSION_INVALID 로 거부된다.
+    #[test]
+    fn invalid_expression_is_rejected_on_import() {
+        let report = validate_import_yaml(BAD_EXPR_GRAPH);
+        assert!(!report.valid, "{:?}", report);
+        assert!(report.errors.iter().any(|e| e.contains("EXPRESSION_INVALID")), "{:?}", report.errors);
+
+        let state = json!({"algorithm": {"graph": {
+            "entryTrigger": "bar_close",
+            "nodes": [
+                {"id": "trig", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                {"id": "gate", "kind": "condition", "data": {"mode": "expression", "expression": "close > ) 1"}},
+                {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+            ],
+            "edges": [
+                {"source": "trig", "target": "gate"},
+                {"source": "gate", "target": "buy", "branch": "true"}
+            ]
+        }}});
+        let report = validate_import_builder_state(&state);
+        assert!(!report.valid, "{:?}", report);
+        assert!(report.errors.iter().any(|e| e.contains("EXPRESSION_INVALID")), "{:?}", report.errors);
+    }
+
+    /// #130 연동: stop_loss 가 켜져 있는데 percent 가 없으면 조용히 통과시키지 않고 거부한다.
+    #[test]
+    fn stop_loss_enabled_without_percent_is_rejected_on_import() {
+        let report = validate_import_yaml(&with("risk:\n  stop_loss:\n    enabled: true\n"));
+        assert!(!report.valid, "{:?}", report);
+        assert!(report.errors.iter().any(|e| e.contains("RISK_FIELD_INVALID")), "{:?}", report.errors);
+
+        let mut state: Value = json!({});
+        state["risk"] = json!({"stopLoss": {"enabled": true}});
+        let report = validate_import_builder_state(&state);
+        assert!(!report.valid, "{:?}", report);
+    }
+
     #[test]
     fn raw_yaml_body_stays_backward_compatible() {
         assert!(validate_request_body(BASE).valid);
