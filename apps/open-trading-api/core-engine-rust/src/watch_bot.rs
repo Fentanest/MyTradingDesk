@@ -39,6 +39,8 @@ mod d513_tests;
 #[cfg(test)]
 mod job_idempotency_tests;
 #[cfg(test)]
+mod strategy_snapshot_tests;
+#[cfg(test)]
 mod u11_f12_job_policy_tests;
 mod ls_fill_hub;
 pub(crate) use ls_fill_hub::{fill_notice_mode, FillNoticeMode};
@@ -58,6 +60,12 @@ mod observation;
 mod observation_inputs;
 mod order_outcome;
 mod order_candle_guard;
+
+/// Test clock shared with the history cache (`TEST_CANDLE_NOW` scope, else `Utc::now()`).
+#[cfg(test)]
+pub(crate) fn test_candle_clock() -> chrono::DateTime<chrono::Utc> {
+    order_candle_guard::now()
+}
 #[cfg(test)]
 #[path = "watch_bot/continuity_coverage_tests.rs"]
 mod continuity_coverage_tests;
@@ -231,6 +239,10 @@ mod equity_pct_stop_tests;
 #[cfg(test)]
 #[path = "watch_bot/u7_legacy_activation_tests.rs"]
 mod u7_legacy_activation_tests;
+
+#[cfg(test)]
+#[path = "watch_bot/w1_safety_tests.rs"]
+mod w1_safety_tests;
 
 #[cfg(test)]
 #[path = "watch_bot/kill_switch_tests.rs"]

@@ -1769,7 +1769,7 @@ impl<'a> EvalSession<'a> {
                 }
             }
             "flow" => {
-                let flow = read_string(&node.data, "flow").unwrap_or_default();
+                let flow = read_string(&node.data, "flow").unwrap_or_else(|| "if".to_string());
                 let predicate = match flow.as_str() {
                     "if" => {
                         // OR of incoming predicates (any branch true).

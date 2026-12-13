@@ -154,6 +154,39 @@ impl WatchBotManager {
                     }
                 }
                 for job in &mut workspace.jobs {
+                    // 전략 스냅샷: 작업별 실행 검증보다 먼저 처리한다. 있으면 해시 무결성 검증으로 보존,
+                    // 레거시(없음)는 디스크에서 1회 백필한다. 실패하면 fail-closed 로 정지한다.
+                    if job.config.enabled
+                        && job.config.builder_state.is_none()
+                        && !job.config.strategy_id.trim().is_empty()
+                    {
+                        let had_snapshot = job.config.strategy_snapshot_yaml.is_some()
+                            || job.config.strategy_snapshot_sha256.is_some();
+                        let outcome = super::decision::preserve_or_capture_strategy_snapshot(
+                            &state,
+                            &mut job.config,
+                        )
+                        .and_then(|_| {
+                            if had_snapshot {
+                                Ok(())
+                            } else {
+                                super::observation::refresh_requirements(job).map(|_| ())
+                            }
+                        });
+                        if let Err(error) = outcome {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".to_string();
+                            job.runtime.last_error = Some(error);
+                            job.runtime.recovery_note = Some(
+                                "전략 파일을 확인한 뒤 다시 시작해 주세요.".to_string(),
+                            );
+                            workspace_dirty = true;
+                            continue;
+                        }
+                        if !had_snapshot {
+                            workspace_dirty = true;
+                        }
+                    }
                     if !job.config.dry_run {
                         match resolve_job_money(&job.config.stocks) {
                             Ok(money) => {
@@ -984,6 +1017,9 @@ impl WatchBotManager {
             let was_enabled = existing
                 .as_ref()
                 .is_some_and(|current| current.config.enabled);
+            let previous_strategy_id = existing
+                .as_ref()
+                .map(|current| current.config.strategy_id.clone());
             if let Some(current) = existing.as_ref() {
                 let account = super::fill_runtime::live_execution_account_scope(
                     &state,
@@ -1000,6 +1036,13 @@ impl WatchBotManager {
                 super::ownership::validate_stock_removal(current, &request.stocks)?;
             }
             let mut existing = build_upserted_job(existing, request, &now);
+            // 실행 중 편집(같은 전략 id)은 기존 스냅샷을 해시 검증해 보존하고,
+            // 신규·비활성 편집·전략 변경은 디스크에서 새로 고정한다.
+            if was_enabled && previous_strategy_id.as_deref() == Some(existing.config.strategy_id.as_str()) {
+                super::decision::preserve_or_capture_strategy_snapshot(&state, &mut existing.config)?;
+            } else {
+                super::decision::capture_strategy_snapshot(&state, &mut existing.config)?;
+            }
             super::decision::validate_moving_average_periods(&state, &existing.config)?;
             super::market::validate_config_market_session(&existing.config)?;
             existing.runtime.max_daily_buys_per_symbol = super::protect_ledger::settings(&resolve_job_runtime(&state, &existing.config)?).1;
@@ -1172,6 +1215,16 @@ impl WatchBotManager {
             super::api::validate_confirmed_listings(&current.config.stocks)?;
             let money = resolve_job_money(&current.config.stocks)?;
             apply_job_execution_selection(&mut staged, job_id, execution_provider, execution_profile, &account, money.currency)?;
+            // 시작(비활성→활성)은 모든 검증보다 먼저 디스크에서 새 스냅샷을 고정한다.
+            {
+                let job = staged.jobs.iter_mut().find(|job| job.config.id == job_id).unwrap();
+                if job.config.enabled {
+                    // 이미 실행 중인 작업의 재시작 요청은 고정된 스냅샷을 바꾸지 않는다.
+                    super::decision::preserve_or_capture_strategy_snapshot(&state, &mut job.config)?;
+                } else {
+                    super::decision::capture_strategy_snapshot(&state, &mut job.config)?;
+                }
+            }
             let candidate = staged.jobs.iter().find(|job| job.config.id == job_id).unwrap().clone();
             super::fingerprint::validate_duplicate(&state, &candidate, &peers)?;
             super::decision::validate_moving_average_periods(&state, &candidate.config)?;

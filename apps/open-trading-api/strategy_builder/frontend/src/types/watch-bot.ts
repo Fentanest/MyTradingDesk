@@ -155,6 +155,8 @@ export interface WatchBotJobConfig {
   /** B1: limit일 때 시장 대비 최대 슬리피지 캡(%). */
   limit_slippage_cap_pct?: number | null;
   approval_mode?: "manual" | "automatic";
+  /** U1: 수동 승인 모드에서도 손절 등 하드 보호 청산은 승인 없이 자동 실행(기본 false). */
+  allow_auto_protective_exit?: boolean;
   approval_policy_version?: number;
   execution_policy?: WatchBotExecutionPolicy;
   paper_starting_cash: number;
@@ -573,6 +575,7 @@ export interface WatchBotJobSummary extends WatchBotProtection {
   strategy_id: string;
   strategy_name: string;
   strategy_kind: string;
+  strategy_snapshot_sha256?: string | null;
   strategy_description?: string | null;
   strategy_tags?: string[];
   strategy_params?: Record<string, unknown>;
@@ -601,6 +604,8 @@ export interface WatchBotJobSummary extends WatchBotProtection {
   risk_policy?: WatchBotRiskPolicy;
   risk_usage?: WatchBotRiskUsage;
   approval_mode?: "manual" | "automatic";
+  /** U1: 수동 승인 모드에서도 손절 등 하드 보호 청산은 승인 없이 자동 실행(기본 false). */
+  allow_auto_protective_exit?: boolean;
   approval_policy_version?: number;
   approval_policy_status?: "ready" | "admission_required" | string;
   ownership_status?: "ready" | "admission_required" | "uninitialized" | string;
@@ -852,6 +857,8 @@ export interface UpsertWatchBotJobRequest {
   /** B1: limit일 때 시장 대비 최대 슬리피지 캡(%). */
   limit_slippage_cap_pct?: number | null;
   approval_mode?: "manual" | "automatic";
+  /** U1: 수동 승인 모드에서도 손절 등 하드 보호 청산은 승인 없이 자동 실행(기본 false). */
+  allow_auto_protective_exit?: boolean;
   execution_policy?: WatchBotExecutionPolicy;
   paper_starting_cash: number;
   commission_rate_pct?: number | null;

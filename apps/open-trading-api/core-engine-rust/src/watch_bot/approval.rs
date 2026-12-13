@@ -31,15 +31,22 @@ pub(super) enum ApprovalGate {
     Awaiting,
     Rejected,
     Approved(u64),
+    /// Manual-approval job that opted in (`allow_auto_protective_exit`): a hard
+    /// protective exit goes out without a queued approval. Audited separately.
+    ApprovedAutoProtective(u64),
 }
 
 /// Consume the saved approval mode after the ordinary order guards.
+/// U1: manual mode lets hard protective exits through only when the job opted in
+/// with `allow_auto_protective_exit`.
 pub(super) fn gate_order(
     config: &super::WatchBotJobConfig,
     rows: &mut Vec<WatchBotApprovalCandidate>,
     signal_key: &str, stock_code: &str, side: &str, quantity: u64,
+    is_protective_exit: bool,
 ) -> ApprovalGate {
     if config.approval_mode == "automatic" { ApprovalGate::Approved(quantity) }
+    else if config.allow_auto_protective_exit && is_protective_exit { ApprovalGate::ApprovedAutoProtective(quantity) }
     else { gate_candidate(rows, signal_key, stock_code, side, quantity) }
 }
 
@@ -148,18 +155,18 @@ mod tests {
             let mut job:WatchBotPersistedJob=serde_json::from_value(input).unwrap();
             assert_eq!(job.config.approval_mode,if manual {"manual"} else {"automatic"});
             assert_eq!(policy_status(&job),APPROVAL_POLICY_READY);
-            let gate=gate_order(&job.config,&mut job.approval_candidates,"entry","005930","BUY",10);
+            let gate=gate_order(&job.config,&mut job.approval_candidates,"entry","005930","BUY",10,false);
             if manual {
                 assert!(matches!(gate,ApprovalGate::Awaiting));
                 assert_eq!(job.approval_candidates[0].proposed_quantity,10);
                 let id=job.approval_candidates[0].id.clone();
                 decide_candidate(&mut job.approval_candidates,&id,"approve",Some(7),None).unwrap();
-                assert!(matches!(gate_order(&job.config,&mut job.approval_candidates,"entry","005930","BUY",10),ApprovalGate::Approved(7)));
+                assert!(matches!(gate_order(&job.config,&mut job.approval_candidates,"entry","005930","BUY",10,false),ApprovalGate::Approved(7)));
             } else { assert!(matches!(gate,ApprovalGate::Approved(10))); assert!(job.approval_candidates.is_empty()); }
             assert_eq!(job.config.approval_policy_version,0,"reading/evaluation must not migrate stored jobs");
             // This is the existing explicit user-setting endpoint, not startup migration.
             admit_legacy_policy(&mut job,"automatic").unwrap();
-            assert!(matches!(gate_order(&job.config,&mut job.approval_candidates,"next","005930","BUY",9),ApprovalGate::Approved(9)));
+            assert!(matches!(gate_order(&job.config,&mut job.approval_candidates,"next","005930","BUY",9,false),ApprovalGate::Approved(9)));
         }
     }
 

@@ -21,14 +21,23 @@ export function movingAverage(values: number[], period: number) {
   return series;
 }
 
-export function exponentialMovingAverage(values: number[], period: number) {
-  if (values.length === 0) return [];
+export function exponentialMovingAverage(
+  values: number[],
+  period: number,
+): Array<number | null> {
+  const series: Array<number | null> = Array.from(
+    { length: values.length },
+    () => null,
+  );
+  if (period <= 0 || period > values.length) return series;
   const multiplier = 2 / (period + 1);
-  const series = [values[0]];
-  for (let index = 1; index < values.length; index += 1) {
-    series.push(
-      (values[index] - series[index - 1]) * multiplier + series[index - 1],
-    );
+  let seed = 0;
+  for (let index = 0; index < period; index += 1) seed += values[index];
+  let prev = seed / period;
+  series[period - 1] = prev;
+  for (let index = period; index < values.length; index += 1) {
+    prev = values[index] * multiplier + prev * (1 - multiplier);
+    series[index] = prev;
   }
   return series;
 }
@@ -100,12 +109,31 @@ export function computeBollingerSeries(
   return { mid, upper, lower };
 }
 
-export function computeMacdSeries(values: number[]) {
-  const ema12 = exponentialMovingAverage(values, 12);
-  const ema26 = exponentialMovingAverage(values, 26);
-  const line = values.map((_, index) => ema12[index] - ema26[index]);
-  const signal = exponentialMovingAverage(line, 9);
-  const histogram = line.map((value, index) => value - signal[index]);
+export function computeMacdSeries(
+  values: number[],
+  fast = 12,
+  slow = 26,
+  signalPeriod = 9,
+) {
+  const emaFast = exponentialMovingAverage(values, fast);
+  const emaSlow = exponentialMovingAverage(values, slow);
+  const line: Array<number | null> = values.map((_, index) => {
+    const f = emaFast[index];
+    const l = emaSlow[index];
+    return f !== null && l !== null ? f - l : null;
+  });
+  const signal: Array<number | null> = values.map(() => null);
+  const start = line.findIndex((value) => value !== null);
+  if (start >= 0) {
+    const tail = line.slice(start) as number[];
+    exponentialMovingAverage(tail, signalPeriod).forEach((value, offset) => {
+      signal[start + offset] = value;
+    });
+  }
+  const histogram: Array<number | null> = line.map((value, index) => {
+    const s = signal[index];
+    return value !== null && s !== null ? value - s : null;
+  });
   return { line, signal, histogram };
 }
 
@@ -157,7 +185,17 @@ export function computeAtrSeries<T extends OhlcPoint>(
       Math.abs(point.low - points[index - 1].close),
     );
   });
-  return movingAverage(ranges, period);
+  const series: Array<number | null> = ranges.map(() => null);
+  if (period <= 0 || period > ranges.length) return series;
+  let prev = 0;
+  for (let index = 0; index < period; index += 1) prev += ranges[index];
+  prev /= period;
+  series[period - 1] = prev;
+  for (let index = period; index < ranges.length; index += 1) {
+    prev = (prev * (period - 1) + ranges[index]) / period;
+    series[index] = prev;
+  }
+  return series;
 }
 
 export function latestDefinedNumber(

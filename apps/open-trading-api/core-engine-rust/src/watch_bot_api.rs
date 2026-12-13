@@ -166,7 +166,7 @@ pub(crate) async fn auto_trading_upsert_job(
         return Ok(Json(crate::live_orders::error_json()));
     }
     match state.watch_bot.upsert_job(state.clone(), request).await {
-        Ok(job) => Ok(Json(json!({"status": "success", "data": job}))),
+        Ok(job) => Ok(Json(json!({"status": "success", "data": public_json(&job)}))),
         Err(message) => {
             if let Some(status) = watch_bot::upsert_error_http_status(&message) {
                 Err((status, Json(json!({"status": "error", "message": message}))))
@@ -190,7 +190,7 @@ pub(crate) async fn auto_trading_job_detail(
         .get_job_checked(&user_id, &mode, &workspace_kind, &job_id)
         .await
     {
-        Ok(Some(job)) => Json(json!({"status": "success", "data": job})),
+        Ok(Some(job)) => Json(json!({"status": "success", "data": public_json(&job)})),
         Ok(None) => Json(json!({"status": "error", "message": "워치봇 작업을 찾을 수 없습니다. 작업 목록을 새로고침해 주세요."})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
@@ -245,7 +245,7 @@ pub(crate) async fn auto_trading_start_job(
         )
         .await
     {
-        Ok(job) => Json(json!({"status": "success", "data": job})),
+        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
 }
@@ -275,7 +275,7 @@ pub(crate) async fn auto_trading_stop_job(
         )
         .await
     {
-        Ok(job) => Json(json!({"status": "success", "data": job})),
+        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
 }
@@ -311,7 +311,7 @@ pub(crate) async fn auto_trading_run_job_now(
         )
         .await
     {
-        Ok(job) => Json(json!({"status": "success", "data": job})),
+        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
 }
@@ -499,6 +499,24 @@ pub(crate) async fn auto_trading_kill_switch(
     }
 }
 
+/// 외부 응답용 직렬화: 디스크에만 두는 전략 스냅샷 본문(`strategy_snapshot_yaml`)을 빼고
+/// 해시(`strategy_snapshot_sha256`)만 남긴다.
+pub(crate) fn public_json<T: serde::Serialize>(value: &T) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("strategy_snapshot_yaml");
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut out = serde_json::to_value(value).unwrap_or(Value::Null);
+    strip(&mut out);
+    out
+}
+
 pub(crate) async fn auto_trading_set_kill_switch(
     State(state): State<Arc<EngineState>>,
     Json(mut request): Json<watch_bot::KillSwitchRequest>,
@@ -523,7 +541,7 @@ pub(crate) async fn auto_trading_set_kill_switch(
         )
         .await
     {
-        Ok(workspace) => Json(json!({"status": "success", "data": workspace})),
+        Ok(workspace) => Json(json!({"status": "success", "data": public_json(&workspace)})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
 }
@@ -578,7 +596,7 @@ pub(crate) async fn auto_trading_rebase_protection(
     if request.mode.trim().is_empty() { request.mode = "prod".into(); }
     if request.workspace_kind.trim().is_empty() { request.workspace_kind = "live-order".into(); }
     match state.watch_bot.rebase_protection(state.clone(), request, &job_id, &stock_code).await {
-        Ok(job) => Json(json!({"status": "success", "data": job})),
+        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
         Err(message) => Json(json!({"status": "error", "message": message})),
     }
 }

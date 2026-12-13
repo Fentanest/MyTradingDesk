@@ -737,6 +737,10 @@ impl BrokerProvider {
                     return Ok(());
                     }
                 };
+                // Tests that scope `TEST_CANDLE_NOW` read the receipt on that same clock.
+                #[cfg(test)]
+                let received = crate::watch_bot::test_candle_clock();
+                #[cfg(not(test))]
                 let received = Utc::now();
                 batch.received_at = Some(batch.received_at.map_or(received, |old| old.min(received)));
                 let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;

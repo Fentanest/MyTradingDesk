@@ -1084,6 +1084,7 @@ pub(super) fn build_upserted_job(
         order_price_type,
         limit_slippage_cap_pct,
         approval_mode,
+        allow_auto_protective_exit,
         execution_policy,
         paper_starting_cash,
         commission_rate_pct,
@@ -1118,6 +1119,8 @@ pub(super) fn build_upserted_job(
             strategy_kind: default_strategy_kind(),
             params: BTreeMap::<String, Value>::new(),
             builder_state: None,
+            strategy_snapshot_yaml: None,
+            strategy_snapshot_sha256: None,
             stocks: Vec::new(),
             interval_seconds: DEFAULT_INTERVAL_SECONDS,
             quantity_per_trade: Some(default_quantity_per_trade()),
@@ -1145,6 +1148,7 @@ pub(super) fn build_upserted_job(
             order_price_type: None,
             limit_slippage_cap_pct: None,
             approval_mode: super::model::default_approval_mode(),
+            allow_auto_protective_exit: false,
             approval_policy_version: super::approval::CURRENT_APPROVAL_POLICY_VERSION,
             execution_policy: super::WatchBotExecutionPolicy::default(),
             paper_starting_cash: default_paper_starting_cash(),
@@ -1245,6 +1249,7 @@ pub(super) fn build_upserted_job(
     existing.config.order_price_type = order_price_type;
     existing.config.limit_slippage_cap_pct = limit_slippage_cap_pct;
     existing.config.approval_mode = approval_mode;
+    existing.config.allow_auto_protective_exit = allow_auto_protective_exit;
     if is_new || dry_run {
         existing.config.approval_policy_version = super::approval::CURRENT_APPROVAL_POLICY_VERSION;
     }
