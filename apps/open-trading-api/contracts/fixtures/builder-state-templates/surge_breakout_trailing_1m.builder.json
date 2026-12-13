@@ -354,6 +354,7 @@
   "time_window": {
    "allow_entry_after_hhmm": "09:00",
    "allow_entry_before_hhmm": "15:20",
+   "force_exit_at_hhmm": "15:20",
    "allow_overnight": false
   },
   "note": "1분봉 급등 포착. 초기 진입 수량은 watch-bot 실행 화면에서 고정 주수·비율·예수금 %로 지정."

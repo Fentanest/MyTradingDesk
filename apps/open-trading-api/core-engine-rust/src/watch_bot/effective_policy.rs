@@ -333,6 +333,22 @@ risk: {max_position_size: 0}
         ), super::super::OrderDecision::Ready { quantity: 2, .. }));
     }
 
+    /// Job-save leg of the validate·import·job equivalence (see strategy_import_validate tests).
+    #[test]
+    fn allow_overnight_false_alone_is_rejected_for_both_yaml_spellings() {
+        for (alone, with_exit) in [
+            ("watch_bot:\n  time_window: {allow_overnight: false}\n", "watch_bot:\n  time_window: {allow_overnight: false, force_exit_at_hhmm: '15:20'}\n"),
+            ("risk:\n  entry_window: {enabled: true, allow_overnight: false}\n", "risk:\n  entry_window: {enabled: true, allow_overnight: false}\n  time_stop: {enabled: true, force_exit_at_hhmm: '15:20'}\n"),
+        ] {
+            let head = "metadata: {name: policy}\nstrategy: {id: policy}\n";
+            let doc = crate::parser::parse_yaml_str(&format!("{head}{alone}")).unwrap();
+            let err = resolve(&doc, &config(json!({}))).err().unwrap();
+            assert!(err.contains("RISK_POLICY_UNRESOLVED") && err.contains("force_exit_at_hhmm"), "{err}");
+            let doc = crate::parser::parse_yaml_str(&format!("{head}{with_exit}")).unwrap();
+            assert!(resolve(&doc, &config(json!({}))).is_ok());
+        }
+    }
+
     #[test]
     fn s8_explicit_no_overnight_requires_effective_clock() {
         let doc = crate::parser::parse_yaml_str(
