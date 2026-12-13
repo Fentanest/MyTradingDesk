@@ -23,6 +23,21 @@ fn param_nested_state_and_location_contract() {
     assert!(crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap_err().to_string().contains("PARAM_REFERENCE_INVALID"));
 }
 
+#[test]
+fn f03_nested_state_interpolation_uses_overrides() {
+    let strategy = crate::parser::parse_yaml_str(&fixture("F03-param-resolution")).unwrap();
+    let overrides: BTreeMap<String, Json> = serde_json::from_value(json!({
+        "p": 21, "kind": "ema", "threshold": 42, "enabled": false, "tf": "15m", "offset": 1
+    })).unwrap();
+    let (resolved, _) = resolve(&strategy, &overrides).unwrap();
+    let initial = resolved.strategy.state.unwrap().variables[0].initial_value.clone().unwrap();
+    assert_eq!(serde_json::to_value(&initial).unwrap(), json!([42, {"enabled": false}]));
+    // Indicator params no longer carry a nested list: only the typed period remains.
+    let ind = &resolved.strategy.indicators.as_ref().unwrap()[0];
+    assert_eq!(ind.id, "ema");
+    assert!(ind.params.keys().all(|k| k == "period"));
+}
+
 // The frontend renders and round-trips these same rows; compare against real binding
 // and public plan construction, not a second implementation of the Rust rules.
 #[test]
@@ -37,7 +52,7 @@ fn builder_f9_shared_reference_table() {
         let mut condition = json!({"indicator": row["left"], "operator": "equals", "compare_to": row.get("right").cloned().unwrap_or(json!(20))});
         let mut indicator = json!({"id": "bollinger", "alias": "bands", "params": {"period": 20, "std": 2}, "output": "middle"});
         match location {
-            "id" => { indicator["id"] = json!("$r"); indicator["output"] = json!("value"); }
+            "id" => { indicator["id"] = json!("$r"); indicator["output"] = json!("value"); indicator["params"] = json!({"period": 20}); }
             "params.period" => indicator["params"]["period"] = json!("$r"),
             key => condition[key] = json!("$r"),
         }

@@ -58,30 +58,29 @@ fn value_as_f64(value: &Value) -> Option<f64> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static READ_KEYS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn note_read(_name: &str) {
+    #[cfg(test)]
+    READ_KEYS.with(|keys| keys.borrow_mut().push(_name.to_string()));
+}
+
 fn param(params: &BTreeMap<String, Value>, name: &str, default: f64) -> f64 {
+    note_read(name);
     params.get(name).and_then(value_as_f64).unwrap_or(default)
 }
 
 fn string_param<'a>(params: &'a BTreeMap<String, Value>, name: &str, default: &'a str) -> &'a str {
+    note_read(name);
     params.get(name).and_then(Value::as_str).unwrap_or(default)
 }
 
-/// Resolve one builder-authored indicator to the exact operand understood by
-/// `dsl::resolve_series`. `None` means that the runtime cannot calculate it.
-pub fn resolve_indicator(
-    indicator_id: &str,
-    output: &str,
-    params: &BTreeMap<String, Value>,
-) -> Option<ResolvedIndicator> {
-    if crate::candlestick::warmup(indicator_id).is_some() {
-        return resolve_indicator(&format!("candle_{indicator_id}"), output, params);
-    }
-    if crate::candlestick::native_warmup(indicator_id).is_some() {
-        return (output == "value").then(|| ResolvedIndicator::new(indicator_id, vec![param(params, "offset_bars", 0.0)]));
-    }
-    // Runtime-native aliases remain valid authoring inputs. Route them back
-    // through the same builder mapping instead of maintaining a second table.
-    let alias = match indicator_id {
+/// Runtime-native alias → (builder id, builder output). Shared by the resolver and the param validator.
+fn builder_alias(indicator_id: &str) -> Option<(&'static str, &'static str)> {
+    match indicator_id {
         "kvo_signal" => Some(("kvo", "signal")),
         "adx_plus_di" => Some(("adx", "plus_di")),
         "adx_minus_di" => Some(("adx", "minus_di")),
@@ -135,7 +134,25 @@ pub fn resolve_indicator(
         "time_window_guard_force_exit" => Some(("time_window_guard", "force_exit")),
         "time_window_guard_overnight_allowed" => Some(("time_window_guard", "overnight_allowed")),
         _ => None,
-    };
+    }
+}
+
+/// Resolve one builder-authored indicator to the exact operand understood by
+/// `dsl::resolve_series`. `None` means that the runtime cannot calculate it.
+pub fn resolve_indicator(
+    indicator_id: &str,
+    output: &str,
+    params: &BTreeMap<String, Value>,
+) -> Option<ResolvedIndicator> {
+    if crate::candlestick::warmup(indicator_id).is_some() {
+        return resolve_indicator(&format!("candle_{indicator_id}"), output, params);
+    }
+    if crate::candlestick::native_warmup(indicator_id).is_some() {
+        return (output == "value").then(|| ResolvedIndicator::new(indicator_id, vec![param(params, "offset_bars", 0.0)]));
+    }
+    // Runtime-native aliases remain valid authoring inputs. Route them back
+    // through the same builder mapping instead of maintaining a second table.
+    let alias = builder_alias(indicator_id);
     if let Some((builder_id, builder_output)) = alias {
         return resolve_indicator(builder_id, if output == "value" { builder_output } else { output }, params);
     }
@@ -727,11 +744,263 @@ pub fn resolve_indicator(
     Some(resolved)
 }
 
+/// Kind of a builder parameter as read by `resolve_indicator` / the runtime.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    Num,
+    /// Boolean or numeric 0/1 flag (`allow_overnight`).
+    Flag,
+    /// Free non-empty text (input `source`, `maximum`/`minimum` source).
+    Text,
+    /// Text restricted to the listed lower-case values.
+    Choice(&'static [&'static str]),
+}
+
+use ParamKind::{Choice, Flag, Num, Text};
+
+const P: (&str, ParamKind) = ("period", Num);
+const SRC: (&str, ParamKind) = ("source", Text);
+const OFFSET: (&str, ParamKind) = ("offset_bars", Num);
+const LOOKBACK: (&str, ParamKind) = ("lookback_bars", Num);
+
+/// Parameter keys each canonical builder indicator actually reads. Kept next to
+/// `resolve_indicator`; `spec_covers_every_key_resolver_reads` fails if a key read
+/// by the resolver is missing here.
+const PARAM_SPECS: &[(&str, &[(&str, ParamKind)])] = &[
+    ("sma", &[P, SRC]), ("ema", &[P, SRC]), ("dema", &[P, SRC]), ("tema", &[P, SRC]),
+    ("hma", &[P, SRC]), ("lwma", &[P, SRC]), ("trima", &[P, SRC]), ("zlema", &[P, SRC]),
+    ("kama", &[P, SRC]), ("wma", &[P, SRC]), ("vidya", &[P, SRC]), ("frama", &[P]),
+    ("alma", &[P, ("sigma", Num), ("offset", Num), SRC]),
+    ("t3", &[P, ("volume_factor", Num), SRC]),
+    ("ao", &[("fast", Num), ("slow", Num)]),
+    ("bop", &[]),
+    ("cmo", &[P]), ("chop", &[P]), ("dpo", &[P]), ("fisher", &[P]), ("logr", &[P]), ("trix", &[P]),
+    ("coppock", &[("short_roc", Num), ("long_roc", Num), ("wma", Num)]),
+    ("mass_index", &[("ema_period", Num), ("sum_period", Num)]),
+    ("kst", &[("roc1", Num), ("roc2", Num), ("roc3", Num), ("roc4", Num)]),
+    ("ppo", &[("fast", Num), ("slow", Num)]),
+    ("schaff", &[("cycle", Num), ("fast", Num), ("slow", Num)]),
+    ("stochrsi", &[("rsi_period", Num), ("stoch_period", Num), ("k_period", Num), ("d_period", Num)]),
+    ("tsi", &[("long_period", Num), ("short_period", Num), ("signal_period", Num)]),
+    ("ultosc", &[("period1", Num), ("period2", Num), ("period3", Num)]),
+    ("regression", &[P]),
+    ("rsi", &[P, SRC]), ("roc", &[P, SRC]), ("momentum", &[P, SRC]),
+    ("std", &[P, SRC]), ("variance", &[P, SRC]),
+    ("ad", &[]), ("adl", &[]),
+    ("adx", &[P]), ("adxr", &[P]), ("mfi", &[P]), ("natr", &[P]), ("cmf", &[P]), ("force", &[P]),
+    ("cho", &[("fast", Num), ("slow", Num)]),
+    ("kvo", &[("fast", Num), ("slow", Num), ("signal", Num)]),
+    ("supertrend", &[P, ("multiplier", Num)]),
+    ("atr", &[P]),
+    ("macd", &[("fast", Num), ("slow", Num), ("signal", Num)]),
+    ("bollinger", &[P, ("std", Num), SRC]),
+    ("stochastic", &[("k_period", Num), ("d_period", Num), ("smooth_k", Num)]),
+    ("stoch", &[("k_period", Num), ("d_period", Num), ("smooth_k", Num)]),
+    ("volume_sma", &[P]), ("volume_ema", &[P]), ("turnover", &[P]),
+    ("session_vwap", &[]),
+    ("volume_ratio", &[P, OFFSET]),
+    ("volume_spike", &[P, ("threshold_ratio", Num)]),
+    ("vwap", &[P]),
+    ("beta", &[P]), ("alpha", &[P]),
+    ("disparity", &[P]),
+    ("apo", &[("fast", Num), ("slow", Num)]),
+    ("midpoint", &[P]), ("cci", &[P]), ("williams_r", &[P]), ("midprice", &[P]),
+    ("aroon", &[("up_period", Num), ("down_period", Num)]),
+    ("donchian", &[P]),
+    ("keltner", &[P, ("multiplier", Num)]),
+    ("accbands", &[P, ("width", Num)]),
+    ("vortex", &[P]),
+    ("pivot", &[("left_bars", Num), ("right_bars", Num)]),
+    ("obv", &[]),
+    ("vwma", &[P]),
+    ("eom", &[P, ("scale", Num)]),
+    ("rvi", &[P]),
+    ("ichimoku", &[("tenkan", Num), ("kijun", Num), ("senkou_b", Num)]),
+    ("augen", &[P]), ("volatility_ind", &[P]),
+    ("consecutive", &[("direction", Choice(&["up", "down"]))]),
+    ("atr_trailing_stop", &[("atr_period", Num), LOOKBACK, ("multiplier", Num), OFFSET]),
+    ("sar", &[("af_start", Num), ("af_step", Num), ("af_max", Num)]),
+    ("range_compression", &[("window_bars", Num), ("baseline_window_bars", Num), OFFSET]),
+    ("ema_distance_pct", &[P]),
+    ("ma_gap_pct", &[("fast_period", Num), ("slow_period", Num), LOOKBACK]),
+    ("maximum", &[P, SRC]), ("minimum", &[P, SRC]),
+    ("highest_high", &[LOOKBACK, OFFSET]), ("lowest_low", &[LOOKBACK, OFFSET]),
+    ("high_pullback_level", &[LOOKBACK, OFFSET, ("pullback_pct", Num)]),
+    ("low_rebound_level", &[LOOKBACK, OFFSET, ("rebound_pct", Num)]),
+    ("high_breakout_level", &[LOOKBACK, OFFSET, ("breakout_pct", Num)]),
+    ("opening_range", &[("opening_bars", Num)]),
+    ("recent_extrema_band", &[
+        LOOKBACK, OFFSET, ("anchor_side", Choice(&["high", "low"])), ("anchor_percent", Num),
+        ("other_side_mode", Choice(&["ratio", "percent"])), ("other_side_ratio", Num),
+        ("other_side_percent", Num),
+    ]),
+    ("lower_high_count", &[LOOKBACK, OFFSET]), ("higher_low_count", &[LOOKBACK, OFFSET]),
+    ("rsi_regime", &[P, LOOKBACK, ("bear_ceiling", Num), ("bull_floor", Num)]),
+    ("macd_divergence", &[("fast", Num), ("slow", Num), ("signal", Num), ("pivot_span", Num), LOOKBACK]),
+    ("rsi_divergence", &[P, ("pivot_span", Num), LOOKBACK]),
+    ("stochastic_divergence", &[("k_period", Num), ("d_period", Num), ("pivot_span", Num), LOOKBACK]),
+    ("adaptive_exit", &[
+        LOOKBACK, OFFSET, ("trend_period", Num), ("rsi_period", Num), ("regime_lookback", Num),
+        ("bull_floor", Num), ("base_trail_pct", Num), ("bull_trail_pct", Num), ("overheat_rsi", Num),
+    ]),
+    ("supercycle_regime", &[
+        ("trend_period", Num), ("slope_lookback", Num), ("rsi_period", Num), ("regime_lookback", Num),
+        ("bull_floor", Num), ("atr_period", Num), ("atr_long_period", Num), ("min_atr_ratio", Num),
+        ("volume_period", Num), ("min_volume_ratio", Num), ("min_score", Num),
+    ]),
+    ("higher_tf_ema", &[("group_bars", Num), P]),
+    ("higher_tf_rsi_regime", &[("group_bars", Num), P, LOOKBACK, ("bear_ceiling", Num), ("bull_floor", Num)]),
+    ("time_window_guard", &[
+        ("allow_entry_after_hhmm", Num), ("allow_entry_before_hhmm", Num),
+        ("force_exit_at_hhmm", Num), ("allow_overnight", Flag),
+    ]),
+    ("ibs", &[]),
+    ("returns", &[P]),
+    ("change", &[]), ("price_source", &[]),
+    // Candlestick patterns (`candlestick::native_warmup`).
+    ("__candle_native", &[OFFSET]),
+];
+
+fn param_spec(indicator_id: &str) -> Option<&'static [(&'static str, ParamKind)]> {
+    let mut id = indicator_id;
+    if crate::candlestick::native_warmup(id).is_some() || crate::candlestick::warmup(id).is_some() {
+        id = "__candle_native";
+    } else if let Some((builder_id, _)) = builder_alias(id) {
+        id = builder_id;
+    }
+    PARAM_SPECS.iter().find(|(name, _)| *name == id).map(|(_, spec)| *spec)
+}
+
+fn is_param_ref(value: &Value) -> bool {
+    matches!(value, Value::String(text) if text.trim_start().starts_with('$'))
+}
+
+fn param_value_ok(kind: ParamKind, value: &Value) -> bool {
+    match kind {
+        Num => match value {
+            Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+            Value::String(text) => text.trim().parse::<f64>().is_ok_and(f64::is_finite),
+            _ => false,
+        },
+        Flag => match value {
+            Value::Bool(_) => true,
+            other => param_value_ok(Num, other),
+        },
+        Text => matches!(value, Value::String(text) if !text.trim().is_empty()),
+        Choice(options) => matches!(value, Value::String(text)
+            if options.iter().any(|option| option.eq_ignore_ascii_case(text.trim()))),
+    }
+}
+
+/// Single source of truth for builder indicator parameter validation: unknown keys
+/// (typos) → `UNKNOWN_EXECUTION_KEY`, wrong type / unparsable / non-finite →
+/// `INDICATOR_PARAMETER_INVALID`. Indicators outside the registry are left to the
+/// existing unsupported-indicator checks. With `allow_param_refs`, `$name` values skip
+/// the type check but their key is still checked.
+pub fn validate_indicator_params(
+    indicator_id: &str,
+    output: &str,
+    params: &BTreeMap<String, Value>,
+    path: &str,
+    allow_param_refs: bool,
+) -> Result<(), String> {
+    let _ = output;
+    let Some(spec) = param_spec(indicator_id) else { return Ok(()); };
+    for (key, value) in params {
+        let Some((_, kind)) = spec.iter().find(|(name, _)| name == key) else {
+            let allowed = if spec.is_empty() {
+                "없음".to_string()
+            } else {
+                let mut names = spec.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+                names.sort_unstable();
+                names.join(", ")
+            };
+            return Err(format!(
+                "UNKNOWN_EXECUTION_KEY: {path}.{key}: 지표 '{indicator_id}'에 정의되지 않은 파라미터 '{key}'입니다 (허용: {allowed})"
+            ));
+        };
+        if allow_param_refs && is_param_ref(value) {
+            continue;
+        }
+        if !param_value_ok(*kind, value) {
+            let need = match kind {
+                Num => "숫자가 필요합니다".to_string(),
+                Flag => "참/거짓 또는 숫자가 필요합니다".to_string(),
+                Text => "문자열이 필요합니다".to_string(),
+                Choice(options) => format!("{} 중 하나가 필요합니다", options.join("/")),
+            };
+            return Err(format!(
+                "INDICATOR_PARAMETER_INVALID: {path}.{key}: 지표 '{indicator_id}' 파라미터 '{key}' 값이 올바르지 않습니다 ({need})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::candle::Candle;
     use crate::dsl::{self, Logic, Operand};
+
+    fn params_of(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    #[test]
+    fn spec_covers_every_key_resolver_reads() {
+        let outputs = [
+            "value", "signal", "histogram", "plus_di", "minus_di", "k", "d", "upper", "middle", "lower",
+            "percent_b", "bandwidth", "direction", "bull", "bear", "high", "low", "mid", "range_pct",
+            "aroon_up", "aroon_down", "slope", "intercept", "gap_pct", "change_pct", "allow_entry",
+            "force_exit", "overnight_allowed", "trail_level", "inhibit_exit", "allow_exit",
+            "overheat_exit", "bull_mode", "trail_pct", "active", "score", "high_ref", "low_ref",
+            "high_trigger", "low_trigger", "up", "down", "plus_vi", "minus_vi", "tenkan", "kijun",
+            "senkou_a", "senkou_b", "chikou", "close", "price", "open", "volume", "change",
+        ];
+        for (id, spec) in PARAM_SPECS.iter().filter(|(id, _)| *id != "__candle_native") {
+            for output in outputs {
+                READ_KEYS.with(|keys| keys.borrow_mut().clear());
+                let _ = resolve_indicator(id, output, &BTreeMap::new());
+                let read = READ_KEYS.with(|keys| keys.borrow().clone());
+                for key in read {
+                    assert!(
+                        spec.iter().any(|(name, _)| *name == key),
+                        "spec of '{id}' misses key '{key}' read for output '{output}'"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn validator_rejects_typos_and_bad_types() {
+        let ok = |id: &str, p: &[(&str, Value)]| validate_indicator_params(id, "value", &params_of(p), "x.params", false);
+        assert!(ok("sma", &[("period", Value::from(20))]).is_ok());
+        assert!(ok("ma", &[("period", Value::from("20")), ("source", Value::from("rsi_alias"))]).is_ok());
+        assert!(ok("bb_upper", &[("period", Value::from(20)), ("std", Value::from(2.0))]).is_ok());
+        let typo = ok("sma", &[("peroid", Value::from(20))]).unwrap_err();
+        assert!(typo.starts_with("UNKNOWN_EXECUTION_KEY: x.params.peroid: 지표 'sma'"), "{typo}");
+        for bad in [Value::from("abc"), Value::from(""), Value::Bool(true), Value::Null, serde_json::json!([1]), serde_json::json!({"a":1})] {
+            let err = ok("sma", &[("period", bad.clone())]).unwrap_err();
+            assert!(err.starts_with("INDICATOR_PARAMETER_INVALID: x.params.period"), "{bad:?} {err}");
+        }
+        assert!(ok("sma", &[("period", Value::from("NaN"))]).is_err());
+        assert!(ok("sma", &[("period", Value::from("inf"))]).is_err());
+        assert!(ok("atr", &[("source", Value::from("close"))]).unwrap_err().starts_with("UNKNOWN_EXECUTION_KEY"));
+        assert!(ok("supertrend", &[("source", Value::from("close"))]).unwrap_err().starts_with("UNKNOWN_EXECUTION_KEY"));
+        assert!(ok("time_window_guard", &[("allow_overnight", Value::Bool(true))]).is_ok());
+        assert!(ok("time_window_guard", &[("allow_overnight", Value::from(1))]).is_ok());
+        assert!(ok("consecutive", &[("direction", Value::from("sideways"))]).is_err());
+        assert!(ok("recent_extrema_band", &[("anchor_side", Value::from("low")), ("other_side_percent", Value::from(3))]).is_ok());
+        assert!(ok("candle_doji", &[("offset_bars", Value::from(1))]).is_ok());
+        assert!(ok("obv", &[("period", Value::from(1))]).is_err());
+        // `$name` refs only skip the type check when allowed, never the key check.
+        let refs = |id: &str, p: &[(&str, Value)], allow| validate_indicator_params(id, "value", &params_of(p), "x", allow);
+        assert!(refs("sma", &[("period", Value::from("$p"))], true).is_ok());
+        assert!(refs("sma", &[("period", Value::from("$p"))], false).is_err());
+        assert!(refs("sma", &[("peroid", Value::from("$p"))], true).unwrap_err().starts_with("UNKNOWN_EXECUTION_KEY"));
+    }
 
     #[test]
     fn basic_group_matches_the_builder_mapping_table() {

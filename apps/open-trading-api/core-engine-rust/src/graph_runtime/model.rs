@@ -1635,6 +1635,8 @@ fn build_plan_from_legacy_strategy(
             .iter()
             .map(|(key, value)| (key.clone(), yaml_to_json(value)))
             .collect::<BTreeMap<_, _>>();
+        crate::indicator_map::validate_indicator_params(
+            &indicator_id, output, &resolved_params, &format!("strategy.indicators.{alias}.params"), false)?;
         if resolve_indicator(&indicator_id, output, &resolved_params).is_none() {
             if resolve_indicator(&indicator_id, "value", &resolved_params).is_some() {
                 return Err(format!("OUTPUT_UNSUPPORTED: indicators.{alias}.output={output}: 지표 {alias}에서 고른 출력은 계산할 수 없습니다 — 다른 출력을 고르세요"));
@@ -2028,6 +2030,54 @@ fn validate_risk_node_pairing(node: &RuntimeGraphNode, risk: &RuntimeRiskSetting
     if configured { Ok(()) } else { Err(missing(&format!("rule={rule}"))) }
 }
 
+/// `source` of a single-series indicator: a price field or another indicator's alias.
+/// Unknown aliases and cycles fail closed (`INDICATOR_SOURCE_INVALID` / `_CYCLE`).
+pub(crate) fn validate_indicator_sources(
+    nodes: &[RuntimeGraphNode],
+    effective_params: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    const FIELDS: [&str; 8] = ["close", "open", "high", "low", "volume", "hl2", "hlc3", "ohlc4"];
+    let aliases: HashSet<String> = nodes
+        .iter()
+        .filter(|n| n.kind == "indicator")
+        .filter_map(|n| read_json_string(n.data.get("alias")))
+        .collect();
+    // alias -> alias it reads from (only alias sources, not price fields)
+    let mut edges: BTreeMap<String, String> = BTreeMap::new();
+    for node in nodes.iter().filter(|n| n.kind == "indicator") {
+        let alias = read_json_string(node.data.get("alias")).unwrap_or_else(|| node.id.clone());
+        let Some(raw) = node.data.get("params").and_then(Value::as_object).and_then(|p| p.get("source")) else { continue };
+        let resolved = super::interpreter::resolve_param_value(raw, effective_params);
+        let Some(src) = resolved.as_str().map(str::trim) else { continue };
+        if src.is_empty() || FIELDS.contains(&src.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        if !aliases.contains(src) {
+            return Err(format!(
+                "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 지표 '{alias}'의 입력 원천 '{src}'을(를) 찾을 수 없습니다"
+            ));
+        }
+        edges.insert(alias, src.to_string());
+    }
+    for start in edges.keys() {
+        let mut path = vec![start.as_str()];
+        let mut current = start.as_str();
+        while let Some(next) = edges.get(current) {
+            if let Some(pos) = path.iter().position(|a| *a == next.as_str()) {
+                let mut cycle = path[pos..].to_vec();
+                cycle.push(next.as_str());
+                return Err(format!(
+                    "INDICATOR_SOURCE_CYCLE: 지표 입력 원천(source) 순환 참조가 감지되었습니다: {}",
+                    cycle.join(" -> ")
+                ));
+            }
+            path.push(next.as_str());
+            current = next.as_str();
+        }
+    }
+    Ok(())
+}
+
 fn validate_watch_bot_nodes(
     effective_params: &BTreeMap<String, Value>,
     entry_trigger: &str,
@@ -2037,6 +2087,7 @@ fn validate_watch_bot_nodes(
     risk: &RuntimeRiskSettings,
 ) -> Result<(), String> {
     validate_graph_trigger(entry_trigger)?;
+    validate_indicator_sources(nodes, effective_params)?;
     let edge_sources = edges.iter().map(|edge| edge.source.as_str()).collect::<HashSet<_>>();
     let trigger_nodes = nodes
         .iter()

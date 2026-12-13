@@ -190,6 +190,145 @@ fn price_series(field: &str, candles: &[Candle]) -> Vec<f64> {
         .collect()
 }
 
+const BUILTIN_SOURCE_FIELDS: [&str; 8] = ["close", "open", "high", "low", "volume", "hl2", "hlc3", "ohlc4"];
+const MAX_SOURCE_CHAIN_DEPTH: usize = 32;
+
+/// One input series from a built-in `source` field.
+fn source_field_series(field: &str, candles: &[Candle]) -> Vec<f64> {
+    candles
+        .iter()
+        .map(|c| match field {
+            "open" => c.open,
+            "high" => c.high,
+            "low" => c.low,
+            "volume" => c.volume,
+            "hl2" => (c.high + c.low) / 2.0,
+            "hlc3" => (c.high + c.low + c.close) / 3.0,
+            "ohlc4" => (c.open + c.high + c.low + c.close) / 4.0,
+            _ => c.close,
+        })
+        .collect()
+}
+
+/// Indicator-on-indicator: a single-series indicator whose `source` is a price field other
+/// than `close` or another indicator's alias is computed over that input series. The
+/// parent is evaluated on the same `candles` (same target/timeframe as the child), so no
+/// alignment is involved. `None` keeps the plain close-line path.
+fn chained_source_series(
+    plan: &RuntimeGraphPlan,
+    params: &BTreeMap<String, Value>,
+    mapped: &crate::indicator_map::ResolvedIndicator,
+    candles: &[Candle],
+    ctx: Option<&crate::indicator_context::IndicatorEvalContext>,
+    depth: usize,
+) -> Option<Vec<f64>> {
+    let name = mapped.name.to_lowercase();
+    if !crate::indicators::is_single_series_indicator(&name) {
+        return None;
+    }
+    let raw = params.get("source").and_then(Value::as_str)?.trim();
+    let field = raw.to_ascii_lowercase();
+    if field.is_empty() || field == "close" {
+        return None;
+    }
+    if BUILTIN_SOURCE_FIELDS.contains(&field.as_str()) {
+        return crate::indicators::single_series_on(&name, &mapped.params, &source_field_series(&field, candles));
+    }
+    if depth >= MAX_SOURCE_CHAIN_DEPTH {
+        return Some(vec![f64::NAN; candles.len()]);
+    }
+    let input = alias_input_series(plan, raw, candles, ctx, depth + 1);
+    crate::indicators::single_series_on_chained(&name, &mapped.params, &input)
+}
+
+/// The series of the indicator node whose alias is `alias`, computed over `candles`.
+fn alias_input_series(
+    plan: &RuntimeGraphPlan,
+    alias: &str,
+    candles: &[Candle],
+    ctx: Option<&crate::indicator_context::IndicatorEvalContext>,
+    depth: usize,
+) -> Vec<f64> {
+    let nan = || vec![f64::NAN; candles.len()];
+    let Some(node) = plan
+        .nodes
+        .values()
+        .find(|n| n.kind == "indicator" && read_string(&n.data, "alias").as_deref() == Some(alias))
+    else {
+        return nan();
+    };
+    let Some(indicator_id) = read_string(&node.data, "indicator_id") else { return nan() };
+    let output = read_string(&node.data, "output").unwrap_or_else(|| "value".to_string());
+    if matches!(indicator_id.as_str(), "beta" | "alpha") {
+        return nan();
+    }
+    if indicator_id == "price_source" {
+        return price_series(&output, candles);
+    }
+    let named = node
+        .data
+        .get("params")
+        .and_then(Value::as_object)
+        .map(|params| {
+            params
+                .iter()
+                .map(|(name, value)| (name.clone(), resolve_param_value(value, &plan.params)))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let Some(mapped) = resolve_indicator(&indicator_id, &output, &named) else { return nan() };
+    if matches!(mapped.name.as_str(), "open" | "high" | "low" | "close" | "volume" | "change") {
+        return price_series(&mapped.name, candles);
+    }
+    if let Some(series) = chained_source_series(plan, &named, &mapped, candles, ctx, depth) {
+        return series;
+    }
+    dsl::resolve_series_with_context(
+        &Operand::Indicator { name: mapped.name, params: mapped.params },
+        candles,
+        ctx,
+    )
+}
+
+/// Replay prefix stability of a chained indicator also needs every parent to be stable.
+fn chain_parents_prefix_stable(plan: &RuntimeGraphPlan, node: &RuntimeGraphNode, depth: usize) -> bool {
+    let Some(raw) = node
+        .data
+        .get("params")
+        .and_then(Value::as_object)
+        .and_then(|params| params.get("source"))
+        .map(|value| resolve_param_value(value, &plan.params))
+        .and_then(|value| value.as_str().map(|text| text.trim().to_string()))
+    else {
+        return true;
+    };
+    if raw.is_empty() || BUILTIN_SOURCE_FIELDS.contains(&raw.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    if depth >= MAX_SOURCE_CHAIN_DEPTH {
+        return false;
+    }
+    let Some(parent) = plan
+        .nodes
+        .values()
+        .find(|n| n.kind == "indicator" && read_string(&n.data, "alias").as_deref() == Some(raw.as_str()))
+    else {
+        return true;
+    };
+    let id = read_string(&parent.data, "indicator_id").unwrap_or_default();
+    let output = read_string(&parent.data, "output").unwrap_or_else(|| "value".to_string());
+    let named = parent
+        .data
+        .get("params")
+        .and_then(Value::as_object)
+        .map(|params| params.iter().map(|(k, v)| (k.clone(), resolve_param_value(v, &plan.params))).collect::<BTreeMap<_, _>>())
+        .unwrap_or_default();
+    let name = resolve_indicator(&id, &output, &named).map(|r| r.name).unwrap_or_else(|| id.clone());
+    !matches!(id.as_str(), "beta" | "alpha")
+        && (id == "price_source" || dsl_indicator_prefix_stable(&name.to_lowercase()))
+        && chain_parents_prefix_stable(plan, parent, depth + 1)
+}
+
 pub(crate) fn resolve_param_value(value: &Value, params: &BTreeMap<String, Value>) -> Value {
     let Some(raw) = value.as_str() else {
         return value.clone();
@@ -350,7 +489,7 @@ fn indicator_eval_context(
 
 fn indicator_node_series_for_mode(
     node: &RuntimeGraphNode,
-    plan_params: &BTreeMap<String, Value>,
+    plan: &RuntimeGraphPlan,
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
     replay: bool,
@@ -359,6 +498,7 @@ fn indicator_node_series_for_mode(
     state: Option<&BTreeMap<String, Value>>,
     tail_from: usize,
 ) -> Option<(String, Vec<f64>)> {
+    let plan_params = &plan.params;
     let base_timeframe = series_context
         .map(|context| context.base_timeframe.as_str())
         .unwrap_or("1d");
@@ -446,6 +586,10 @@ fn indicator_node_series_for_mode(
             .unwrap_or_else(|| vec![f64::NAN; source_candles.len()])
     } else if indicator_id == "price_source" {
         price_series(&output, source_candles)
+    } else if let Some(series) = mapped.as_ref().and_then(|mapped| {
+        chained_source_series(plan, &named_params, mapped, source_candles, eval_ctx.as_ref(), 0)
+    }) {
+        series
     } else if let Some(mapped) = mapped {
         if matches!(
             mapped.name.as_str(),
@@ -574,10 +718,10 @@ fn session_opening_range_cache(
         // aligns on the visible decision axis, exactly like the indicator cache it replaces.
         let resolved = match (replay_alignment, series_context) {
             (Some((decisions, original)), Some(visible)) => indicator_node_series_for_mode(
-                node, &plan.params, candles, Some(original), true, None,
+                node, plan, candles, Some(original), true, None,
                 Some(ReplayAlignment { context: visible, base: decisions, output: decisions }), Some(state), 0,
             ),
-            _ => indicator_node_series_with_state(node, &plan.params, candles, series_context, state),
+            _ => indicator_node_series_with_state(node, plan, candles, series_context, state),
         };
         if let Some((alias, series)) = resolved {
             replaced.get_or_insert_with(|| base.clone()).insert(alias, series);
@@ -680,10 +824,10 @@ fn session_time_window_guard_cache(
         }
         let resolved = match (replay_alignment, series_context) {
             (Some((decisions, original)), Some(visible)) => indicator_node_series_for_mode(
-                node, &plan.params, candles, Some(original), true, None,
+                node, plan, candles, Some(original), true, None,
                 Some(ReplayAlignment { context: visible, base: decisions, output: decisions }), Some(state), 0,
             ),
-            _ => indicator_node_series_with_state(node, &plan.params, candles, series_context, state),
+            _ => indicator_node_series_with_state(node, plan, candles, series_context, state),
         };
         if let Some((alias, series)) = resolved {
             replaced.get_or_insert_with(|| base.clone()).insert(alias, series);
@@ -694,12 +838,12 @@ fn session_time_window_guard_cache(
 
 fn indicator_node_series_with_state(
     node: &RuntimeGraphNode,
-    plan_params: &BTreeMap<String, Value>,
+    plan: &RuntimeGraphPlan,
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
     state: &BTreeMap<String, Value>,
 ) -> Option<(String, Vec<f64>)> {
-    indicator_node_series_for_mode(node, plan_params, candles, series_context, false, None, None, Some(state), 0)
+    indicator_node_series_for_mode(node, plan, candles, series_context, false, None, None, Some(state), 0)
 }
 
 fn build_indicator_cache(
@@ -736,7 +880,7 @@ fn build_indicator_cache_tail(
     for node in plan.nodes.values().filter(|node| node.kind == "indicator") {
         let tail_from = tails.get(&node.id).map_or(0, |offset| tail_offsets::tail_start(candles.len(), *offset));
         if let Some((alias, series)) = indicator_node_series_for_mode(
-            node, &plan.params, candles, series_context, false, None, None, state, tail_from,
+            node, plan, candles, series_context, false, None, None, state, tail_from,
         ) {
             cache.insert(alias, series);
         }
@@ -964,10 +1108,11 @@ pub(crate) fn build_replay_indicator_cache_with_visibility(
             && (indicator_id == "price_source"
                 || crate::candlestick::native_warmup(&runtime_name).is_some()
                 || runtime_name == "change"
-                || dsl_indicator_prefix_stable(&runtime_name.to_lowercase()));
+                || dsl_indicator_prefix_stable(&runtime_name.to_lowercase()))
+            && chain_parents_prefix_stable(plan, node, 0);
         if stable {
             if let Some((alias, series)) =
-                indicator_node_series_for_mode(node, &plan.params, candles, series_context, true, None, visibility, None, 0)
+                indicator_node_series_for_mode(node, plan, candles, series_context, true, None, visibility, None, 0)
             {
                 cache.insert(alias, series);
             }
@@ -1012,7 +1157,7 @@ impl ReplayIndicatorCache {
                 .get(node_id)
                 .map_or(0, |offset| tail_offsets::tail_start(prefix.len(), *offset));
             if let Some((alias, series)) = indicator_node_series_for_mode(
-                node, &plan.params, prefix, series_context, true, None, visibility, None, tail_from,
+                node, plan, prefix, series_context, true, None, visibility, None, tail_from,
             ) {
                 self.cache.insert(alias, series);
             }
@@ -1162,22 +1307,8 @@ pub(crate) fn resolved_indicator_requirement_bars(
     node: &RuntimeGraphNode,
     plan: &RuntimeGraphPlan,
 ) -> Result<usize, String> {
-    let indicator_id = read_string(&node.data, "indicator_id").unwrap_or_default();
-    let output = read_string(&node.data, "output").unwrap_or_else(|| "value".to_string());
-    let params = node
-        .data
-        .get("params")
-        .and_then(Value::as_object)
-        .map(|params| {
-            params
-                .iter()
-                .map(|(name, value)| (name.clone(), resolve_param_value(value, &plan.params)))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-    let requirement =
-        crate::c1_preparation::requirements::builder(&indicator_id, &output, &params, 0)
-            .map_err(|error| format!("writer_receipt_requirement_unavailable:{error:?}"))?;
+    let requirement = crate::c1_preparation::preparation::node_requirement(node, plan, 0)
+        .map_err(|error| format!("writer_receipt_requirement_unavailable:{error:?}"))?;
     usize::try_from(requirement.bars).map_err(|_| "writer_receipt_requirement_limit".to_string())
 }
 
@@ -1260,10 +1391,10 @@ fn evaluate_scoped_condition_tri(
         .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
         .filter_map(|n| match (replay_alignment, series_context) {
             (Some((_, original)), Some(visible)) => indicator_node_series_for_mode(
-                n, &plan.params, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), Some(state), 0,
+                n, plan, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), Some(state), 0,
             ),
             _ => indicator_node_series_for_mode(
-                n, &plan.params, candles, series_context, false, Some(end), None, Some(state), 0,
+                n, plan, candles, series_context, false, Some(end), None, Some(state), 0,
             ),
         })
         .collect();
@@ -3173,6 +3304,10 @@ fn record_guard_blocked_conditions(plan: &RuntimeGraphPlan, collector: &mut Expl
 #[cfg(test)]
 #[path = "s1c1_tests.rs"]
 mod s1c1_tests;
+
+#[cfg(test)]
+#[path = "indicator_chain_tests.rs"]
+mod indicator_chain_tests;
 
 #[cfg(test)]
 pub fn evaluate_graph_plan(

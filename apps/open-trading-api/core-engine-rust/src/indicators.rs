@@ -30,6 +30,63 @@ pub use selected_oscillators::{kst, ppo, regression, schaff, stochrsi, tsi, ulto
 mod volume_volatility;
 pub use volume_volatility::{ad, adxr, adx_output, cho, cmf, force, kvo, mfi, natr, supertrend, supertrend_direction};
 
+/// Runtime indicator names computed from one input series (`resolve_series` feeds the
+/// close line; `source` chaining feeds another series). Single definition of both paths.
+pub fn is_single_series_indicator(name: &str) -> bool {
+    matches!(
+        name,
+        "ma" | "sma" | "ema" | "alma" | "dema" | "tema" | "t3" | "hma" | "lwma" | "trima" | "wma"
+            | "kama" | "vidya" | "zlema" | "rsi" | "roc" | "momentum" | "bb_upper" | "bb_middle"
+            | "bb_lower" | "bb_percent_b" | "bb_bandwidth" | "std" | "variance"
+    )
+}
+
+/// Compute a single-series indicator over `values` exactly as `resolve_series` does for
+/// the close line. `None` when `name` is not a single-series indicator.
+pub fn single_series_on(name: &str, params: &[f64], values: &[f64]) -> Option<Vec<f64>> {
+    let p = |i: usize| params.get(i).copied().unwrap_or(0.0) as usize;
+    let pf = |i: usize| params.get(i).copied().unwrap_or(0.0);
+    Some(match name {
+        "ma" | "sma" => sma(values, p(0)),
+        "ema" => ema(values, p(0)),
+        "alma" => alma(values, p(0), params.get(1).copied().unwrap_or(6.0), params.get(2).copied().unwrap_or(0.85)),
+        "dema" => dema(values, p(0)),
+        "tema" => tema(values, p(0)),
+        "t3" => t3(values, p(0), params.get(1).copied().unwrap_or(0.7)),
+        "hma" => hma(values, p(0)),
+        "lwma" => lwma(values, p(0)),
+        "trima" => trima(values, p(0)),
+        "wma" => wma(values, p(0)),
+        "kama" => kama(values, p(0)),
+        "vidya" => vidya(values, p(0)),
+        "zlema" => zlema(values, p(0)),
+        "rsi" => rsi(values, p(0)),
+        "roc" => roc(values, p(0)),
+        "momentum" => momentum(values, p(0)),
+        "bb_upper" => bbands(values, p(0), pf(1)).upper,
+        "bb_middle" => bbands(values, p(0), pf(1)).middle,
+        "bb_lower" => bbands(values, p(0), pf(1)).lower,
+        "bb_percent_b" => bb_percent_b(values, p(0), pf(1)),
+        "bb_bandwidth" => bb_bandwidth(values, p(0), pf(1)),
+        "std" => stddev(values, p(0)),
+        "variance" => variance(values, p(0)),
+        _ => return None,
+    })
+}
+
+/// [`single_series_on`] for an input whose warm-up bars are NaN (another indicator):
+/// the indicator starts at the first finite input and the leading bars stay NaN.
+pub fn single_series_on_chained(name: &str, params: &[f64], values: &[f64]) -> Option<Vec<f64>> {
+    let mut out = vec![f64::NAN; values.len()];
+    let Some(start) = values.iter().position(|v| v.is_finite()) else {
+        return is_single_series_indicator(name).then_some(out);
+    };
+    let tail = single_series_on(name, params, &values[start..])?;
+    out[start..].copy_from_slice(&tail);
+    Some(out)
+}
+
+
 /// Simple Moving Average over `period` bars.
 pub fn sma(values: &[f64], period: usize) -> Vec<f64> {
     let n = values.len();

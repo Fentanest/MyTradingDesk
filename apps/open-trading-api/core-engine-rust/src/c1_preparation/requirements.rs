@@ -176,6 +176,7 @@ pub(crate) fn u36_parameter_error(id: &str, path: &str, reason: &Unavailable) ->
 pub(crate) fn validate_u36_builder(
     id: &str, output: &str, params: &BTreeMap<String, Value>, path: &str,
 ) -> Result<(), String> {
+    crate::indicator_map::validate_indicator_params(id, output, params, path, false)?;
     if u36_parameter_rule(id).is_none() { return Ok(()); }
     // Supplied invalid values must not fall through indicator_map's defaults.
     for (key, value) in params {
