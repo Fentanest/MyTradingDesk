@@ -300,16 +300,23 @@ pub(crate) fn historical_session_series(
     }).collect()
 }
 
-fn tokenize(input: &str) -> Result<Vec<Token>, String> {
-    let mut out = Vec::new();
+/// Tokenize and return each token's character position (0-based) in `input`.
+fn tokenize_spanned(input: &str) -> Result<(Vec<Token>, Vec<usize>), String> {
+    let mut out: Vec<Token> = Vec::new();
+    let mut spans: Vec<usize> = Vec::new();
     let chars = input.chars().collect::<Vec<_>>();
     let mut index = 0usize;
+    let mut token_start = 0usize;
     while index < chars.len() {
+        while spans.len() < out.len() {
+            spans.push(token_start);
+        }
         let current = chars[index];
         if current.is_whitespace() {
             index += 1;
             continue;
         }
+        token_start = index;
         if current == '(' {
             out.push(Token::LParen);
             index += 1;
@@ -342,7 +349,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 index += 1;
             }
             if index >= chars.len() {
-                return Err("수식 오류: 닫는 따옴표 없음".to_string());
+                return Err(format!("수식 오류: 위치 {}에서 시작한 따옴표가 닫히지 않음", start));
             }
             out.push(Token::String(chars[start..index].iter().collect()));
             index += 1;
@@ -352,7 +359,11 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             || current == '.'
             || (current == '-'
                 && index + 1 < chars.len()
-                && (chars[index + 1].is_ascii_digit() || chars[index + 1] == '.'))
+                && (chars[index + 1].is_ascii_digit() || chars[index + 1] == '.')
+                && matches!(
+                    out.last(),
+                    None | Some(Token::LParen | Token::LBracket | Token::Comma | Token::Op(_))
+                ))
         {
             let start = index;
             index += 1;
@@ -362,7 +373,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             let raw = chars[start..index].iter().collect::<String>();
             let number = raw
                 .parse::<f64>()
-                .map_err(|_| format!("수식 오류: 잘못된 숫자 {raw}"))?;
+                .map_err(|_| format!("수식 오류: 위치 {start}의 잘못된 숫자 {raw}"))?;
             out.push(Token::Number(number));
             continue;
         }
@@ -417,17 +428,29 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                     break;
                 }
             }
-            out.push(Token::Ident(chars[start..index].iter().collect()));
+            let ident: String = chars[start..index].iter().collect();
+            match ident.as_str() {
+                "and" => out.push(Token::Op("&&")),
+                "or" => out.push(Token::Op("||")),
+                "not" => out.push(Token::Op("!")),
+                _ => out.push(Token::Ident(ident)),
+            }
             continue;
         }
 
-        return Err(format!("수식 오류: 쓸 수 없는 문자 {current}"));
+        return Err(format!(
+            "수식 오류: 위치 {index}의 쓸 수 없는 문자 '{current}'"
+        ));
     }
-    Ok(out)
+    while spans.len() < out.len() {
+        spans.push(token_start);
+    }
+    Ok((out, spans))
 }
 
 struct Parser {
     tokens: Vec<Token>,
+    spans: Vec<usize>,
     index: usize,
 }
 
@@ -688,9 +711,7 @@ pub(crate) fn observed_series_dependencies(
     indicator_aliases: &HashSet<String>,
     max_history: usize,
 ) -> Result<ObservedSeriesDependencies, String> {
-    let tokens = tokenize(input)?;
-    let mut parser = Parser::new(tokens);
-    let expr = parser.parse()?;
+    let expr = parse_expression(input)?;
     let mut out = ObservedSeriesDependencies::default();
     collect_observed_dependencies(&expr, 0, params, indicator_aliases, max_history, &mut out);
     Ok(out)
@@ -698,7 +719,7 @@ pub(crate) fn observed_series_dependencies(
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, index: 0 }
+        Self { tokens, spans: Vec::new(), index: 0 }
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -713,7 +734,24 @@ impl Parser {
         token
     }
 
+    /// Parse a complete expression; any leftover token is a parse error.
     fn parse(&mut self) -> Result<Expr, String> {
+        let expr = self.parse_or()?;
+        if let Some(token) = self.peek() {
+            let pos = self
+                .spans
+                .get(self.index)
+                .map(|p| format!("위치 {p}"))
+                .unwrap_or_else(|| format!("토큰 {}번째", self.index));
+            return Err(format!(
+                "수식 오류: {pos}에 해석할 수 없는 남은 토큰 {token:?}"
+            ));
+        }
+        Ok(expr)
+    }
+
+    /// Parse a sub-expression (nested in parentheses, call args, index).
+    fn parse_sub(&mut self) -> Result<Expr, String> {
         self.parse_or()
     }
 
@@ -868,7 +906,7 @@ impl Parser {
                     let mut args = Vec::new();
                     if !matches!(self.peek(), Some(Token::RParen)) {
                         loop {
-                            args.push(self.parse()?);
+                            args.push(self.parse_sub()?);
                             if matches!(self.peek(), Some(Token::Comma)) {
                                 self.next();
                                 continue;
@@ -882,7 +920,7 @@ impl Parser {
                     }
                 } else if matches!(self.peek(), Some(Token::LBracket)) {
                     self.next();
-                    let index = self.parse()?;
+                    let index = self.parse_sub()?;
                     match self.next() {
                         Some(Token::RBracket) => Ok(Expr::Indexed {
                             base: name,
@@ -895,7 +933,7 @@ impl Parser {
                 }
             }
             Some(Token::LParen) => {
-                let expr = self.parse()?;
+                let expr = self.parse_sub()?;
                 match self.next() {
                     Some(Token::RParen) => Ok(expr),
                     _ => Err("수식 오류: 닫는 괄호 없음".to_string()),
@@ -1394,10 +1432,20 @@ fn eval_expr(expr: &Expr, ctx: &ExpressionContext<'_>) -> Result<Value, String> 
     }
 }
 
-pub fn eval_to_value(input: &str, ctx: &ExpressionContext<'_>) -> Result<Value, String> {
-    let tokens = tokenize(input)?;
+fn parse_expression(input: &str) -> Result<Expr, String> {
+    let (tokens, spans) = tokenize_spanned(input)?;
     let mut parser = Parser::new(tokens);
-    let expr = parser.parse()?;
+    parser.spans = spans;
+    parser.parse()
+}
+
+/// Validate expression syntax without evaluating it.
+pub fn validate_expression(raw: &str) -> Result<(), String> {
+    parse_expression(raw).map(|_| ())
+}
+
+pub fn eval_to_value(input: &str, ctx: &ExpressionContext<'_>) -> Result<Value, String> {
+    let expr = parse_expression(input)?;
     eval_expr(&expr, ctx)
 }
 
@@ -1432,6 +1480,41 @@ mod tests {
             fundamentals: Box::leak(Box::new(std::collections::BTreeMap::<String, f64>::new())),
             cursor: candles.len().saturating_sub(1),
         }
+    }
+
+    #[test]
+    fn and_or_aliases_evaluate_both_sides() {
+        let ctx = sample_context(); // open 10, close 12
+        assert!(!eval_to_bool("close > 1 and open < 5", &ctx).unwrap());
+        assert!(eval_to_bool("close > 1 and open < 50", &ctx).unwrap());
+        assert!(eval_to_bool("close > 100 or open < 50", &ctx).unwrap());
+        assert!(eval_to_bool("not (close > 100)", &ctx).unwrap());
+    }
+
+    #[test]
+    fn leftover_or_unknown_tokens_are_rejected_with_position() {
+        for (input, needle) in [
+            ("close > 1 foo open < 30", "위치 10"),
+            ("close > 1 and", "값이 빠졌"),
+            ("close > 1 2", "위치 10"),
+        ] {
+            let err = validate_expression(input).unwrap_err();
+            assert!(err.contains(needle), "{input}: {err}");
+        }
+        assert!(validate_expression("close > 1 foo open < 30")
+            .unwrap_err()
+            .contains("Ident(\"foo\")"));
+    }
+
+    #[test]
+    fn minus_after_operand_is_binary_subtraction() {
+        let ctx = sample_context(); // close 12
+        assert!(eval_to_bool("close-1 > 10", &ctx).unwrap());
+        assert!(!eval_to_bool("close-1 > 11", &ctx).unwrap());
+        assert!(eval_to_bool("(close+open)-1 == 21", &ctx).unwrap());
+        assert!(eval_to_bool("close[0]-1 == 11", &ctx).unwrap());
+        assert!(eval_to_bool("-1 + close == 11", &ctx).unwrap());
+        assert!(eval_to_bool("close - -1 == 13", &ctx).unwrap());
     }
 
     #[test]

@@ -24,10 +24,7 @@ impl Facts {
     }
 }
 pub fn evaluate(input: &str, ctx: &ExpressionContext<'_>, facts: &Facts) -> Checked<Value> {
-    let tokens = tokenize(input).map_err(|_| Unavailable::UnsupportedRequirement)?;
-    let expr = Parser::new(tokens)
-        .parse()
-        .map_err(|_| Unavailable::UnsupportedRequirement)?;
+    let expr = parse_expression(input).map_err(|_| Unavailable::UnsupportedRequirement)?;
     checked(&expr, ctx, facts)
 }
 fn primitive(e: &Expr, c: &ExpressionContext<'_>) -> Checked<Value> {
@@ -269,8 +266,6 @@ pub fn binding(input: &str, ctx: &ExpressionContext<'_>) -> Checked<Value> {
             }
         }
     }
-    let e = Parser::new(tokenize(input).map_err(|_| Unavailable::UnsupportedRequirement)?)
-        .parse()
-        .map_err(|_| Unavailable::UnsupportedRequirement)?;
+    let e = parse_expression(input).map_err(|_| Unavailable::UnsupportedRequirement)?;
     Ok(visit(&e, ctx))
 }

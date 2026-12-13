@@ -1803,6 +1803,7 @@ fn validate_watch_bot_nodes(
         }
     }
     for node in nodes {
+        validate_node_expressions(node)?;
         match node.kind.as_str() {
             "trigger" => {
                 let trigger = read_json_string(node.data.get("trigger"))
@@ -1909,6 +1910,28 @@ fn validate_watch_bot_nodes(
                 tracing::warn!(kind = other, node = %node.id, "unsupported watch-bot graph node kind");
                 return Err(format!("전략 구성 오류: {} 단계의 종류를 지원하지 않습니다", node.title));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Reject malformed expression text before it can reach the runtime, naming
+/// the node and the position/token of the problem.
+fn validate_node_expressions(node: &RuntimeGraphNode) -> Result<(), String> {
+    let mut fields: Vec<&str> = Vec::new();
+    if node.kind == "condition"
+        && read_json_string(node.data.get("mode")).as_deref() == Some("expression")
+    {
+        fields.push("expression");
+    }
+    if node.kind == "state" && node.data.get("write_expression").is_some() {
+        fields.push("write_expression");
+    }
+    for field in fields {
+        if let Some(text) = node.data.get(field).and_then(Value::as_str) {
+            crate::graph_runtime::expression::validate_expression(text).map_err(|error| {
+                format!("EXPRESSION_INVALID: graph.nodes.{}.data.{field}: {error}", node.id)
+            })?;
         }
     }
     Ok(())
