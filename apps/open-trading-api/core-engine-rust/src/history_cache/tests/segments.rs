@@ -1275,8 +1275,8 @@ fn segment_store_failed_index_commit_keeps_old_rows_and_clock() {
         row.close = 101.5;
     }
     let dir = directory(&root.0, &r.key).unwrap();
-    let blocked = index_at(&dir).with_extension("tmp");
-    std::fs::create_dir(&blocked).unwrap();
+    let blocked = index_at(&dir);
+    FAIL_WRITE.lock().unwrap().push(blocked.clone());
     assert!(write_received(&root.0, &r, &changed, None).is_err());
     let old = load_native(&root.0, &r.key, false).unwrap().unwrap();
     assert_eq!(
@@ -1284,7 +1284,7 @@ fn segment_store_failed_index_commit_keeps_old_rows_and_clock() {
         source.bars.values().copied().collect::<Vec<_>>()
     );
     assert_eq!(old.observed_at, source.received_at);
-    std::fs::remove_dir(blocked).unwrap();
+    FAIL_WRITE.lock().unwrap().retain(|p| p != &blocked);
     write_received(&root.0, &r, &changed, None).unwrap();
     let new = load_native(&root.0, &r.key, false).unwrap().unwrap();
     assert_eq!(
@@ -1349,7 +1349,7 @@ fn rv_p2_touch_failure_returns_rows_and_reports_io_without_deletion() {
     write_received(&root.0, &r, &source, None).unwrap();
     let dir = directory(&root.0, &r.key).unwrap();
     let before = std::fs::read(index_at(&dir)).unwrap();
-    std::fs::create_dir(index_at(&dir).with_extension("tmp")).unwrap();
+    FAIL_WRITE.lock().unwrap().push(index_at(&dir));
     let value = load_native(&root.0, &r.key, true).unwrap().unwrap();
     assert_eq!(
         value.saved.bars,
@@ -2588,6 +2588,336 @@ fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
         assert_eq!(prefix, before[..needed]);
         assert!(saved.bars.len() <= 2);
     }
+}
+
+fn repair_request() -> Request {
+    let at: DateTime<Utc> = "2026-11-12T15:30:00Z".parse().unwrap();
+    Request {
+        key: Key { market: "us".into(), axis: "NAS".into(), symbol: "AAPL".into(), timeframe: "1m".into(),
+            session: "regular".into(), adjusted: false },
+        from: at.date_naive(), to: at.date_naive(), as_of: at, min_bars: 1,
+    }
+}
+// Coordinator mock returning the two minute rows used by the repair tests.
+async fn repair_mock() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{routing::post, Json, Router};
+    let app = Router::new().route("/v2/execute", post(|Json(_): Json<serde_json::Value>| async {
+        Json(serde_json::json!({"status":200,"headers":{"tr_cont":"N"},"payload":{
+            "rsp_cd":"00000","g3203OutBlock":{"cts_date":""},"g3203OutBlock1":[
+                {"date":"20261112","loctime":"100200","open":104,"high":105,"low":103,"close":104,"exevol":11},
+                {"date":"20261112","loctime":"100100","open":100,"high":101,"low":99,"close":100,"exevol":10}
+            ]},"sent_at":"fixture","attempts":1,"result":"success","outcome_unknown":false,"error":null}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (url, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+}
+
+// single-thread runtime: spawn_blocking goes to the blocking pool while the
+// heartbeat task runs on the one async thread; inlining the write (M3) blocks it.
+#[tokio::test(flavor = "current_thread")]
+async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers() {
+    let root = Root::new();
+    for i in 0..1200 {
+        sparse_legacy(&root, &request(&format!("OLD{i}")).key, 1024);
+    }
+    let r = request("PERF");
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    // Let the directory mtimes age past the racy window; the first make_room
+    // after that builds the index and later writes must only update entries.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    let scans_of = || FULL_SCANS.lock().unwrap().get(&root.0).copied().unwrap_or(0);
+    let scans = scans_of();
+    let heartbeat = || {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut worst = std::time::Duration::ZERO;
+                while !stop.load(Ordering::Relaxed) {
+                    let t = std::time::Instant::now();
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    worst = worst.max(t.elapsed().saturating_sub(std::time::Duration::from_millis(5)));
+                }
+                worst
+            })
+        };
+        (stop, task)
+    };
+    // Control: the same heartbeat with no cache writes shows how much jitter this
+    // loaded host adds by itself (parallel test threads, nice 15).
+    let (stop, task) = heartbeat();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    stop.store(true, Ordering::Relaxed);
+    let control_jitter = task.await.unwrap();
+    let (url, server) = repair_mock().await;
+    let client = crate::ls_coordinator::Client::test_fixture(url);
+    let repair_request = repair_request();
+    // Rows in the mock are 10:01 and 10:02 New York time (15:01Z, 15:02Z).
+    let (repair_from, repair_until) = ("2026-11-12T15:01:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(), "2026-11-12T15:02:00Z".parse::<DateTime<Utc>>().unwrap().timestamp());
+    // One untimed call first: the shared HTTP client and the TLS roots build lazily
+    // on first use, which is one-time process start-up work, not cache I/O.
+    {
+        let state = crate::state::EngineState { data_root: root.0.clone(), ..Default::default() };
+        provider::TEST_COORDINATOR
+            .scope(client.clone(), super::super::repair_watch_minutes(&state, &repair_request, repair_from, repair_until,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(20)))
+            .await
+            .unwrap();
+    }
+    let (stop, beat) = heartbeat();
+    let mut times = vec![];
+    for _ in 0..40 {
+        let t = std::time::Instant::now();
+        // The production async entry the watch bot uses: it offloads the store write itself.
+        let state = crate::state::EngineState { data_root: root.0.clone(), ..Default::default() };
+        provider::TEST_COORDINATOR
+            .scope(client.clone(), super::super::repair_watch_minutes(&state, &repair_request, repair_from, repair_until,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(20)))
+            .await
+            .unwrap();
+        times.push(t.elapsed());
+    }
+    stop.store(true, Ordering::Relaxed);
+    let jitter = beat.await.unwrap();
+    times.sort();
+    let p95 = times[times.len() * 95 / 100];
+    server.abort();
+    eprintln!("L14B perf: jitter_max={jitter:?} write_p95={p95:?} full_scans_during_writes={}", scans_of() - scans);
+    assert_eq!(scans_of(), scans, "page writes must not rescan the cache");
+    eprintln!("L14B perf: control jitter={control_jitter:?}");
+    // On current_thread: blocking() offloads writes so the heartbeat task runs
+    // freely; inlining the write (M3) would block the single async thread for the
+    // entire write duration, making jitter ≈ write_p95. Require jitter to be less
+    // than half the measured write time (the same comparison fails with M3).
+    assert!(
+        jitter * 2 < p95.max(std::time::Duration::from_millis(5)),
+        "async heartbeat stalled: jitter={jitter:?} write_p95={p95:?} (control={control_jitter:?})"
+    );
+    // Page write cost is dominated by rewriting the date bucket part (debug build,
+    // shared host), so p95 is reported, not asserted. What this change owns is
+    // capacity upkeep: with 1200 indexed entries it must stay cheap per call.
+    let mut upkeep = (0..40)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            make_room(&root.0, 0, MAX_DISK_BYTES).unwrap();
+            t.elapsed()
+        })
+        .collect::<Vec<_>>();
+    upkeep.sort();
+    let upkeep_p95 = upkeep[upkeep.len() * 95 / 100];
+    let upkeep_p50 = upkeep[upkeep.len() / 2];
+    assert_eq!(scans_of(), scans, "capacity upkeep must not rescan the cache");
+    // Wall-clock limits are meaningless on a shared host, so compare against the
+    // cost of the full scan every write used to pay twice, taken in this run.
+    let mut full = (0..5)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            scan_full(&root.0).unwrap();
+            t.elapsed()
+        })
+        .collect::<Vec<_>>();
+    full.sort();
+    let full_p50 = full[full.len() / 2];
+    eprintln!("L14B perf: capacity upkeep p50={upkeep_p50:?} p95={upkeep_p95:?}; full scan p50={full_p50:?}");
+    assert!(upkeep_p50 < full_p50, "cached upkeep {upkeep_p50:?} not cheaper than a full scan {full_p50:?}");
+}
+
+#[test]
+fn our_own_mutations_never_trigger_a_full_rescan() {
+    let root = Root::new();
+    let keys = (0..1200).map(|i| request(&format!("MIX{i}")).key).collect::<Vec<_>>();
+    for key in &keys {
+        sparse_legacy(&root, key, 1024);
+    }
+    let r = request("MIXPAGE");
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    let scans = || FULL_SCANS.lock().unwrap().get(&root.0).copied().unwrap_or(0);
+    let base_scans = scans();
+    for round in 0..6 {
+        segments::write_received(&root.0, &r, &batch(40 + round), None).unwrap();
+        let key = &keys[round];
+        let path = Path::new(&root.0).join("history-cache").join(format!("{}.json", key.file_id().unwrap()));
+        segments::touch_legacy(&path, key).unwrap();
+        segments::write_received(&root.0, &request(&format!("MIXNEW{round}")), &batch(10), None).unwrap();
+        segments::write_received(&root.0, &r, &batch(30), None).unwrap();
+    }
+    assert_eq!(scans(), base_scans, "own page/legacy-touch/new-coordinate writes must not rescan");
+}
+
+#[test]
+fn crashed_temp_files_are_removed_by_the_next_scan_and_own_ones_are_kept() {
+    let root = Root::new();
+    let usage = Path::new(&root.0).join("history-cache/usage-v1");
+    std::fs::create_dir_all(&usage).unwrap();
+    // Old PID-only format (pre-nonce crash leftover): decimal PID, no boot nonce.
+    let old_pid_format = usage.join(format!(".x.tmp-{}-1", std::process::id().wrapping_add(7)));
+    // Same hex PID but a different nonce timestamp (simulates PID reuse after reboot).
+    // Use 0000000000000000 which cannot be the real nonce (year 2026 nanos > 0).
+    let fake_nonce = if !process_nonce().ends_with("0000000000000000") {
+        format!("{:x}-0000000000000000", std::process::id())
+    } else {
+        format!("{:x}-ffffffffffffffff", std::process::id())
+    };
+    let same_pid_old_nonce = usage.join(format!(".x.tmp-{fake_nonce}-99"));
+    // Current boot's nonce — must survive.
+    let own = usage.join(format!(".y.tmp-{}-1", process_nonce()));
+    std::fs::write(&old_pid_format, b"1").unwrap();
+    std::fs::write(&same_pid_old_nonce, b"1").unwrap();
+    std::fs::write(&own, b"1").unwrap();
+    scan_full(&root.0).unwrap();
+    assert!(!old_pid_format.exists(), "old PID-only format must be removed");
+    assert!(!same_pid_old_nonce.exists(), "same-PID but different-nonce file must be removed");
+    assert!(own.exists(), "own nonce file must be kept");
+}
+
+#[test]
+fn a_failed_commit_resyncs_the_capacity_index() {
+    let root = Root::new();
+    let r = request("FAILSYNC");
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    FAIL_WRITE.lock().unwrap().push(index_at(&dir));
+    assert!(segments::write_received(&root.0, &r, &batch(9), None).is_err());
+    FAIL_WRITE.lock().unwrap().clear();
+    let indexed = scan_protected(&root.0, &BTreeSet::new()).unwrap();
+    let truth = scan_full(&root.0).unwrap();
+    let sum = |v: &mut dyn Iterator<Item = u64>| v.sum::<u64>();
+    assert_eq!(sum(&mut indexed.iter().map(|c| c.bytes)), sum(&mut truth.values().map(|c| c.bytes)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_it() {
+    let root = Root::new();
+    let r = request("CANCELHOLD");
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    *HOLD_WRITE.lock().unwrap() = Some((r.key.file_id().unwrap(), entered_tx, release.clone()));
+    // Drop guard: unblocks any waiting write thread and clears HOLD_WRITE even on panic.
+    let _hold_guard = {
+        struct G(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+        impl Drop for G {
+            fn drop(&mut self) {
+                *HOLD_WRITE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let (open, cv) = &*self.0;
+                *open.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cv.notify_all();
+            }
+        }
+        G(release.clone())
+    };
+    let now = Utc::now().timestamp_millis();
+    let c = super::super::control::Control {
+        request_id: "cancel-hold".into(), owner_id: "cancel-hold-owner".into(),
+        started_at_ms: now, deadline_ms: now + 20_000,
+    };
+    let owner = ownership::owner(&root.0, &r.key).unwrap();
+    let lease = Arc::new(ownership::Lease::new(owner.clone(), Arc::new(ownership::Timing::default())));
+    lease.acquire(None).await.unwrap();
+    let work = ownership::LEASE.scope(lease.clone(), {
+        let (root_s, r2) = (root.0.clone(), r.clone());
+        async move {
+            let respond = Response::new(&r2);
+            super::super::blocking(move || segments::write_received(&root_s, &r2, &batch(9), None)).await?;
+            Ok(respond)
+        }
+    });
+    let running = tokio::spawn(super::super::control::controlled(c.clone(), work));
+    let entered = tokio::task::spawn_blocking(move || entered_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+    assert!(entered.await.unwrap(), "write never started");
+    let before = std::fs::read(index_at(&dir)).unwrap();
+    let cancel = tokio::spawn(super::super::control::cancel(Json(c.clone())));
+    // Cancel makes the request future drop; the write is still running.
+    let _ = running.await;
+    drop(lease);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!cancel.is_finished(), "cancel ACK returned while a store write was still running");
+    assert!(owner.try_lock().is_err(), "coordinate lease released while a store write was still running");
+    assert_eq!(std::fs::read(index_at(&dir)).unwrap(), before);
+    *HOLD_WRITE.lock().unwrap() = None;
+    {
+        let (open, cv) = &*release;
+        *open.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    cancel.await.unwrap().unwrap();
+    // ACK is final: the write finished first, the next owner enters, and nothing lands later.
+    let at_ack = std::fs::read(index_at(&dir)).unwrap();
+    let _next = owner.try_lock().expect("lease must be free once the write ended");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read(index_at(&dir)).unwrap(), at_ack, "a detached write landed after the cancel ACK");
+}
+
+#[test]
+fn a_legacy_store_caps_the_stored_copy_but_the_response_keeps_every_received_bar() {
+    let root = Root::new();
+    let mut r = request("RESPALL");
+    r.key.timeframe = "1d".into();
+    let n = MAX_BARS + 100;
+    let mut b = provider::Batch::default();
+    for i in 0..n as i64 {
+        b.bars.insert(i * 86_400, Candle::new(i * 86_400, 1., 2., 1., 1., 1.));
+    }
+    let returned = super::super::display_acquisition::store_received(&root.0, &r, &b, None).unwrap();
+    assert_eq!(returned.len(), n, "response bars must not be cut by the stored-copy cap");
+    let path = Path::new(&root.0).join("history-cache").join(format!("{}.json", r.key.file_id().unwrap()));
+    let stored = super::super::load_request(&path, &r).unwrap().unwrap();
+    assert_eq!((stored.bars.len(), stored.bars[0].ts), (MAX_BARS, 100 * 86_400));
+}
+
+#[test]
+fn legacy_bar_cap_reports_every_dropped_row_and_keeps_the_newest() {
+    let key = request("CAP").key;
+    let mut bars = (0..MAX_BARS as i64 + 5).map(|i| Candle::new(i * 60, 1., 2., 1., 1., 1.)).collect::<Vec<_>>();
+    assert_eq!(super::super::cap_stored_bars(&key, &mut bars), 5);
+    assert_eq!((bars.len(), bars[0].ts), (MAX_BARS, 5 * 60));
+    assert_eq!(super::super::cap_stored_bars(&key, &mut bars), 0);
+}
+
+#[test]
+fn atomic_write_leaves_no_unique_temp_file_and_a_new_empty_coordinate_is_not_created() {
+    let root = Root::new();
+    let r = request("TMPCHK");
+    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp-")));
+    let empty = request("EMPTYCHK");
+    segments::write_received(&root.0, &empty, &provider::Batch::default(), None).unwrap();
+    assert!(!segments::base(&root.0).join(empty.key.file_id().unwrap()).exists());
+}
+
+// M1c: a closure passed to blocking() must not be called when the request was
+// already cancelled before blocking() was entered (InFlight::cancelled() == true).
+#[tokio::test(flavor = "current_thread")]
+async fn m1c_cancelled_before_blocking_entry_skips_the_write_closure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let now = Utc::now().timestamp_millis();
+    let c = super::super::control::Control {
+        request_id: "m1c-cancel-test".into(),
+        owner_id: "m1c-cancel-owner".into(),
+        started_at_ms: now,
+        deadline_ms: now + 20_000,
+    };
+    // Register, then signal cancellation before blocking() is entered.
+    super::super::control::register(&c, false).unwrap();
+    super::super::control::finish(&c);
+    let started = Arc::new(AtomicBool::new(false));
+    let flag = started.clone();
+    let result = super::super::control::CURRENT
+        .scope(c, super::super::blocking(move || {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        }))
+        .await;
+    assert!(result.is_err(), "blocking() must return error when cancelled before entry");
+    assert!(!started.load(Ordering::Relaxed), "write closure must not start when already cancelled (M1c)");
 }
 
 #[path = "segments_finality.rs"]

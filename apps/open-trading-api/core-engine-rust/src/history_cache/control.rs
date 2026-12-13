@@ -19,6 +19,9 @@ struct Entry {
     stop: watch::Sender<bool>,
     active: bool,
     done: Arc<Notify>,
+    // Detached blocking store writes of this request. The cancel ACK waits for them.
+    inflight: usize,
+    finishing: bool,
 }
 static REQUESTS: LazyLock<Mutex<BTreeMap<(String, String), Entry>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
@@ -63,6 +66,8 @@ pub(super) fn register(c: &Control, cancel: bool) -> Result<(watch::Receiver<boo
             stop,
             active: !cancel,
             done: done.clone(),
+            inflight: 0,
+            finishing: false,
         },
     );
     Ok((rx, done, !cancel))
@@ -74,9 +79,51 @@ pub(super) fn finish(c: &Control) {
         .get_mut(&(c.owner_id.clone(), c.request_id.clone()))
         .filter(|entry| entry.wire == *c)
     {
-        e.active = false;
         e.stop.send_replace(true);
-        e.done.notify_waiters();
+        e.finishing = true;
+        if e.inflight == 0 {
+            e.active = false;
+            e.done.notify_waiters();
+        }
+    }
+}
+
+/// Held by a blocking store write. It outlives a dropped caller future, so the
+/// request is not ACKed as stopped (and its coordinate lease is not released,
+/// see `hold`) before the write has finished.
+pub(super) struct InFlight {
+    key: Option<(Control, (String, String))>,
+    pub(super) lease: Option<Arc<ownership::Lease>>,
+}
+impl InFlight {
+    pub(super) fn enter() -> Self {
+        let lease = ownership::LEASE.try_with(Clone::clone).ok();
+        let key = CURRENT.try_with(|c| {
+            let k = (c.owner_id.clone(), c.request_id.clone());
+            let mut entries = REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+            entries.get_mut(&k).filter(|e| e.wire == *c).map(|e| { e.inflight += 1; (c.clone(), k) })
+        }).ok().flatten();
+        Self { key, lease }
+    }
+    /// True when this request was already cancelled before the write started.
+    pub(super) fn cancelled(&self) -> bool {
+        self.key.as_ref().is_some_and(|(c, k)| {
+            REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).get(k)
+                .is_some_and(|e| e.wire == *c && *e.stop.borrow())
+        })
+    }
+}
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some((c, k)) = &self.key {
+            if let Some(e) = REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(k).filter(|e| e.wire == *c) {
+                e.inflight -= 1;
+                if e.inflight == 0 && e.finishing {
+                    e.active = false;
+                    e.done.notify_waiters();
+                }
+            }
+        }
     }
 }
 pub(super) fn deadline() -> Option<tokio::time::Instant> {
@@ -215,24 +262,37 @@ struct DetachOwner {
 async fn attach_owner(
     State(root): State<String>, Json(body): Json<AttachOwner>,
 ) -> Result<Json<segments::Attached>, StatusCode> {
-    segments::attach_view_owner(&root, &body.owner, body.generation, &body.keys)
-        .map(Json).map_err(owner_error)
+    off_worker(move || segments::attach_view_owner(&root, &body.owner, body.generation, &body.keys)).await
 }
 
 async fn renew_owner(
     State(root): State<String>, Json(body): Json<RenewOwner>,
 ) -> Result<Json<segments::Renewed>, StatusCode> {
-    segments::renew_view_owner(&root, &body.owner, body.generation).map(Json).map_err(owner_error)
+    off_worker(move || segments::renew_view_owner(&root, &body.owner, body.generation)).await
 }
 
 async fn detach_owner(
     State(root): State<String>, Json(body): Json<DetachOwner>,
 ) -> Result<Json<segments::Detached>, StatusCode> {
     match (body.owner, body.generation, body.session_prefix) {
-        (Some(owner), Some(generation), None) => segments::detach_view_owner(&root, &owner, generation),
-        (None, None, Some(prefix)) => segments::detach_view_prefix(&root, &prefix),
-        _ => return Err(StatusCode::BAD_REQUEST),
-    }.map(Json).map_err(owner_error)
+        (Some(owner), Some(generation), None) => off_worker(move || segments::detach_view_owner(&root, &owner, generation)).await,
+        (None, None, Some(prefix)) => off_worker(move || segments::detach_view_prefix(&root, &prefix)).await,
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+// Cache protection takes the global store lock and may evict files: keep it off
+// the async workers.
+async fn off_worker<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<Json<T>, StatusCode> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => result.map(Json).map_err(owner_error),
+        Err(error) => {
+            tracing::error!(%error, "history cache protection task failed");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
 }
 
 async fn cache_status(State(root): State<String>) -> Json<segments::Status> {
@@ -297,7 +357,7 @@ mod tests {
         let (stop, _) = watch::channel(false);
         REQUESTS.lock().unwrap().insert(
             (c.owner_id.clone(), c.request_id.clone()),
-            Entry { wire: c.clone(), stop, active, done: Arc::new(Notify::new()) },
+            Entry { wire: c.clone(), stop, active, done: Arc::new(Notify::new()), inflight: 0, finishing: false },
         );
     }
 

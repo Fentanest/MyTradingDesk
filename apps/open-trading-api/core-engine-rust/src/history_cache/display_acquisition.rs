@@ -65,10 +65,16 @@ pub(super) async fn checkpoint(
         return Err(capacity());
     }
     if let Some(page) = page {
-        persist_partial(&gate.root, request, page).map_err(|error| {
-            tracing::warn!(%error, "partial history save failed");
-            provider::Failure::query()
-        })?;
+        let (root, request) = (gate.root.clone(), request.clone());
+        let saved = match prepare_partial(&root, &request, page) {
+            Ok(Some(prepared)) => super::blocking(move || store_partial(&root, &request, &prepared)).await,
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        saved.map_err(|error| {
+                tracing::warn!(%error, "partial history save failed");
+                provider::Failure::query()
+            })?;
     }
     if (1..provider::MAX_CALLS).contains(&calls) {
         let checkpoint = gate.checkpoint.lock().unwrap().take();
@@ -93,32 +99,56 @@ pub(super) async fn checkpoint(
 }
 // The provider future already owns this coordinate's existing owner permit.
 pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Batch) -> Result<()> {
+    match prepare_partial(root, request, page)? {
+        Some(prepared) => store_partial(root, request, &prepared),
+        None => Ok(()),
+    }
+}
+/// What `prepare_partial` hands to the I/O half.
+pub(super) enum Prepared {
+    Received(provider::Batch, Option<NaiveDate>),
+    Minute(provider::Batch),
+}
+/// The part that reads the task-local owner lease. It must run on the async
+/// task; only `store_partial` may move to a blocking thread.
+pub(super) fn prepare_partial(root: &str, request: &Request, page: &provider::Batch) -> Result<Option<Prepared>> {
     if page.bars.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     if request.key.timeframe != "1m" && !planning::uses_direct_v2(&request.key) {
-        return persist_received(root, request, page, Some(request.to)).map(|_| ());
+        let pending = Some(request.to);
+        return Ok(Some(Prepared::Received(prepare_received(root, request, page, pending)?, pending)));
     }
     let mut page = page.clone();
     ownership::protect_interleaved(&mut page);
     page.pending_before = Some(request.to);
     provider::normalize(root, request, &mut page)?;
-    if !page.bars.is_empty() {
-        write_minute_received(root, request, &page, None)?;
+    Ok((!page.bars.is_empty()).then_some(Prepared::Minute(page)))
+}
+pub(super) fn store_partial(root: &str, request: &Request, prepared: &Prepared) -> Result<()> {
+    match prepared {
+        Prepared::Received(normalized, pending) => store_received(root, request, normalized, *pending).map(|_| ()),
+        Prepared::Minute(page) => write_minute_received(root, request, page, None),
     }
-    Ok(())
 }
 pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::Batch, pending: Option<NaiveDate>) -> Result<Vec<Candle>> {
+    let normalized = prepare_received(root, request, batch, pending)?;
+    store_received(root, request, &normalized, pending)
+}
+pub(super) fn prepare_received(root: &str, request: &Request, batch: &provider::Batch, pending: Option<NaiveDate>) -> Result<provider::Batch> {
     let mut normalized = batch.pending_write();
     ownership::protect_interleaved(&mut normalized);
     normalized.pending_before = pending;
     provider::normalize(root, request, &mut normalized)?;
+    Ok(normalized)
+}
+pub(super) fn store_received(root: &str, request: &Request, normalized: &provider::Batch, pending: Option<NaiveDate>) -> Result<Vec<Candle>> {
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     if request.key.timeframe == "1m" || planning::uses_direct_v2(&request.key) {
         let coverage = segments::Coverage { from: request.from, to: request.to, as_of: request.as_of,
             complete: pending.is_none() && normalized.failure.is_none() };
-        write_minute_received(root, request, &normalized, Some(coverage))?;
+        write_minute_received(root, request, normalized, Some(coverage))?;
         return Ok(load_request(&path, request)?.map_or_else(Vec::new, |saved| saved.bars));
     }
     let previous = load_request(&path, request)?;
@@ -128,16 +158,18 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
         .unwrap_or_default();
     bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
-    let mut bars = bars.into_values().collect::<Vec<_>>();
-    if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
+    // The caller's response keeps every merged bar; only the stored copy takes the legacy cap.
+    let all = bars.into_values().collect::<Vec<_>>();
+    let mut bars = all.clone();
+    cap_stored_bars(&request.key, &mut bars);
     if !bars.is_empty() {
         for ts in normalized.bars.keys() { received_at.remove(ts); }
-        received_at.extend(normalized.row_received);
+        received_at.extend(normalized.row_received.clone());
         received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
-        save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
-            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at, })?;
+        save(&dir, &path, &Saved { key: request.key.clone(), bars, pending_before: pending,
+            covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at, })?;
     }
-    Ok(bars)
+    Ok(all)
 }
 // Both adapters cap the response stream before JSON expansion. The LS RPC
 // envelope allowance is separate from the 2 MiB provider payload allowance.
