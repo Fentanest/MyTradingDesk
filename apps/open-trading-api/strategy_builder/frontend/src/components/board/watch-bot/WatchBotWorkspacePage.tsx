@@ -46,6 +46,8 @@ import type {
 } from "@/types/watch-bot";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { KILL_SWITCH_CONFIRM_ON_TEXT, WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
+import { WatchBotNotificationSettingsPanel } from "./WatchBotNotificationSettings";
+import { useWatchBotNotifications } from "./useWatchBotNotifications";
 import { watchBotErrorText, watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
@@ -219,6 +221,7 @@ export function WatchBotWorkspacePage({
   const [feedStatus, setFeedStatus] = useState<RealtimeFeedStatus | null>(null);
   const confirmationSheet = useSheetHistory("watchbot-workspace-confirm");
   const dashboard = controller.dashboard;
+  useWatchBotNotifications(dashboard?.recent_events);
   const risk = useMemo(
     () => (dashboard ? computeWorkspaceRisk(dashboard) : null),
     [dashboard],
@@ -651,6 +654,7 @@ export function WatchBotWorkspacePage({
             />
           ) : null}
           {risk ? <WatchBotRiskPanel risk={risk} currency={dashboard.currency} /> : null}
+          <WatchBotNotificationSettingsPanel kind={kind} />
           <div className="ds-card">
             <div className="ds-card-head">
               <div>

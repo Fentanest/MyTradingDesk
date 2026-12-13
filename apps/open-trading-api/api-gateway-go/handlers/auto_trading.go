@@ -40,6 +40,8 @@ func registerAutoTradingRoutes(g fiber.Router, d *Deps, workspaceKind string) {
 	g.Post("/kill-switch", autoTradingJSONProxy(d, "/api/auto-trading/kill-switch", workspaceKind, nil))
 	g.Get("/settings", autoTradingQueryProxy(d, "/api/auto-trading/settings", workspaceKind))
 	g.Post("/settings", autoTradingJSONProxy(d, "/api/auto-trading/settings", workspaceKind, nil))
+	g.Get("/notification-settings", autoTradingQueryProxy(d, "/api/auto-trading/notification-settings", workspaceKind))
+	g.Post("/notification-settings", autoTradingJSONProxy(d, "/api/auto-trading/notification-settings", workspaceKind, nil))
 }
 
 func autoTradingQueryProxy(d *Deps, upstreamPath string, workspaceKind string) fiber.Handler {

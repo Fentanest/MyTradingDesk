@@ -222,6 +222,60 @@ pub(super) fn push_event(events: &mut Vec<WatchBotEvent>, event: WatchBotEvent) 
     }
 }
 
+static PENDING_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EVENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 저장 직전, 아직 순번이 없는 새 이벤트에 단조 증가 순번과 최종 ID 를 부여한다. 순번을 생성 시점이 아닌
+/// 커밋 시점에 매겨야 먼저 만들어진 이벤트가 나중에 저장돼도 알림 커서 아래로 떨어지지 않는다.
+pub(super) fn assign_pending_event_seqs(workspace: &mut super::model::WatchBotWorkspaceFile) {
+    for job in &mut workspace.jobs {
+        // 목록은 최신순이므로 거꾸로 돌면 생성 순서대로 순번이 커진다.
+        for event in job.events.iter_mut().rev().filter(|e| e.needs_seq) {
+            let seq = next_event_seq();
+            event.seq = Some(seq);
+            event.id = format!("evt_{}_{}", seq, Utc::now().timestamp_millis());
+            event.needs_seq = false;
+        }
+    }
+}
+
+/// 평가 사본(`updated`)이 이미 저장된 자기 이벤트를 다시 들고 오면, 저장본이 받은 순번·ID 를 그대로 이어받는다
+/// (다시 저장될 때 새 순번이 매겨져 알림이 중복되는 것을 막는다).
+pub(super) fn adopt_assigned_event_seqs(current: &[WatchBotEvent], updated: &mut [WatchBotEvent]) {
+    for event in updated.iter_mut().filter(|e| e.needs_seq && e.pending_token != 0) {
+        if let Some(stored) = current.iter().find(|c| !c.needs_seq && c.pending_token == event.pending_token) {
+            event.seq = stored.seq;
+            event.id = stored.id.clone();
+            event.needs_seq = false;
+        }
+    }
+}
+
+/// 프로세스 단조 증가 이벤트 순번. 로드 시 기존 최대 순번으로 시드(`seed_event_seq`)한다.
+pub(super) fn next_event_seq() -> u64 {
+    EVENT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+pub(super) fn current_event_seq() -> u64 {
+    EVENT_SEQ.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(super) fn seed_event_seq(max_seen: u64) {
+    EVENT_SEQ.fetch_max(max_seen, std::sync::atomic::Ordering::SeqCst);
+}
+
+impl WatchBotEvent {
+    pub(super) fn alert(mut self, kind: &str) -> Self {
+        self.alert_kind = Some(kind.to_string());
+        self
+    }
+    pub(super) fn with_fill(mut self, price: Option<f64>, quantity: Option<u64>) -> Self {
+        self.price = price;
+        self.quantity = quantity;
+        self
+    }
+}
+
 pub(super) fn new_event(
     kind: &str,
     level: &str,
@@ -231,8 +285,17 @@ pub(super) fn new_event(
     dry_run: bool,
     order_id: Option<String>,
 ) -> WatchBotEvent {
+    let token = PENDING_TOKEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     WatchBotEvent {
-        id: format!("evt_{}", Utc::now().timestamp_millis()),
+        id: format!("evt_pending_{}_{}", token, Utc::now().timestamp_millis()),
+        seq: None,
+        needs_seq: true,
+        pending_token: token,
+        alert_kind: None,
+        job_id: None,
+        job_name: None,
+        price: None,
+        quantity: None,
         timestamp: now_rfc3339(),
         level: level.to_string(),
         kind: kind.to_string(),

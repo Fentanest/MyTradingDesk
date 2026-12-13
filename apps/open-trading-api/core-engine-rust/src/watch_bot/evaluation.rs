@@ -1055,6 +1055,31 @@ impl WatchBotManager {
         } else {
             // 롤백되지 않은 대사 결과로만 재주문 계획을 연다(계획만 남는 불일치 방지).
             super::execution_policy::finalize_cancelled_replace_plans(&mut updated.fills, &mut updated.execution_plans);
+            if !updated.config.dry_run {
+                // D541: 실주문 체결 증가분마다 한 건의 알림 이벤트(수량은 이번 증가분).
+                let mut fill_events = Vec::new();
+                for fill in &updated.fills {
+                    let previous = fills_before.iter().find(|old| old.id == fill.id).map_or(0, |old| old.quantity);
+                    if fill.quantity <= previous { continue; }
+                    let kind = if fill.is_broker_stop_ledger { "protective_exit" } else { "order_filled" };
+                    fill_events.push(
+                        new_event(
+                            "order",
+                            "info",
+                            Some(&fill.stock_code),
+                            Some(&fill.stock_name),
+                            format!("{} 체결 {}주", if fill.side.eq_ignore_ascii_case("BUY") { "매수" } else { "매도" }, fill.quantity - previous),
+                            false,
+                            fill.order_id.clone(),
+                        )
+                        .alert(kind)
+                        .with_fill(Some(money.to_display(fill.price)), Some(fill.quantity - previous)),
+                    );
+                }
+                for event in fill_events {
+                    push_event(&mut updated.events, event);
+                }
+            }
         }
         let mut next_rows =
             merge_stock_runtime_rows(&updated.config.stocks, updated.stocks.clone());
@@ -1235,6 +1260,8 @@ impl WatchBotManager {
         } else {
             super::portfolio_risk::PortfolioRiskGate::Allow
         };
+        // D541: 서킷이 새로 걸린 사이클에서만 한 번 알린다.
+        super::portfolio_risk::record_trip_transition(&mut updated, &portfolio_gate);
 
         // A3: cap on the number of distinct symbols held at once. Count what is
         // already open at cycle start; new-symbol buys opened this cycle are
@@ -2250,7 +2277,7 @@ impl WatchBotManager {
                                     note.clone(),
                                     updated.config.dry_run,
                                     None,
-                                ),
+                                ).alert("risk_trip"),
                             );
                         }
                         equity_hold_alerted = true;
@@ -3195,6 +3222,7 @@ impl WatchBotManager {
                         super::protect_ledger::on_fill(row, candidate.side, before_qty, money.to_display(fill.fill.price));
                     }
                     super::protect_ledger::reserve(&mut fill.fill, money);
+                    let fill_price_for_alert = fill.fill.price;
                     push_fill(&mut updated.fills, fill);
                     super::protect_ledger::sync_slots(row, &updated.fills, &today);
                     super::protect_ledger::settle(row, &updated.fills);
@@ -3228,7 +3256,7 @@ impl WatchBotManager {
                             },
                             true,
                             None,
-                        ),
+                        ).alert(if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT") { "protective_exit" } else { "order_filled" }).with_fill(Some(money.to_display(fill_price_for_alert)), Some(quantity as u64)),
                     );
                     expected_revision = self
                         .persist_job_update(
@@ -4265,7 +4293,7 @@ impl WatchBotManager {
                                 super::order_outcome::message(&outcome).into(),
                                 false,
                                 None,
-                            ),
+                            ).alert("order_rejected"),
                         );
                         expected_revision = self
                             .persist_job_update(

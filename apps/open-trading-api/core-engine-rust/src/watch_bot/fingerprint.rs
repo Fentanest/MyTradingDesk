@@ -159,9 +159,7 @@ pub(super) fn revalidate_restart(state: &EngineState, jobs: &mut [WatchBotPersis
             continue;
         }
         if let Err(error) = validate_duplicate(state, job, &accepted) {
-            if job.runtime.buy_halt.is_none() {
-                job.runtime.buy_halt = Some(super::model::WatchBotBuyHalt { reason: "DUPLICATE_STRATEGY_FINGERPRINT".into(), since: now_rfc3339() });
-            }
+            halt_buying_for_duplicate(job);
             job.runtime.last_error = Some(error);
             changed = true;
         }
@@ -169,6 +167,14 @@ pub(super) fn revalidate_restart(state: &EngineState, jobs: &mut [WatchBotPersis
         changed |= finish_halted(job);
     }
     changed
+}
+
+/// 중복 전략으로 신규 매수를 처음 멈출 때만 `buy_halt` 알림 이벤트를 한 번 남긴다.
+pub(super) fn halt_buying_for_duplicate(job: &mut WatchBotPersistedJob) {
+    if job.runtime.buy_halt.is_some() { return; }
+    job.runtime.buy_halt = Some(super::model::WatchBotBuyHalt { reason: "DUPLICATE_STRATEGY_FINGERPRINT".into(), since: now_rfc3339() });
+    push_event(&mut job.events, new_event("system", "warning", None, None,
+        "중복 전략으로 신규 매수가 중지되었습니다.".into(), job.config.dry_run, None).alert("buy_halt"));
 }
 
 pub(super) fn is_strategy_param_validation_error(err: &str) -> bool {

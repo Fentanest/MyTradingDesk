@@ -1096,7 +1096,7 @@ impl WatchBotManager {
                 screen,
                 job.config.dry_run,
                 None,
-            ),
+            ).alert("system_error"),
         );
         touch_workspace_job(workspace, job_id)?;
         workspace.updated_at = now_rfc3339();

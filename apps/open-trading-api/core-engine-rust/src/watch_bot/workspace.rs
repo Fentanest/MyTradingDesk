@@ -424,6 +424,7 @@ pub(super) fn upsert_workspace_job(
         .iter()
         .position(|job| job.config.id == updated.config.id)
     {
+        super::lifecycle::adopt_assigned_event_seqs(&workspace.jobs[index].events, &mut updated.events);
         workspace.jobs[index] = updated;
     } else {
         workspace.jobs.push(updated);
@@ -492,6 +493,7 @@ pub(super) fn replace_workspace_job_if_revision_matches(
         return Err(STALE_JOB_COMMIT_PREFIX.to_string());
     }
     preserve_independently_owned_fields(&workspace.jobs[index], &mut updated);
+    super::lifecycle::adopt_assigned_event_seqs(&workspace.jobs[index].events, &mut updated.events);
     let revision = next_job_state_revision(workspace);
     updated.runtime.state_revision = revision;
     workspace.jobs[index] = updated;
