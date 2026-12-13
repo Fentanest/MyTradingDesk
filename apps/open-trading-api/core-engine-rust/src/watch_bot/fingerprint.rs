@@ -131,6 +131,25 @@ pub(super) fn revalidate_restart(state: &EngineState, jobs: &mut [WatchBotPersis
             job.runtime.max_daily_buys_per_symbol = limit;
         }
         if !job.config.enabled { continue; }
+        if let Err(err) = &runtime {
+            if is_strategy_param_validation_error(err) {
+                if job_has_open_exposure(job) {
+                    // 보유·미해결 주문이 있으면 신규 진입만 막고 보호 청산은 계속한다.
+                    if job.runtime.buy_halt.is_none() {
+                        job.runtime.buy_halt = Some(super::model::WatchBotBuyHalt { reason: "STRATEGY_PARAM_INVALID_PROTECTION_ONLY".into(), since: now_rfc3339() });
+                    }
+                    job.runtime.last_error = Some(err.clone());
+                    changed = true;
+                    accepted.push(job.clone());
+                } else {
+                    job.config.enabled = false;
+                    job.runtime.status = "error".into();
+                    job.runtime.last_error = Some(err.clone());
+                    changed = true;
+                }
+                continue;
+            }
+        }
         let validation = if job.config.use_broker_stop { runtime.map(|_| ()) } else { Ok(()) };
         if let Err(error) = validation.and_then(|_| digest(state, &job.config).map(|_| ())) {
             job.config.enabled = false;
@@ -152,12 +171,21 @@ pub(super) fn revalidate_restart(state: &EngineState, jobs: &mut [WatchBotPersis
     changed
 }
 
-pub(super) fn finish_halted(job: &mut WatchBotPersistedJob) -> bool {
-    let Some(halt) = &job.runtime.buy_halt else { return false; };
-    if !job.config.enabled || job.stocks.iter().any(|r| r.strategy_qty.unwrap_or_default() > 0)
+pub(super) fn is_strategy_param_validation_error(err: &str) -> bool {
+    err.starts_with("UNKNOWN_EXECUTION_KEY:") || err.starts_with("INDICATOR_PARAMETER_INVALID:")
+        || err.starts_with("INDICATOR_SOURCE_INVALID:") || err.starts_with("INDICATOR_SOURCE_CYCLE:")
+}
+
+pub(super) fn job_has_open_exposure(job: &WatchBotPersistedJob) -> bool {
+    job.stocks.iter().any(|r| r.strategy_qty.unwrap_or_default() > 0)
         || job.ownership.positions.values().any(|p| p.accounting.strategy_qty.unwrap_or_default() > 0)
         || !job.ownership.ambiguous_symbols.is_empty()
-        || super::ownership::job_has_active_owned_intents(job) { return false; }
+        || super::ownership::job_has_active_owned_intents(job)
+}
+
+pub(super) fn finish_halted(job: &mut WatchBotPersistedJob) -> bool {
+    let Some(halt) = &job.runtime.buy_halt else { return false; };
+    if !job.config.enabled || job_has_open_exposure(job) { return false; }
     job.config.enabled = false;
     job.runtime.status = "stopped".into();
     job.runtime.last_error = Some(halt.reason.clone());

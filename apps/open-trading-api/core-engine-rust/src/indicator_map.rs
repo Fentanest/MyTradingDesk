@@ -831,7 +831,7 @@ const PARAM_SPECS: &[(&str, &[(&str, ParamKind)])] = &[
     ("opening_range", &[("opening_bars", Num)]),
     ("recent_extrema_band", &[
         LOOKBACK, OFFSET, ("anchor_side", Choice(&["high", "low"])), ("anchor_percent", Num),
-        ("other_side_mode", Choice(&["ratio", "percent"])), ("other_side_ratio", Num),
+        ("other_side_mode", Choice(&["ratio", "absolute"])), ("other_side_ratio", Num),
         ("other_side_percent", Num),
     ]),
     ("lower_high_count", &[LOOKBACK, OFFSET]), ("higher_low_count", &[LOOKBACK, OFFSET]),
@@ -993,6 +993,8 @@ mod tests {
         assert!(ok("time_window_guard", &[("allow_overnight", Value::from(1))]).is_ok());
         assert!(ok("consecutive", &[("direction", Value::from("sideways"))]).is_err());
         assert!(ok("recent_extrema_band", &[("anchor_side", Value::from("low")), ("other_side_percent", Value::from(3))]).is_ok());
+        assert!(ok("recent_extrema_band", &[("other_side_mode", Value::from("absolute"))]).is_ok());
+        assert!(ok("recent_extrema_band", &[("other_side_mode", Value::from("percent"))]).unwrap_err().starts_with("INDICATOR_PARAMETER_INVALID"));
         assert!(ok("candle_doji", &[("offset_bars", Value::from(1))]).is_ok());
         assert!(ok("obv", &[("period", Value::from(1))]).is_err());
         // `$name` refs only skip the type check when allowed, never the key check.

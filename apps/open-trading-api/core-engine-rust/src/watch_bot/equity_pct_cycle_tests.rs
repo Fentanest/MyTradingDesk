@@ -28,6 +28,10 @@ const STALE_AT: &str = "2026-11-12T00:50:00Z";
 const SEEDED_EQUITY: f64 = 1_234_567.0;
 
 async fn cycle(equity: Equity, held_first: bool, protective_sell: bool) -> Outcome {
+    cycle_with(equity, held_first, protective_sell, |_| ()).await
+}
+
+async fn cycle_with(equity: Equity, held_first: bool, protective_sell: bool, mutate: impl FnOnce(&mut Value)) -> Outcome {
     let _consent = super::super::tests::MockLiveConsent::enable();
     let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let at = instant("2026-11-12T01:05:30Z");
@@ -124,6 +128,7 @@ async fn cycle(equity: Equity, held_first: bool, protective_sell: bool) -> Outco
         value["config"]["stocks"].as_array_mut().unwrap().reverse();
         value["stocks"].as_array_mut().unwrap().reverse();
     }
+    mutate(&mut value);
     let mut job: WatchBotPersistedJob = serde_json::from_value(value).unwrap();
     ownership::ensure_job_ownership(&mut job, root.to_str().unwrap(), WatchBotMoney::KRW);
     // 이전 사이클이 남긴 총자산 — 이번 사이클에서 지워져야 한다.
@@ -208,6 +213,50 @@ async fn protective_sell_still_goes_out_when_account_equity_is_unconfirmed() {
         let unheld = row(&out.job, "000660");
         assert_eq!(unheld.last_order_status.as_deref(), Some("limit_blocked"), "{equity:?}");
     }
+}
+
+/// #138 Slice B: 오타 파라미터(`peroid`)가 있는 기존 작업도 보유 포지션의 보호 청산은 계속한다.
+#[tokio::test]
+async fn param_typo_job_with_holding_still_sends_protective_sell_and_surfaces_error() {
+    let out = cycle_with(Equity::Unknown, true, true, |value| {
+        value["config"]["builder_state"]["algorithm"]["graph"]["nodes"].as_array_mut().unwrap().push(
+            json!({"id":"ind","kind":"indicator","data":{"indicator_id":"sma","alias":"a","output":"value","params":{"peroid":20}}}));
+    }).await;
+    assert_eq!(out.order_posts, 1, "보호 매도 1건: {:?} {:?}", out.job.runtime.last_error, out.job.events);
+    assert_eq!(out.job.fills.iter().filter(|f| f.side == "SELL" && !f.is_broker_stop_ledger).count(), 1);
+    assert!(out.job.fills.iter().all(|f| f.side != "BUY" || f.id == "owned"), "신규 매수 없음");
+    assert!(out.job.runtime.last_error.as_deref().is_some_and(|e| e.contains("UNKNOWN_EXECUTION_KEY")), "{:?}", out.job.runtime.last_error);
+    assert_eq!(out.job.runtime.buy_halt.as_ref().map(|h| h.reason.as_str()), Some("STRATEGY_PARAM_INVALID_PROTECTION_ONLY"));
+}
+
+#[tokio::test]
+async fn revalidate_restart_param_typo_keeps_held_job_in_protection_only_and_stops_flat_job() {
+    let test_temp = root();
+    let state = EngineState { data_root: test_temp.path().to_string_lossy().into_owned(), ..Default::default() };
+    let job = |id: &str, qty: u64| -> WatchBotPersistedJob {
+        serde_json::from_value(json!({
+            "config":{"id":id,"name":id,"strategy_name":id,"strategy_kind":"graph","enabled":true,"dry_run":false,
+                "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J","signal_timeframe":"1d",
+                "allow_overnight":true,"auto_sell":true,"created_at":id,"stocks":[{"code":"005930"}],
+                "builder_state":{"risk":{"stopLoss":{"enabled":true,"percent":5}},
+                    "algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                        {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                        {"id":"ind","kind":"indicator","data":{"indicator_id":"sma","alias":"a","output":"value","params":{"peroid":20}}},
+                        {"id":"buy","kind":"action","data":{"action":"buy"}}],
+                    "edges":[{"source":"trigger","target":"buy"}]}}}},
+            "stocks":[{"code":"005930","strategy_qty":qty}]
+        })).unwrap()
+    };
+    let mut jobs = vec![job("held", 10), job("flat", 0)];
+    assert!(super::super::fingerprint::revalidate_restart(&state, &mut jobs));
+    let held = &jobs[0];
+    assert!(held.config.enabled);
+    assert_eq!(held.runtime.buy_halt.as_ref().unwrap().reason, "STRATEGY_PARAM_INVALID_PROTECTION_ONLY");
+    assert!(held.runtime.last_error.as_deref().unwrap().contains("UNKNOWN_EXECUTION_KEY"));
+    let flat = &jobs[1];
+    assert!(!flat.config.enabled);
+    assert_eq!(flat.runtime.status, "error");
+    assert!(flat.runtime.last_error.as_deref().unwrap().contains("UNKNOWN_EXECUTION_KEY"));
 }
 
 // ---------------------------------------------------------------------------
