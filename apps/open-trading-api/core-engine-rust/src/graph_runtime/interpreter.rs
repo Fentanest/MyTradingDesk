@@ -2279,7 +2279,9 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         effective_state.extend(immediate_state_updates.clone());
     }
 
-    if !triggered_buys.is_empty() && !triggered_sells.is_empty() {
+    let full_risk_sells = triggered_sells.iter()
+        .filter(|action| risk_reasons.contains_key(&action.id)).cloned().collect::<Vec<_>>();
+    if !triggered_buys.is_empty() && !triggered_sells.is_empty() && full_risk_sells.is_empty() {
         return Ok(RuntimeGraphSignal {
             action: Action::Hold,
             size: GraphOrderSize::Full,
@@ -2290,8 +2292,6 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         });
     }
 
-    let full_risk_sells = triggered_sells.iter()
-        .filter(|action| risk_reasons.contains_key(&action.id)).cloned().collect::<Vec<_>>();
     if let Some(action) = pick_preferred_action(&full_risk_sells, &plan.params)
         .or_else(|| pick_preferred_action(&triggered_sells, &plan.params)) {
         let size = read_order_size(&action.data, &plan.params);

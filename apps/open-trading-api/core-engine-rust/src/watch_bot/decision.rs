@@ -198,16 +198,17 @@ pub(super) fn resolve_job_runtime(
         builder["risk"] = serde_json::to_value(&doc.risk).map_err(|e| e.to_string())?;
         if let Some(mut plan) = build_plan_from_builder_state(&builder, &config.params)? {
             plan.risk.policy = policy;
-            plan.position_sizing = crate::graph_runtime::model::collect_position_sizing(&doc);
+            plan.position_sizing = crate::graph_runtime::model::validate_position_sizing(&doc)?;
             return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
         }
         strategy::ensure_builder_state_runtime_supported(&builder)?;
         let (entry, trading, exit) = strategy::conditions_from_builder_state_staged(&builder)?;
+        crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
         let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
         risk.policy = policy;
         return Ok(ResolvedJobRuntime::Legacy {
             entry, trading, exit, risk,
-            position_sizing: crate::graph_runtime::model::collect_position_sizing(&doc),
+            position_sizing: crate::graph_runtime::model::validate_position_sizing(&doc)?,
         });
     }
     if !config.strategy_id.trim().is_empty() {
@@ -219,17 +220,19 @@ pub(super) fn resolve_job_runtime(
 
 pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &WatchBotJobConfig) -> Result<ResolvedJobRuntime, String> {
     let (doc, policy) = super::effective_policy::resolve(doc, config)?;
+    crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     if let Some(mut plan) = build_plan_from_strategy(&doc, &config.params)? {
         plan.risk.policy = policy;
         return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
     }
     strategy::ensure_strategy_runtime_supported(&doc)?;
     let (entry, trading, exit) = strategy::conditions_from_strategy_staged_with_params(&doc, &config.params)?;
+    crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
     risk.policy = policy;
     Ok(ResolvedJobRuntime::Legacy {
         entry, trading, exit, risk,
-        position_sizing: crate::graph_runtime::model::collect_position_sizing(&doc),
+        position_sizing: crate::graph_runtime::model::validate_position_sizing(&doc)?,
     })
 }
 

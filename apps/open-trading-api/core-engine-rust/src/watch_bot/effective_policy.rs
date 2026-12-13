@@ -60,7 +60,7 @@ pub(super) fn resolve(
                 .stop_loss
                 .as_ref()
                 .filter(|s| s.enabled)
-                .map(|s| s.percent)
+                .and_then(|s| s.percent)
         });
         if !stop.is_some_and(|s| s.is_finite() && s > 0.0) {
             return Err("한 번에 잃어도 되는 금액에 맞춰 사려면 손절까지 몇 % 떨어질지 입력해야 합니다".into());
