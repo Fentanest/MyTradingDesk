@@ -2300,6 +2300,42 @@ mod tests {
         serde_json::from_value::<WatchBotJobConfig>(v).unwrap();
     }
 
+    /// `job-payload.ts` 가 보내는 모든 키(최상위·risk_policy·execution_policy·stocks) + Go 프록시 주입 키.
+    #[test]
+    fn frontend_job_payload_with_every_key_passes_strict_parse() {
+        let payload: Value = serde_json::from_str(r#"{
+            "user_id":"u","mode":"prod","workspace_kind":"live-order",
+            "name":"n","strategy_id":"s","strategy_name":"s","strategy_kind":"yaml","params":{"a":1},
+            "builder_state":{"x":1},
+            "stocks":[{"code":"005930","name":"삼성전자","exchange":"kospi","exchange_name":"코스피",
+                       "position_limit_amount":1000000,"position_limit_ratio_pct":10.0}],
+            "interval_seconds":60,"quantity_per_trade":1,"buy_sizing_basis":"fixed_quantity","buy_sizing_value":1.0,
+            "risk_stop_loss_pct":2.0,"sell_sizing_basis":"all","sell_sizing_value":100.0,"signal_timeframe":"1d",
+            "position_limit_basis":"amount","position_limit_amount":1000000,"position_limit_ratio_pct":10.0,
+            "daily_loss_limit_pct":3.0,"max_drawdown_limit_pct":10.0,"consecutive_loss_limit":3,"max_concurrent_positions":5,
+            "risk_policy":{
+                "volatility_target_annual_pct":15.0,"volatility_lookback_bars":20,"volatility_max_scale":2.0,
+                "max_account_gross_exposure_pct":100.0,"max_account_net_exposure_pct":100.0,"max_symbol_exposure_pct":20.0,
+                "max_sector_exposure_pct":40.0,"max_factor_exposure_pct":40.0,"max_pair_correlation":0.8,
+                "correlation_lookback_bars":60,"classifications":{"005930":{"sector":"it","factors":["value"]}},
+                "rejection_rate_limit_pct":50.0,"rejection_window_orders":10,"rejection_min_samples":5,
+                "long_term_thesis":"t","long_term_target_price":100.0,"long_term_horizon_date":"2027-01-01",
+                "long_term_fundamental_metric":"per","long_term_fundamental_baseline":10.0,
+                "long_term_max_deterioration_pct":20.0,"expected_dividend_yield_pct":2.0,"dividend_tax_rate_pct":15.4},
+            "protective_stop_price":1.0,"protective_take_profit_price":2.0,"use_broker_stop":false,
+            "rebalance_cadence":"weekly","order_price_type":"limit","limit_slippage_cap_pct":0.5,"approval_mode":"auto",
+            "execution_policy":{
+                "limit_timeout_seconds":30,"max_cancel_replace":2,"partial_fill_policy":"cancel","slicing_mode":"twap",
+                "slice_count":3,"slice_interval_seconds":10,"max_book_participation_pct":10.0,"venue_routing":"auto",
+                "fixed_venue":"KRX","fallback_venue":"NXT","krx_fee_bps":1.5,"nxt_fee_bps":1.2},
+            "paper_starting_cash":10000000,"commission_rate_pct":0.015,"tax_rate_pct":0.18,"slippage_rate_pct":0.0,
+            "dry_run":false,"auto_sell":true,"block_buy_on_vi":true,"enabled":false,"cooldown_seconds":60,
+            "entry_allowed_after_hhmm":"0900","entry_allowed_before_hhmm":"1500","force_exit_at_hhmm":"1520",
+            "allow_overnight":false,"market_session":"J","us_daily_signal_timing":"after_settlement","live_confirmed":false
+        }"#).unwrap();
+        UpsertWatchBotJobRequest::from_strict_json(payload).unwrap();
+    }
+
     fn min_job_config_json() -> serde_json::Value {
         json!({"id":"j","name":"n","strategy_name":"s","stocks":[{"code":"005930","exchange":"KRX"}]})
     }

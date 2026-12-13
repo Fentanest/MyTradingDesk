@@ -74,6 +74,24 @@ impl PortfolioRiskGate {
     }
 }
 
+/// 실전 잡이 포트폴리오 한도를 켰는데 계좌 평가액을 확인하지 못했으면 한도를 판정할 수 없으므로
+/// 신규 진입을 막는다(fail-closed). 매도·보호 청산은 `BlockNewEntries` 가 막지 않는다.
+/// 모의(`dry_run`)이거나 평가액이 확인된 경우, 한도가 꺼진 경우는 `None`(기존 판정 유지).
+pub(super) fn unconfirmed_equity_gate(
+    limits: &PortfolioRiskLimits,
+    dry_run: bool,
+    risk_equity: Option<u64>,
+) -> Option<PortfolioRiskGate> {
+    if limits.any_enabled() && !dry_run && risk_equity.is_none() {
+        Some(PortfolioRiskGate::BlockNewEntries {
+            breaker: "unconfirmed_equity",
+            message: "계좌 평가액이 확인되지 않아 포트폴리오 위험 한도를 판정할 수 없습니다 — 신규 진입을 차단합니다.".into(),
+        })
+    } else {
+        None
+    }
+}
+
 /// Drawdown from the equity peak, as a positive percentage (0 when at/above peak).
 pub(super) fn drawdown_pct(equity: u64, peak_equity: u64) -> f64 {
     if peak_equity == 0 || equity >= peak_equity {
@@ -784,6 +802,18 @@ mod tests {
             max_drawdown_limit_pct: dd,
             consecutive_loss_limit: streak,
         }
+    }
+
+    #[test]
+    fn live_unconfirmed_equity_blocks_new_entries_only_when_limits_enabled() {
+        let on = limits(Some(3.0), None, None);
+        let off = limits(None, None, None);
+        let blocked = unconfirmed_equity_gate(&on, false, None).expect("blocked");
+        assert!(matches!(&blocked, PortfolioRiskGate::BlockNewEntries { breaker: "unconfirmed_equity", .. }));
+        assert!(blocked.is_blocked());
+        assert_eq!(unconfirmed_equity_gate(&on, true, None), None); // 모의
+        assert_eq!(unconfirmed_equity_gate(&on, false, Some(1_000)), None); // 확인됨
+        assert_eq!(unconfirmed_equity_gate(&off, false, None), None); // 한도 꺼짐
     }
 
     #[test]
