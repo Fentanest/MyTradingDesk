@@ -1527,8 +1527,8 @@ fn evaluate_condition_core(
     };
     if let Some(trace) = trace.as_deref_mut() {
         let at = |series: &[f64]| series.get(index).copied().and_then(super::explain::finite);
-        trace.left_value = at(&left);
-        trace.right_value = if operator == "between" { None } else { at(&right).map(scale) };
+        trace.left_value = at(left.as_ref());
+        trace.right_value = if operator == "between" { None } else { at(right.as_ref()).map(scale) };
     }
     let Some(kind) = read_string(&node.data, "temporal_kind") else {
         return predicate_at(index);
