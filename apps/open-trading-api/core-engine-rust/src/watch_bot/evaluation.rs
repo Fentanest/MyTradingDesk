@@ -1170,7 +1170,14 @@ impl WatchBotManager {
                 peak_equity: updated.performance.peak_equity,
                 consecutive_losses: updated.performance.consecutive_losses,
             };
-            super::portfolio_risk::evaluate_circuit_breakers(&portfolio_limits, &risk_state)
+            let gate = super::portfolio_risk::evaluate_circuit_breakers(&portfolio_limits, &risk_state);
+            // 실전 평가액 미확인: 판정 불가이므로 신규 진입 차단(이미 차단이면 그 사유 유지).
+            match super::portfolio_risk::unconfirmed_equity_gate(
+                &portfolio_limits, updated.config.dry_run, risk_equity,
+            ) {
+                Some(unconfirmed) if !gate.is_blocked() => unconfirmed,
+                _ => gate,
+            }
         } else {
             super::portfolio_risk::PortfolioRiskGate::Allow
         };

@@ -204,7 +204,7 @@ pub(super) fn resolve_job_runtime(
         strategy::ensure_builder_state_runtime_supported(&builder)?;
         let (entry, trading, exit) = strategy::conditions_from_builder_state_staged(&builder)?;
         crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
-        let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
+        let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc)?;
         risk.policy = policy;
         return Ok(ResolvedJobRuntime::Legacy {
             entry, trading, exit, risk,
@@ -308,7 +308,7 @@ pub(super) fn runtime_from_strategy(doc: &crate::parser::KisStrategy, config: &W
         strategy::StrategyExecution::Legacy { entry, trading, exit } => (entry, trading, exit),
     };
     crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
-    let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc);
+    let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc)?;
     risk.policy = policy;
     Ok(ResolvedJobRuntime::Legacy {
         entry, trading, exit, risk,

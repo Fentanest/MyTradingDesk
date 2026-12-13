@@ -109,12 +109,12 @@ async fn response_loss_retry_reuses_job_and_rejects_conflict_invalid_and_deleted
     // 2. Same client_request_id with different input -> HTTP 409 Conflict.
     let conflict = crate::watch_bot_api::auto_trading_upsert_job(
         State(state.clone()),
-        Json(create_request(
+        Json(serde_json::to_value(create_request(
             WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             Some("req-live-1"),
             5,
             false,
-        )),
+        )).unwrap()),
     )
     .await
     .unwrap_err();
@@ -125,12 +125,12 @@ async fn response_loss_retry_reuses_job_and_rejects_conflict_invalid_and_deleted
     for bad_id in ["", "   ", &"x".repeat(129)] {
         let invalid = crate::watch_bot_api::auto_trading_upsert_job(
             State(state.clone()),
-            Json(create_request(
+            Json(serde_json::to_value(create_request(
                 WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
                 Some(bad_id),
                 2,
                 false,
-            )),
+            )).unwrap()),
         )
         .await
         .unwrap_err();
@@ -164,12 +164,12 @@ async fn response_loss_retry_reuses_job_and_rejects_conflict_invalid_and_deleted
         .unwrap();
     let deleted_retry = crate::watch_bot_api::auto_trading_upsert_job(
         State(state.clone()),
-        Json(create_request(
+        Json(serde_json::to_value(create_request(
             WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             Some("req-live-1"),
             2,
             false,
-        )),
+        )).unwrap()),
     )
     .await
     .unwrap_err();

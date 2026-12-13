@@ -218,12 +218,38 @@ async fn unknown_us_daily_timing_is_http_400_fail_closed() {
     .unwrap();
     let (status, body) = crate::watch_bot_api::auto_trading_upsert_job(
         State(state),
-        Json(request),
+        Json(serde_json::to_value(request).unwrap()),
     )
     .await
     .unwrap_err();
     assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
     assert!(body.0["message"].as_str().unwrap().contains("미장 일봉 신호 시점"));
+}
+
+#[tokio::test]
+async fn unknown_upsert_field_is_http_4xx_not_500() {
+    use axum::extract::State;
+    use axum::Json;
+    let temp = crate::test_temp::TestTempDir::new("upsert-unknown-field");
+    let state = std::sync::Arc::new(EngineState {
+        data_root: temp.path().to_string_lossy().into(),
+        ..Default::default()
+    });
+    for patch in [
+        serde_json::json!({"max_open_posisions": 3}),
+        serde_json::json!({"risk_policy": {"max_symbol_exposure": 1}}),
+    ] {
+        let mut body = serde_json::json!({
+            "user_id": "u", "mode": "prod", "workspace_kind": "dry-run",
+            "name": "n", "strategy_id": "sma", "strategy_name": "sma",
+            "stocks": [{"code": "005930", "exchange": "KRX"}],
+        });
+        for (k, v) in patch.as_object().unwrap() { body[k] = v.clone(); }
+        let (status, _) = crate::watch_bot_api::auto_trading_upsert_job(State(state.clone()), Json(body))
+            .await
+            .unwrap_err();
+        assert!(status.is_client_error(), "{status}");
+    }
 }
 
 fn aux_plan() -> crate::graph_runtime::model::RuntimeGraphPlan {
