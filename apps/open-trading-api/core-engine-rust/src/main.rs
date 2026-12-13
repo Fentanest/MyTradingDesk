@@ -154,6 +154,7 @@ use watch_bot_api::{
     auto_trading_run_job_now, auto_trading_set_kill_switch, auto_trading_set_settings,
     auto_trading_indicator_series, auto_trading_settings, auto_trading_start_job, auto_trading_stock_detail,
     auto_trading_stop_job, auto_trading_upsert_job, auto_trading_upsert_journal,
+    auto_trading_notification_settings, auto_trading_set_notification_settings,
 };
 
 fn main() {
@@ -344,6 +345,10 @@ async fn engine_main() -> i32 {
         .route(
             "/api/auto-trading/kill-switch",
             get(auto_trading_kill_switch).post(auto_trading_set_kill_switch),
+        )
+        .route(
+            "/api/auto-trading/notification-settings",
+            get(auto_trading_notification_settings).post(auto_trading_set_notification_settings),
         )
         .route(
             "/api/auto-trading/settings",

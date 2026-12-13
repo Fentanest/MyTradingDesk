@@ -525,6 +525,59 @@ export interface WatchBotEvent {
   message: string;
   dry_run: boolean;
   order_id?: string | null;
+  /** D541: 프로세스 단조 증가 숫자 순번(레거시 이벤트는 없음). 문자열 정렬 금지. */
+  seq?: number | null;
+  alert_kind?: WatchBotAlertKind | null;
+  job_id?: string | null;
+  job_name?: string | null;
+  price?: number | null;
+  quantity?: number | null;
+}
+
+export type WatchBotAlertKind =
+  | "order_filled"
+  | "order_rejected"
+  | "protective_exit"
+  | "risk_trip"
+  | "buy_halt"
+  | "kill_switch"
+  | "system_error";
+
+export interface WatchBotChannelStatus {
+  last_attempt_at?: string | null;
+  last_success_at?: string | null;
+  last_error?: string | null;
+  consecutive_failures: number;
+}
+
+/** 외부 알림 설정 응답: 원문 URL·토큰은 없고 마스킹 값만 온다. */
+export interface WatchBotNotificationSettings {
+  webhook_enabled: boolean;
+  webhook_configured: boolean;
+  webhook_url_masked: string | null;
+  telegram_enabled: boolean;
+  telegram_configured: boolean;
+  telegram_bot_token_masked: string | null;
+  telegram_chat_id_masked: string | null;
+  enabled_alert_kinds: WatchBotAlertKind[];
+  available_alert_kinds: WatchBotAlertKind[];
+  delivery_status: {
+    webhook: WatchBotChannelStatus;
+    telegram: WatchBotChannelStatus;
+    last_dispatched_event_seq: number;
+  };
+}
+
+export interface WatchBotNotificationSettingsUpdate {
+  webhook_enabled?: boolean;
+  webhook_url?: string;
+  clear_webhook_url?: boolean;
+  telegram_enabled?: boolean;
+  telegram_bot_token?: string;
+  telegram_chat_id?: string;
+  clear_telegram_token?: boolean;
+  clear_telegram_chat_id?: boolean;
+  enabled_alert_kinds?: WatchBotAlertKind[];
 }
 
 export interface WatchBotOrderTimelineEntry {
@@ -792,6 +845,8 @@ export interface WatchBotDashboardData {
   stocks: WatchBotDashboardStockRow[];
   /** S4 — 워크스페이스 equity 꼬리(구 백엔드 미지원: optional, 부재 시 스파크라인 숨김) */
   equity_tail?: WatchBotEquityTailPoint[];
+  /** D541: 최근 알림 이벤트 30건(seq 내림차순). 구 백엔드는 없음. */
+  recent_events?: WatchBotEvent[];
 }
 
 export interface WatchBotStockDetailData {

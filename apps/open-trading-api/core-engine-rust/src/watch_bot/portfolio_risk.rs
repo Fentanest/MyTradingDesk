@@ -777,6 +777,22 @@ pub(super) struct CircuitTracking {
     pub(super) consecutive_losses: u64,
 }
 
+// 서킷이 새로 걸린 사이클에서만 `risk_trip` 알림 이벤트를 한 번 낸다. 같은 서킷이 유지되는 동안은 반복하지 않는다.
+pub(super) fn record_trip_transition(job: &mut super::WatchBotPersistedJob, gate: &PortfolioRiskGate) {
+    match gate {
+        PortfolioRiskGate::BlockNewEntries { breaker, message }
+            if job.runtime.risk_trip_breaker.as_deref() != Some(*breaker) =>
+        {
+            job.runtime.risk_trip_breaker = Some((*breaker).to_string());
+            let event = super::new_event("risk", "critical", None, None, message.clone(), job.config.dry_run, None)
+                .alert("risk_trip");
+            super::push_event(&mut job.events, event);
+        }
+        PortfolioRiskGate::Allow => job.runtime.risk_trip_breaker = None,
+        _ => {}
+    }
+}
+
 /// Advance the breaker tracking state given the freshly recomputed equity and the
 /// change in closed-trade win/loss counts since the previous cycle. Pure so the
 /// rollover/peak/streak rules are unit-testable independent of the cycle plumbing.

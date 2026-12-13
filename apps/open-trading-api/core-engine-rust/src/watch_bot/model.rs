@@ -532,6 +532,9 @@ pub struct WatchBotJobRuntime {
     /// Microseconds; preceding completed sample persisted at an existing final save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cycle_metrics: Option<super::cycle_metrics::CycleMetrics>,
+    /// 현재 걸려 있는 포트폴리오 서킷 코드(전이 때만 `risk_trip` 알림을 내기 위한 표식).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_trip_breaker: Option<String>,
     /// One durable observation epoch is issued only when an accepted explicit
     /// start transitions a disabled job to enabled, or once while hydrating an
     /// enabled legacy job. Retries, run-now and kill-switch changes preserve it.
@@ -1602,6 +1605,26 @@ pub struct WatchBotEvent {
     pub dry_run: bool,
     #[serde(default)]
     pub order_id: Option<String>,
+    /// 프로세스 단조 증가 숫자 순번(D541). 레거시 이벤트는 `None`(알림 기선 이전).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// 정형 알림 분류 7종: order_filled·order_rejected·protective_exit·risk_trip·buy_halt·kill_switch·system_error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantity: Option<u64>,
+    /// 새로 만든 이벤트: 저장(커밋) 시점에 순번을 받는다. 디스크에서 읽은 이벤트는 항상 false.
+    #[serde(skip)]
+    pub(super) needs_seq: bool,
+    /// 같은 이벤트의 로컬 사본·저장본을 짝짓는 메모리 전용 표식(0 = 없음).
+    #[serde(skip)]
+    pub(super) pending_token: u64,
 }
 
 /// 요청 DTO 전용: 최상위 오타 키는 `deny_unknown_fields` 로 거절한다. 영속 `WatchBotJobConfig` 와
@@ -1947,6 +1970,8 @@ pub struct WatchBotDashboardResponse {
     pub equity_tail: Vec<WatchBotEquityTailPoint>,
     pub jobs: Vec<WatchBotJobSummary>,
     pub stocks: Vec<WatchBotDashboardStockRow>,
+    /// 최근 알림 이벤트 30건, `(seq, timestamp)` 내림차순. 숫자 순번이 없는 레거시 이벤트는 제외한다.
+    pub recent_events: Vec<WatchBotEvent>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -95,7 +95,7 @@ pub(super) fn observe_protection_exit(
         push_event(events, new_event("protective_price_unavailable", "critical",
             Some(&row.code), Some(&row.name),
             "최근 시세가 없어 보호 가격 판단을 보류합니다. 증권사에 걸어 둔 보호 주문은 유지합니다.".into(),
-            config.dry_run, None));
+            config.dry_run, None).alert("system_error"));
     }
     live.and_then(|q| {
         super::execution_quality::protective_exit(
