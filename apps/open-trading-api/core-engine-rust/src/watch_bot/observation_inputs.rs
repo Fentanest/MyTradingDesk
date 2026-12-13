@@ -238,6 +238,26 @@ pub(super) fn order_gate_ms(
     }
 }
 
+/// Applies the activation gate to one strategy signal. Only a Buy or a Sell is gated;
+/// a held position's protective exit from a triggered `risk` node is exempt. The
+/// settlement is read lazily so exempt and non-order signals never need it.
+pub(super) fn activation_gate(
+    action: &crate::strategy::Action,
+    protective_exit_of_held: bool,
+    gate_ms: Result<i64, String>,
+    bar_settlement_ms: impl FnOnce() -> Result<i64, String>,
+) -> Result<(), String> {
+    use crate::strategy::Action;
+    if protective_exit_of_held || !matches!(action, Action::Buy | Action::Sell) {
+        return Ok(());
+    }
+    if settled_since_activation(bar_settlement_ms()?, gate_ms?) {
+        Ok(())
+    } else {
+        Err("활성화 이전에 마감된 봉이라 주문하지 않습니다".to_string())
+    }
+}
+
 /// The single order gate: `bar_settlement_ms >= gate_ms`.
 pub(super) fn settled_since_activation(bar_settlement_ms: i64, gate_ms: i64) -> bool {
     bar_settlement_ms >= gate_ms

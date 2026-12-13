@@ -1797,6 +1797,7 @@ impl WatchBotManager {
                 let mut graph_post_fill_state_updates = BTreeMap::new();
                 let mut graph_order_size = crate::graph_runtime::interpreter::GraphOrderSize::Full;
                 let mut graph_position_adjustment = false;
+                let mut graph_protective_exit = false;
                 let _graph_stage = enter(Stage::IndicatorsGraph);
                 let observed_signal_candles = match &candle_health {
                     Ok(()) => super::observation_inputs::observed_rows(
@@ -1885,16 +1886,20 @@ impl WatchBotManager {
                                 Some(&mut order_candle_inputs),
                             )
                             .await;
-                            let mut guarded_plan =
+                            // Primary conditions are re-anchored to the last closed bar first, so the
+                            // guard checks the same offsets the interpreter will actually read
+                            // (a forming bar at the end moves every closed read one bar back).
+                            let mut aligned_plan = (**plan).clone();
+                            super::history::align_primary_condition_cursors(
+                                &mut aligned_plan, &updated.config.signal_timeframe, graph_candles, closed_count.saturating_sub(trimmed),
+                            );
+                            let guarded_plan =
                                 crate::graph_runtime::interpreter::guard_observation_dependencies(
-                                    plan,
+                                    &aligned_plan,
                                     &updated.config.signal_timeframe,
                                     observed_ok,
                                     series_result.as_ref().ok(),
                                 );
-                            super::history::align_primary_condition_cursors(
-                                &mut guarded_plan, &updated.config.signal_timeframe, graph_candles, closed_count.saturating_sub(trimmed),
-                            );
                             let plan = &guarded_plan;
                             seed_graph_state_defaults(row, &plan.state_defaults);
                             // 총자산은 표시 통화 단위로 매 평가마다 덮어쓴다. 미확인·낡음이면
@@ -2004,6 +2009,7 @@ impl WatchBotManager {
                                         graph_order_size = graph_signal.size;
                                         graph_position_adjustment =
                                             graph_signal.position_adjustment;
+                                        graph_protective_exit = graph_signal.protective_risk_exit;
                                         strategy::SignalResult {
                                             code: stock_code.clone(),
                                             name: row.name.clone(),
@@ -2093,25 +2099,33 @@ impl WatchBotManager {
                 // 15:30 cannot buy after a 16:00 activation). Protective exits (stop, target,
                 // trailing, break-even, force exit, broker stops) do not pass through
                 // `signal` and are never held back by this gate.
-                let signal = if !protection_only && matches!(signal.action, Action::Buy | Action::Sell) {
-                    let gate = super::observation_inputs::order_gate_ms(
-                        &updated, &normalized_code, observation_facts.get(&normalized_code),
-                    )
-                    .map_err(|_| "관찰 시작 대기 중이라 주문하지 않습니다".to_string())
-                    .and_then(|gate_ms| {
-                        let last = signal_candles.last().ok_or_else(|| "평가한 봉이 없어 주문하지 않습니다".to_string())?;
-                        let key = super::history::coordinate(
-                            &state.data_root, &stock_code, "self", &updated.config.signal_timeframe, candle_session,
-                        )?;
-                        let (_, settled) = crate::history_cache::bar_timing_for_us_daily_signal(
-                            &key, last.ts, updated.config.us_daily_signal_timing,
-                        ).map_err(|e| e.to_string())?;
-                        if super::observation_inputs::settled_since_activation(settled.saturating_mul(1000), gate_ms) {
-                            Ok(())
-                        } else {
-                            Err("활성화 이전에 마감된 봉이라 주문하지 않습니다".to_string())
-                        }
-                    });
+                // A held position's protective exit from a triggered `risk` node (stop loss, take
+                // profit, trailing stop, break-even, time stop) is exempt; a plain strategy
+                // Sell or any Buy is not.
+                let protective_exit_of_held = matches!(signal.action, Action::Sell)
+                    && graph_protective_exit
+                    && decision_holding_qty > 0;
+                let signal = if protection_only {
+                    signal
+                } else {
+                    let gate = super::observation_inputs::activation_gate(
+                        &signal.action,
+                        protective_exit_of_held,
+                        super::observation_inputs::order_gate_ms(
+                            &updated, &normalized_code, observation_facts.get(&normalized_code),
+                        )
+                        .map_err(|_| "관찰 시작 대기 중이라 주문하지 않습니다".to_string()),
+                        || {
+                            let last = signal_candles.last().ok_or_else(|| "평가한 봉이 없어 주문하지 않습니다".to_string())?;
+                            let key = super::history::coordinate(
+                                &state.data_root, &stock_code, "self", &updated.config.signal_timeframe, candle_session,
+                            )?;
+                            let (_, settled) = crate::history_cache::bar_timing_for_us_daily_signal(
+                                &key, last.ts, updated.config.us_daily_signal_timing,
+                            ).map_err(|e| e.to_string())?;
+                            Ok(settled.saturating_mul(1000))
+                        },
+                    );
                     match gate {
                         Ok(()) => signal,
                         Err(reason) => strategy::SignalResult {
@@ -2119,8 +2133,6 @@ impl WatchBotManager {
                             reason, action: Action::Hold,
                         },
                     }
-                } else {
-                    signal
                 };
                 row.last_signal_action = Some(action_label(&signal.action).to_string());
                 row.last_signal_reason = Some(signal.reason.clone());

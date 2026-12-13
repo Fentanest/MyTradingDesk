@@ -590,6 +590,18 @@ pub fn minute_reproducibility_bars(
     line: MinuteLine,
     tf_min: u64,
 ) -> Result<u64, MinuteRule> {
+    minute_limit(minute_reproducibility_bars_uncapped(name, params, line, tf_min)?)
+}
+
+/// [`minute_reproducibility_bars`] without the `MAX_BARS` ceiling: only structural
+/// refusals (`Unconfirmed`, a `higher_tf` group that never completes) remain. The
+/// live run-time check uses it because the history fetch enforces the ceiling itself.
+pub fn minute_reproducibility_bars_uncapped(
+    name: &str,
+    params: &[f64],
+    line: MinuteLine,
+    tf_min: u64,
+) -> Result<u64, MinuteRule> {
     let p = |i: usize| {
         integer(params.get(i).copied().unwrap_or(0.0), 1)
             .map_err(|_| MinuteRule::Reject(format!("{name}: 기간 값이 올바르지 않습니다.")))
@@ -651,7 +663,7 @@ pub fn minute_reproducibility_bars(
         }
         _ => base.bars,
     };
-    minute_limit(bars)
+    Ok(bars)
 }
 
 #[cfg(test)]
@@ -680,4 +692,32 @@ mod tests {
         assert!(validate_u36_native("supertrend", &[10.0, 0.0], "entry.conditions[0].left").is_ok());
         println!("{error}; builder={:?}; explicit multiplier=0 accepted", resolved.params);
     }
+
+#[test]
+fn minute_rule_table() {
+    assert_eq!(wilder_convergence(14), 202);
+    assert_eq!(ema_convergence(26), 206);
+    assert_eq!(MinuteLine::KrAny.bars_per_day(5), (66, 144));
+    assert_eq!(MinuteLine::Us.bars_per_day(1), (780, 960));
+    // a KRX 1m `higher_tf_ema(15,14)` fits (1170 bars); the venue-blind line over-rejects NXT-sized days
+    assert!(minute_reproducibility_bars("higher_tf_ema", &[15.0, 14.0], MinuteLine::kr(Some("krx")), 1).is_ok());
+    assert!(minute_reproducibility_bars("higher_tf_ema", &[15.0, 14.0], MinuteLine::kr(Some("nxt")), 1).is_err());
+    assert!(minute_reproducibility_bars("higher_tf_ema", &[15.0, 14.0], MinuteLine::kr(None), 1).is_err());
+    // (group_bars, period) pairs from the work order fit MAX_BARS on every line at 5m.
+    for line in [MinuteLine::KrAny, MinuteLine::Us] {
+        for (g, p) in [(5.0, 20.0), (15.0, 14.0)] {
+            let r = minute_reproducibility_bars("higher_tf_ema", &[g, p], line, 5);
+            assert!(r.is_ok(), "{line:?} g={g} p={p}: {r:?}");
+        }
+    }
+    assert!(matches!(minute_reproducibility_bars("higher_tf_ema", &[400.0, 20.0], MinuteLine::KrAny, 1),
+        Err(MinuteRule::Reject(m)) if m.contains("완성되지")));
+    assert!(matches!(minute_reproducibility_bars("higher_tf_ema", &[5.0, 700.0], MinuteLine::Us, 1),
+        Err(MinuteRule::Reject(m)) if m.contains("상한")));
+    assert_eq!(minute_reproducibility_bars("adx", &[14.0], MinuteLine::Us, 1), Ok(404));
+    assert!(minute_reproducibility_bars("rsi_regime_bull", &[14.0, 3.0], MinuteLine::Us, 1).is_ok());
+    assert!(matches!(minute_reproducibility_bars("kama", &[10.0], MinuteLine::Us, 1), Err(MinuteRule::Unconfirmed)));
+    assert!(minute_reproducibility_bars("sma", &[20.0], MinuteLine::Us, 1).is_ok());
+    assert!(minute_reproducibility_bars("rsi_divergence_bull", &[14.0, 3.0, 20.0], MinuteLine::Us, 1).unwrap() == 225);
+}
 }

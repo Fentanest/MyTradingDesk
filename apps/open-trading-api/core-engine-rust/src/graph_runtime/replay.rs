@@ -123,6 +123,7 @@ pub(crate) fn replay_execute_preview_with_session(
         action: Action::Hold,
         size: GraphOrderSize::Full,
         position_adjustment: false,
+        protective_risk_exit: false,
         reason: "신호 없음".to_string(),
         immediate_state_updates: Default::default(),
         post_fill_state_updates: Default::default(),

@@ -161,3 +161,101 @@ fn minute_reproducibility_refusal_is_wired_to_save_and_start_but_not_to_restart(
     let restart = source.find("validate_dry_run_live_only_activation").unwrap();
     assert!(source[..restart].find(call).is_none(), "restart path must not call it");
 }
+
+/// Before the activation (the bar settled earlier than the gate): a held position's
+/// protective risk exit passes, while a plain strategy Sell and a Buy are held.
+#[test]
+fn pre_activation_bar_holds_buy_and_plain_sell_but_not_a_held_protective_exit() {
+    use crate::strategy::Action;
+    let old_bar = || Ok(1_000);
+    let gate = || Ok(2_000);
+    for action in [Action::Buy, Action::Sell] {
+        assert!(observation_inputs::activation_gate(&action, false, gate(), old_bar).is_err());
+    }
+    // trailing_stop / stop_loss ... exits of a held position (flag from the graph signal)
+    assert!(observation_inputs::activation_gate(&Action::Sell, true, gate(), old_bar).is_ok());
+    // a missing gate fails closed for ordinary orders but never traps a protective exit
+    assert!(observation_inputs::activation_gate(&Action::Sell, true, Err("x".into()), old_bar).is_ok());
+    assert!(observation_inputs::activation_gate(&Action::Buy, false, Err("x".into()), old_bar).is_err());
+    // a bar settled at or after the gate trades normally; Hold is never gated
+    assert!(observation_inputs::activation_gate(&Action::Buy, false, gate(), || Ok(2_000)).is_ok());
+    assert!(observation_inputs::activation_gate(&Action::Hold, false, gate(), old_bar).is_ok());
+}
+
+fn minute_graph_job(indicator: &str, params: serde_json::Value) -> WatchBotPersistedJob {
+    serde_json::from_value(serde_json::json!({
+        "config": {
+            "id": "w134-minute", "name": "w134", "strategy_name": "w134", "strategy_kind": "graph",
+            "enabled": true, "dry_run": true, "execution_provider": "kiwoom", "execution_profile": "prod",
+            "market_session": "J", "signal_timeframe": "5m", "allow_overnight": true,
+            "stocks": [{"code": "005930", "exchange_name": "KOSPI"}],
+            "builder_state": {"algorithm": {"graph": {
+                "entryTrigger": "bar_close",
+                "nodes": [
+                    {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                    {"id": "ind", "kind": "indicator", "data": {"indicator_id": indicator, "alias": "a",
+                        "output": "value", "params": params}},
+                    {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+                ],
+                "edges": [{"source": "trigger", "target": "ind"}, {"source": "ind", "target": "buy"}]
+            }}}
+        },
+        "runtime": {"status": "running"}
+    }))
+    .unwrap()
+}
+
+/// A job that was already running keeps running across a restart even though the
+/// save/start-time refusal now rejects its minute indicator: only new entries stop
+/// (`runtime_minimum`), so the holdings' protection loop is never switched off.
+#[tokio::test]
+async fn bootstrap_keeps_a_running_job_with_an_unreproducible_minute_indicator_enabled() {
+    let test_temp = crate::test_temp::TestTempDir::new("w134-bootstrap");
+    let root = test_temp.path().to_path_buf();
+    let root_text = root.to_str().unwrap();
+    let state = std::sync::Arc::new(crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:0"));
+    let kind = WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
+    let mut job = minute_graph_job("kama", serde_json::json!({"period": 10}));
+    // the same job is refused by the save/start-time check ...
+    let refusal = decision::validate_minute_reproducibility_activation(&state, &job.config).unwrap_err();
+    assert!(refusal.contains("수렴 범위 미확인"), "{refusal}");
+    // ... and the daily variant of it is not
+    let mut daily = job.config.clone();
+    daily.signal_timeframe = "1d".into();
+    assert!(decision::validate_minute_reproducibility_activation(&state, &daily).is_ok());
+    // ... yet restart leaves it enabled
+    observation_inputs::fixture_activated(&mut job);
+    let mut workspace = empty_workspace("fixture", "prod", kind);
+    workspace.kill_switch = false;
+    workspace.jobs.push(job);
+    persistence::save_workspace_file_with_head(root_text, &mut workspace).unwrap();
+    state.watch_bot.bootstrap(state.clone()).await;
+    let snapshot = state.watch_bot.workspace_snapshot("fixture", "prod", kind).await;
+    let job = &snapshot.jobs[0];
+    assert!(job.config.enabled, "restart switched the running job off: {:?}", job.runtime.last_error);
+    assert_ne!(job.runtime.status, "error", "{:?}", job.runtime.last_error);
+}
+
+/// Save/start-time refusal and the run-time minimum come from one rule table, so
+/// they agree on every minute indicator (and never refuse a daily or confirmed one).
+#[test]
+fn save_time_refusal_and_runtime_minimum_agree() {
+    use crate::c1_preparation::{preparation::validate_minute_reproducibility, requirements::MinuteLine};
+    for (id, params, refused) in [
+        ("kama", serde_json::json!({"period":10}), true),
+        ("sar", serde_json::json!({"step":0.02,"max_step":0.2}), true),
+        ("adx_plus_di", serde_json::json!({"period":14}), false),
+        ("ema", serde_json::json!({"period":20}), false),
+        ("obv", serde_json::json!({}), false),
+    ] {
+        let plan = minute_plan(id, params);
+        let save = validate_minute_reproducibility("5m", "kr", Some("J"), [None, None], Some(&plan));
+        let run = super::history::graph_minimum_line(&plan, "5m", "self", "5m", MinuteLine::KrKrx);
+        assert_eq!(save.is_err(), refused, "{id}: {save:?}");
+        assert_eq!(run.is_err(), refused, "{id}: {run:?}");
+    }
+    // the daily series of the same indicator is never refused
+    let mut daily = minute_plan("kama", serde_json::json!({"period":10}));
+    daily.nodes.get_mut("i").unwrap().data.insert("series_timeframe".into(), serde_json::json!("1d"));
+    assert!(validate_minute_reproducibility("1d", "kr", Some("J"), [None, None], Some(&daily)).is_ok());
+}

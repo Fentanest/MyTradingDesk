@@ -25,8 +25,8 @@ fn minute_tf_minutes(timeframe: &str) -> Option<u64> {
 /// from a bounded input window: `MAX_BARS` overflow, `higher_tf` groups longer
 /// than the shortest trading day, and Legacy minute `obv`/`*_divergence`/
 /// `higher_tf_*`, which carry no market context. Recursive indicators without a
-/// convergence formula (`MinuteRule::Unconfirmed`) stay accepted in BT because
-/// the full history computes them and shipped presets use them.
+/// convergence formula (`MinuteRule::Unconfirmed`) are refused here (WTS): the
+/// backtester accepts them because its full history computes them.
 /// Daily-and-above series are not checked (daily definitions are unchanged).
 pub(crate) fn validate_minute_reproducibility(
     interval: &str,
@@ -53,7 +53,13 @@ pub(crate) fn validate_minute_reproducibility(
             Err(requirements::MinuteRule::Reject(reason)) => {
                 Err(format!("MINUTE_REPRODUCIBILITY: {reason}"))
             }
-            Ok(_) | Err(requirements::MinuteRule::Unconfirmed) => Ok(()),
+            // Unlike the backtester (full history), a live bounded window cannot prove a
+            // recursive indicator without a convergence formula: the watch bot would skip
+            // every symbol every cycle, so save/start refuse it with the same reason.
+            Err(requirements::MinuteRule::Unconfirmed) => Err(format!(
+                "MINUTE_REPRODUCIBILITY: 분봉 {lower}는 과거 봉 한도로 같은 값을 재현할 수 없어(수렴 범위 미확인) 사용할 수 없습니다."
+            )),
+            Ok(_) => Ok(()),
         }
     };
     if let Some(tf_min) = minute_tf_minutes(interval) {

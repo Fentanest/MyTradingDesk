@@ -1200,9 +1200,12 @@ mod minute_reproducibility {
         // supported minute indicators
         assert!(check("rsi", json!({"period":14}), "5m", "5m", "us").is_ok());
         assert!(check("higher_tf_ema", json!({"group_bars":5,"period":20}), "5m", "5m", "kr").is_ok());
-        // recursive indicators without a convergence formula stay valid in BT (shipped presets)
-        assert!(check("kama", json!({"period":10}), "5m", "5m", "kr").is_ok());
-        assert!(check("sar", json!({"step":0.02,"max_step":0.2}), "5m", "5m", "kr").is_ok());
+        // recursive indicators without a convergence formula are refused (WTS: a bounded
+        // live window cannot prove them; BT's full history accepts them)
+        for (id, params) in [("kama", json!({"period":10})), ("sar", json!({"step":0.02,"max_step":0.2}))] {
+            let err = check(id, params, "5m", "5m", "kr").unwrap_err();
+            assert!(err.starts_with("MINUTE_REPRODUCIBILITY") && err.contains("수렴 범위 미확인"), "{err}");
+        }
         // MAX_BARS overflow
         let err = check("ema", json!({"period":500}), "1m", "1m", "kr").unwrap_err();
         assert!(err.contains("상한"), "{err}");

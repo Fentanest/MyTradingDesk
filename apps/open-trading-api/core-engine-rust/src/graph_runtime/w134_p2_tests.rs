@@ -132,3 +132,23 @@ fn auxiliary_series_is_blocked_unless_loaded_and_finite_at_the_cursor() {
     assert_eq!(kind(&guarded), "indicator");
     assert_eq!(guarded.nodes["cond"].kind, "condition");
 }
+
+/// The guard checks the offsets the condition really reads: with a forming bar the
+/// closed read sits one bar back, where the auxiliary value may not exist yet.
+#[test]
+fn auxiliary_value_is_checked_at_the_closed_offset_the_condition_reads() {
+    let base = rising(&(0..30).map(|i| 1_000 + i * 60).collect::<Vec<_>>());
+    let mut ctx = context("1m", true, false);
+    // the 5th auxiliary bar (first finite EMA5) lands exactly on the last base bar
+    ctx.series.insert(RuntimeSeriesRef::new("self", "1d"), rising(&[2_500, 2_560, 2_620, 2_680, 2_740]));
+    let mut at_cursor = condition_plan("self", "1d", json!({"period": 5}));
+    let guarded = guard_observation_dependencies(&at_cursor, "1m", Some(&base), Some(&ctx));
+    assert_eq!(guarded.nodes["aux"].kind, "indicator", "read at the last bar is finite");
+    at_cursor.nodes.get_mut("cond").unwrap().data.extend([
+        ("candle_reference".to_string(), json!("closed_offset")),
+        ("candle_offset_bars".to_string(), json!(1)),
+    ]);
+    let guarded = guard_observation_dependencies(&at_cursor, "1m", Some(&base), Some(&ctx));
+    assert_eq!(guarded.nodes["aux"].kind, "trigger", "the closed read one bar back is NaN");
+    assert_eq!(guarded.nodes["cond"].kind, "trigger");
+}

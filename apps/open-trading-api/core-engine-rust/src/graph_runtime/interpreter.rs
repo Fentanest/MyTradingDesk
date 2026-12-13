@@ -75,6 +75,10 @@ pub struct RuntimeGraphSignal {
     pub action: Action,
     pub size: GraphOrderSize,
     pub position_adjustment: bool,
+    /// The SELL comes from a triggered `risk` node (stop loss, take profit,
+    /// trailing stop, break-even, time stop): a protective exit of a held
+    /// position, which the "orders only after activation" gate never holds back.
+    pub protective_risk_exit: bool,
     pub reason: String,
     pub immediate_state_updates: BTreeMap<String, Value>,
     pub post_fill_state_updates: BTreeMap<String, Value>,
@@ -2226,6 +2230,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Hold,
             size: GraphOrderSize::Full,
             position_adjustment: false,
+            protective_risk_exit: false,
             reason: "이 평가 시점에 해당하는 조건 없음".to_string(),
             immediate_state_updates: BTreeMap::new(),
             post_fill_state_updates: BTreeMap::new(),
@@ -2366,6 +2371,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     // Classify only risk predicates that actually reached a triggered SELL.
     // This preserves graph reachability and the risk node's original anchor.
     let mut risk_reasons = HashMap::new();
+    let mut protective_sells = HashSet::new();
     for action in &triggered_sells {
         for edge in plan.incoming.get(&action.id).into_iter().flatten() {
             let Some(node) = plan.nodes.get(&edge.source).filter(|n| n.kind == "risk") else { continue; };
@@ -2373,9 +2379,18 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
                 || session.evaluate_node(&node.id)?.predicate != Some(true) { continue; }
             // Protective exits (loss limit, profit protection, trailing, holding-period cap,
             // trading-window flatten) win over a simultaneous buy. `take_profit` is
-            // deliberately excluded: it is a strategy profit-taking signal, not a
-            // defensive/forced exit, so a simultaneous buy still holds.
-            let reason = match read_string(&node.data, "rule").as_deref().unwrap_or("stop_loss") {
+            // deliberately excluded from that precedence: it is a strategy profit-taking
+            // signal, not a defensive/forced exit, so a simultaneous buy still holds.
+            let rule = read_string(&node.data, "rule").unwrap_or_else(|| "stop_loss".to_string());
+            // Every risk rule (take profit included) is a protective exit of a held position
+            // and therefore exempt from the activation gate.
+            if matches!(
+                rule.as_str(),
+                "stop_loss" | "take_profit" | "trailing_stop" | "break_even" | "time_stop" | "time_window_guard"
+            ) {
+                protective_sells.insert(action.id.clone());
+            }
+            let reason = match rule.as_str() {
                 "stop_loss" => "STOP_LOSS",
                 "break_even" => "BREAK_EVEN",
                 "trailing_stop" => "TRAILING_STOP",
@@ -2399,6 +2414,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Hold,
             size: GraphOrderSize::Full,
             position_adjustment: false,
+            protective_risk_exit: false,
             reason: "매수·매도 조건 동시 충족 — 주문 안 함".to_string(),
             immediate_state_updates,
             post_fill_state_updates: BTreeMap::new(),
@@ -2429,6 +2445,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Sell,
             size,
             position_adjustment,
+            protective_risk_exit: protective_sells.contains(&action.id),
             reason: risk_reasons.get(&action.id).map_or_else(|| format!("청산 조건 충족: {}", action.title), |reason| (*reason).to_string()),
             immediate_state_updates,
             post_fill_state_updates,
@@ -2462,6 +2479,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             action: Action::Buy,
             size,
             position_adjustment,
+            protective_risk_exit: false,
             reason: format!("진입 조건 충족: {}", action.title),
             immediate_state_updates,
             post_fill_state_updates,
@@ -2479,6 +2497,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         action: Action::Hold,
         size: GraphOrderSize::Full,
         position_adjustment: false,
+        protective_risk_exit: false,
         reason,
         immediate_state_updates,
         post_fill_state_updates: BTreeMap::new(),

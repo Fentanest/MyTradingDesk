@@ -324,6 +324,9 @@ fn minute_requirement(
 ) -> Result<usize, String> {
     let requirement = crate::c1_preparation::requirements::native(name, params, 0)
         .map_err(|e| format!("history_requirement:{e:?}"))?;
+    // The shared BT rule table decides what is reproducible: save/start-time refusal
+    // (`validate_minute_reproducibility`) and this run-time check can never disagree.
+    let table = minute_table(name, params, line, tf_min)?;
     let p = |i: usize| params.get(i).copied().unwrap_or(0.0) as usize;
     let ema = |n: usize| {
         let updates = if n <= 1 {
@@ -347,7 +350,7 @@ fn minute_requirement(
         // (BT #108): the shared rule table gives the bars that make a bounded
         // window bit-identical to the full history.
         "consecutive_up" | "consecutive_down" | "pivot_high" | "pivot_low" => 0,
-        "obv" => minute_table(name, params, line, tf_min)?,
+        "obv" => table,
         "ema" | "ema_distance_pct" => ema(p(0)),
         "rsi" | "atr" => wilder(p(0)),
         "adx" => 2 * wilder(p(0)), // two successive Wilder smoothers
@@ -357,9 +360,7 @@ fn minute_requirement(
         "keltner_middle" => ema(p(0)),
         "atr_trailing_stop" => wilder(p(0)),
         "rsi_regime_bull" | "rsi_regime_bear" => wilder(p(0)) + p(1),
-        name if name.contains("divergence") || name.starts_with("higher_tf_") => {
-            minute_table(name, params, line, tf_min)?
-        }
+        name if name.contains("divergence") || name.starts_with("higher_tf_") => table,
         // ma_gap_* uses SMA, despite the general registry's recursive flag.
         "ma_gap_pct" | "ma_gap_change_pct" => 0,
         name if name.starts_with("adaptive_exit_") => ema(p(2)).max(wilder(p(3)) + p(4)),
@@ -367,13 +368,9 @@ fn minute_requirement(
             .max(wilder(p(2)) + p(3))
             .max(wilder(p(5)))
             .max(wilder(p(6))),
-        // Remaining stateful indicators have no approved convergence bound.
-        // Keep the explicit refusal instead of using first-finite only.
-        _ if requirement.recursive => {
-            return Err(format!(
-                "과거 봉 한도로 재현 불가: {name} (수렴 범위 미확인)"
-            ))
-        }
+        // Recursive indicators the shared table confirms (e.g. `adx_plus_di`) use its bars;
+        // an unconfirmed one was already refused by `minute_table` above.
+        _ if requirement.recursive => table,
         _ => 0,
     };
     // Include the existing offsets/lookbacks conservatively as well.
@@ -386,8 +383,8 @@ fn minute_table(
     line: crate::c1_preparation::requirements::MinuteLine,
     tf_min: u64,
 ) -> Result<usize, String> {
-    use crate::c1_preparation::requirements::{minute_reproducibility_bars, MinuteRule};
-    match minute_reproducibility_bars(name, params, line, tf_min) {
+    use crate::c1_preparation::requirements::{minute_reproducibility_bars_uncapped, MinuteRule};
+    match minute_reproducibility_bars_uncapped(name, params, line, tf_min) {
         Ok(bars) => Ok(bars as usize),
         Err(MinuteRule::Reject(reason)) => Err(format!("MINUTE_REPRODUCIBILITY: {reason}")),
         Err(MinuteRule::Unconfirmed) => Err(format!("과거 봉 한도로 재현 불가: {name} (수렴 범위 미확인)")),

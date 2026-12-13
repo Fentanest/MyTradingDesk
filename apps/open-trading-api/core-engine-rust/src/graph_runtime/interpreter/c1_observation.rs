@@ -417,4 +417,49 @@ mod tests {
             assert!(!matches!(signal.action, Action::Buy));
         }
     }
+
+    #[test]
+    fn every_triggered_risk_rule_marks_the_sell_protective_and_a_plain_sell_does_not() {
+        let rows = [Candle::new(1, 90.0, 91.0, 89.0, 90.0, 1.0)];
+        let held: WatchBotStockRuntime = serde_json::from_value(json!({
+            "code":"SYNTH",
+            "graph_state":{
+                "position_state":"long", "entry_price":100.0,
+                "highest_since_entry":110.0, "entry_time": 1
+            }
+        }))
+        .unwrap();
+        for (rule, protective) in [
+            ("stop_loss", true),
+            ("trailing_stop", true),
+            ("break_even", true),
+            ("take_profit", true),
+        ] {
+            let mut plan = fixture("self");
+            plan.nodes.get_mut("risk").unwrap().data.insert("rule".into(), json!(rule));
+            plan.risk.trailing_stop_pct = Some(5.0);
+            plan.risk.break_even_pct = Some(1.0);
+            plan.risk.take_profit_pct = Some(5.0);
+            let rows = if rule == "take_profit" { [Candle::new(1, 120.0, 121.0, 119.0, 120.0, 1.0)] } else { rows };
+            if rule == "take_profit" {
+                // a plain take profit keeps ordinary precedence: no competing Buy
+                plan.outgoing.get_mut("indicator").unwrap().clear();
+                plan.nodes.get_mut("buy").unwrap().kind = "trigger".into();
+            }
+            let signal = evaluate_graph_plan(&plan, &held, &rows).unwrap();
+            assert!(matches!(signal.action, Action::Sell), "{rule}: {:?} {}", signal.action, signal.reason);
+            assert_eq!(signal.protective_risk_exit, protective, "{rule}");
+        }
+        // A strategy exit wired straight from the trigger is an ordinary Sell.
+        let mut plan = fixture("self");
+        let edge = RuntimeGraphEdge { source: "trigger".into(), target: "sell".into(), branch: None };
+        plan.incoming.entry("sell".into()).or_default().push(edge.clone());
+        plan.outgoing.entry("trigger".into()).or_default().push(edge);
+        plan.nodes.remove("risk");
+        plan.outgoing.get_mut("indicator").unwrap().clear();
+        plan.nodes.get_mut("buy").unwrap().kind = "trigger".into();
+        let signal = evaluate_graph_plan(&plan, &held, &rows).unwrap();
+        assert!(matches!(signal.action, Action::Sell));
+        assert!(!signal.protective_risk_exit);
+    }
 }
