@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 async fn seed_fixture_workspace(
     manager: &WatchBotManager,
     mut workspace: WatchBotWorkspaceFile,
-    job: WatchBotPersistedJob,
+    mut job: WatchBotPersistedJob,
 ) {
+    observation_inputs::fixture_activated(&mut job);
     upsert_workspace_job(&mut workspace, job);
     manager.inner.lock().await.workspaces.insert(
         workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN),
@@ -1168,7 +1169,7 @@ async fn split_p3b_f4_b3_convergence_table() {
         config.signal_timeframe = "1m".into();
     }
     // Positive control: the existing EMA200 parity fixture remains below the cap.
-    assert!(minute_requirement("ema", &[200.0], 201).unwrap() <= crate::history_cache::MAX_BARS);
+    assert!(minute_requirement("ema", &[200.0], 201, crate::c1_preparation::requirements::MinuteLine::Us, 1).unwrap() <= crate::history_cache::MAX_BARS);
 }
 
 #[test]

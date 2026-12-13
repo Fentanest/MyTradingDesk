@@ -526,7 +526,7 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
     };
     let mut workspace = empty_workspace(scope.user_id, scope.mode, scope.workspace_kind);
     workspace.kill_switch = false;
-    let job = serde_json::from_value(json!({
+    let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
         "config":{"id":"coverage","name":"fixture","strategy_name":"fixture","strategy_kind":"graph",
             "enabled":false,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod","approval_policy_version":1,
             "approval_mode":"automatic","market_session":"J","signal_timeframe":"1m","allow_overnight":true,
@@ -539,6 +539,7 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
             "submitted_quantity":2,"quantity":2,"price":100,"gross_amount":200,"net_amount":200,
             "remaining_quantity":0,"reconciliation_status":"filled"}]
     })).unwrap();
+    observation_inputs::fixture_activated(&mut job);
     workspace.jobs.push(job);
     persistence::save_workspace_file_with_head(root_text, &mut workspace).unwrap();
     state.watch_bot.bootstrap(state.clone()).await;

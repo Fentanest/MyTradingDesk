@@ -36,6 +36,14 @@ interface WatchBotRiskAlertsProps {
 const permissionListeners = new Set<() => void>();
 
 /** 비보안 문맥(HTTP)은 권한 API 조회보다 먼저 분류한다 — 브라우저 설정 문제가 아니다. */
+
+/** D538: 킬스위치는 보호 청산(자동 손절·익절)까지 모든 주문 실행을 중지한다. 확인 모달·배지가 같은 사실을 말한다. */
+export const KILL_SWITCH_BADGE_TEXT = "전체 주문 차단 중 (손절·익절 포함)";
+export const KILL_SWITCH_WARNING_TEXT =
+  "킬스위치 활성: 신규 매수뿐 아니라 자동 손절·익절(보호 청산)도 중지됩니다. 기존 보유 종목은 직접 관리해 주세요.";
+export const KILL_SWITCH_CONFIRM_ON_TEXT =
+  "이 화면의 모든 워치봇 주문 실행을 차단합니다. 신규 매수뿐 아니라 자동 손절·익절(보호 청산)도 모두 중지되므로 기존 보유 종목은 직접 관리해야 합니다. 이미 접수된 주문이나 증권사 잔류 스톱은 취소하지 않습니다. 킬스위치를 해제하면 활성 작업의 주문 실행이 재개됩니다.";
+
 export function readNotificationPermission(): NotificationPermissionState {
   if (typeof window === "undefined") return "unsupported";
   if (window.isSecureContext === false) return "insecure";
@@ -262,7 +270,7 @@ export function WatchBotRiskAlerts({
           <strong style={{ whiteSpace: "nowrap" }}>리스크 알림</strong>
           {killSwitch ? (
             <span className="ds-badge" style={{ color, borderColor: color, whiteSpace: "nowrap" }}>
-              주문 차단 중
+              {KILL_SWITCH_BADGE_TEXT}
             </span>
           ) : null}
         </div>
@@ -271,6 +279,10 @@ export function WatchBotRiskAlerts({
           onEnable={() => void enableNotifications()}
         />
       </div>
+
+      {killSwitch ? (
+        <p style={{ color, margin: "12px 0 0", fontWeight: 600 }}>{KILL_SWITCH_WARNING_TEXT}</p>
+      ) : null}
 
       {trips.length > 0 || warnings.length > 0 ? (
         <ul

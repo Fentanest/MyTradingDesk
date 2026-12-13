@@ -36,6 +36,7 @@ import {
 import type { WatchBotEvent, WatchBotPersistedJob } from "@/types/watch-bot";
 import { WatchBotAnalyticsPanel } from "./WatchBotAnalyticsPanel";
 import { WatchBotJobForm } from "./WatchBotJobForm";
+import { watchBotSizingOverrideNotice } from "./useWatchBotJobFormState";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 
 const TABS = ["overview", "stocks", "analytics", "settings", "events"] as const;
@@ -423,6 +424,10 @@ function Settings({
     updatedAt: job.config.updated_at,
   }));
   const changed = seed.updatedAt !== job.config.updated_at;
+  const sizingOverrideText = watchBotSizingOverrideNotice(
+    controller.dashboard?.jobs.find((summary) => summary.id === job.config.id)
+      ?.effective_policy,
+  );
   const reload = () =>
     setSeed((current) => ({
       key: current.key + 1,
@@ -448,6 +453,11 @@ function Settings({
               서버 설정 다시 불러오기
             </button>
           </div>
+        </div>
+      ) : null}
+      {sizingOverrideText ? (
+        <div className="ds-card" role="note" style={{ color: "var(--ds-warning)" }}>
+          {sizingOverrideText}
         </div>
       ) : null}
       <div className="ds-card">

@@ -151,8 +151,11 @@ pub(crate) async fn auto_trading_research_outcomes(
 
 pub(crate) async fn auto_trading_upsert_job(
     State(state): State<Arc<EngineState>>,
-    Json(mut request): Json<watch_bot::UpsertWatchBotJobRequest>,
+    Json(body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut request = watch_bot::UpsertWatchBotJobRequest::from_strict_json(body).map_err(|message| {
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"status": "error", "message": message})))
+    })?;
     if request.user_id.trim().is_empty() {
         request.user_id = "default".to_string();
     }

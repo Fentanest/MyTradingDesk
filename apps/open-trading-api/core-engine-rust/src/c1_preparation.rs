@@ -9,6 +9,7 @@ pub(crate) mod feed;
 pub(crate) mod index_observation;
 pub(crate) mod lifecycle;
 pub(crate) mod observation;
+pub(crate) mod preparation;
 pub(crate) mod requirements;
 #[cfg(test)]
 mod tests;

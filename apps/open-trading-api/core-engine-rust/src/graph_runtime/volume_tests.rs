@@ -76,9 +76,9 @@ fn reference(id: &str, required: usize, ready: usize, outputs: &[(&str, [f64; 4]
         )
         .unwrap();
         let graph = build_indicator_cache(&plan, &candles, None);
-        let unavailable = guard_observation_dependencies(&plan, "1d", Some(&candles[..ready - 1]));
+        let unavailable = guard_observation_dependencies(&plan, "1d", Some(&candles[..ready - 1]), None);
         assert_eq!(unavailable.nodes["osc"].kind, "trigger");
-        let available = guard_observation_dependencies(&plan, "1d", Some(&candles[..ready]));
+        let available = guard_observation_dependencies(&plan, "1d", Some(&candles[..ready]), None);
         assert_eq!(available.nodes["osc"].kind, "indicator");
         assert_eq!(
             graph[id].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),

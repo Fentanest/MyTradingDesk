@@ -46,7 +46,7 @@ import type {
   WatchBotWorkspaceKind,
 } from "@/types/watch-bot";
 import { WatchBotJobForm } from "./WatchBotJobForm";
-import { WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
+import { KILL_SWITCH_CONFIRM_ON_TEXT, WatchBotRiskAlerts } from "./WatchBotRiskAlerts";
 import { watchBotErrorText, watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
@@ -593,7 +593,7 @@ export function WatchBotWorkspacePage({
                     requestConfirmation({
                       title: "킬스위치 확인",
                       description: next
-                        ? "이 화면의 모든 워치봇 주문 실행을 차단합니다. 기존 보유분을 매도하거나 접수된 주문을 취소하지 않습니다. 킬스위치를 해제하면 활성 작업의 주문 실행이 재개됩니다."
+                        ? KILL_SWITCH_CONFIRM_ON_TEXT
                         : "활성 워치봇 작업의 주문 실행을 다시 허용합니다.",
                       confirmLabel: next ? "킬스위치 켜기" : "킬스위치 해제",
                       variant: "danger",

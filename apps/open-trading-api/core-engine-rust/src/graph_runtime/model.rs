@@ -125,6 +125,9 @@ pub struct RuntimeSeriesContext {
     /// Live activation performs the same checks up front and reports these
     /// messages as a capability error.
     pub benchmark_errors: HashMap<String, String>,
+    /// Market of the evaluated candles. Minute `obv`/`*_divergence`/`higher_tf_*`
+    /// need it for the trading-day boundary; `None` keeps the daily definition.
+    pub market: Option<crate::indicator_context::EvalMarket>,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +214,18 @@ pub struct RuntimeRiskSettings {
     pub break_even_pct: Option<f64>,
     /// 손절을 무엇에 대비해 재는가.
     pub stop_loss_basis: StopLossBasis,
+}
+
+pub(crate) fn condition_uses_indicator(condition: &RuntimeGraphNode, indicator: &RuntimeGraphNode) -> bool {
+    let Some(alias) = read_json_string(indicator.data.get("alias")) else {
+        return false;
+    };
+    read_json_string(condition.data.get("mode")).as_deref() == Some("expression")
+        || ["left_indicator_alias", "right_indicator_alias"]
+            .iter()
+            .any(|key| {
+                read_json_string(condition.data.get(*key)).as_deref() == Some(alias.as_str())
+            })
 }
 
 fn read_json_string(value: Option<&Value>) -> Option<String> {
@@ -673,7 +688,7 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
 }
 
 fn collect_builder_risk_settings(state: &Value) -> Result<RuntimeRiskSettings, String> {
-    Ok(collect_strategy_risk_settings(&builder_policy_document(state)?))
+    collect_strategy_risk_settings(&builder_policy_document(state)?)
 }
 
 /// #127×#130: 파서를 거치지 않은 구조체도 `enabled` 손절·익절·트레일링·본전 블록의
@@ -699,30 +714,52 @@ pub(crate) fn validate_strategy_risk_configs(strategy: &KisStrategy) -> Result<(
             }
         }
     }
+    if let Some(c) = risk.profit_protect.as_ref().filter(|c| c.enabled == Some(true)) {
+        profit_protect_config(c)?;
+    }
+    if let Some(c) = risk.regime_guard.as_ref().filter(|c| c.enabled == Some(true)) {
+        regime_guard_config(c)?;
+    }
     Ok(())
 }
 
-pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> RuntimeRiskSettings {
+/// 파서(`validate_spl_fields`)와 같은 조건으로 `enabled` 보호 블록의 필수 필드를 확인한다.
+fn profit_protect_config(c: &crate::parser::ProfitProtect) -> Result<super::protection::ProfitConfig, String> {
+    let activation = c.activation_profit_pct.filter(|n| n.is_finite() && *n > 0.0)
+        .ok_or("RISK_FIELD_INVALID: risk.profit_protect.activation_profit_pct")?;
+    let protect = c.protect_profit_pct.filter(|n| n.is_finite() && *n >= 0.0 && *n < activation)
+        .ok_or("RISK_FIELD_INVALID: risk.profit_protect.protect_profit_pct")?;
+    Ok(super::protection::ProfitConfig { activation_profit_pct: activation, protect_profit_pct: protect })
+}
+
+fn regime_guard_config(c: &crate::parser::RegimeGuard) -> Result<super::protection::RegimeConfig, String> {
+    let bull_floor = c.bull_floor.filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+        .ok_or("RISK_FIELD_INVALID: risk.regime_guard.bull_floor")?;
+    let regime_lookback = c.regime_lookback.filter(|n| *n >= 1)
+        .ok_or("RISK_FIELD_INVALID: risk.regime_guard.regime_lookback")?;
+    let rsi_period = c.rsi_period.filter(|n| *n >= 1)
+        .ok_or("RISK_FIELD_INVALID: risk.regime_guard.rsi_period")?;
+    let trend_period = c.trend_period.filter(|n| *n >= 1)
+        .ok_or("RISK_FIELD_INVALID: risk.regime_guard.trend_period")?;
+    Ok(super::protection::RegimeConfig {
+        bull_floor, regime_lookback, rsi_period, trend_period, bull_sell_fraction: c.bull_sell_fraction,
+    })
+}
+
+pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> Result<RuntimeRiskSettings, String> {
     let Some(risk) = strategy.risk.as_ref() else {
-        return RuntimeRiskSettings::default();
+        return Ok(RuntimeRiskSettings::default());
     };
-    RuntimeRiskSettings {
+    let protect = risk.profit_protect.as_ref().filter(|c| c.enabled == Some(true)).map(profit_protect_config).transpose()?;
+    let regime = risk.regime_guard.as_ref().filter(|c| c.enabled == Some(true)).map(regime_guard_config).transpose()?;
+    Ok(RuntimeRiskSettings {
         policy: super::risk_policy::EffectiveRiskPolicy::default(),
         protection: super::protection::ProtectConfig {
             trail: risk.trailing_stop.as_ref().filter(|c| c.enabled).and_then(|c| Some(super::protection::TrailConfig {
                 percent: c.percent?, bull_percent: c.bull_percent, activation_profit_pct: c.activation_profit_pct,
             })),
-            protect: risk.profit_protect.as_ref().filter(|c| c.enabled == Some(true)).map(|c| super::protection::ProfitConfig {
-                activation_profit_pct: c.activation_profit_pct.expect("validated protection activation"),
-                protect_profit_pct: c.protect_profit_pct.expect("validated protection floor"),
-            }),
-            regime: risk.regime_guard.as_ref().filter(|c| c.enabled == Some(true)).map(|c| super::protection::RegimeConfig {
-                bull_floor: c.bull_floor.expect("validated regime floor"),
-                regime_lookback: c.regime_lookback.expect("validated regime lookback"),
-                rsi_period: c.rsi_period.expect("validated RSI period"),
-                trend_period: c.trend_period.expect("validated EMA period"),
-                bull_sell_fraction: c.bull_sell_fraction,
-            }),
+            protect,
+            regime,
         },
         max_daily_buys_per_symbol: risk.max_daily_buys_per_symbol,
         stop_loss_pct: risk
@@ -750,7 +787,7 @@ pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> RuntimeR
                 .as_ref()
                 .and_then(|config| config.basis.as_deref()),
         ),
-    }
+    })
 }
 
 fn runtime_node(id: impl Into<String>, kind: &str, title: impl Into<String>) -> RuntimeGraphNode {
@@ -2272,7 +2309,7 @@ pub fn build_plan_from_strategy(
             .map(|state| state.variables.clone())
             .unwrap_or_default(),
     );
-    let risk = collect_strategy_risk_settings(strategy);
+    let risk = collect_strategy_risk_settings(strategy)?;
     let sizing = validate_position_sizing(strategy)?;
     if strategy.strategy.builder_mode.as_deref() == Some("stage_builder") {
         let mut plan = build_plan_from_legacy_strategy(strategy, &params, &state_defaults, &risk)?;
@@ -3389,5 +3426,82 @@ strategy:
         assert!(resolve_runtime_benchmark_target("spx", RuntimeBenchmarkMarket::Kospi).is_err());
         assert!(resolve_runtime_benchmark_target("kospi", RuntimeBenchmarkMarket::Us).is_err());
         assert!(resolve_runtime_benchmark_target("ndx", RuntimeBenchmarkMarket::Us).is_err());
+    }
+}
+
+#[cfg(test)]
+mod risk_field_tests {
+    use super::*;
+    use crate::parser::{parse_yaml_str, ProfitProtect, RegimeGuard, Risk};
+
+    fn base() -> KisStrategy {
+        let mut s = parse_yaml_str("version: \"1.2\"\nmetadata:\n  name: t\nstrategy:\n  id: t\n  category: test\n").unwrap();
+        s.risk = Some(Risk::default());
+        s
+    }
+    fn ok_protect() -> ProfitProtect {
+        ProfitProtect { enabled: Some(true), activation_profit_pct: Some(5.0), protect_profit_pct: Some(2.0) }
+    }
+    fn ok_regime() -> RegimeGuard {
+        RegimeGuard { enabled: Some(true), regime_lookback: Some(5), rsi_period: Some(14), trend_period: Some(20), bull_floor: Some(40.0), bull_sell_fraction: None }
+    }
+    fn check(s: &KisStrategy, code: Option<&str>) {
+        let v = validate_strategy_risk_configs(s);
+        let c = collect_strategy_risk_settings(s);
+        match code {
+            None => { v.unwrap(); c.unwrap(); }
+            Some(code) => {
+                assert_eq!(v.unwrap_err(), format!("RISK_FIELD_INVALID: {code}"));
+                assert_eq!(c.err().unwrap(), format!("RISK_FIELD_INVALID: {code}"));
+            }
+        }
+    }
+
+    #[test]
+    fn profit_protect_and_regime_guard_missing_or_bad_fields_err_without_panic() {
+        let mut s = base();
+        s.risk.as_mut().unwrap().profit_protect = Some(ok_protect());
+        s.risk.as_mut().unwrap().regime_guard = Some(ok_regime());
+        check(&s, None);
+
+        for (name, f) in [
+            ("profit_protect.activation_profit_pct", (|p: &mut ProfitProtect| p.activation_profit_pct = None) as fn(&mut ProfitProtect)),
+            ("profit_protect.protect_profit_pct", |p| p.protect_profit_pct = None),
+        ] {
+            let mut s = base();
+            let mut p = ok_protect(); f(&mut p);
+            s.risk.as_mut().unwrap().profit_protect = Some(p);
+            check(&s, Some(&format!("risk.{name}")));
+        }
+        let mut s = base();
+        let mut p = ok_protect(); p.activation_profit_pct = Some(f64::NAN);
+        s.risk.as_mut().unwrap().profit_protect = Some(p);
+        check(&s, Some("risk.profit_protect.activation_profit_pct"));
+
+        for (name, f) in [
+            ("bull_floor", (|g: &mut RegimeGuard| g.bull_floor = None) as fn(&mut RegimeGuard)),
+            ("regime_lookback", |g| g.regime_lookback = None),
+            ("rsi_period", |g| g.rsi_period = None),
+            ("trend_period", |g| g.trend_period = None),
+        ] {
+            let mut s = base();
+            let mut g = ok_regime(); f(&mut g);
+            s.risk.as_mut().unwrap().regime_guard = Some(g);
+            check(&s, Some(&format!("risk.regime_guard.{name}")));
+        }
+        let mut s = base();
+        let mut g = ok_regime(); g.bull_floor = Some(101.0);
+        s.risk.as_mut().unwrap().regime_guard = Some(g);
+        check(&s, Some("risk.regime_guard.bull_floor"));
+        let mut s = base();
+        let mut g = ok_regime(); g.rsi_period = Some(0);
+        s.risk.as_mut().unwrap().regime_guard = Some(g);
+        check(&s, Some("risk.regime_guard.rsi_period"));
+
+        // 비활성 블록은 필드가 비어 있어도 통과한다.
+        let mut s = base();
+        s.risk.as_mut().unwrap().profit_protect = Some(ProfitProtect { enabled: Some(false), ..Default::default() });
+        s.risk.as_mut().unwrap().regime_guard = Some(RegimeGuard::default());
+        check(&s, None);
     }
 }

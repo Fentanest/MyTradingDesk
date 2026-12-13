@@ -181,7 +181,32 @@ pub(super) fn effective_policy_view(
             }
         }
     };
-    let (basis, value, source) = if matches!(request_state, SizingRequestState::Committed) {
+    let committed = matches!(request_state, SizingRequestState::Committed);
+    // 전략 YAML `position_sizing`: 작업이 덮어써도 원본 값을 화면에 보여 주려고 항상 읽는다.
+    let strategy_rule = match crate::graph_runtime::model::validate_position_sizing(&doc) {
+        Ok(rule) => rule,
+        // 작업 값이 확정이면 YAML 진입 크기는 주문에 쓰이지 않으므로 표시용 조회 오류는 무시한다.
+        Err(_) if committed => None,
+        Err(error) => {
+            return WatchBotEffectivePolicyView {
+                error: Some(error),
+                ..WatchBotEffectivePolicyView::default()
+            }
+        }
+    };
+    let strategy_sizing = strategy_rule.map(|rule| {
+        use crate::graph_runtime::model::PositionSizingRule;
+        let (basis, value) = match rule {
+            PositionSizingRule::FixedQty(v) => ("fixed_quantity", v),
+            PositionSizingRule::FixedCash(v) => ("fixed_cash", v),
+            PositionSizingRule::EquityPct(v) => ("equity_pct", v),
+            PositionSizingRule::CashPct(v) => ("available_cash_pct", v),
+            PositionSizingRule::RiskPct(v) => ("risk_per_trade_pct", v),
+        };
+        (basis.to_string(), value)
+    });
+    let sizing_overridden_by_job = committed && strategy_sizing.is_some();
+    let (basis, value, source) = if committed {
         let basis = config
             .buy_sizing_basis
             .clone()
@@ -198,24 +223,8 @@ pub(super) fn effective_policy_view(
             config.buy_sizing_value.unwrap_or_default()
         };
         (Some(basis), Some(value), "request")
-    } else if let Some(rule) = match crate::graph_runtime::model::validate_position_sizing(&doc) {
-        Ok(rule) => rule,
-        Err(error) => {
-            return WatchBotEffectivePolicyView {
-                error: Some(error),
-                ..WatchBotEffectivePolicyView::default()
-            }
-        }
-    } {
-        use crate::graph_runtime::model::PositionSizingRule;
-        let (basis, value) = match rule {
-            PositionSizingRule::FixedQty(v) => ("fixed_quantity", v),
-            PositionSizingRule::FixedCash(v) => ("fixed_cash", v),
-            PositionSizingRule::EquityPct(v) => ("equity_pct", v),
-            PositionSizingRule::CashPct(v) => ("available_cash_pct", v),
-            PositionSizingRule::RiskPct(v) => ("risk_per_trade_pct", v),
-        };
-        (Some(basis.to_string()), Some(value), "position_sizing")
+    } else if let Some((basis, value)) = strategy_sizing.clone() {
+        (Some(basis), Some(value), "position_sizing")
     } else {
         (
             Some(super::model::default_buy_sizing_basis()),
@@ -242,6 +251,9 @@ pub(super) fn effective_policy_view(
         force_exit_at_hhmm: hhmm(policy.force_exit),
         buy_sizing_basis: basis,
         buy_sizing_value: value,
+        strategy_buy_sizing_basis: strategy_sizing.as_ref().map(|(basis, _)| basis.clone()),
+        strategy_buy_sizing_value: strategy_sizing.as_ref().map(|(_, value)| *value),
+        sizing_overridden_by_job,
         sources,
         error: None,
     }
@@ -873,6 +885,39 @@ watch_bot:
         let job: WatchBotPersistedJob = serde_json::from_value(json!({"config": {"id": "j", "name": "j", "strategy_id": "s8ui", "strategy_name": "s8ui"}})).unwrap();
         let summary = job_summary(&job);
         assert_eq!((summary.quantity_per_trade, summary.allow_overnight), (None, None));
+    }
+
+    /// WTS #140 R1: 작업 사이징이 전략 YAML `position_sizing` 을 덮어쓰면 서버가 그 사실과 원본 값을 내려준다.
+    #[test]
+    fn wts140_sizing_override_flag_and_original_strategy_value() {
+        let test_temp = crate::test_temp::TestTempDir::new("wts140-sizing");
+        let root = test_temp.path().to_path_buf();
+        let dir = root.join("shared/strategies");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("with.kis.yaml"), "metadata: {name: with}\nstrategy:\n  id: with\n  position_sizing: {basis: equity_pct, value: 5}\n").unwrap();
+        std::fs::write(dir.join("without.kis.yaml"), "metadata: {name: without}\nstrategy:\n  id: without\n").unwrap();
+        let state = crate::state::EngineState { data_root: root.to_string_lossy().into_owned(), ..Default::default() };
+        let config = |id: &str, extra: serde_json::Value| -> WatchBotJobConfig {
+            let mut value = json!({"id": "j", "name": "j", "strategy_id": id, "strategy_name": id});
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let committed = json!({"buy_sizing_basis": "fixed_quantity", "buy_sizing_value": 7.0});
+        // ① YAML 있음 + 작업 미지정: 덮어쓰지 않음, 적용은 YAML.
+        let view = effective_policy_view(&state, &config("with", json!({})));
+        assert!(!view.sizing_overridden_by_job);
+        assert_eq!(view.sources["buy_sizing"], "position_sizing");
+        assert_eq!((view.strategy_buy_sizing_basis.as_deref(), view.strategy_buy_sizing_value), (Some("equity_pct"), Some(5.0)));
+        // ② YAML 있음 + 작업 확정: 덮어씀, 원본 YAML 값 보존, 적용은 작업 값.
+        let view = effective_policy_view(&state, &config("with", committed.clone()));
+        assert!(view.sizing_overridden_by_job);
+        assert_eq!(view.sources["buy_sizing"], "request");
+        assert_eq!((view.buy_sizing_basis.as_deref(), view.buy_sizing_value), (Some("fixed_quantity"), Some(7.0)));
+        assert_eq!((view.strategy_buy_sizing_basis.as_deref(), view.strategy_buy_sizing_value), (Some("equity_pct"), Some(5.0)));
+        // ③ YAML 없음 + 작업 확정: 덮어쓸 대상 없음.
+        let view = effective_policy_view(&state, &config("without", committed));
+        assert!(!view.sizing_overridden_by_job);
+        assert_eq!((view.strategy_buy_sizing_basis, view.strategy_buy_sizing_value), (None, None));
     }
 
     fn direct_doc(percent: Option<f64>, basis: Option<&str>) -> crate::parser::KisStrategy {

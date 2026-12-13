@@ -1592,7 +1592,10 @@ pub struct WatchBotEvent {
     pub order_id: Option<String>,
 }
 
+/// 요청 DTO 전용: 최상위 오타 키는 `deny_unknown_fields` 로 거절한다. 영속 `WatchBotJobConfig` 와
+/// 공용인 중첩 타입은 레거시 키 호환 때문에 엄격화하지 않고 `from_strict_json` 이 따로 검사한다.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertWatchBotJobRequest {
     #[serde(default)]
     pub user_id: String,
@@ -1744,6 +1747,37 @@ pub struct UpsertWatchBotJobRequest {
     pub market_session: Option<String>,
     #[serde(default)]
     pub live_confirmed: bool,
+}
+
+fn unknown_keys_of<T: serde::de::DeserializeOwned + Serialize>(
+    path: &str,
+    input: &Value,
+) -> Result<(), String> {
+    let Some(object) = input.as_object() else { return Ok(()) };
+    let parsed: T = serde_json::from_value(input.clone()).map_err(|e| format!("{path}: {e}"))?;
+    let known = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
+    let known = known.as_object();
+    for key in object.keys() {
+        // 세 중첩 타입에는 `skip_serializing_if` 가 없어 정상 키는 null 이어도 재직렬화에 남는다.
+        if known.is_some_and(|k| k.contains_key(key)) { continue; }
+        return Err(format!("알 수 없는 필드: {path}.{key}"));
+    }
+    Ok(())
+}
+
+impl UpsertWatchBotJobRequest {
+    /// 최상위(`deny_unknown_fields`)와 중첩 `risk_policy`·`execution_policy`·`stocks[]` 의
+    /// 알 수 없는 키를 모두 거절하며 역직렬화한다. 영속 `WatchBotJobConfig` 로드는 영향받지 않는다.
+    pub fn from_strict_json(value: Value) -> Result<Self, String> {
+        unknown_keys_of::<WatchBotRiskPolicy>("risk_policy", &value["risk_policy"])?;
+        unknown_keys_of::<WatchBotExecutionPolicy>("execution_policy", &value["execution_policy"])?;
+        if let Some(stocks) = value["stocks"].as_array() {
+            for (i, stock) in stocks.iter().enumerate() {
+                unknown_keys_of::<WatchBotStock>(&format!("stocks[{i}]"), stock)?;
+            }
+        }
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2022,6 +2056,14 @@ pub struct WatchBotEffectivePolicyView {
     pub force_exit_at_hhmm: Option<String>,
     pub buy_sizing_basis: Option<String>,
     pub buy_sizing_value: Option<f64>,
+    /// 전략 YAML `position_sizing` 원본(작업이 덮어써도 그대로). 없으면 생략.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_buy_sizing_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_buy_sizing_value: Option<f64>,
+    /// 작업 사이징이 전략 YAML `position_sizing` 을 덮어쓰는 중이면 true.
+    #[serde(default)]
+    pub sizing_overridden_by_job: bool,
     /// 전략 `risk.stop_loss` 가 켜져 있을 때의 기준(`entry_pct` | `equity_pct`)과 비율.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_loss_basis: Option<String>,
@@ -2245,6 +2287,85 @@ pub struct ProtectRebaseRequest {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn min_request() -> serde_json::Value {
+        json!({"name":"n","strategy_name":"s","strategy_id":"s","stocks":[{"code":"005930","exchange":"KRX"}],
+               "risk_policy":{"max_symbol_exposure_pct":10.0,"volatility_lookback_bars":20},
+               "execution_policy":{"slicing_mode":"none"}, "block_buy_on_vi": true,
+               "user_id":"u","mode":"prod","workspace_kind":"dry-run"})
+    }
+
+    #[test]
+    fn upsert_request_rejects_unknown_keys_top_level_and_nested() {
+        UpsertWatchBotJobRequest::from_strict_json(min_request()).unwrap();
+        for typo in ["max_open_posisions", "daily_loss_limit", "foo_typo"] {
+            let mut v = min_request(); v[typo] = json!(1);
+            let err = UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err();
+            assert!(err.contains(typo), "{err}");
+        }
+        let mut v = min_request(); v["risk_policy"]["max_symbol_exposure"] = json!(1);
+        assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("risk_policy.max_symbol_exposure"));
+        let mut v = min_request(); v["risk_policy"]["typo_null"] = json!(null);
+        assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("risk_policy.typo_null"));
+        let mut v = min_request(); v["risk_policy"]["max_symbol_exposure_pct"] = json!(null);
+        UpsertWatchBotJobRequest::from_strict_json(v).unwrap();
+        let mut v = min_request(); v["execution_policy"]["slicng_mode"] = json!("x");
+        assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("execution_policy.slicng_mode"));
+        let mut v = min_request(); v["stocks"][0]["exhange"] = json!("KRX");
+        assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("stocks[0].exhange"));
+    }
+
+    #[test]
+    fn persisted_job_config_still_loads_with_legacy_unknown_keys() {
+        let mut v = serde_json::to_value(
+            serde_json::from_value::<WatchBotJobConfig>(min_job_config_json()).unwrap(),
+        ).unwrap();
+        v["legacy_removed_field"] = json!(7);
+        v["risk_policy"]["legacy_removed_risk"] = json!(1);
+        v["execution_policy"]["legacy_removed_exec"] = json!(1);
+        v["stocks"][0]["legacy_removed_stock"] = json!(1);
+        serde_json::from_value::<WatchBotJobConfig>(v).unwrap();
+    }
+
+    /// `job-payload.ts` 가 보내는 모든 키(최상위·risk_policy·execution_policy·stocks) + Go 프록시 주입 키.
+    #[test]
+    fn frontend_job_payload_with_every_key_passes_strict_parse() {
+        let payload: Value = serde_json::from_str(r#"{
+            "user_id":"u","mode":"prod","workspace_kind":"live-order",
+            "name":"n","strategy_id":"s","strategy_name":"s","strategy_kind":"yaml","params":{"a":1},
+            "builder_state":{"x":1},
+            "stocks":[{"code":"005930","name":"삼성전자","exchange":"kospi","exchange_name":"코스피",
+                       "position_limit_amount":1000000,"position_limit_ratio_pct":10.0}],
+            "interval_seconds":60,"quantity_per_trade":1,"buy_sizing_basis":"fixed_quantity","buy_sizing_value":1.0,
+            "risk_stop_loss_pct":2.0,"sell_sizing_basis":"all","sell_sizing_value":100.0,"signal_timeframe":"1d",
+            "position_limit_basis":"amount","position_limit_amount":1000000,"position_limit_ratio_pct":10.0,
+            "daily_loss_limit_pct":3.0,"max_drawdown_limit_pct":10.0,"consecutive_loss_limit":3,"max_concurrent_positions":5,
+            "risk_policy":{
+                "volatility_target_annual_pct":15.0,"volatility_lookback_bars":20,"volatility_max_scale":2.0,
+                "max_account_gross_exposure_pct":100.0,"max_account_net_exposure_pct":100.0,"max_symbol_exposure_pct":20.0,
+                "max_sector_exposure_pct":40.0,"max_factor_exposure_pct":40.0,"max_pair_correlation":0.8,
+                "correlation_lookback_bars":60,"classifications":{"005930":{"sector":"it","factors":["value"]}},
+                "rejection_rate_limit_pct":50.0,"rejection_window_orders":10,"rejection_min_samples":5,
+                "long_term_thesis":"t","long_term_target_price":100.0,"long_term_horizon_date":"2027-01-01",
+                "long_term_fundamental_metric":"per","long_term_fundamental_baseline":10.0,
+                "long_term_max_deterioration_pct":20.0,"expected_dividend_yield_pct":2.0,"dividend_tax_rate_pct":15.4},
+            "protective_stop_price":1.0,"protective_take_profit_price":2.0,"use_broker_stop":false,
+            "rebalance_cadence":"weekly","order_price_type":"limit","limit_slippage_cap_pct":0.5,"approval_mode":"auto",
+            "execution_policy":{
+                "limit_timeout_seconds":30,"max_cancel_replace":2,"partial_fill_policy":"cancel","slicing_mode":"twap",
+                "slice_count":3,"slice_interval_seconds":10,"max_book_participation_pct":10.0,"venue_routing":"auto",
+                "fixed_venue":"KRX","fallback_venue":"NXT","krx_fee_bps":1.5,"nxt_fee_bps":1.2},
+            "paper_starting_cash":10000000,"commission_rate_pct":0.015,"tax_rate_pct":0.18,"slippage_rate_pct":0.0,
+            "dry_run":false,"auto_sell":true,"block_buy_on_vi":true,"enabled":false,"cooldown_seconds":60,
+            "entry_allowed_after_hhmm":"0900","entry_allowed_before_hhmm":"1500","force_exit_at_hhmm":"1520",
+            "allow_overnight":false,"market_session":"J","us_daily_signal_timing":"after_settlement","live_confirmed":false
+        }"#).unwrap();
+        UpsertWatchBotJobRequest::from_strict_json(payload).unwrap();
+    }
+
+    fn min_job_config_json() -> serde_json::Value {
+        json!({"id":"j","name":"n","strategy_name":"s","stocks":[{"code":"005930","exchange":"KRX"}]})
+    }
 
     #[test]
     fn persisted_vi_option_migrates_legacy_key_and_round_trips_canonical_fields() {
