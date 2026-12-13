@@ -42,10 +42,10 @@ mod execution_capability_tests {
             ("kr", "kis", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": ["KRX", "NXT"]})),
             ("kr", "ls", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": ["KRX", "NXT"]})),
             ("kr", "toss", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": []})),
-            ("us", "kis", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": true, "cancel": false, "venue_candidates": []})),
+            ("us", "kis", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": []})),
             ("us", "ls", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": true, "cancel": false, "venue_candidates": []})),
-            ("us", "kiwoom", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": false, "venue_candidates": []})),
-            ("us", "toss", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": false, "venue_candidates": []})),
+            ("us", "kiwoom", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": []})),
+            ("us", "toss", json!({"broker_stop": true, "bracket_oco": true, "scheduled_order": false, "slicing": true, "cancel": true, "venue_candidates": []})),
             ("us", "unknown", json!({"broker_stop": false, "bracket_oco": false, "scheduled_order": false, "slicing": false, "cancel": false, "venue_candidates": []})),
         ] {
             let Json(response) = auto_trading_execution_capabilities(Query(WatchBotExecutionQuery {
