@@ -2037,10 +2037,10 @@ pub(crate) fn validate_indicator_sources(
     effective_params: &BTreeMap<String, Value>,
 ) -> Result<(), String> {
     const FIELDS: [&str; 8] = ["close", "open", "high", "low", "volume", "hl2", "hlc3", "ohlc4"];
-    let aliases: HashSet<String> = nodes
+    let aliases: HashMap<String, &RuntimeGraphNode> = nodes
         .iter()
         .filter(|n| n.kind == "indicator")
-        .filter_map(|n| read_json_string(n.data.get("alias")))
+        .filter_map(|n| read_json_string(n.data.get("alias")).map(|alias| (alias, n)))
         .collect();
     // alias -> alias it reads from (only alias sources, not price fields)
     let mut edges: BTreeMap<String, String> = BTreeMap::new();
@@ -2052,9 +2052,23 @@ pub(crate) fn validate_indicator_sources(
         if src.is_empty() || FIELDS.contains(&src.to_ascii_lowercase().as_str()) {
             continue;
         }
-        if !aliases.contains(src) {
+        let Some(parent) = aliases.get(src) else {
             return Err(format!(
                 "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 지표 '{alias}'의 입력 원천 '{src}'을(를) 찾을 수 없습니다"
+            ));
+        };
+        if matches!(read_json_string(parent.data.get("indicator_id")).as_deref(), Some("beta" | "alpha")) {
+            return Err(format!(
+                "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 벤치마크 지표('{src}')는 source 입력 원천으로 연결할 수 없습니다"
+            ));
+        }
+        // A parent only reached through this child carries no series scope of its own
+        // (it is evaluated on the child's candles); an explicit, different scope is rejected.
+        let (child_ref, parent_ref) = (node_series_ref(node, "context"), node_series_ref(parent, "context"));
+        let parent_scoped = parent.data.contains_key("series_target") || parent.data.contains_key("series_timeframe");
+        if parent_scoped && child_ref != parent_ref {
+            return Err(format!(
+                "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 지표 '{alias}'과(와) 입력 원천 '{src}'의 대상·주기가 다릅니다 (같은 대상·주기 지표만 연결할 수 있습니다)"
             ));
         }
         edges.insert(alias, src.to_string());

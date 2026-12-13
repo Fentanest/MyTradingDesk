@@ -227,3 +227,26 @@ fn cumulative_warmup_sums_the_chain() {
     assert_eq!(bars("s"), 15 + 9 - 1);
     assert_eq!(bars("s"), 23);
 }
+
+#[test]
+fn benchmark_parent_and_scope_mismatch_fail_closed() {
+    let beta = plan_of(vec![
+        node("b", "beta", "value", json!({"period": 20})),
+        node("s", "sma", "value", json!({"period": 3, "source": "b"})),
+    ]).unwrap_err();
+    assert!(beta.starts_with("INDICATOR_SOURCE_INVALID: ") && beta.contains("벤치마크 지표('b')"), "{beta}");
+    let mut parent = node("r", "rsi", "value", json!({"period": 14}));
+    parent.data.insert("series_timeframe".into(), json!("15m"));
+    let mut child = node("s", "sma", "value", json!({"period": 3, "source": "r"}));
+    child.data.insert("series_timeframe".into(), json!("1h"));
+    let err = plan_of(vec![parent.clone(), child]).unwrap_err();
+    assert!(err.contains("대상·주기가 다릅니다"), "{err}");
+    // Same scope, or an unscoped parent reached only through the child, stays valid.
+    let mut same = node("s", "sma", "value", json!({"period": 3, "source": "r"}));
+    same.data.insert("series_timeframe".into(), json!("15m"));
+    assert!(plan_of(vec![parent, same]).is_ok());
+    let unscoped = node("r2", "rsi", "value", json!({"period": 14}));
+    let mut c2 = node("s2", "sma", "value", json!({"period": 3, "source": "r2"}));
+    c2.data.insert("series_timeframe".into(), json!("15m"));
+    assert!(plan_of(vec![unscoped, c2]).is_ok());
+}
