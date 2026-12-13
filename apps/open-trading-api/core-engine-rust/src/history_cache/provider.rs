@@ -22,6 +22,9 @@ tokio::task_local! {
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static TEST_COORDINATOR: Client;
+    /// Deterministic cycle-budget expiry signal for tests. When scoped, `within_budget`
+    /// expires strictly on this signal rather than on wall-clock timers.
+    pub(crate) static TEST_BUDGET_EXPIRED: tokio::sync::watch::Receiver<bool>;
 }
 
 pub(super) fn coordinator() -> Option<Client> {
@@ -408,6 +411,19 @@ impl BrokerProvider {
     }
 
     async fn within_budget<T>(&self, r: &Request, work: impl Future<Output = T>) -> Result<T, ()> {
+        #[cfg(test)]
+        if let Ok(mut rx) = TEST_BUDGET_EXPIRED.try_with(Clone::clone) {
+            if *rx.borrow() {
+                return Err(());
+            }
+            tokio::pin!(work);
+            let expired = tokio::select! {
+                biased;
+                res = &mut work => return Ok(res),
+                changed = async { rx.wait_for(|&expired| expired).await.is_ok() } => changed,
+            };
+            return if expired { Err(()) } else { Ok(work.await) };
+        }
         match self.page_deadline(r) {
             Some(end) if tokio::time::Instant::now() >= end => Err(()),
             Some(end) => tokio::time::timeout_at(end, work).await.map_err(|_| ()),
