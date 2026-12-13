@@ -1,0 +1,1195 @@
+{
+ "metadata": {
+  "id": "kospi_daily_breakout_15m_scale_in",
+  "name": "코스피 일봉 20이평 + 종목 일봉 돌파/15분 추가매수",
+  "description": "코스피 일봉이 20이평 위에 있고 종목 일봉 5/20/60/120 정배열 및 60-120 이격 확대를 확인한 뒤, 종목 일봉 20이평 돌파로 진입하고 15분봉 20이평 재돌파마다 추가매수하는 전략",
+  "category": "intraday",
+  "tags": [
+   "다중 주기",
+   "코스피",
+   "추가매수"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "$kospi_ma_type_1797095107285_0",
+   "indicatorId": "$kospi_ma_type",
+   "alias": "kospi_day_ma20",
+   "params": {
+    "period": "$kospi_ma_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "$stock_daily_ma_type_1797095107285_1",
+   "indicatorId": "$stock_daily_ma_type",
+   "alias": "stock_day_ma5",
+   "params": {
+    "period": "$stock_ma5_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "$stock_daily_ma_type_1797095107286_2",
+   "indicatorId": "$stock_daily_ma_type",
+   "alias": "stock_day_ma20",
+   "params": {
+    "period": "$stock_ma20_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "$stock_daily_ma_type_1797095107286_3",
+   "indicatorId": "$stock_daily_ma_type",
+   "alias": "stock_day_ma60",
+   "params": {
+    "period": "$stock_ma60_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "$stock_daily_ma_type_1797095107286_4",
+   "indicatorId": "$stock_daily_ma_type",
+   "alias": "stock_day_ma120",
+   "params": {
+    "period": "$stock_ma120_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "ma_gap_pct_1797095107286_5",
+   "indicatorId": "ma_gap_pct",
+   "alias": "stock_day_gap_60_120",
+   "params": {
+    "fast_period": "$stock_ma60_period",
+    "slow_period": "$stock_ma120_period",
+    "lookback_bars": "$ma_gap_lookback_bars"
+   },
+   "output": "value"
+  },
+  {
+   "id": "$signal_ma_type_1797095107286_6",
+   "indicatorId": "$signal_ma_type",
+   "alias": "stock_15m_ma20",
+   "params": {
+    "period": "$signal_ma_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "$stock_daily_ma_type_1797095107286_7",
+   "indicatorId": "$stock_daily_ma_type",
+   "alias": "stock_day_ma10",
+   "params": {
+    "period": "$stock_ma10_period"
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107286_0",
+    "operator": "greater_than",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "kospi_day_ma20",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "kospi",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   },
+   {
+    "id": "cond_1797095107286_1",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma5",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma20",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   },
+   {
+    "id": "cond_1797095107286_2",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma20",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma60",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   },
+   {
+    "id": "cond_1797095107286_3",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma60",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma120",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   },
+   {
+    "id": "cond_1797095107286_4",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_gap_60_120",
+     "indicatorOutput": "change_pct"
+    },
+    "right": {
+     "type": "value",
+     "value": 0
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   },
+   {
+    "id": "cond_1797095107286_5",
+    "operator": "cross_above",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma20",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107286_0",
+    "operator": "cross_above",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "stock_15m_ma20",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "15m",
+     "reference": "last_closed"
+    },
+    "stageAction": {
+     "type": "scale_in",
+     "sizingBasis": "strategy_default",
+     "value": 1
+    },
+    "sourceSeriesTimeframe": "15m"
+   }
+  ]
+ },
+ "exit": {
+  "logic": "OR",
+  "conditions": [
+   {
+    "id": "cond_1797095107286_0",
+    "operator": "cross_below",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "stock_day_ma10",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "1d",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": "1d"
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": false,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": false,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:20",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "kospi_ma_type",
+    "name": "kospi_ma_type",
+    "type": "select",
+    "options": [
+     {
+      "value": "sma",
+      "label": "단순(SMA)"
+     },
+     {
+      "value": "ema",
+      "label": "지수(EMA)"
+     }
+    ],
+    "defaultValue": "sma",
+    "description": "코스피 레짐 필터에 쓸 이평선 종류(단순/지수)"
+   },
+   {
+    "id": "kospi_ma_period",
+    "name": "kospi_ma_period",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "코스피 일봉 레짐 필터 이평 기간(코스피 N일선)",
+    "min": 1,
+    "max": 240,
+    "step": 1
+   },
+   {
+    "id": "stock_daily_ma_type",
+    "name": "stock_daily_ma_type",
+    "type": "select",
+    "options": [
+     {
+      "value": "sma",
+      "label": "단순(SMA)"
+     },
+     {
+      "value": "ema",
+      "label": "지수(EMA)"
+     }
+    ],
+    "defaultValue": "sma",
+    "description": "종목 일봉 이평선 종류(정배열·진입·청산 공통)"
+   },
+   {
+    "id": "stock_ma5_period",
+    "name": "stock_ma5_period",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "종목 일봉 단기 이평 기간(정배열 1단)",
+    "min": 1,
+    "max": 240,
+    "step": 1
+   },
+   {
+    "id": "stock_ma20_period",
+    "name": "stock_ma20_period",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "종목 일봉 중기 이평 기간(정배열 2단·진입 돌파선)",
+    "min": 1,
+    "max": 240,
+    "step": 1
+   },
+   {
+    "id": "stock_ma60_period",
+    "name": "stock_ma60_period",
+    "type": "int",
+    "defaultValue": 60,
+    "description": "종목 일봉 장기 이평 기간(정배열 3단·60-120 이격 fast)",
+    "min": 1,
+    "max": 480,
+    "step": 1
+   },
+   {
+    "id": "stock_ma120_period",
+    "name": "stock_ma120_period",
+    "type": "int",
+    "defaultValue": 120,
+    "description": "종목 일봉 초장기 이평 기간(정배열 4단·60-120 이격 slow)",
+    "min": 1,
+    "max": 480,
+    "step": 1
+   },
+   {
+    "id": "stock_ma10_period",
+    "name": "stock_ma10_period",
+    "type": "int",
+    "defaultValue": 10,
+    "description": "종목 일봉 청산 이평 기간(이탈 시 매도)",
+    "min": 1,
+    "max": 240,
+    "step": 1
+   },
+   {
+    "id": "signal_ma_type",
+    "name": "signal_ma_type",
+    "type": "select",
+    "options": [
+     {
+      "value": "sma",
+      "label": "단순(SMA)"
+     },
+     {
+      "value": "ema",
+      "label": "지수(EMA)"
+     }
+    ],
+    "defaultValue": "sma",
+    "description": "15분봉 추가매수 신호 이평선 종류(단순/지수)"
+   },
+   {
+    "id": "signal_ma_period",
+    "name": "signal_ma_period",
+    "type": "int",
+    "defaultValue": 20,
+    "description": "15분봉 추가매수 신호 이평 기간",
+    "min": 1,
+    "max": 240,
+    "step": 1
+   },
+   {
+    "id": "ma_gap_lookback_bars",
+    "name": "ma_gap_lookback_bars",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "60/120 이평선 간 이격도가 최근 몇 개 일봉 동안 확대됐는지 확인할 봉 수",
+    "min": 1,
+    "max": 120,
+    "step": 1
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_kospi_day_ma20",
+     "kind": "indicator",
+     "title": "kospi_day_ma20",
+     "subtitle": "$kospi_ma_type · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "kospi_day_ma20",
+      "indicator_id": "$kospi_ma_type",
+      "params": {
+       "period": "$kospi_ma_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_day_ma5",
+     "kind": "indicator",
+     "title": "stock_day_ma5",
+     "subtitle": "$stock_daily_ma_type · value",
+     "position": {
+      "x": 510,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_day_ma5",
+      "indicator_id": "$stock_daily_ma_type",
+      "params": {
+       "period": "$stock_ma5_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_day_ma20",
+     "kind": "indicator",
+     "title": "stock_day_ma20",
+     "subtitle": "$stock_daily_ma_type · value",
+     "position": {
+      "x": 280,
+      "y": 190
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_day_ma20",
+      "indicator_id": "$stock_daily_ma_type",
+      "params": {
+       "period": "$stock_ma20_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_day_ma60",
+     "kind": "indicator",
+     "title": "stock_day_ma60",
+     "subtitle": "$stock_daily_ma_type · value",
+     "position": {
+      "x": 510,
+      "y": 190
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_day_ma60",
+      "indicator_id": "$stock_daily_ma_type",
+      "params": {
+       "period": "$stock_ma60_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_day_ma120",
+     "kind": "indicator",
+     "title": "stock_day_ma120",
+     "subtitle": "$stock_daily_ma_type · value",
+     "position": {
+      "x": 280,
+      "y": 340
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_day_ma120",
+      "indicator_id": "$stock_daily_ma_type",
+      "params": {
+       "period": "$stock_ma120_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_day_gap_60_120",
+     "kind": "indicator",
+     "title": "stock_day_gap_60_120",
+     "subtitle": "ma_gap_pct · value",
+     "position": {
+      "x": 510,
+      "y": 340
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_day_gap_60_120",
+      "indicator_id": "ma_gap_pct",
+      "params": {
+       "fast_period": "$stock_ma60_period",
+       "slow_period": "$stock_ma120_period",
+       "lookback_bars": "$ma_gap_lookback_bars"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_15m_ma20",
+     "kind": "indicator",
+     "title": "stock_15m_ma20",
+     "subtitle": "$signal_ma_type · value",
+     "position": {
+      "x": 280,
+      "y": 490
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_15m_ma20",
+      "indicator_id": "$signal_ma_type",
+      "params": {
+       "period": "$signal_ma_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_stock_day_ma10",
+     "kind": "indicator",
+     "title": "stock_day_ma10",
+     "subtitle": "$stock_daily_ma_type · value",
+     "position": {
+      "x": 510,
+      "y": 490
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "stock_day_ma10",
+      "indicator_id": "$stock_daily_ma_type",
+      "params": {
+       "period": "$stock_ma10_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 6 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 6
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107286_0",
+     "kind": "condition",
+     "title": "close > kospi_day_ma20.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "greater_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "kospi_day_ma20",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107286_1",
+     "kind": "condition",
+     "title": "stock_day_ma5.value > stock_day_ma20.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 150
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "stock_day_ma5",
+      "left_output": "value",
+      "operator": "greater_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "stock_day_ma20",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107286_2",
+     "kind": "condition",
+     "title": "stock_day_ma20.value > stock_day_ma60.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 260
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "stock_day_ma20",
+      "left_output": "value",
+      "operator": "greater_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "stock_day_ma60",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107286_3",
+     "kind": "condition",
+     "title": "stock_day_ma60.value > stock_day_ma120.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 370
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "stock_day_ma60",
+      "left_output": "value",
+      "operator": "greater_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "stock_day_ma120",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107286_4",
+     "kind": "condition",
+     "title": "stock_day_gap_60_120.change_pct > 0",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 480
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "stock_day_gap_60_120",
+      "left_output": "change_pct",
+      "operator": "greater_than",
+      "right_type": "value",
+      "right_value": 0
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107286_5",
+     "kind": "condition",
+     "title": "close 상향돌파 stock_day_ma20.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 590
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "cross_above",
+      "right_type": "indicator",
+      "right_indicator_alias": "stock_day_ma20",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "condition_trading_group",
+     "kind": "condition",
+     "title": "Trading Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 280
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "trading_condition_cond_1797095107286_0",
+     "kind": "condition",
+     "title": "close 상향돌파 stock_15m_ma20.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 220
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "cross_above",
+      "right_type": "indicator",
+      "right_indicator_alias": "stock_15m_ma20",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "OR · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "OR",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107286_0",
+     "kind": "condition",
+     "title": "close 하향돌파 stock_day_ma10.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "cross_below",
+      "right_type": "indicator",
+      "right_indicator_alias": "stock_day_ma10",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "활성 리스크 규칙 없음",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_kospi_day_ma20",
+     "source": "trigger_bar_close",
+     "target": "indicator_kospi_day_ma20",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_day_ma5",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_day_ma5",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_day_ma20",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_day_ma20",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_day_ma60",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_day_ma60",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_day_ma120",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_day_ma120",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_day_gap_60_120",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_day_gap_60_120",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_15m_ma20",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_15m_ma20",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_stock_day_ma10",
+     "source": "trigger_bar_close",
+     "target": "indicator_stock_day_ma10",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107286_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107286_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_kospi_day_ma20_entry_condition_cond_1797095107286_0",
+     "source": "indicator_kospi_day_ma20",
+     "target": "entry_condition_cond_1797095107286_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107286_1_condition_entry_group",
+     "source": "entry_condition_cond_1797095107286_1",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma5_entry_condition_cond_1797095107286_1",
+     "source": "indicator_stock_day_ma5",
+     "target": "entry_condition_cond_1797095107286_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma20_entry_condition_cond_1797095107286_1",
+     "source": "indicator_stock_day_ma20",
+     "target": "entry_condition_cond_1797095107286_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107286_2_condition_entry_group",
+     "source": "entry_condition_cond_1797095107286_2",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma20_entry_condition_cond_1797095107286_2",
+     "source": "indicator_stock_day_ma20",
+     "target": "entry_condition_cond_1797095107286_2",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma60_entry_condition_cond_1797095107286_2",
+     "source": "indicator_stock_day_ma60",
+     "target": "entry_condition_cond_1797095107286_2",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107286_3_condition_entry_group",
+     "source": "entry_condition_cond_1797095107286_3",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma60_entry_condition_cond_1797095107286_3",
+     "source": "indicator_stock_day_ma60",
+     "target": "entry_condition_cond_1797095107286_3",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma120_entry_condition_cond_1797095107286_3",
+     "source": "indicator_stock_day_ma120",
+     "target": "entry_condition_cond_1797095107286_3",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107286_4_condition_entry_group",
+     "source": "entry_condition_cond_1797095107286_4",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_gap_60_120_entry_condition_cond_1797095107286_4",
+     "source": "indicator_stock_day_gap_60_120",
+     "target": "entry_condition_cond_1797095107286_4",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107286_5_condition_entry_group",
+     "source": "entry_condition_cond_1797095107286_5",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma20_entry_condition_cond_1797095107286_5",
+     "source": "indicator_stock_day_ma20",
+     "target": "entry_condition_cond_1797095107286_5",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_trading_condition_cond_1797095107286_0_condition_trading_group",
+     "source": "trading_condition_cond_1797095107286_0",
+     "target": "condition_trading_group",
+     "label": "trading rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_15m_ma20_trading_condition_cond_1797095107286_0",
+     "source": "indicator_stock_15m_ma20",
+     "target": "trading_condition_cond_1797095107286_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_trading_group_action_manage",
+     "source": "condition_trading_group",
+     "target": "action_manage",
+     "label": "monitor",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107286_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107286_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_stock_day_ma10_exit_condition_cond_1797095107286_0",
+     "source": "indicator_stock_day_ma10",
+     "target": "exit_condition_cond_1797095107286_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_trading",
+     "source": "state_position",
+     "target": "condition_trading_group",
+     "label": "trading",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_trading_state",
+     "source": "action_manage",
+     "target": "state_position",
+     "label": "keep managing",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_state_exit_after_trading",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "exit watch",
+     "branch": "default"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "signalTimeframe": "15m",
+ "strategyVersion": 2,
+ "watchBot": {
+  "signal_timeframe": "15m",
+  "time_window": {
+   "allow_entry_after_hhmm": "09:00",
+   "allow_entry_before_hhmm": "15:20",
+   "allow_overnight": true
+  },
+  "note": "초기 진입/추가매수 수량은 watch-bot 실행 화면에서 고정 주수, 보유/진입수량 비율, 또는 사용가능 예수금 %로 지정합니다."
+ },
+ "metadataExtras": {
+  "name": "코스피 일봉 20이평 + 종목 일봉 돌파/15분 추가매수",
+  "description": "코스피 일봉이 20이평 위에 있고 종목 일봉 5/20/60/120 정배열 및 60-120 이격 확대를 확인한 뒤, 종목 일봉 20이평 돌파로 진입하고 15분봉 20이평 재돌파마다 추가매수하는 전략",
+  "author": "기본 제공",
+  "tags": [
+   "다중 주기",
+   "코스피",
+   "추가매수"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ],
+  "take_profit": [
+   "enabled",
+   "percent"
+  ],
+  "trailing_stop": [
+   "enabled"
+  ]
+ }
+}

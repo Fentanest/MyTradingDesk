@@ -1283,6 +1283,37 @@ fn resolve_indicator_id(raw: &str, params: &BTreeMap<String, Value>) -> String {
     }
 }
 
+/// 명시 그래프의 지표 노드 `indicator_id: $param` 을 파라미터 값으로 푼다(YAML 레거시 경로와 동일 규칙).
+fn resolve_graph_indicator_ids(
+    nodes: &mut [RuntimeGraphNode],
+    params: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    for node in nodes.iter_mut().filter(|node| node.kind == "indicator") {
+        let raw = match node.data.get("indicator_id").and_then(Value::as_str) {
+            Some(raw) if !raw.trim().is_empty() => raw.to_string(),
+            _ => continue,
+        };
+        let resolved = resolve_indicator_id(&raw, params);
+        if resolved.starts_with('$') {
+            let alias = node
+                .data
+                .get("alias")
+                .and_then(Value::as_str)
+                .unwrap_or(&node.id);
+            return Err(format!(
+                "지표 `{alias}` 의 종류가 파라미터 `{}` 로 지정됐지만 값을 찾을 수 없습니다. \
+                 {EMPTY_INDICATOR_SERIES_RISK}",
+                resolved.trim_start_matches('$'),
+            ));
+        }
+        if resolved != raw {
+            node.data
+                .insert("indicator_id".to_string(), Value::String(resolved));
+        }
+    }
+    Ok(())
+}
+
 fn legacy_alias_expression_is_executable(alias: &str) -> bool {
     let Some((name, _)) = alias.trim().split_once('(') else {
         return false;
@@ -2057,8 +2088,9 @@ pub fn build_plan_from_builder_state(
     if entrypoints.is_empty() {
         entrypoints = single_entrypoint_for_nodes(&entry_trigger, &nodes);
     }
-    prepare_condition_outputs(&mut nodes)?;
     let params = collect_builder_params(state, overrides);
+    resolve_graph_indicator_ids(&mut nodes, &params)?;
+    prepare_condition_outputs(&mut nodes)?;
     let risk = collect_builder_risk_settings(state)?;
     validate_watch_bot_nodes(&params, &entry_trigger, &entrypoints, &nodes, &edges, &risk)?;
     Ok(build_plan_with_entrypoints(
@@ -2336,6 +2368,7 @@ pub fn build_plan_from_strategy(
     if entrypoints.is_empty() {
         entrypoints = single_entrypoint_for_nodes(&entry_trigger, &nodes);
     }
+    resolve_graph_indicator_ids(&mut nodes, &params)?;
     prepare_condition_outputs(&mut nodes)?;
     validate_watch_bot_nodes(&params, &entry_trigger, &entrypoints, &nodes, &edges, &risk)?;
     Ok(build_plan_with_entrypoints(
@@ -3196,6 +3229,30 @@ strategy:
         let error = build_plan_from_builder_state(&builder_state, &BTreeMap::new())
             .expect_err("빌더 상태의 미지 지표는 조립 오류여야 한다");
         assert!(error.contains("존재하지않는지표"), "{error}");
+    }
+
+    /// 명시 그래프의 `$파라미터` 지표 종류는 런타임 파라미터(기본값·override)로 풀린다.
+    #[test]
+    fn explicit_graph_resolves_parameterized_indicator_id() {
+        let state = |runtime: serde_json::Value, id: &str| {
+            serde_json::json!({
+                "algorithm": {
+                    "runtimeParams": runtime,
+                    "graph": {"entryTrigger": "bar_close", "nodes": [
+                        {"id": "ind", "kind": "indicator", "data": {
+                            "alias": "ma", "indicator_id": id,
+                            "output": "value", "params": {"period": 20}}}
+                    ], "edges": []}
+                }
+            })
+        };
+        let runtime = serde_json::json!([{"name": "kospi_ma_type", "defaultValue": "sma"}]);
+        assert!(build_plan_from_builder_state(&state(runtime.clone(), "$kospi_ma_type"), &BTreeMap::new()).is_ok());
+        let ema = BTreeMap::from([("kospi_ma_type".to_string(), serde_json::json!("ema"))]);
+        assert!(build_plan_from_builder_state(&state(runtime.clone(), "$kospi_ma_type"), &ema).is_ok());
+        let error = build_plan_from_builder_state(&state(runtime, "$missing_type"), &BTreeMap::new())
+            .expect_err("정의되지 않은 지표 종류 파라미터는 오류");
+        assert!(error.contains("missing_type") && error.contains("파라미터"), "{error}");
     }
 
     /// 실행 가능한 지표(그리고 인터프리터가 특수취급하는 `price_source`)는 통과한다.

@@ -104,6 +104,7 @@ mod test_latency;
 mod test_chart_clock;
 mod strategy;
 mod strategy_build;
+mod strategy_import_validate;
 // 미장 전종목 명단(KIS NAS/NYS/AMS 마스터) — 국장 `master` 의 미장 대응물.
 mod us_master;
 // 미장 세션 시간표 정본(ET 기준) — 국장 전용 `session.rs` 와 분리된다.
@@ -142,7 +143,7 @@ use order_api::{order_cancel, order_execute, order_proxy, order_resolution};
 // 기존 `crate::…` 경로 그대로 쓰도록 crate 루트로 재수출한다.
 pub(crate) use series_fetch::{merge_store_and_live_minute, normalize_signal_timeframe};
 use state::EngineState;
-use strategy_build::{build_custom_strategy_artifact, strategy_candidates};
+use strategy_build::strategy_candidates;
 use us_master::us_master_collect;
 use watch_bot_api::{
     auto_trading_execution_capabilities,
@@ -282,8 +283,8 @@ async fn engine_main() -> i32 {
         .route("/api/strategy/parse", post(parse_strategy))
         .route("/api/strategy/validate", post(validate_strategy))
         .route("/api/strategy/execute", post(execute_strategy))
-        .route("/api/strategy/build", post(build_strategy))
-        .route("/api/strategy/preview", post(preview_strategy))
+        .route("/api/strategy/build", post(strategy_creation_gone))
+        .route("/api/strategy/preview", post(strategy_creation_gone))
         .route("/api/orders/execute", post(order_execute))
         .route("/api/orders/resolution", post(order_resolution))
         .route("/api/orders/cancel", post(order_cancel))
@@ -675,11 +676,8 @@ async fn realtime_catalog_entry(Path(id): Path<String>) -> impl IntoResponse {
 }
 
 async fn validate_strategy(body: String) -> Json<Value> {
-    let yaml = extract_yaml(&body);
-    match parser::parse_yaml_str(&yaml) {
-        Ok(s) => Json(json!({"status": "success", "report": parser::validate(&s)})),
-        Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
-    }
+    let report = strategy_import_validate::validate_request_body(&body);
+    Json(json!({"status": "success", "report": report}))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1145,57 +1143,15 @@ fn resolve_execute_runtime(
     Err("provide one of: yaml, builder_state, strategy_id".to_string())
 }
 
-#[derive(Debug, Deserialize)]
-struct BuildRequest {
-    name: String,
-    buy_condition: String,
-    #[serde(default)]
-    sell_condition: Option<String>,
-}
-
-async fn build_strategy(Json(req): Json<BuildRequest>) -> Json<Value> {
-    match build_custom_strategy_artifact(
-        &req.name,
-        &req.buy_condition,
-        req.sell_condition.as_deref(),
-    ) {
-        Ok(artifact) => Json(json!({
-            "status": "success",
-            "message": format!("전략 생성 완료: {}", artifact.file_name),
-            "strategy_name": artifact.name,
-            "strategy_id": artifact.strategy_id,
-            "file_name": artifact.file_name,
-            "buy_dsl": artifact.buy_dsl,
-            "sell_dsl": artifact.sell_dsl,
-            "required_days": artifact.required_days,
-            "yaml": artifact.yaml,
-        })),
-        Err(message) => Json(json!({
+async fn strategy_creation_gone() -> (axum::http::StatusCode, Json<Value>) {
+    (
+        axum::http::StatusCode::GONE,
+        Json(json!({
             "status": "error",
-            "message": format!("전략 생성 실패: {message}"),
+            "code": "STRATEGY_CREATION_MOVED_TO_BACKTEST",
+            "message": "전략 작성·미리보기는 백테스트 전략 편집기에서 진행한 뒤 YAML로 가져오세요.",
         })),
-    }
-}
-
-async fn preview_strategy(Json(req): Json<BuildRequest>) -> Json<Value> {
-    match build_custom_strategy_artifact(
-        &req.name,
-        &req.buy_condition,
-        req.sell_condition.as_deref(),
-    ) {
-        Ok(artifact) => Json(json!({
-            "status": "success",
-            "yaml": artifact.yaml,
-            "required_days": artifact.required_days,
-            "buy_dsl": artifact.buy_dsl,
-            "sell_dsl": artifact.sell_dsl,
-            "strategy_id": artifact.strategy_id,
-        })),
-        Err(message) => Json(json!({
-            "status": "error",
-            "message": message,
-        })),
-    }
+    )
 }
 
 // ────────────────────── orders ──────────────────────
@@ -1544,17 +1500,14 @@ strategy:
         assert!(!all.is_empty());
     }
 
-    #[test]
-    fn build_custom_strategy_artifact_generates_yaml_only() {
-        let artifact = build_custom_strategy_artifact(
-            "골든 크로스",
-            "ma(5) crosses_above ma(20)",
-            Some("ma(5) crosses_below ma(20)"),
-        )
-        .expect("artifact");
-        assert_eq!(artifact.strategy_id, "custom_builder");
-        assert!(artifact.yaml.contains("cross_above"));
-        assert!(artifact.required_days >= 30);
+    #[tokio::test]
+    async fn legacy_build_and_preview_are_gone() {
+        for handler in 0..2 {
+            let (status, Json(body)) = strategy_creation_gone().await;
+            assert_eq!(status, axum::http::StatusCode::GONE, "handler {handler}");
+            assert_eq!(body["code"], "STRATEGY_CREATION_MOVED_TO_BACKTEST");
+            assert_eq!(body["status"], "error");
+        }
     }
 
     #[test]

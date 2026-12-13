@@ -22,7 +22,7 @@
 
 ## 보존 정책
 
-- `examples_llm/`, `examples_user/`, `legacy/`, `strategy_builder/examples/`는 포팅 비교와 KIS API 참조 가치가 있어 유지합니다.
+- `examples_llm/`, `examples_user/`, `legacy/`는 포팅 비교와 KIS API 참조 가치가 있어 유지합니다.
 - 현재 운영 경로는 루트 `README.md`, `docker-compose.yml`, `PROJECT_STRUCTURE_AND_SERVICES.md`, 이 디렉터리의 운영 문서를 기준으로 봅니다.
 - `docs/implementation-plan-20260605-intraday-strategy-watchbot-signal-pack.md`는 구현 계획 진입점이 아니라 `test_intraday_document_*` 회귀 테스트의 추적성 fixture로만 보존합니다.
 - 완료된 계획 문서와 현재 사실과 충돌하는 비교 문서는 새 작업의 진입점으로 두지 않습니다. 필요한 이력은 `CHANGELOG.md`에서 찾습니다.

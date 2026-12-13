@@ -2,7 +2,7 @@
  * Strategies API
  */
 
-import { apiGet, apiPost } from "./client";
+import { apiGet, apiPost, type ApiRequestOptions } from "./client";
 import type {
   ExecuteRequest,
   ExecuteResponse,
@@ -106,4 +106,26 @@ export async function executeStrategy(
       : {}),
   };
   return apiPost<ExecuteResponse>("/api/strategies/execute", request);
+}
+
+export interface StrategyImportValidationReport {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  summary?: { name?: string };
+}
+
+export interface StrategyImportValidationResponse {
+  status: string;
+  report: StrategyImportValidationReport;
+  message?: string;
+}
+
+/** Rust 정본 가져오기 검증(읽기 전용 — 저장하지 않습니다). */
+export async function validateStrategyImport(
+  payload: { yaml?: string; builder_state?: BuilderState },
+  signal?: AbortSignal,
+): Promise<StrategyImportValidationResponse> {
+  const options: ApiRequestOptions | undefined = signal ? { signal } : undefined;
+  return apiPost<StrategyImportValidationResponse>("/api/strategies/validate", payload, options);
 }

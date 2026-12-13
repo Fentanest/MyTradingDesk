@@ -1,0 +1,546 @@
+{
+ "metadata": {
+  "id": "trend_filter_signal",
+  "name": "추세 필터 + 시그널",
+  "description": "N일선 위에서 전일 대비 상승 시 매수, N일선 아래에서 하락 시 매도",
+  "category": "composite",
+  "tags": [
+   "추세",
+   "모멘텀",
+   "복합",
+   "필터"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "sma_1797095107316_0",
+   "indicatorId": "sma",
+   "alias": "trend",
+   "params": {
+    "period": "$trend_period"
+   },
+   "output": "value"
+  },
+  {
+   "id": "roc_1797095107316_1",
+   "indicatorId": "roc",
+   "alias": "daily_return",
+   "params": {
+    "period": 1
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107316_0",
+    "operator": "greater_than",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "trend",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   },
+   {
+    "id": "cond_1797095107316_1",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "daily_return",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": 0
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107316_0",
+    "operator": "less_than",
+    "left": {
+     "type": "price",
+     "priceField": "close"
+    },
+    "right": {
+     "type": "indicator",
+     "indicatorAlias": "trend",
+     "indicatorOutput": "value"
+    },
+    "rhsKey": "compare_to",
+    "sourceSeriesTimeframe": ""
+   },
+   {
+    "id": "cond_1797095107316_1",
+    "operator": "less_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "daily_return",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": 0
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": true,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "trend_period",
+    "name": "trend_period",
+    "type": "int",
+    "defaultValue": 60,
+    "description": "추세 판단 SMA 기간",
+    "min": 20,
+    "max": 200
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_trend",
+     "kind": "indicator",
+     "title": "trend",
+     "subtitle": "sma · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "trend",
+      "indicator_id": "sma",
+      "params": {
+       "period": "$trend_period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_daily_return",
+     "kind": "indicator",
+     "title": "daily_return",
+     "subtitle": "roc · value",
+     "position": {
+      "x": 510,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "daily_return",
+      "indicator_id": "roc",
+      "params": {
+       "period": 1
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 2 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 2
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107316_0",
+     "kind": "condition",
+     "title": "close > trend.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "greater_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "trend",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107316_1",
+     "kind": "condition",
+     "title": "daily_return.value > 0",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 150
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "daily_return",
+      "left_output": "value",
+      "operator": "greater_than",
+      "right_type": "value",
+      "right_value": 0
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "AND · 2 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 2
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107316_0",
+     "kind": "condition",
+     "title": "close < trend.value",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "price",
+      "left_price_field": "close",
+      "operator": "less_than",
+      "right_type": "indicator",
+      "right_indicator_alias": "trend",
+      "right_output": "value"
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107316_1",
+     "kind": "condition",
+     "title": "daily_return.value < 0",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 510
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "daily_return",
+      "left_output": "value",
+      "operator": "less_than",
+      "right_type": "value",
+      "right_value": 0
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 5% · 익절 10%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_trend",
+     "source": "trigger_bar_close",
+     "target": "indicator_trend",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_daily_return",
+     "source": "trigger_bar_close",
+     "target": "indicator_daily_return",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107316_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107316_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_trend_entry_condition_cond_1797095107316_0",
+     "source": "indicator_trend",
+     "target": "entry_condition_cond_1797095107316_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107316_1_condition_entry_group",
+     "source": "entry_condition_cond_1797095107316_1",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_daily_return_entry_condition_cond_1797095107316_1",
+     "source": "indicator_daily_return",
+     "target": "entry_condition_cond_1797095107316_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107316_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107316_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_trend_exit_condition_cond_1797095107316_0",
+     "source": "indicator_trend",
+     "target": "exit_condition_cond_1797095107316_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107316_1_condition_exit_group",
+     "source": "exit_condition_cond_1797095107316_1",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_daily_return_exit_condition_cond_1797095107316_1",
+     "source": "indicator_daily_return",
+     "target": "exit_condition_cond_1797095107316_1",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "metadataExtras": {
+  "name": "추세 필터 + 시그널",
+  "description": "N일선 위에서 전일 대비 상승 시 매수, N일선 아래에서 하락 시 매도",
+  "author": "기본 제공",
+  "tags": [
+   "추세",
+   "모멘텀",
+   "복합",
+   "필터"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ],
+  "take_profit": [
+   "enabled",
+   "percent"
+  ]
+ }
+}

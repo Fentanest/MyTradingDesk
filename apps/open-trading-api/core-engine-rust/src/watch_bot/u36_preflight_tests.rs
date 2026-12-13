@@ -9,8 +9,16 @@ fn assert_preflight_rejected(yaml: &str, overrides: BTreeMap<String, Value>, nat
     assert!(error.starts_with("INDICATOR_PARAMETER_INVALID: strategy.indicators[0].params"), "{error}");
     assert!(error.contains("Parameter"), "{error}");
     assert_eq!(crate::strategy::conditions_from_strategy_staged_with_params(&doc, &overrides).unwrap_err(), error);
-    assert!(crate::strategy_build::build_custom_strategy_artifact("invalid", native, None)
-        .unwrap_err().starts_with("INDICATOR_PARAMETER_INVALID: entry.conditions[0].left"));
+    let staged = crate::strategy::StrategyStageDsl {
+        entry: native.into(), trading: String::new(), exit: String::new(),
+    };
+    assert!(crate::strategy::conditions_from_stage_dsl(&staged).unwrap_err()
+        .starts_with("INDICATOR_PARAMETER_INVALID: strategy.entry.conditions[0].left"));
+    if overrides.is_empty() {
+        // Import validation uses the YAML defaults, so it blocks these too.
+        let report = crate::strategy_import_validate::validate_import_yaml(yaml);
+        assert!(!report.valid && report.errors.iter().any(|e| e.starts_with("INDICATOR_PARAMETER_INVALID")), "{:?}", report);
+    }
 
     // Use the original unresolved params in the builder graph, including the override.
     let indicator = &doc.strategy.indicators.as_ref().unwrap()[0];

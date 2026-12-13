@@ -488,7 +488,7 @@ Rust 실행 엔진의 빌더 지표 배선은 `core-engine-rust/src/indicator_ma
 
 beta/alpha는 일반 단일종목 지표가 아니라 `graph_runtime/model.rs`의 노드별 benchmark 요청과 `benchmark_store.rs`의 지수 스토어를 사용합니다. `series_fetch.rs`는 국장 `t8409/t8429`, 미장 `t3518`로 writer가 준비한 시장·세션·주기별 파일만 읽고 정확 timestamp 교집합이 `period+1`개인지 확인합니다. 스토어가 실제 입력 봉의 최종 시각을 덮지 못하거나 최소 봉 수보다 짧으면 E1 durable store-miss 요청을 남기고 실패하며 소비자 안에서 LS 증분 갱신을 시작하지 않습니다. watch-bot은 활성화 전에 같은 capability를 검사해 실제 auto 해석값을 실행 snapshot에 보존하며, 런타임 준비 실패는 HOLD와 경고 이벤트로 표시합니다. Rust replay/backtester와 LEAN projection 모두 평가 종료시각 뒤 봉과 다른 세션 봉을 넣지 않습니다.
 
-Python 빌더 미리보기와 Rust 실행 엔진이 함께 지원하는 일반 지표의 수치 계약은 `apps/open-trading-api/tests/fixtures/indicator-parity/`의 단일 OHLCV CSV와 골든 JSON으로 검증합니다. Python `strategy_builder/tests/test_indicator_parity.py`와 Rust `indicator_tests.rs` 단위 테스트가 같은 파일을 읽으며, Wilder 지표는 `alpha=1/period`뿐 아니라 period-SMA seed와 워밍업 인덱스도 동일해야 합니다. 별도 벤치마크 계열이 필요한 beta/alpha는 `tests/fixtures/beta-alpha-runtime.csv`를 Python·Rust·생성 LEAN 코드가 함께 읽어 population beta와 `rf=0` 봉당 alpha(%)를 `1e-9`로 대조합니다. Builder에만 있고 Rust 실행 배선이 없는 지표는 런타임 구현 전까지 이 교차 실행 계약에 포함하지 않습니다.
+Rust 실행 엔진이 지원하는 일반 지표의 수치 계약은 `apps/open-trading-api/tests/fixtures/indicator-parity/`의 단일 OHLCV CSV와 골든 JSON으로 검증합니다. Rust `indicator_tests.rs` 단위 테스트가 같은 파일을 읽으며(Python `strategy_builder` 시험은 제거됨), Wilder 지표는 `alpha=1/period`뿐 아니라 period-SMA seed와 워밍업 인덱스도 동일해야 합니다. 별도 벤치마크 계열이 필요한 beta/alpha는 `tests/fixtures/beta-alpha-runtime.csv`를 Rust·생성 LEAN 코드가 함께 읽어 population beta와 `rf=0` 봉당 alpha(%)를 `1e-9`로 대조합니다. Builder에만 있고 Rust 실행 배선이 없는 지표는 런타임 구현 전까지 이 교차 실행 계약에 포함하지 않습니다.
 
 전략 빌더는 2026-08-12 S3 승격 이후 다음 구조입니다.
 

@@ -1,0 +1,388 @@
+{
+ "metadata": {
+  "id": "surge_breakout_trailing_1m",
+  "name": "급등주 1분봉 돌파 — 트레일링 이익보호",
+  "description": "1분봉 기준. 현재 분봉이 직전 분봉을 x% 이상 초과(급등)하면 매수하고, 고점 대비 y% 하락하면 트레일링으로 청산한다. 손절/익절도 병행한다.",
+  "category": "intraday",
+  "tags": [
+   "급등주",
+   "모멘텀",
+   "돌파",
+   "장중",
+   "추적 손절"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "roc_1797095107314_0",
+   "indicatorId": "roc",
+   "alias": "bar_change",
+   "params": {
+    "period": 1
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107314_0",
+    "operator": "greater_equal",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "bar_change",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": "$surge_pct"
+    },
+    "rhsKey": "value",
+    "candleScope": {
+     "seriesTarget": "self",
+     "timeframe": "context",
+     "reference": "last_closed"
+    },
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "OR",
+  "conditions": []
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 2,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": true,
+   "percent": 5
+  },
+  "trailingStop": {
+   "enabled": true,
+   "percent": 2,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:20",
+   "allowOvernight": false
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "surge_pct",
+    "name": "surge_pct",
+    "type": "float",
+    "defaultValue": 2,
+    "description": "직전 1분봉 대비 급등 임계 % (roc 1봉). 이 이상 오른 1분봉에서 매수.",
+    "min": 0.3,
+    "max": 15,
+    "step": 0.1
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_bar_change",
+     "kind": "indicator",
+     "title": "bar_change",
+     "subtitle": "roc · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "bar_change",
+      "indicator_id": "roc",
+      "params": {
+       "period": 1
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107314_0",
+     "kind": "condition",
+     "title": "bar_change.value ≥ $surge_pct",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "bar_change",
+      "left_output": "value",
+      "operator": "greater_equal",
+      "right_type": "value",
+      "right_value": "$surge_pct"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "OR · 0 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "OR",
+      "condition_count": 0
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 2% · 익절 5% · 트레일 2%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_bar_change",
+     "source": "trigger_bar_close",
+     "target": "indicator_bar_change",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107314_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107314_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_bar_change_entry_condition_cond_1797095107314_0",
+     "source": "indicator_bar_change",
+     "target": "entry_condition_cond_1797095107314_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "signalTimeframe": "1m",
+ "watchBot": {
+  "signal_timeframe": "1m",
+  "time_window": {
+   "allow_entry_after_hhmm": "09:00",
+   "allow_entry_before_hhmm": "15:20",
+   "allow_overnight": false
+  },
+  "note": "1분봉 급등 포착. 초기 진입 수량은 watch-bot 실행 화면에서 고정 주수·비율·예수금 %로 지정."
+ },
+ "metadataExtras": {
+  "name": "급등주 1분봉 돌파 — 트레일링 이익보호",
+  "description": "1분봉 기준. 현재 분봉이 직전 분봉을 x% 이상 초과(급등)하면 매수하고, 고점 대비 y% 하락하면 트레일링으로 청산한다. 손절/익절도 병행한다.",
+  "author": "기본 제공",
+  "tags": [
+   "급등주",
+   "모멘텀",
+   "돌파",
+   "장중",
+   "추적 손절"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ],
+  "take_profit": [
+   "enabled",
+   "percent"
+  ],
+  "trailing_stop": [
+   "enabled",
+   "percent"
+  ]
+ }
+}

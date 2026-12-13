@@ -17,6 +17,14 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
   let stored: StoredStrategy[] = [];
   const writes: unknown[] = [];
   const shots = path.join(artifact, "w6-photos"); mkdirSync(shots, { recursive: true });
+  const validations: any[] = [];
+  await page.route("**/api/strategies/validate", async route => {
+    const body = route.request().postDataJSON();
+    validations.push(body);
+    expect(body.yaml).toBe(source);
+    expect(body.builder_state).toEqual(JSON.parse(JSON.stringify(state)));
+    await route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [], summary: { name: state.metadata.name } } } });
+  });
   await page.route("**/api/workspace/strategy-builder/custom-strategies**", async route => {
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON(); writes.push(body);
@@ -90,12 +98,15 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
   expect(saves[0].enabled).toBe(false);
   await expect(dialog.getByText("모의 저장 요청 확인", { exact: true })).toBeVisible();
   await dialog.screenshot({ path: path.join(shots, `${info.project.name}-watchbot-save-error.png`) });
+  expect(validations.length).toBeGreaterThan(0);
   writeFileSync(path.join(artifact, `${info.project.name}-w6-import.json`), JSON.stringify({ writes, stored, preview, saves }, null, 2));
 });
 
 test("W6: unsupported YAML and failed GET never report import success or activate jobs", async ({ page }, info) => {
   let mutations = 0;
-  page.on("request", request => { if (request.method() === "POST") mutations++; });
+  // /api/strategies/validate is the read-only canonical check; it is not a write.
+  page.on("request", request => { if (request.method() === "POST" && !request.url().endsWith("/api/strategies/validate")) mutations++; });
+  await page.route("**/api/strategies/validate", route => route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }));
   await page.route("**/api/workspace/strategy-builder/custom-strategies**", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
   await page.goto("/trading/builder", { waitUntil: "networkidle" });
   await page.getByLabel("YAML 붙여넣기").fill('version: "9.0"');

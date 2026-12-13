@@ -64,8 +64,6 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 	})
 
 	g.Post("/strategy-builder/custom-strategies", func(c *fiber.Ctx) error {
-		workspaceStrategyMu.Lock()
-		defer workspaceStrategyMu.Unlock()
 		var body struct {
 			Strategies []workspaceStoredStrategy `json:"strategies"`
 		}
@@ -77,6 +75,26 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 			body.Strategies = strategies
 		}
 
+		// Rust validation runs outside the lock (network). New records are checked
+		// against a snapshot; the locked section below re-checks that nothing
+		// unverified slipped in meanwhile.
+		listPath := builderCustomStrategiesPath(d, user(c), mode(c))
+		workspaceStrategyMu.Lock()
+		snapshot, snapErr := loadWorkspaceStrategyFile(listPath)
+		workspaceStrategyMu.Unlock()
+		if snapErr != nil {
+			return errJSON(c, 500, "전략 목록을 확인하지 못했습니다")
+		}
+		verified := unverifiedWorkspaceStrategies(snapshot.Strategies, normalizeWorkspaceStrategies(body.Strategies))
+		for _, item := range verified {
+			if blocked, err := workspaceValidationFailure(c, d, item.State); blocked {
+				return err
+			}
+		}
+
+		workspaceStrategyMu.Lock()
+		defer workspaceStrategyMu.Unlock()
+
 		// Legacy list writers may only append: partial/fallback lists cannot
 		// remove or replace current records. Explicit changes use /import.
 		current, err := loadWorkspaceStrategyFile(builderCustomStrategiesPath(d, user(c), mode(c)))
@@ -84,6 +102,18 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 			return errJSON(c, 500, "전략 목록을 확인하지 못했습니다")
 		}
 		incoming := normalizeWorkspaceStrategies(body.Strategies)
+		for _, item := range unverifiedWorkspaceStrategies(current.Strategies, incoming) {
+			ok := false
+			for _, checked := range verified {
+				if sameWorkspaceStrategy(checked, item) {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return errJSON(c, 409, "현재 전략 목록이 변경되었습니다. 새로고침해주세요")
+			}
+		}
 		if len(incoming) > workspaceCustomStrategiesMax {
 			return errJSON(c, 409, "전략은 50개까지 보관할 수 있습니다")
 		}
@@ -119,8 +149,6 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 	})
 
 	g.Post("/strategy-builder/custom-strategies/import", func(c *fiber.Ctx) error {
-		workspaceStrategyMu.Lock()
-		defer workspaceStrategyMu.Unlock()
 		var body struct {
 			Strategy *workspaceStoredStrategy `json:"strategy"`
 			DeleteID string                   `json:"delete_id"`
@@ -129,6 +157,19 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 		if err := json.Unmarshal(c.Body(), &body); err != nil || (body.Strategy == nil) == (body.DeleteID == "") {
 			return errJSON(c, 400, "가져올 전략을 확인해주세요")
 		}
+		// Validate the normalized record that will actually be stored, outside the
+		// lock. delete_id never needs Rust.
+		if body.Strategy != nil {
+			normalized := normalizeWorkspaceStrategies([]workspaceStoredStrategy{*body.Strategy})
+			if len(normalized) != 1 {
+				return errJSON(c, 400, "가져올 전략을 확인해주세요")
+			}
+			if blocked, err := workspaceValidationFailure(c, d, normalized[0].State); blocked {
+				return err
+			}
+		}
+		workspaceStrategyMu.Lock()
+		defer workspaceStrategyMu.Unlock()
 		path := builderCustomStrategiesPath(d, user(c), mode(c))
 		file, err := loadWorkspaceStrategyFile(path)
 		if err != nil {
@@ -378,4 +419,52 @@ func sameWorkspaceStrategy(a, b workspaceStoredStrategy) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return bytes.Equal(left, right)
+}
+
+// workspaceValidationFailure is the fail-closed answer for a state Rust rejected
+// or could not check. Nothing is written to the volume in either case.
+func workspaceValidationFailure(c *fiber.Ctx, d *Deps, state json.RawMessage) (bool, error) {
+	validation, err := validateBuilderStateWithRust(d, state)
+	if err != nil {
+		return true, errJSON(c, fiber.StatusBadGateway, "전략 검증 서버에 연결하지 못해 저장하지 않았습니다: "+err.Error())
+	}
+	if validation.Status != "success" || !validation.Report.Valid {
+		errs := append([]string{}, validation.Report.Errors...)
+		if len(errs) == 0 && validation.Message != "" {
+			errs = append(errs, validation.Message)
+		}
+		message := "전략 검증에 실패했습니다"
+		if len(errs) > 0 {
+			message = strings.Join(errs, ", ")
+		}
+		return true, c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"status":  "error",
+			"success": false,
+			"message": message,
+			"data": fiber.Map{
+				"valid":    false,
+				"errors":   errs,
+				"warnings": append([]string{}, validation.Report.Warnings...),
+			},
+		})
+	}
+	return false, nil
+}
+
+// unverifiedWorkspaceStrategies returns incoming records not already stored verbatim.
+func unverifiedWorkspaceStrategies(current, incoming []workspaceStoredStrategy) []workspaceStoredStrategy {
+	out := []workspaceStoredStrategy{}
+	for _, next := range incoming {
+		known := false
+		for _, prior := range current {
+			if sameWorkspaceStrategy(prior, next) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			out = append(out, next)
+		}
+	}
+	return out
 }

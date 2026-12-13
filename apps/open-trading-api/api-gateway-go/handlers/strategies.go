@@ -6,10 +6,7 @@
 package handlers
 
 import (
-	"bytes"
-	"encoding/json"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,38 +50,21 @@ func RegisterStrategies(g fiber.Router, d *Deps) {
 		return c.JSON(fiber.Map{"strategies": out})
 	})
 
-	g.Get("/indicators", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"indicators": []fiber.Map{
-				{"name": "ma", "label": "이동평균", "params": []string{"period"}},
-				{"name": "ema", "label": "지수이동평균", "params": []string{"period"}},
-				{"name": "rsi", "label": "RSI", "params": []string{"period"}},
-				{"name": "macd", "label": "MACD", "params": []string{"fast", "slow", "signal"}},
-				{"name": "bb_upper", "label": "볼린저 상단", "params": []string{"period", "std"}},
-				{"name": "bb_lower", "label": "볼린저 하단", "params": []string{"period", "std"}},
-				{"name": "atr", "label": "ATR", "params": []string{"period"}},
-				{"name": "adx", "label": "ADX", "params": []string{"period"}},
-				{"name": "stoch_k", "label": "스토캐스틱 %K", "params": []string{"period"}},
-			},
-			"variables": []string{"close", "open", "high", "low", "volume", "change"},
-			"operators": fiber.Map{
-				"comparison": []string{">", "<", ">=", "<=", "=="},
-				"crossover":  []string{"crosses_above", "crosses_below"},
-				"logical":    []string{"AND", "OR"},
-			},
-		})
-	})
+	// 전략 작성·미리보기·지표 목록은 백테스트 전략 편집기 소유 — 410 으로 폐기하되
+	// 뒤따르는 "/:id" 가 "indicators" 를 전략 ID 로 가로채지 않게 라우트는 유지한다.
+	g.Get("/indicators", strategyCreationGone)
 
 	// Strategy execution is forwarded to the Rust core-engine.
 	g.Post("/execute", func(c *fiber.Ctx) error {
 		return proxyToRust(c, d, fiber.MethodPost, "/api/strategy/execute")
 	})
 
-	// 빌더 → 코드 미리보기/빌드/저장 도 Rust 엔진으로 위임 (DSL 파서는 Rust에 위치).
-	g.Post("/build", buildStrategyHandler(d))
-	g.Post("/preview", func(c *fiber.Ctx) error {
-		return proxyToRust(c, d, fiber.MethodPost, "/api/strategy/preview")
+	// 가져오기 검증은 Rust 정본(KIS 토큰 주입 없음).
+	g.Post("/validate", func(c *fiber.Ctx) error {
+		return proxyToRust(c, d, fiber.MethodPost, "/api/strategy/validate")
 	})
+	g.Post("/build", strategyCreationGone)
+	g.Post("/preview", strategyCreationGone)
 
 	g.Get("/:id", func(c *fiber.Ctx) error {
 		id := c.Params("id")
@@ -450,59 +430,11 @@ func strategyPath(d *Deps, id string) (string, error) {
 	return "", fiber.NewError(fiber.StatusNotFound, "strategy not found: "+id)
 }
 
-func buildStrategyHandler(d *Deps) fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		if d.RustEngine == "" {
-			return errJSON(c, fiber.StatusBadGateway, "upstream not configured")
-		}
-		req, err := http.NewRequest(
-			http.MethodPost,
-			strings.TrimRight(d.RustEngine, "/")+"/api/strategy/build",
-			bytes.NewReader(bytes.Clone(c.Body())),
-		)
-		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, err.Error())
-		}
-		req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, err.Error())
-		}
-		defer resp.Body.Close()
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return errJSON(c, fiber.StatusBadGateway, err.Error())
-		}
-
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return errJSON(c, fiber.StatusBadGateway, "invalid build response")
-		}
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			return c.Status(resp.StatusCode).JSON(payload)
-		}
-		if asString(payload["status"]) != "success" {
-			return c.JSON(payload)
-		}
-
-		strategyID := asString(payload["strategy_id"])
-		yamlContent := asString(payload["yaml"])
-		if strategyID == "" || yamlContent == "" {
-			return errJSON(c, fiber.StatusBadGateway, "build response missing strategy artifact")
-		}
-		if err := os.MkdirAll(strategiesDir(d), 0o755); err != nil {
-			return errJSON(c, fiber.StatusInternalServerError, err.Error())
-		}
-
-		filePath := filepath.Join(strategiesDir(d), strategyID+".kis.yaml")
-		if err := os.WriteFile(filePath, []byte(yamlContent), 0o644); err != nil {
-			return errJSON(c, fiber.StatusInternalServerError, err.Error())
-		}
-
-		payload["file_path"] = filePath
-		payload["strategy_id"] = strategyResponseID(strategyID)
-		return c.JSON(payload)
-	}
+func strategyCreationGone(c *fiber.Ctx) error {
+	return c.Status(fiber.StatusGone).JSON(fiber.Map{
+		"success": false,
+		"status":  "error",
+		"code":    "STRATEGY_CREATION_MOVED_TO_BACKTEST",
+		"message": "전략 작성·미리보기는 백테스트 전략 편집기에서 진행한 뒤 YAML로 가져오세요.",
+	})
 }

@@ -58,37 +58,63 @@ func TestStrategyDefaultDirsStayInsideTrackDExactMounts(t *testing.T) {
 	}
 }
 
-func TestStrategyBuildHandlerSavesYamlAndNormalizesCustomID(t *testing.T) {
+func TestStrategyCreationRoutesAreGoneAndWriteNothing(t *testing.T) {
 	t.Parallel()
 
 	tmp := t.TempDir()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"success","strategy_id":"custom_demo","strategy_name":"Demo","yaml":"metadata:\n  name: Demo\nstrategy:\n  id: custom_demo\n  category: custom\n  entry:\n    logic: AND\n    conditions: []\n","code":"class DemoStrategy:\n    pass\n"}`))
+		t.Errorf("gone route must not reach Rust: %s", r.URL.Path)
 	}))
 	defer server.Close()
 
 	app := fiber.New()
-	RegisterStrategies(app.Group("/api/strategies"), &Deps{
-		RustEngine: server.URL,
-		DataRoot:   tmp,
-	})
+	RegisterStrategies(app.Group("/api/strategies"), &Deps{RustEngine: server.URL, DataRoot: tmp})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/strategies/build", bytes.NewBufferString(`{"name":"Demo","buy_condition":"close > ma(20)"}`))
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/strategies/build"},
+		{http.MethodPost, "/api/strategies/preview"},
+		{http.MethodGet, "/api/strategies/indicators"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{"name":"Demo"}`))
+		req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+		resp, err := app.Test(req, testWaitLimitMS(t))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.path, err)
+		}
+		body := readBody(t, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusGone || !strings.Contains(body, `"code":"STRATEGY_CREATION_MOVED_TO_BACKTEST"`) {
+			t.Fatalf("%s status=%d body=%s", tc.path, resp.StatusCode, body)
+		}
+	}
+	if entries, _ := os.ReadDir(filepath.Join(tmp, "shared", "strategies")); len(entries) != 0 {
+		t.Fatalf("gone routes wrote %d strategy files", len(entries))
+	}
+}
+
+func TestStrategyValidateProxiesToRustWithoutToken(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/strategy/validate" || r.Method != http.MethodPost {
+			t.Errorf("unexpected Rust call: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"valid":true}`))
+	}))
+	defer server.Close()
+
+	app := fiber.New()
+	RegisterStrategies(app.Group("/api/strategies"), &Deps{RustEngine: server.URL})
+	req := httptest.NewRequest(http.MethodPost, "/api/strategies/validate", bytes.NewBufferString(`{"yaml":"x"}`))
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 	resp, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
-		t.Fatalf("app.Test returned error: %v", err)
+		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-
-	body := readBody(t, resp.Body)
-	if !strings.Contains(body, `"strategy_id":"custom:demo"`) {
-		t.Fatalf("unexpected response body: %s", body)
-	}
-	saved := filepath.Join(tmp, "shared", "strategies", "custom_demo.kis.yaml")
-	if _, err := os.Stat(saved); err != nil {
-		t.Fatalf("expected saved strategy file: %v", err)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(readBody(t, resp.Body), `"valid":true`) {
+		t.Fatalf("validate proxy status=%d", resp.StatusCode)
 	}
 }
 

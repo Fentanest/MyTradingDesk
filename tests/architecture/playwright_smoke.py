@@ -36,6 +36,7 @@ def test_mutating_e2e_paths_are_opt_in_and_live_writes_are_absent():
         '**/api/workspace/strategy-builder/custom-strategies**',
         '**/custom-strategies/import',
         '**/api/strategies/execute',
+        '**/api/strategies/validate',
         '**/dry-run/jobs',
     ):
         assert normalize_source(f'page.route("{route}",', language="ts") in normalize_source(builder, language="ts")

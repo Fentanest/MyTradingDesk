@@ -104,9 +104,6 @@ GROUPS = {
         "api-gateway-go/toss/order_token_test.go", "ls-coordinator/egress_test.go",
         "order-guard-go/ls_response_test.go", "order-guard-go/order_response_test.go",
     ]),
-    "excluded_library": ("Codx: strategy-builder/backtester", "N18 §3-5 explicitly excludes direct library execution; operational attachment requires new gate intake", [
-        "strategy_builder/core/order_executor.py", "strategy_builder/core/data_fetcher.py",
-    ]),
     "excluded_sample": ("Codx: vendored KIS examples", "N18 §3-5 explicit direct sample/legacy execution exclusions", [
         "legacy/rest/kis_api.py", "legacy/Sample01/kis_domstk.py",
         "examples_user/domestic_stock/domestic_stock_functions.py",

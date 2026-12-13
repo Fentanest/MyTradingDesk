@@ -1,0 +1,420 @@
+{
+ "metadata": {
+  "id": "short_term_reversal",
+  "name": "단기 반전",
+  "description": "주가가 5일 이동평균보다 3% 이상 낮아지면(이격도 97 이하) 매수, 이동평균 위로 올라서면(이격도 100 초과) 매도 (손절 5%)",
+  "category": "mean_reversion",
+  "tags": [
+   "평균회귀",
+   "반전",
+   "단기",
+   "과매도"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "disparity_1797095107303_0",
+   "indicatorId": "disparity",
+   "alias": "gap",
+   "params": {
+    "period": "$period"
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107303_0",
+    "operator": "less_equal",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "gap",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": "$buy_level"
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107303_0",
+    "operator": "greater_than",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "gap",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": 100
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": false,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "period",
+    "name": "period",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "평균 기간",
+    "min": 3,
+    "max": 20
+   },
+   {
+    "id": "buy_level",
+    "name": "buy_level",
+    "type": "float",
+    "defaultValue": 97,
+    "description": "매수 이격도 (이하)",
+    "min": 90,
+    "max": 99
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_gap",
+     "kind": "indicator",
+     "title": "gap",
+     "subtitle": "disparity · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "gap",
+      "indicator_id": "disparity",
+      "params": {
+       "period": "$period"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107303_0",
+     "kind": "condition",
+     "title": "gap.value ≤ $buy_level",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "gap",
+      "left_output": "value",
+      "operator": "less_equal",
+      "right_type": "value",
+      "right_value": "$buy_level"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107303_0",
+     "kind": "condition",
+     "title": "gap.value > 100",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "gap",
+      "left_output": "value",
+      "operator": "greater_than",
+      "right_type": "value",
+      "right_value": 100
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 5%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_gap",
+     "source": "trigger_bar_close",
+     "target": "indicator_gap",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107303_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107303_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_gap_entry_condition_cond_1797095107303_0",
+     "source": "indicator_gap",
+     "target": "entry_condition_cond_1797095107303_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107303_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107303_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_gap_exit_condition_cond_1797095107303_0",
+     "source": "indicator_gap",
+     "target": "exit_condition_cond_1797095107303_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "metadataExtras": {
+  "name": "단기 반전",
+  "description": "주가가 5일 이동평균보다 3% 이상 낮아지면(이격도 97 이하) 매수, 이동평균 위로 올라서면(이격도 100 초과) 매도 (손절 5%)",
+  "author": "기본 제공",
+  "tags": [
+   "평균회귀",
+   "반전",
+   "단기",
+   "과매도"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ]
+ }
+}

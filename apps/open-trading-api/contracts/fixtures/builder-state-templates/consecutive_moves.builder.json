@@ -1,0 +1,451 @@
+{
+ "metadata": {
+  "id": "consecutive_moves",
+  "name": "연속 상승/하락",
+  "description": "5일 연속 상승하면 매수, 5일 연속 하락하면 매도하는 모멘텀 전략 (손절 5%)",
+  "category": "momentum",
+  "tags": [
+   "모멘텀",
+   "연속"
+  ],
+  "author": "기본 제공"
+ },
+ "indicators": [
+  {
+   "id": "consecutive_1797095107274_0",
+   "indicatorId": "consecutive",
+   "alias": "up_streak",
+   "params": {
+    "direction": "up"
+   },
+   "output": "value"
+  },
+  {
+   "id": "consecutive_1797095107274_1",
+   "indicatorId": "consecutive",
+   "alias": "down_streak",
+   "params": {
+    "direction": "down"
+   },
+   "output": "value"
+  }
+ ],
+ "entry": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107274_0",
+    "operator": "greater_equal",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "up_streak",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": "$up_days"
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "trading": {
+  "logic": "AND",
+  "conditions": []
+ },
+ "exit": {
+  "logic": "AND",
+  "conditions": [
+   {
+    "id": "cond_1797095107275_0",
+    "operator": "greater_equal",
+    "left": {
+     "type": "indicator",
+     "indicatorAlias": "down_streak",
+     "indicatorOutput": "value"
+    },
+    "right": {
+     "type": "value",
+     "value": "$down_days"
+    },
+    "rhsKey": "value",
+    "sourceSeriesTimeframe": ""
+   }
+  ]
+ },
+ "risk": {
+  "stopLoss": {
+   "enabled": true,
+   "percent": 5,
+   "basis": "entry_pct"
+  },
+  "takeProfit": {
+   "enabled": false,
+   "percent": 10
+  },
+  "trailingStop": {
+   "enabled": false,
+   "percent": 3,
+   "bullPercent": null,
+   "activationProfitPct": null
+  },
+  "breakEven": {
+   "enabled": false,
+   "percent": 1.5
+  },
+  "timeStop": {
+   "enabled": false,
+   "forceExitAtHhmm": "15:10"
+  },
+  "entryWindow": {
+   "enabled": false,
+   "allowEntryAfterHhmm": "09:00",
+   "allowEntryBeforeHhmm": "15:00",
+   "allowOvernight": true
+  },
+  "profitProtect": {
+   "enabled": false,
+   "activationProfitPct": 5,
+   "protectProfitPct": 1
+  },
+  "regimeGuard": {
+   "enabled": false,
+   "bullFloor": 42,
+   "regimeLookback": 10,
+   "rsiPeriod": 14,
+   "trendPeriod": 20,
+   "bullSellFraction": null
+  },
+  "maxDailyBuysPerSymbol": null
+ },
+ "positionSizing": {
+  "enabled": false,
+  "basis": "equity_pct",
+  "value": 10,
+  "fixedCash": null
+ },
+ "algorithm": {
+  "builderMode": "stage_builder",
+  "paramGroups": [],
+  "runtimeParams": [
+   {
+    "id": "up_days",
+    "name": "up_days",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "연속 상승일",
+    "min": 2,
+    "max": 10
+   },
+   {
+    "id": "down_days",
+    "name": "down_days",
+    "type": "int",
+    "defaultValue": 5,
+    "description": "연속 하락일",
+    "min": 2,
+    "max": 10
+   }
+  ],
+  "stateVariables": [],
+  "graph": {
+   "entryTrigger": "bar_close",
+   "entrypoints": [
+    {
+     "id": "trigger_bar_close",
+     "trigger": "bar_close"
+    }
+   ],
+   "nodes": [
+    {
+     "id": "trigger_bar_close",
+     "kind": "trigger",
+     "title": "Bar Close Trigger",
+     "subtitle": "전략 평가 시작점",
+     "position": {
+      "x": 60,
+      "y": 250
+     },
+     "data": {
+      "mode": "trigger",
+      "trigger": "bar_close"
+     }
+    },
+    {
+     "id": "indicator_up_streak",
+     "kind": "indicator",
+     "title": "up_streak",
+     "subtitle": "consecutive · value",
+     "position": {
+      "x": 280,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "up_streak",
+      "indicator_id": "consecutive",
+      "params": {
+       "direction": "up"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "indicator_down_streak",
+     "kind": "indicator",
+     "title": "down_streak",
+     "subtitle": "consecutive · value",
+     "position": {
+      "x": 510,
+      "y": 40
+     },
+     "data": {
+      "mode": "indicator",
+      "alias": "down_streak",
+      "indicator_id": "consecutive",
+      "params": {
+       "direction": "down"
+      },
+      "output": "value"
+     }
+    },
+    {
+     "id": "condition_entry_group",
+     "kind": "condition",
+     "title": "Entry Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 120
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "entry_condition_cond_1797095107274_0",
+     "kind": "condition",
+     "title": "up_streak.value ≥ $up_days",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 40
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "up_streak",
+      "left_output": "value",
+      "operator": "greater_equal",
+      "right_type": "value",
+      "right_value": "$up_days"
+     }
+    },
+    {
+     "id": "condition_exit_group",
+     "kind": "condition",
+     "title": "Exit Logic",
+     "subtitle": "AND · 1 conditions",
+     "position": {
+      "x": 840,
+      "y": 470
+     },
+     "data": {
+      "mode": "logic_group",
+      "logic": "AND",
+      "condition_count": 1
+     }
+    },
+    {
+     "id": "exit_condition_cond_1797095107275_0",
+     "kind": "condition",
+     "title": "down_streak.value ≥ $down_days",
+     "subtitle": "operand condition",
+     "position": {
+      "x": 560,
+      "y": 400
+     },
+     "data": {
+      "mode": "condition",
+      "left_type": "indicator",
+      "left_indicator_alias": "down_streak",
+      "left_output": "value",
+      "operator": "greater_equal",
+      "right_type": "value",
+      "right_value": "$down_days"
+     }
+    },
+    {
+     "id": "action_buy",
+     "kind": "action",
+     "title": "Buy Action",
+     "subtitle": "진입 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 120
+     },
+     "data": {
+      "mode": "action",
+      "action": "buy"
+     }
+    },
+    {
+     "id": "action_manage",
+     "kind": "action",
+     "title": "Trading Action",
+     "subtitle": "보유 중 조건과 재진입 루프 관리",
+     "position": {
+      "x": 1120,
+      "y": 280
+     },
+     "data": {
+      "mode": "action",
+      "action": "set_state"
+     }
+    },
+    {
+     "id": "state_position",
+     "kind": "state",
+     "title": "Position State",
+     "subtitle": "보유 중 상태와 매매 구간 추적",
+     "position": {
+      "x": 1360,
+      "y": 220
+     },
+     "data": {
+      "state": "in_position",
+      "variable": "position_state"
+     }
+    },
+    {
+     "id": "action_sell",
+     "kind": "action",
+     "title": "Sell Action",
+     "subtitle": "청산 주문 실행",
+     "position": {
+      "x": 1120,
+      "y": 470
+     },
+     "data": {
+      "mode": "action",
+      "action": "sell"
+     }
+    },
+    {
+     "id": "risk_rules",
+     "kind": "risk",
+     "title": "Risk Rules",
+     "subtitle": "손절 5%",
+     "position": {
+      "x": 1360,
+      "y": 390
+     },
+     "data": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "edge_trigger_up_streak",
+     "source": "trigger_bar_close",
+     "target": "indicator_up_streak",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_trigger_down_streak",
+     "source": "trigger_bar_close",
+     "target": "indicator_down_streak",
+     "label": "calc",
+     "branch": "default"
+    },
+    {
+     "id": "edge_entry_condition_cond_1797095107274_0_condition_entry_group",
+     "source": "entry_condition_cond_1797095107274_0",
+     "target": "condition_entry_group",
+     "label": "entry rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_up_streak_entry_condition_cond_1797095107274_0",
+     "source": "indicator_up_streak",
+     "target": "entry_condition_cond_1797095107274_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_entry_group_action_buy",
+     "source": "condition_entry_group",
+     "target": "action_buy",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_exit_condition_cond_1797095107275_0_condition_exit_group",
+     "source": "exit_condition_cond_1797095107275_0",
+     "target": "condition_exit_group",
+     "label": "exit rule",
+     "branch": "default"
+    },
+    {
+     "id": "edge_indicator_down_streak_exit_condition_cond_1797095107275_0",
+     "source": "indicator_down_streak",
+     "target": "exit_condition_cond_1797095107275_0",
+     "label": "signal",
+     "branch": "default"
+    },
+    {
+     "id": "edge_condition_exit_group_action_sell",
+     "source": "condition_exit_group",
+     "target": "action_sell",
+     "label": "true",
+     "branch": "true"
+    },
+    {
+     "id": "edge_buy_state",
+     "source": "action_buy",
+     "target": "state_position",
+     "label": "entered",
+     "branch": "default"
+    },
+    {
+     "id": "edge_state_exit",
+     "source": "state_position",
+     "target": "condition_exit_group",
+     "label": "monitor",
+     "branch": "loop"
+    },
+    {
+     "id": "edge_sell_risk",
+     "source": "action_sell",
+     "target": "risk_rules",
+     "label": "post-trade",
+     "branch": "default"
+    }
+   ]
+  },
+  "canvas": {
+   "x": 0,
+   "y": 0,
+   "zoom": 0.92
+  }
+ },
+ "metadataExtras": {
+  "name": "연속 상승/하락",
+  "description": "5일 연속 상승하면 매수, 5일 연속 하락하면 매도하는 모멘텀 전략 (손절 5%)",
+  "author": "기본 제공",
+  "tags": [
+   "모멘텀",
+   "연속"
+  ]
+ },
+ "paramGroupsAsMap": false,
+ "riskDeclaredKeys": {
+  "stop_loss": [
+   "enabled",
+   "percent"
+  ]
+ }
+}

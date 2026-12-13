@@ -381,10 +381,17 @@ def test_backtest_and_strategy_preview_execute_do_not_issue_kis_tokenp() -> None
     strategies = _read("apps/open-trading-api/api-gateway-go/handlers/strategies.go")
     proxy = _read("apps/open-trading-api/api-gateway-go/handlers/proxy.go")
 
-    execute = strategies.split('g.Post("/execute"', 1)[1].split('g.Post("/build"', 1)[0]
-    preview = strategies.split('g.Post("/preview"', 1)[1].split('g.Get("/:id"', 1)[0]
+    execute = strategies.split('g.Post("/execute"', 1)[1].split('g.Post("/validate"', 1)[0]
+    validate = strategies.split('g.Post("/validate"', 1)[1].split('g.Post("/build"', 1)[0]
     assert "proxyToRust" in execute and "forwardRustJSONWithAuth" not in execute
-    assert "proxyToRust" in preview and "forwardRustJSONWithAuth" not in preview
+    assert "proxyToRust" in validate and "forwardRustJSONWithAuth" not in validate
+    # Legacy creation routes answer 410 Gone and never forward or inject auth.
+    for route in ('g.Post("/build", strategyCreationGone)', 'g.Post("/preview", strategyCreationGone)',
+                  'g.Get("/indicators", strategyCreationGone)'):
+        assert route in strategies, route
+    gone = strategies.split("func strategyCreationGone", 1)[1]
+    assert "StatusGone" in gone and "STRATEGY_CREATION_MOVED_TO_BACKTEST" in gone
+    assert "proxyToRust" not in gone and "forwardRustJSONWithAuth" not in gone
     # Auth injection helper remains solely for explicit KIS execution proxy calls.
     assert "callJSONWithAuthMutate" in proxy
 
