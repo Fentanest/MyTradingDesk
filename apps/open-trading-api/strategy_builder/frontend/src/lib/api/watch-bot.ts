@@ -15,6 +15,8 @@ import type {
   WatchBotIndicatorSeriesData,
   WatchBotJobSummary,
   WatchBotKillSwitchData,
+  WatchBotNotificationSettings,
+  WatchBotNotificationSettingsUpdate,
   WatchBotPersistedJob,
   WatchBotStockDetailData,
   WatchBotJournalEntry,
@@ -672,4 +674,26 @@ export async function rebaseWatchBotProtection(kind: WatchBotWorkspaceKind, jobI
     { reason },
   );
   return unwrapEnvelope(response, "보호 추적 재기준 실패");
+}
+
+export async function getWatchBotNotificationSettings(
+  kind: WatchBotWorkspaceKind,
+): Promise<WatchBotNotificationSettings> {
+  const workspace = watchBotWorkspaceEndpoint(kind);
+  const response = await apiGet<WatchBotEnvelope<WatchBotNotificationSettings>>(
+    `${workspace.prefix}/notification-settings${watchBotQuery(kind)}`,
+  );
+  return unwrapEnvelope(response, "외부 알림 설정 조회 실패");
+}
+
+export async function updateWatchBotNotificationSettings(
+  kind: WatchBotWorkspaceKind,
+  update: WatchBotNotificationSettingsUpdate,
+): Promise<WatchBotNotificationSettings> {
+  const workspace = watchBotWorkspaceEndpoint(kind);
+  const response = await apiPost<WatchBotEnvelope<WatchBotNotificationSettings>>(
+    `${workspace.prefix}/notification-settings`,
+    update,
+  );
+  return unwrapEnvelope(response, "외부 알림 설정 저장 실패");
 }

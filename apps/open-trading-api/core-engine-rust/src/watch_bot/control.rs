@@ -236,6 +236,8 @@ pub(super) fn apply_kill_switch(
     workspace: &mut WatchBotWorkspaceFile,
     enabled: bool,
 ) -> WatchBotWorkspaceFile {
+    let transitioned = workspace.kill_switch != enabled;
+    let mut alerted = false;
     workspace.kill_switch = enabled;
     workspace.updated_at = now_rfc3339();
     for job in &mut workspace.jobs {
@@ -259,22 +261,25 @@ pub(super) fn apply_kill_switch(
                 "글로벌 킬 스위치를 해제하고 런타임을 재개합니다."
             },
         );
-        push_event(
-            &mut job.events,
-            new_event(
-                "system",
-                if enabled { "warning" } else { "info" },
-                None,
-                None,
-                if enabled {
-                    "전체 주문 중지".to_string()
-                } else {
-                    "전체 주문 중지 해제".to_string()
-                },
-                job.config.dry_run,
-                None,
-            ),
+        let mut event = new_event(
+            "system",
+            if enabled { "warning" } else { "info" },
+            None,
+            None,
+            if enabled {
+                "전체 주문 중지".to_string()
+            } else {
+                "전체 주문 중지 해제".to_string()
+            },
+            job.config.dry_run,
+            None,
         );
+        // 한 번의 전환이 작업 수만큼 외부 알림이 되지 않도록 첫 작업 이벤트만 알림 대상으로 둔다.
+        if transitioned && !alerted {
+            event = event.alert("kill_switch");
+            alerted = true;
+        }
+        push_event(&mut job.events, event);
     }
     touch_all_workspace_jobs(workspace);
     workspace.clone()

@@ -222,6 +222,33 @@ pub(super) fn push_event(events: &mut Vec<WatchBotEvent>, event: WatchBotEvent) 
     }
 }
 
+static EVENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 프로세스 단조 증가 이벤트 순번. 로드 시 기존 최대 순번으로 시드(`seed_event_seq`)한다.
+pub(super) fn next_event_seq() -> u64 {
+    EVENT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+pub(super) fn current_event_seq() -> u64 {
+    EVENT_SEQ.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub(super) fn seed_event_seq(max_seen: u64) {
+    EVENT_SEQ.fetch_max(max_seen, std::sync::atomic::Ordering::SeqCst);
+}
+
+impl WatchBotEvent {
+    pub(super) fn alert(mut self, kind: &str) -> Self {
+        self.alert_kind = Some(kind.to_string());
+        self
+    }
+    pub(super) fn with_fill(mut self, price: Option<f64>, quantity: Option<u64>) -> Self {
+        self.price = price;
+        self.quantity = quantity;
+        self
+    }
+}
+
 pub(super) fn new_event(
     kind: &str,
     level: &str,
@@ -231,8 +258,15 @@ pub(super) fn new_event(
     dry_run: bool,
     order_id: Option<String>,
 ) -> WatchBotEvent {
+    let seq = next_event_seq();
     WatchBotEvent {
-        id: format!("evt_{}", Utc::now().timestamp_millis()),
+        id: format!("evt_{}_{}", seq, Utc::now().timestamp_millis()),
+        seq: Some(seq),
+        alert_kind: None,
+        job_id: None,
+        job_name: None,
+        price: None,
+        quantity: None,
         timestamp: now_rfc3339(),
         level: level.to_string(),
         kind: kind.to_string(),

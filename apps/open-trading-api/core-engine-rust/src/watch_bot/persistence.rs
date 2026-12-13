@@ -570,6 +570,15 @@ pub(super) fn load_all_workspaces(data_root: &str) -> WorkspaceLoadReport {
         }
     }
     report.workspaces = unique.into_values().collect();
+    let max_seq = report
+        .workspaces
+        .iter()
+        .flat_map(|w| w.jobs.iter())
+        .flat_map(|j| j.events.iter())
+        .filter_map(|e| e.seq)
+        .max()
+        .unwrap_or(0);
+    super::lifecycle::seed_event_seq(max_seq);
     report
 }
 
@@ -643,6 +652,7 @@ pub(super) fn save_workspace_file_with_head(
         typed_sha256,
         delta_records: 0,
     });
+    super::notifier::after_commit(data_root, workspace);
     Ok(())
 }
 
@@ -1601,6 +1611,7 @@ pub(super) fn save_workspace_file_or_restore_locked(
         tracing::warn!(%error, "workspace durable commit failed; in-memory state restored");
         return Err("작업 저장 실패".to_string());
     }
+    super::notifier::after_commit(data_root, workspace);
     Ok(())
 }
 
