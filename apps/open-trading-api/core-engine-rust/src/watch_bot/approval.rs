@@ -31,6 +31,9 @@ pub(super) enum ApprovalGate {
     Awaiting,
     Rejected,
     Approved(u64),
+    /// Manual-approval job that opted in (`allow_auto_protective_exit`): a hard
+    /// protective exit goes out without a queued approval. Audited separately.
+    ApprovedAutoProtective(u64),
 }
 
 /// Consume the saved approval mode after the ordinary order guards.
@@ -42,9 +45,8 @@ pub(super) fn gate_order(
     signal_key: &str, stock_code: &str, side: &str, quantity: u64,
     is_protective_exit: bool,
 ) -> ApprovalGate {
-    if config.approval_mode == "automatic"
-        || (config.allow_auto_protective_exit && is_protective_exit)
-    { ApprovalGate::Approved(quantity) }
+    if config.approval_mode == "automatic" { ApprovalGate::Approved(quantity) }
+    else if config.allow_auto_protective_exit && is_protective_exit { ApprovalGate::ApprovedAutoProtective(quantity) }
     else { gate_candidate(rows, signal_key, stock_code, side, quantity) }
 }
 

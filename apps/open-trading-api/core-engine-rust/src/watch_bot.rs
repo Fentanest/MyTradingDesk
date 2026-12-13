@@ -58,6 +58,12 @@ mod observation;
 mod observation_inputs;
 mod order_outcome;
 mod order_candle_guard;
+
+/// Test clock shared with the history cache (`TEST_CANDLE_NOW` scope, else `Utc::now()`).
+#[cfg(test)]
+pub(crate) fn test_candle_clock() -> chrono::DateTime<chrono::Utc> {
+    order_candle_guard::now()
+}
 #[cfg(test)]
 #[path = "watch_bot/continuity_coverage_tests.rs"]
 mod continuity_coverage_tests;

@@ -45,6 +45,18 @@ pub(super) fn observe_protection(
     events: &mut Vec<WatchBotEvent>,
     alerted_this_cycle: &mut HashSet<String>,
 ) -> Option<&'static str> {
+    observe_protection_exit(row, config, quote, now, events, alerted_this_cycle).map(|(reason, _)| reason)
+}
+
+/// Same observation, also reporting whether the stop or the target was breached.
+pub(super) fn observe_protection_exit(
+    row: &mut WatchBotStockRuntime,
+    config: &WatchBotJobConfig,
+    quote: Option<&GatewayBatchPrice>,
+    now: chrono::DateTime<Utc>,
+    events: &mut Vec<WatchBotEvent>,
+    alerted_this_cycle: &mut HashSet<String>,
+) -> Option<(&'static str, super::execution_quality::ProtectiveExitKind)> {
     let live = quote.filter(|q| {
         q.price.is_finite()
             && q.price > 0.0
@@ -86,7 +98,7 @@ pub(super) fn observe_protection(
             config.dry_run, None));
     }
     live.and_then(|q| {
-        super::execution_quality::protective_exit_reason(
+        super::execution_quality::protective_exit(
             row.strategy_qty.unwrap_or_default(),
             q.price,
             config.protective_stop_price,
@@ -213,7 +225,11 @@ mod tests {
                 let enabled = enabled.clone(); let non_get = non_get.clone();
                 async move {
                     if request.method() != axum::http::Method::GET { non_get.fetch_add(1, Ordering::SeqCst); }
-                    let value = if request.uri().path() == "/api/markets/realtime/prices" {
+                    let value = if request.uri().path().contains("/history-cache/") {
+                        // Fresh previous-session daily bar (W8-a: dry-run needs a verified bar;
+                        // the stale-bar block is asserted in w1_safety_tests).
+                        super::super::w1_safety_tests::previous_day_history(request.uri(), Some(90.0))
+                    } else if request.uri().path() == "/api/markets/realtime/prices" {
                         serde_json::json!({"quotes": if enabled.load(Ordering::SeqCst) {
                             vec![serde_json::json!({"code":"005930", "price":90.0, "recv_ts":Utc::now().timestamp_millis()})]
                         } else { vec![] }})
@@ -233,15 +249,8 @@ mod tests {
             .with_timezone(&crate::util::kst_offset())
             .date_naive();
         let previous = today.pred_opt().unwrap();
-        let entries = vec![
-            crate::candle_expectations::tests::ordinary("kr", "krx", previous),
-            crate::candle_expectations::tests::entry(
-                "kr",
-                "krx",
-                today,
-                crate::candle_expectations::CalendarState::ConfirmedClosed,
-            ),
-        ];
+        let entries = super::super::w1_safety_tests::fixture_calendar();
+        crate::wts_calendar::write_fixture(&root, entries.clone());
         std::fs::write(
             root.join("shared/market-calendar/market-ledger.json"),
             serde_json::to_vec(&serde_json::json!({

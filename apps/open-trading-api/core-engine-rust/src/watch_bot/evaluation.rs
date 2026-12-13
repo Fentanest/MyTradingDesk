@@ -1739,8 +1739,8 @@ impl WatchBotManager {
                         .filter(|value| *value > 0);
                 }
                 row.holding_qty = Some(decision_holding_qty);
-                let protective_reason = if protection_only {
-                    super::freshness::observe_protection(
+                let protective_exit = if protection_only {
+                    super::freshness::observe_protection_exit(
                         row,
                         &updated.config,
                         price_map.get(&normalized_code),
@@ -1751,6 +1751,7 @@ impl WatchBotManager {
                 } else {
                     None
                 };
+                let protective_reason = protective_exit.map(|(reason, _)| reason);
                 // An orphan cancellation uses the same journal and proof,
                 // but carries no decision-input expiry.
                 if !updated.config.dry_run && decision_holding_qty == 0
@@ -2214,7 +2215,7 @@ impl WatchBotManager {
                     &signal.reason, &protect_config, protect_bull, decision_holding_qty, price_is_live,
                     force_exit_due, protective_reason, long_horizon_exit);
                 let take_profit_exit = !force_exit_due
-                    && protective_reason == Some(crate::graph_runtime::risk_policy::PROTECTIVE_TAKE_PROFIT_REASON);
+                    && matches!(protective_exit, Some((_, super::execution_quality::ProtectiveExitKind::TakeProfit)));
                 if let OrderDecision::Ready { side: Side::Sell, signal_label: label @ ("PROTECTIVE_SELL" | "FORCE_SELL"), .. } = &order_decision {
                     signal_key = super::protect_ledger::protective_signal_key(
                         label, take_profit_exit, candle_ts, decision_holding_qty, &updated.fills, &stock_code);
@@ -2970,10 +2971,7 @@ impl WatchBotManager {
                 }
                 // Freeze the evaluated candle expiry before any broker venue
                 // lookup. Every later wait and every child uses the same bound.
-                // N7-F/F1: a dry-run quote-only protection pass never waits for
-                // candle history (no history fetch, no freshness gate).
-                let quote_only_dry_run = updated.config.dry_run && protection_only;
-                let candle_inputs = if protection_only && !quote_only_dry_run {
+                let candle_inputs = if protection_only {
                     let readiness = if primary_minute_grid.is_some() {
                         if let Some(view) = minute_views.get(&candidate.stock_code) { view.clone() } else {
                             let view = minute_for(&candidate.stock_code, history_deadline).await;
@@ -2990,27 +2988,21 @@ impl WatchBotManager {
                 } else {
                     candidate.candle_inputs.clone()
                 };
-                let input_check = if quote_only_dry_run {
-                    Ok(i64::MAX)
-                } else {
-                    candle_inputs.valid_until(
-                        &state.data_root, &candidate.stock_code, candle_session,
-                        super::order_candle_guard::now(),
-                    )
-                };
+                let input_check = candle_inputs.valid_until(
+                    &state.data_root, &candidate.stock_code, candle_session,
+                    super::order_candle_guard::now(),
+                );
                 if let Err(reason) = input_check.clone() {
-                    if !(updated.config.dry_run && protection_only) {
-                        // A blocked attempt must not start the cooldown clock.
-                        let previous_attempt = row.last_attempt_at.clone();
-                        record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
-                        row.last_attempt_at = previous_attempt;
-                        push_event(&mut updated.events, new_event("risk", "warning",
-                            Some(&row.code), Some(&row.name), reason, updated.config.dry_run, None));
-                        if matches!(candidate.side, Side::Buy) {
-                            remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
-                        }
-                        continue;
+                    // A blocked attempt must not start the cooldown clock.
+                    let previous_attempt = row.last_attempt_at.clone();
+                    record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
+                    row.last_attempt_at = previous_attempt;
+                    push_event(&mut updated.events, new_event("risk", "warning",
+                        Some(&row.code), Some(&row.name), reason, updated.config.dry_run, None));
+                    if matches!(candidate.side, Side::Buy) {
+                        remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);
                     }
+                    continue;
                 }
                 if updated.config.dry_run {
                     row.last_attempt_at = Some(now_rfc3339());
@@ -3608,23 +3600,24 @@ impl WatchBotManager {
                     super::approval::ApprovalGate::Rejected => continue,
                     super::approval::ApprovalGate::Approved(approved) => {
                         quantity = quantity.min(approved);
-                        if updated.config.approval_mode != "automatic" {
-                            push_event(
-                                &mut updated.events,
-                                new_event(
-                                    "approval",
-                                    "warning",
-                                    Some(&row.code),
-                                    Some(&row.name),
-                                    format!(
-                                        "수동 승인 예외(자동 보호 청산 옵션): {} {}주를 승인 없이 전송합니다.",
-                                        candidate.signal_label, quantity
-                                    ),
-                                    false,
-                                    None,
+                    }
+                    super::approval::ApprovalGate::ApprovedAutoProtective(approved) => {
+                        quantity = quantity.min(approved);
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "approval",
+                                "warning",
+                                Some(&row.code),
+                                Some(&row.name),
+                                format!(
+                                    "수동 승인 예외(자동 보호 청산 옵션): {} {}주를 승인 없이 전송합니다.",
+                                    candidate.signal_label, quantity
                                 ),
-                            );
-                        }
+                                false,
+                                None,
+                            ),
+                        );
                     }
                 }
                 // The cooldown clock starts only once the order has passed the

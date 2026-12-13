@@ -42,13 +42,31 @@ fn w1_manual_approval_holds_protective_exit_by_default_and_bypasses_only_with_op
             let mut rows = Vec::new();
             let gate = gate_order(&config, &mut rows, &format!("k-{label}-{allow}"), "005930",
                 if *label == "BUY" { "BUY" } else { "SELL" }, 5, *protective);
-            let bypassed = matches!(gate, ApprovalGate::Approved(5));
+            let bypassed = matches!(gate, ApprovalGate::ApprovedAutoProtective(5));
             assert_eq!(bypassed, expect_bypass && *protective, "{label} allow={allow}");
             if !bypassed {
                 assert!(matches!(gate, ApprovalGate::Awaiting), "{label} allow={allow}");
             }
         }
     }
+}
+
+// A BUY the user approved in the queue is plain `Approved`: it must never be
+// reported as the audited auto-protective exception.
+#[test]
+fn w1_queue_approved_buy_is_approved_not_auto_protective() {
+    use approval::{decide_candidate, gate_order, ApprovalGate};
+    for allow in [false, true] {
+        let config = manual_config(allow);
+        let mut rows = Vec::new();
+        assert!(matches!(gate_order(&config, &mut rows, "buy-key", "005930", "BUY", 5, false), ApprovalGate::Awaiting));
+        let id = rows[0].id.clone();
+        decide_candidate(&mut rows, &id, "approve", Some(5), None).unwrap();
+        assert!(matches!(gate_order(&config, &mut rows, "buy-key", "005930", "BUY", 5, false), ApprovalGate::Approved(5)), "allow={allow}");
+    }
+    let mut automatic = manual_config(false);
+    automatic.approval_mode = "automatic".into();
+    assert!(matches!(gate_order(&automatic, &mut Vec::new(), "k", "005930", "BUY", 5, false), ApprovalGate::Approved(5)));
 }
 
 #[test]
@@ -58,6 +76,90 @@ fn w1_allow_auto_protective_exit_defaults_false_for_legacy_json() {
     assert!(!legacy.allow_auto_protective_exit);
     let on: WatchBotJobConfig = manual_config(true);
     assert!(on.allow_auto_protective_exit);
+}
+
+fn kst_today() -> chrono::NaiveDate {
+    chrono::Utc::now().with_timezone(&crate::util::kst_offset()).date_naive()
+}
+
+/// Calendar fixture shared with the `freshness` tests: ordinary weekdays plus the
+/// previous calendar day, weekends closed, today ConfirmedClosed (N2 §3).
+pub(super) fn fixture_calendar() -> Vec<crate::candle_expectations::MarketCalendarEntry> {
+    use chrono::Datelike;
+    let today = kst_today();
+    let previous = today.pred_opt().unwrap();
+    let mut entries = Vec::new();
+    let mut date = today - chrono::Duration::days(400);
+    while date <= today {
+        entries.push(if date == today {
+            crate::candle_expectations::tests::entry("kr", "krx", date, crate::candle_expectations::CalendarState::ConfirmedClosed)
+        } else if date == previous || date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry("kr", "krx", date, crate::candle_expectations::CalendarState::ConfirmedClosed)
+        });
+        date = date.succ_opt().unwrap();
+    }
+    // The J session date rolls to the next trading day after the close, so the
+    // following fortnight needs calendar rows too.
+    for ahead in 1..=14 {
+        let date = today + chrono::Duration::days(ahead);
+        entries.push(if date.weekday().num_days_from_monday() < 5 {
+            crate::candle_expectations::tests::ordinary("kr", "krx", date)
+        } else {
+            crate::candle_expectations::tests::entry("kr", "krx", date, crate::candle_expectations::CalendarState::ConfirmedClosed)
+        });
+    }
+    entries
+}
+
+/// Mock `/history-cache/` answer: one daily row per ordinary day of the requested
+/// window (the bars the calendar expects) when `close` is given, else none.
+pub(super) fn previous_day_history(uri: &axum::http::Uri, close: Option<f64>) -> serde_json::Value {
+    use chrono::Datelike;
+    let today = kst_today();
+    let previous = today.pred_opt().unwrap();
+    let (mut from, mut to) = (String::new(), String::from("99999999"));
+    for part in uri.query().unwrap_or("").split('&') {
+        if let Some(v) = part.strip_prefix("from=") { from = v.replace('-', ""); }
+        if let Some(v) = part.strip_prefix("to=") { to = v.replace('-', ""); }
+    }
+    let mut rows = Vec::new();
+    if let Some(c) = close {
+        let mut date = previous;
+        for _ in 0..40 {
+            let text = date.format("%Y%m%d").to_string();
+            if (date == previous || date.weekday().num_days_from_monday() < 5)
+                && from.as_str() <= text.as_str() && text.as_str() <= to.as_str() {
+                rows.push(serde_json::json!({"stck_bsop_date":text,"stck_oprc":c,"stck_hgpr":c,"stck_lwpr":c,"stck_clpr":c,"acml_vol":10}));
+            }
+            date -= chrono::Duration::days(1);
+        }
+    }
+    rows.reverse();
+    serde_json::json!({"rt_cd":"0","output2":rows})
+}
+
+/// Daily rows for every weekday of the requested window up to `last` (`%Y%m%d`).
+pub(super) fn fresh_daily_history(uri: &axum::http::Uri, last: &str, close: f64) -> serde_json::Value {
+    use chrono::Datelike;
+    let (mut from, mut to) = (String::new(), String::from("99999999"));
+    for part in uri.query().unwrap_or("").split('&') {
+        if let Some(v) = part.strip_prefix("from=") { from = v.replace('-', ""); }
+        if let Some(v) = part.strip_prefix("to=") { to = v.replace('-', ""); }
+    }
+    let end = chrono::NaiveDate::parse_from_str(last, "%Y%m%d").unwrap();
+    let mut rows = Vec::new();
+    let mut date = end;
+    for _ in 0..30 {
+        let text = date.format("%Y%m%d").to_string();
+        if date.weekday().num_days_from_monday() < 5 && from.as_str() <= text.as_str() && text.as_str() <= to.as_str() {
+            rows.push(serde_json::json!({"stck_bsop_date":text,"stck_oprc":close,"stck_hgpr":close,"stck_lwpr":close,"stck_clpr":close,"acml_vol":10}));
+        }
+        date -= chrono::Duration::days(1);
+    }
+    rows.reverse();
+    serde_json::json!({"rt_cd":"0","output2":rows})
 }
 
 struct Harness {
@@ -72,6 +174,7 @@ struct Harness {
 /// `fresh_candle_close`: Some(c) writes a fresh previous-day D bar closing at `c`;
 /// None leaves only stale bars.
 async fn harness(fresh_candle_close: Option<f64>) -> Harness {
+    let history_close = fresh_candle_close;
     let tmp = crate::test_temp::TestTempDir::new("w1-safety");
     let root = tmp.path().to_path_buf();
     let quote = Arc::new(std::sync::Mutex::new(None::<f64>));
@@ -84,7 +187,9 @@ async fn harness(fresh_candle_close: Option<f64>) -> Harness {
             let non_get = non_get.clone();
             async move {
                 if request.method() != axum::http::Method::GET { non_get.fetch_add(1, Ordering::SeqCst); }
-                let value = if request.uri().path() == "/api/markets/realtime/prices" {
+                let value = if request.uri().path().contains("/history-cache/") {
+                    previous_day_history(request.uri(), history_close)
+                } else if request.uri().path() == "/api/markets/realtime/prices" {
                     let q = *quote.lock().unwrap();
                     serde_json::json!({"quotes": q.map(|p| vec![serde_json::json!(
                         {"code":"005930","price":p,"recv_ts":chrono::Utc::now().timestamp_millis()})]).unwrap_or_default()})
@@ -100,11 +205,8 @@ async fn harness(fresh_candle_close: Option<f64>) -> Harness {
     std::fs::create_dir_all(root.join("candle-store/krx/D")).unwrap();
     let today = chrono::Utc::now().with_timezone(&crate::util::kst_offset()).date_naive();
     let previous = today.pred_opt().unwrap();
-    let entries = vec![
-        crate::candle_expectations::tests::ordinary("kr", "krx", previous),
-        crate::candle_expectations::tests::entry("kr", "krx", today,
-            crate::candle_expectations::CalendarState::ConfirmedClosed),
-    ];
+    let entries = fixture_calendar();
+    crate::wts_calendar::write_fixture(&root, entries.clone());
     std::fs::write(root.join("shared/market-calendar/market-ledger.json"),
         serde_json::to_vec(&serde_json::json!({"schema_version":2,
             "generated_at":chrono::Utc::now().to_rfc3339(),"entries":entries})).unwrap()).unwrap();
@@ -161,6 +263,22 @@ async fn run(h: &Harness, job: WatchBotPersistedJob) -> WatchBotPersistedJob {
         workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN), workspace);
     manager.evaluate_job_once(h.state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, &id)
         .await.unwrap();
+    let snapshot = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).await;
+    snapshot.jobs.into_iter().find(|j| j.config.id == id).unwrap()
+}
+
+/// Re-enter the position in place (same workspace, same persisted revision) and
+/// evaluate once more.
+async fn reenter_and_run_again(h: &Harness, id: &str, qty: u64) -> WatchBotPersistedJob {
+    let manager = h.state.watch_bot.clone();
+    {
+        let mut inner = manager.inner.lock().await;
+        let workspace = inner.workspaces.get_mut(&workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN)).unwrap();
+        let job = workspace.jobs.iter_mut().find(|j| j.config.id == id).unwrap();
+        job.stocks[0].strategy_qty = Some(qty);
+        save_workspace_file_with_head(&h.state.data_root, workspace).unwrap();
+    }
+    manager.evaluate_job_once(h.state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, id).await.unwrap();
     let snapshot = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).await;
     snapshot.jobs.into_iter().find(|j| j.config.id == id).unwrap()
 }
@@ -226,17 +344,69 @@ fn w1_protective_signal_key_is_not_a_constant_hold_zero() {
 // B4: absolute stop bypasses manual approval (with the option), absolute take-profit never.
 #[test]
 fn w1_absolute_stop_bypasses_manual_approval_but_take_profit_waits() {
-    use crate::graph_runtime::risk_policy::{PROTECTIVE_STOP_REASON, PROTECTIVE_TAKE_PROFIT_REASON};
-    let stop = execution_quality::protective_exit_reason(10, 94.0, Some(95.0), Some(110.0));
-    let target = execution_quality::protective_exit_reason(10, 111.0, Some(95.0), Some(110.0));
-    assert_eq!(stop, Some(PROTECTIVE_STOP_REASON));
-    assert_eq!(target, Some(PROTECTIVE_TAKE_PROFIT_REASON));
+    use execution_quality::{protective_exit, ProtectiveExitKind};
+    let stop = protective_exit(10, 94.0, Some(95.0), Some(110.0)).map(|(_, kind)| kind);
+    let target = protective_exit(10, 111.0, Some(95.0), Some(110.0)).map(|(_, kind)| kind);
+    assert_eq!(stop, Some(ProtectiveExitKind::Stop));
+    assert_eq!(target, Some(ProtectiveExitKind::TakeProfit));
+    assert_eq!(protective_exit(10, 100.0, Some(95.0), Some(110.0)), None);
     let config = manual_config(true);
-    for (reason, expect_auto) in [(stop, true), (target, false)] {
-        let tp = reason == Some(PROTECTIVE_TAKE_PROFIT_REASON);
+    for (kind, expect_auto) in [(stop, true), (target, false)] {
+        let tp = kind == Some(ProtectiveExitKind::TakeProfit);
         let hard = protect_ledger::is_hard_protective_exit(Side::Sell, false, "PROTECTIVE_SELL", "x", tp);
         let mut rows = Vec::new();
         let gate = approval::gate_order(&config, &mut rows, "k", "005930", "SELL", 10, hard);
-        assert_eq!(matches!(gate, approval::ApprovalGate::Approved(10)), expect_auto, "{reason:?}");
+        assert_eq!(matches!(gate, approval::ApprovalGate::ApprovedAutoProtective(10)), expect_auto, "{kind:?}");
     }
+}
+
+// Cycle level: an ordinary strategy SELL still waits out the cooldown, and the same
+// job without a recent attempt does fill (so the skip is the cooldown, nothing else).
+#[tokio::test]
+async fn w1_ordinary_sell_keeps_cooldown_in_a_real_cycle() {
+    let no_stop = |extra: serde_json::Value| { let mut v = serde_json::json!({"config":{"protective_stop_price":null}}); merge(&mut v, extra); v };
+    let recent = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+    let h = harness(Some(90.0)).await;
+    *h.quote.lock().unwrap() = Some(100.0);
+    let cooling = run(&h, job("w1-sell-cool", "sell", no_stop(serde_json::json!({"stocks":[{"code":"005930","strategy_qty":10,"last_attempt_at":recent}]})))).await;
+    assert!(cooling.fills.is_empty(), "ordinary SELL must wait out the cooldown: {:?}", cooling.events);
+    h.server.abort();
+    let h = harness(Some(90.0)).await;
+    *h.quote.lock().unwrap() = Some(100.0);
+    let free = run(&h, job("w1-sell-free", "sell", no_stop(serde_json::json!({})))).await;
+    assert_eq!(free.fills.len(), 1, "control without cooldown must fill: {:?}", free.events);
+    h.server.abort();
+}
+
+// B2 cycle level: after a first protective exit and a re-entry, the second
+// PROTECTIVE_SELL is not swallowed by the constant HOLD:0 duplicate key.
+#[tokio::test]
+async fn w1_second_protective_sell_after_reentry_fills_in_a_real_cycle() {
+    let h = harness(Some(90.0)).await;
+    *h.quote.lock().unwrap() = Some(90.0);
+    let first = run(&h, job("w1-twice", "buy", serde_json::json!({}))).await;
+    assert_eq!(first.fills.len(), 1, "{:?}", first.events);
+    let first_key = first.stocks[0].last_processed_signal_key.clone().unwrap();
+    assert!(!first_key.starts_with("HOLD"), "{first_key}");
+    // Re-entered position (10 shares again), same price breach.
+    let second = reenter_and_run_again(&h, "w1-twice", 10).await;
+    assert_eq!(second.fills.len(), 2, "second protective exit must not be deduplicated: {:?}", second.events);
+    assert_ne!(second.stocks[0].last_processed_signal_key.as_deref(), Some(first_key.as_str()));
+    h.server.abort();
+}
+
+// W8-a boundary (the counterpart of the N7-F tests in freshness.rs, which run on a
+// FRESH bar): with a STALE bar a live quote through the stop still must not produce a
+// dry-run protective fill. Quote-only protection is not exempt from the candle gate.
+#[tokio::test]
+async fn w1_w8a_dry_run_stale_candles_block_quote_protection_sell() {
+    let h = harness(None).await;
+    *h.quote.lock().unwrap() = Some(90.0); // below the 95 stop
+    let after = run(&h, job("w1-w8a", "buy", serde_json::json!({}))).await;
+    assert!(after.fills.is_empty(), "{:?}", after.events);
+    assert_eq!(after.runtime.total_dry_runs, 0);
+    assert!(after.stocks[0].last_attempt_at.is_none(), "blocked attempt must not start cooldown");
+    assert!(after.events.iter().any(|e| e.dry_run && e.message.contains("봉 신선도 미확인")), "{:?}", after.events);
+    assert_eq!(h.non_get.load(Ordering::SeqCst), 0);
+    h.server.abort();
 }

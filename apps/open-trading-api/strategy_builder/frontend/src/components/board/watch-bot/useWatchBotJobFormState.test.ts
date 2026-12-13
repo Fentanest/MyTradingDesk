@@ -832,6 +832,7 @@ test("validateWatchBotJobForm: 50 stocks pass, 51 blocked with count and limit",
   const over = validateWatchBotJobForm(validInput({ stockCount: 51 })).stocks ?? "";
   assert.match(over, /최대 50종목/);
   assert.match(over, /51종목/);
+});
 
 test("U1 allow_auto_protective_exit: 기본 false, 수동 승인에서만 켜진 값이 페이로드로 간다", () => {
   const serialize = (values: ReturnType<typeof buildInitialFormState>) =>
