@@ -361,19 +361,51 @@ pub(super) fn validate_minute_reproducibility_activation(
         _ => ("kr", Some(session)),
     };
     let interval = config.signal_timeframe.as_str();
-    match resolve_job_runtime(state, config)? {
+    let runtime = resolve_job_runtime(state, config)?;
+    match &runtime {
         ResolvedJobRuntime::Graph(plan) => crate::c1_preparation::preparation::validate_minute_reproducibility(
-            interval, market, venue, [None, None], Some(&plan),
-        ),
+            interval, market, venue, [None, None], Some(plan),
+        )?,
         ResolvedJobRuntime::Legacy { entry, trading, exit, .. } => {
             crate::c1_preparation::preparation::validate_minute_reproducibility(
                 interval, market, venue, [entry.as_ref(), trading.as_ref()], None,
             )?;
             crate::c1_preparation::preparation::validate_minute_reproducibility(
                 interval, market, venue, [exit.as_ref(), None], None,
-            )
+            )?;
         }
     }
+    // The rule table's bars are only part of what a cycle asks for: the run-time minimum
+    // adds the indicator's own warmup, and the history store keeps `MAX_BARS` minute bars.
+    // Compute exactly the numbers the cycle will use so save/start refuse what it would
+    // refuse on every cycle (e.g. `ema(240)`: table 1932, run-time 2049+).
+    let limit = crate::history_cache::MAX_BARS;
+    let too_many = |what: &str, bars: usize| {
+        format!(
+            "MINUTE_REPRODUCIBILITY: {what}에 필요한 분봉이 {bars}개로 보관 상한 {limit}개를 넘습니다. 기간을 줄이거나 지표 설정을 낮추세요."
+        )
+    };
+    if crate::candle_time::minute_ncnt(interval).is_some() {
+        let bars = super::history::runtime_minimum(&runtime, config)?;
+        if bars > limit {
+            return Err(too_many("전략", bars));
+        }
+    }
+    if let ResolvedJobRuntime::Graph(plan) = &runtime {
+        let line = super::history::minute_line_for_session(session);
+        for series in crate::graph_runtime::model::collect_indicator_series_refs(plan, interval) {
+            if crate::candle_time::minute_ncnt(&series.timeframe).is_none()
+                || (series.target == "self" && series.timeframe == interval)
+            {
+                continue;
+            }
+            let bars = super::history::graph_minimum_line(plan, interval, &series.target, &series.timeframe, line)?;
+            if bars > limit {
+                return Err(too_many(&format!("보조 시리즈 {}@{}", series.target, series.timeframe), bars));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Disabled jobs remain editable. This gate is called only at activation/run

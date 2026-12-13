@@ -431,18 +431,22 @@ mod tests {
         .unwrap();
         for (rule, protective) in [
             ("stop_loss", true),
-            ("trailing_stop", true),
             ("break_even", true),
+            ("trailing_stop", true),
             ("take_profit", true),
+            ("time_window_guard", true),
         ] {
             let mut plan = fixture("self");
             plan.nodes.get_mut("risk").unwrap().data.insert("rule".into(), json!(rule));
             plan.risk.trailing_stop_pct = Some(5.0);
             plan.risk.break_even_pct = Some(1.0);
             plan.risk.take_profit_pct = Some(5.0);
+            plan.nodes.get_mut("risk").unwrap().data.extend([("after".to_string(), json!("10:00")), ("before".to_string(), json!("15:20"))]);
             let rows = if rule == "take_profit" { [Candle::new(1, 120.0, 121.0, 119.0, 120.0, 1.0)] } else { rows };
             if rule == "take_profit" {
-                // a plain take profit keeps ordinary precedence: no competing Buy
+                // a plain take profit keeps ordinary exit precedence (the other rules are
+                // F20 risk-first and win over the competing Buy kept in this plan): no
+                // competing Buy, only the gate-exempt flag is checked
                 plan.outgoing.get_mut("indicator").unwrap().clear();
                 plan.nodes.get_mut("buy").unwrap().kind = "trigger".into();
             }

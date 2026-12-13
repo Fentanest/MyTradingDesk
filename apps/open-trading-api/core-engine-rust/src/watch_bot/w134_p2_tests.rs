@@ -259,3 +259,34 @@ fn save_time_refusal_and_runtime_minimum_agree() {
     daily.nodes.get_mut("i").unwrap().data.insert("series_timeframe".into(), serde_json::json!("1d"));
     assert!(validate_minute_reproducibility("1d", "kr", Some("J"), [None, None], Some(&daily)).is_ok());
 }
+
+/// The save/start check and the cycle agree at the `MAX_BARS` edge: `ema(240)` is below the
+/// ceiling in the rule table alone but the cycle asks for the indicator's own warmup on top.
+#[tokio::test]
+async fn max_bars_edge_is_refused_identically_at_save_start_and_in_the_cycle() {
+    let test_temp = crate::test_temp::TestTempDir::new("w134-max-bars");
+    let root = test_temp.path().to_path_buf();
+    let state = std::sync::Arc::new(crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:0"));
+    for (period, refused) in [(200, false), (240, true)] {
+        let job = minute_graph_job("ema", serde_json::json!({"period": period}));
+        let table = crate::c1_preparation::requirements::minute_reproducibility_bars(
+            "ema", &[period as f64], crate::c1_preparation::requirements::MinuteLine::KrKrx, 5,
+        );
+        if refused {
+            assert!(table.is_ok(), "the rule table alone passes ema({period})");
+        }
+        let save = decision::validate_minute_reproducibility_activation(&state, &job.config);
+        let runtime = decision::resolve_job_runtime(&state, &job.config).unwrap();
+        let minimum = super::history::runtime_minimum(&runtime, &job.config).unwrap();
+        let cycle = super::history::fetch(
+            &state, "005930", "self", "5m", "J", chrono::Utc::now(), minimum, None,
+        )
+        .await;
+        let cycle_refused = cycle.as_ref().is_err_and(|e| e.contains("과거 봉 한도로 준비 불가"));
+        assert_eq!(save.is_err(), refused, "ema({period}) save/start: {save:?} (cycle needs {minimum})");
+        assert_eq!(cycle_refused, refused, "ema({period}) cycle: {cycle:?} (needs {minimum})");
+        if refused {
+            assert!(save.unwrap_err().contains("상한"));
+        }
+    }
+}
