@@ -4,6 +4,8 @@
 
 use super::*;
 
+pub(super) const BLOCKED_KIND_KEY: &str = "__c1_blocked_kind";
+
 fn block_downstream(plan: &RuntimeGraphPlan, initial: HashSet<String>) -> RuntimeGraphPlan {
     let mut guarded = plan.clone();
     let mut blocked = initial;
@@ -19,6 +21,8 @@ fn block_downstream(plan: &RuntimeGraphPlan, initial: HashSet<String>) -> Runtim
     // an implicit root. A trigger node has no predicate or state side effect.
     for id in blocked {
         if let Some(node) = guarded.nodes.get_mut(&id) {
+            // Remember what the node was so the Explain record can say "error", not "unmet".
+            node.data.insert(BLOCKED_KIND_KEY.to_string(), Value::String(node.kind.clone()));
             node.kind = "trigger".to_string();
             guarded.entrypoints.retain(|entry| entry.id != id);
         }

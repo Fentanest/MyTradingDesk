@@ -51,6 +51,7 @@ mod gateway;
 mod gateway_reconcile;
 mod gateway_types;
 mod helpers;
+mod indicator_series;
 pub(crate) mod history;
 mod ledger;
 mod lifecycle;

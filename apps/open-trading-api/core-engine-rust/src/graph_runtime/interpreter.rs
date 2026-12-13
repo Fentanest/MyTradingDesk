@@ -17,6 +17,7 @@ use crate::{
 };
 
 use super::{
+    explain::{ConditionTrace, ExplainCollector, ExplainIndicatorValue, SignalExplain},
     expression::{eval_to_tri, eval_to_value, ExpressionContext},
     model::{
         node_series_ref, RuntimeGraphNode, RuntimeGraphPlan, RuntimeRiskSettings,
@@ -86,6 +87,8 @@ pub struct RuntimeGraphSignal {
     pub reason: String,
     pub immediate_state_updates: BTreeMap<String, Value>,
     pub post_fill_state_updates: BTreeMap<String, Value>,
+    /// Opt-in decision record (only the explained live evaluation fills it).
+    pub explain: Option<SignalExplain>,
 }
 
 /// One immutable cause for a graph evaluation. Polling is deliberately not an
@@ -1207,10 +1210,12 @@ fn evaluate_scoped_condition_node(
 ) -> Result<bool, String> {
     evaluate_scoped_condition_tri(
         node, plan, candles, indicator_cache, state, series_context, fundamentals, replay_alignment,
+        None,
     )
     .map(|value| value == Some(true))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_scoped_condition_tri(
     node: &RuntimeGraphNode,
     plan: &RuntimeGraphPlan,
@@ -1220,6 +1225,7 @@ fn evaluate_scoped_condition_tri(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
+    trace: Option<&mut ConditionTrace>,
 ) -> Result<Option<bool>, String> {
     let base_decisions = replay_alignment.map(|(axis, _)| axis).unwrap_or(candles);
     let original_base = candles;
@@ -1227,10 +1233,16 @@ fn evaluate_scoped_condition_tri(
     let Some(series_ref) = auxiliary_closed_offset_ref(node, base_timeframe) else {
         return evaluate_condition_tri(
             node, candles, indicator_cache, state, &plan.params, series_context, fundamentals,
-            replay_alignment.map(|(axis, _)| axis),
+            replay_alignment.map(|(axis, _)| axis), trace,
         );
     };
     let Some(source) = series_context.and_then(|context| context.series.get(&series_ref)) else {
+        if let Some(trace) = trace {
+            trace.error = Some(format!(
+                "보조 시계열 {}/{} 자료가 없습니다",
+                series_ref.target, series_ref.timeframe
+            ));
+        }
         return Ok(None);
     };
     let end = base_decisions.last().map(|c| c.ts).unwrap_or(i64::MIN);
@@ -1254,7 +1266,7 @@ fn evaluate_scoped_condition_tri(
         .map(|rows| &rows[..candles.len()]).unwrap_or(candles);
     evaluate_condition_tri(
         node, original_source, &scoped_cache, state, &plan.params, series_context, fundamentals,
-        Some(candles),
+        Some(candles), trace,
     )
 }
 
@@ -1269,13 +1281,14 @@ fn evaluate_condition_node(
     fundamentals: &BTreeMap<String, f64>,
 ) -> Result<bool, String> {
     evaluate_condition_tri(node, candles, indicator_cache, state, params,
-        series_context, fundamentals, None)
+        series_context, fundamentals, None, None)
         .map(|value| value == Some(true))
 }
 
 /// Kleene result: `Some(bool)` or `None` (unknown: NaN, missing history, missing data).
 /// `negate` wraps the whole result including `temporal`, but unknown stays unknown, so
 /// `NOT(unknown)` can never open a position.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_condition_tri(
     node: &RuntimeGraphNode,
     candles: &[Candle],
@@ -1285,9 +1298,11 @@ fn evaluate_condition_tri(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     alignment: Option<&[Candle]>,
+    trace: Option<&mut ConditionTrace>,
 ) -> Result<Option<bool>, String> {
     let result = evaluate_condition_core(
         node, candles, indicator_cache, state, params, series_context, fundamentals, alignment,
+        trace,
     )?;
     let negate = node.data.get("negate").and_then(Value::as_bool) == Some(true);
     Ok(result.map(|value| value ^ negate))
@@ -1307,6 +1322,22 @@ fn slope_series(values: &[f64], n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Short operand description for the Explain panel (`rsi14`, `close`, `70`).
+fn operand_label(data: &Map<String, Value>, prefix: &str) -> String {
+    let field = |suffix: &str| read_string(data, &format!("{prefix}_{suffix}")).unwrap_or_default();
+    match field("type").as_str() {
+        "indicator" => field("indicator_alias"),
+        "price" => if field("price_field").is_empty() { "close".to_string() } else { field("price_field") },
+        "fundamental" => field("fundamental_field"),
+        "session" => field("session_field"),
+        "event" => format!("event.{}", field("event_field")),
+        "value" => data.get(&format!("{prefix}_value")).and_then(value_as_f64)
+            .map(|v| v.to_string()).unwrap_or_else(|| field("value")),
+        other => other.to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn evaluate_condition_core(
     node: &RuntimeGraphNode,
     candles: &[Candle],
@@ -1316,13 +1347,29 @@ fn evaluate_condition_core(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     alignment: Option<&[Candle]>,
+    mut trace: Option<&mut ConditionTrace>,
 ) -> Result<Option<bool>, String> {
+    // Records why a condition is unknown (the verdict stays `None`; nothing is decided).
+    macro_rules! cannot_judge {
+        ($reason:expr) => {{
+            if let Some(trace) = trace.as_deref_mut() {
+                trace.error = Some($reason.to_string());
+            }
+            return Ok(None);
+        }};
+    }
     let mode = read_string(&node.data, "mode").unwrap_or_else(|| "condition".to_string());
     if mode == "expression" {
         let expression = read_string(&node.data, "expression")
             .ok_or_else(|| format!("수식 조건 {}이(가) 비어 있습니다", node.title))?;
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.operator = Some("expression".to_string());
+            trace.left_label = expression.clone();
+        }
         let cursor = if candles.is_empty() { 0 } else {
-            let Some(cursor) = condition_cursor_index(&node.data, candles) else { return Ok(None); };
+            let Some(cursor) = condition_cursor_index(&node.data, candles) else {
+                cannot_judge!("평가할 봉이 부족합니다(조건의 봉 오프셋이 보유 봉 수보다 큼)");
+            };
             cursor
         };
         return eval_to_tri(
@@ -1340,8 +1387,17 @@ fn evaluate_condition_core(
     let normalized_operator = crate::parser::normalization::operator_normalization(
         &serde_yaml::Value::from(read_string(&node.data, "operator").unwrap_or_default()), &node.id)?;
     let operator = normalized_operator.as_str().unwrap();
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.operator = Some(operator.to_string());
+        trace.left_label = operand_label(&node.data, "left");
+        trace.right_label = if operator == "between" {
+            format!("{} ~ {}", operand_label(&node.data, "low"), operand_label(&node.data, "high"))
+        } else {
+            operand_label(&node.data, "right")
+        };
+    }
     if candles.is_empty() {
-        return Ok(None);
+        cannot_judge!("평가할 봉이 없습니다");
     }
     let scalar_operand = |prefix: &str| -> Option<&Value> {
         match read_string(&node.data, &format!("{prefix}_type"))?.as_str() {
@@ -1359,10 +1415,10 @@ fn evaluate_condition_core(
         || scalar_right.is_some_and(|value| value_as_f64(value).is_none());
     if has_text_scalar {
         let Some(left) = scalar_left else {
-            return Ok(None);
+            cannot_judge!("왼쪽 값이 없습니다");
         };
         let Some(right) = scalar_right else {
-            return Ok(None);
+            cannot_judge!("오른쪽 값이 없습니다");
         };
         return Ok(Some(operator == "equal"
             && match (left.as_str(), right.as_str()) {
@@ -1467,8 +1523,13 @@ fn evaluate_condition_core(
         }
     };
     let Some(index) = condition_cursor_index(&node.data, candles) else {
-        return Ok(None);
+        cannot_judge!("평가할 봉이 부족합니다(조건의 봉 오프셋이 보유 봉 수보다 큼)");
     };
+    if let Some(trace) = trace.as_deref_mut() {
+        let at = |series: &[f64]| series.get(index).copied().and_then(super::explain::finite);
+        trace.left_value = at(&left);
+        trace.right_value = if operator == "between" { None } else { at(&right).map(scale) };
+    }
     let Some(kind) = read_string(&node.data, "temporal_kind") else {
         return predicate_at(index);
     };
@@ -1974,6 +2035,8 @@ struct EvalSession<'a> {
     fundamentals: &'a BTreeMap<String, f64>,
     active_entrypoints: &'a HashSet<String>,
     memo: HashMap<String, NodeEvaluation>,
+    /// Opt-in; `None` on every backtest / replay / state pass (no cost).
+    explain: Option<&'a mut ExplainCollector>,
 }
 
 impl<'a> EvalSession<'a> {
@@ -1996,6 +2059,7 @@ impl<'a> EvalSession<'a> {
             fundamentals,
             active_entrypoints,
             memo: HashMap::new(),
+            explain: None,
         }
     }
 
@@ -2105,7 +2169,8 @@ impl<'a> EvalSession<'a> {
                     }
                 } else {
                     let tri = if reached {
-                        evaluate_scoped_condition_tri(
+                        let mut trace = self.explain.is_some().then(ConditionTrace::default);
+                        let outcome = evaluate_scoped_condition_tri(
                             node,
                             self.plan,
                             self.candles,
@@ -2114,11 +2179,18 @@ impl<'a> EvalSession<'a> {
                             self.series_context,
                             self.fundamentals,
                             self.replay_alignment,
-                        )
-                        .map_err(|error| {
+                            trace.as_mut(),
+                        );
+                        if let (Some(collector), Some(trace)) = (self.explain.as_deref_mut(), trace) {
+                            collector.record_trace(&node.id, &node.title, outcome.clone(), trace);
+                        }
+                        outcome.map_err(|error| {
                             format!("조건 노드 {} 평가 실패: {error}", node.id)
                         })?
                     } else {
+                        if let Some(collector) = self.explain.as_deref_mut() {
+                            collector.record_unreached(&node.id, &node.title);
+                        }
                         Some(false)
                     };
                     NodeEvaluation {
@@ -2531,6 +2603,149 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
     dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
+    evaluate_graph_plan_inner(
+        plan, row, candles, series_context, fundamentals, indicator_cache, active_entrypoints,
+        event_values, legacy_bar_cycle, session_context, replay_alignment, dry_run, None,
+    )
+}
+
+/// The final order pass of a live watch-bot evaluation with an Explain record.
+/// The record is returned even when the evaluation fails, so an erroring condition
+/// stays visible. Indicators are read from the evaluation's own cache (no recompute).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_graph_plan_with_session_context_explained(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    session_context: &crate::session_evaluation::SessionEvaluationContext,
+    dry_run: bool,
+    evaluated_len: usize,
+) -> (Result<RuntimeGraphSignal, String>, SignalExplain) {
+    let indicator_cache = build_indicator_cache(plan, candles, series_context);
+    let active_entrypoints = legacy_bar_cycle_entrypoints(plan);
+    explained_evaluation(
+        plan, row, candles, series_context, fundamentals, &indicator_cache, &active_entrypoints,
+        &BTreeMap::new(), true, Some(session_context), dry_run, evaluated_len,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_graph_plan_for_event_with_session_context_explained(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    event: &RuntimeGraphEvent,
+    session_context: &crate::session_evaluation::SessionEvaluationContext,
+    dry_run: bool,
+    evaluated_len: usize,
+) -> (Result<RuntimeGraphSignal, String>, SignalExplain) {
+    let indicator_cache = build_indicator_cache(plan, candles, series_context);
+    match exact_event_entrypoints(plan, event) {
+        Ok(active_entrypoints) => explained_evaluation(
+            plan, row, candles, series_context, fundamentals, &indicator_cache, &active_entrypoints,
+            &event.values, false, Some(session_context), dry_run, evaluated_len,
+        ),
+        Err(error) => {
+            let explain = SignalExplain {
+                evaluated_bar_ts: evaluated_bar(candles, evaluated_len).map(|c| c.ts),
+                signal_action: "hold".to_string(),
+                signal_reason: error.clone(),
+                ..SignalExplain::default()
+            };
+            (Err(error), explain)
+        }
+    }
+}
+
+/// The bar the evaluation judged: the last of the first `evaluated_len` candles.
+fn evaluated_bar(candles: &[Candle], evaluated_len: usize) -> Option<&Candle> {
+    candles.get(evaluated_len.min(candles.len()).checked_sub(1)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn explained_evaluation(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    indicator_cache: &HashMap<String, Vec<f64>>,
+    active_entrypoints: &HashSet<String>,
+    event_values: &BTreeMap<String, Value>,
+    legacy_bar_cycle: bool,
+    session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
+    dry_run: bool,
+    evaluated_len: usize,
+) -> (Result<RuntimeGraphSignal, String>, SignalExplain) {
+    let mut collector = ExplainCollector {
+        primary_index: evaluated_len.min(candles.len()).checked_sub(1),
+        ..Default::default()
+    };
+    let outcome = evaluate_graph_plan_inner(
+        plan, row, candles, series_context, fundamentals, indicator_cache, active_entrypoints,
+        event_values, legacy_bar_cycle, session_context, None, dry_run, Some(&mut collector),
+    );
+    // Conditions that were judged or blocked keep their verdict; guard-blocked ones are errors,
+    // and every other condition node (also behind a failed one) is shown as unreached.
+    record_guard_blocked_conditions(plan, &mut collector);
+    let mut remaining = plan
+        .nodes
+        .values()
+        .filter(|node| node.kind == "condition")
+        .filter(|node| read_string(&node.data, "mode").as_deref() != Some("logic_group"))
+        .filter(|node| !collector.has(&node.id))
+        .map(|node| (node.id.clone(), node.title.clone()))
+        .collect::<Vec<_>>();
+    remaining.sort();
+    for (id, title) in remaining {
+        collector.record_unreached(&id, &title);
+    }
+    let (signal_action, signal_reason) = match &outcome {
+        Ok(signal) => (
+            match signal.action {
+                Action::Buy => "buy",
+                Action::Sell => "sell",
+                Action::Hold => "hold",
+            }
+            .to_string(),
+            signal.reason.clone(),
+        ),
+        Err(error) => ("hold".to_string(), error.clone()),
+    };
+    let explain = SignalExplain {
+        evaluated_bar_ts: evaluated_bar(candles, evaluated_len).map(|c| c.ts),
+        signal_action,
+        signal_reason,
+        conditions: collector.conditions,
+        indicators: collector.indicators,
+    };
+    let outcome = outcome.map(|mut signal| {
+        signal.explain = Some(explain.clone());
+        signal
+    });
+    (outcome, explain)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_graph_plan_inner(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    indicator_cache: &HashMap<String, Vec<f64>>,
+    active_entrypoints: &HashSet<String>,
+    event_values: &BTreeMap<String, Value>,
+    legacy_bar_cycle: bool,
+    session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
+    replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
+    dry_run: bool,
+    mut explain: Option<&mut ExplainCollector>,
+) -> Result<RuntimeGraphSignal, String> {
     if active_entrypoints.is_empty() {
         return Ok(RuntimeGraphSignal {
             action: Action::Hold,
@@ -2540,6 +2755,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             reason: "이 평가 시점에 해당하는 조건 없음".to_string(),
             immediate_state_updates: BTreeMap::new(),
             post_fill_state_updates: BTreeMap::new(),
+            explain: None,
         });
     }
     let mut effective_state = plan.state_defaults.clone();
@@ -2562,6 +2778,9 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         plan, candles, series_context, &effective_state, indicator_cache, replay_alignment,
     );
     let indicator_cache = session_guard_cache.as_ref().unwrap_or(indicator_cache);
+    if let Some(collector) = explain.as_mut() {
+        collect_indicator_values(plan, candles, series_context, indicator_cache, collector);
+    }
     let mut actions = plan
         .nodes
         .values()
@@ -2626,6 +2845,10 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     );
 
     session.replay_alignment = replay_alignment;
+    #[allow(clippy::needless_option_as_deref)]
+    {
+        session.explain = explain.as_deref_mut();
+    }
     let mut entry_error: Option<String> = None;
     for action in &actions {
         let kind = read_string(&action.data, "action").unwrap_or_default();
@@ -2678,6 +2901,21 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             return Err(error);
         }
     }
+    // Conditions no action path reached still get a verdict (unreached / judged).
+    if session.explain.is_some() {
+        let mut unvisited = plan
+            .nodes
+            .values()
+            .filter(|node| node.kind == "condition")
+            .filter(|node| read_string(&node.data, "mode").as_deref() != Some("logic_group"))
+            .map(|node| node.id.clone())
+            .collect::<Vec<_>>();
+        unvisited.sort();
+        for id in unvisited {
+            // A failing node is already recorded as `error`; its propagation is not needed here.
+            let _ = session.evaluate_node(&id);
+        }
+    }
     // Classify only risk predicates that actually reached a triggered SELL.
     // This preserves graph reachability and the risk node's original anchor.
     let mut risk_reasons = HashMap::new();
@@ -2728,6 +2966,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             reason: "매수·매도 조건 동시 충족 — 주문 안 함".to_string(),
             immediate_state_updates,
             post_fill_state_updates: BTreeMap::new(),
+            explain: None,
         });
     }
 
@@ -2759,6 +2998,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             reason: risk_reasons.get(&action.id).map_or_else(|| format!("청산 조건 충족: {}", action.title), |reason| (*reason).to_string()),
             immediate_state_updates,
             post_fill_state_updates,
+            explain: None,
         });
     }
     if let Some(action) = pick_preferred_action(&triggered_buys, &plan.params) {
@@ -2793,6 +3033,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
             reason: format!("진입 조건 충족: {}", action.title),
             immediate_state_updates,
             post_fill_state_updates,
+            explain: None,
         });
     }
 
@@ -2811,7 +3052,116 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         reason,
         immediate_state_updates,
         post_fill_state_updates: BTreeMap::new(),
+        explain: None,
     })
+}
+
+/// One strategy indicator over the whole candle range, for the chart overlay.
+pub(crate) struct ChartIndicatorLine {
+    pub node_id: String,
+    pub title: String,
+    pub indicator_id: String,
+    pub output: String,
+    pub values: Vec<f64>,
+}
+
+/// Every plottable indicator node of `plan` over `candles`, computed by the same
+/// `build_indicator_cache_tail` the watch bot evaluates with (full range, no tail
+/// shortcut). Only base-series (`self` at the evaluated timeframe) indicators are
+/// returned: an auxiliary series / benchmark needs a loaded series context that this
+/// read-only path deliberately does not fetch, and a base-candle fallback would plot a
+/// wrong line.
+pub(crate) fn chart_indicator_lines(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    base_timeframe: &str,
+    market: Option<crate::indicator_context::EvalMarket>,
+    state: Option<&BTreeMap<String, Value>>,
+) -> Vec<ChartIndicatorLine> {
+    let context = RuntimeSeriesContext {
+        base_timeframe: base_timeframe.to_string(),
+        market,
+        ..Default::default()
+    };
+    let cache = build_indicator_cache_tail(plan, candles, Some(&context), state, false);
+    let mut nodes = plan.nodes.values().filter(|node| node.kind == "indicator").collect::<Vec<_>>();
+    nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    nodes
+        .into_iter()
+        .filter_map(|node| {
+            let alias = read_string(&node.data, "alias")?;
+            let indicator_id = read_string(&node.data, "indicator_id")?;
+            let series_ref = node_series_ref(node, base_timeframe);
+            if series_ref.target != "self"
+                || series_ref.timeframe != base_timeframe
+                || super::model::is_benchmark_indicator_id(&indicator_id)
+            {
+                return None;
+            }
+            Some(ChartIndicatorLine {
+                node_id: node.id.clone(),
+                title: node.title.clone(),
+                output: read_string(&node.data, "output").unwrap_or_else(|| "value".to_string()),
+                values: cache.get(&alias)?.clone(),
+                indicator_id,
+            })
+        })
+        .collect()
+}
+
+/// Last-bar value of every indicator node, straight from the evaluation's cache.
+fn collect_indicator_values(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    indicator_cache: &HashMap<String, Vec<f64>>,
+    collector: &mut ExplainCollector,
+) {
+    let base_timeframe = series_context.map(|c| c.base_timeframe.as_str()).unwrap_or("1d");
+    let mut nodes = plan.nodes.values().filter(|node| node.kind == "indicator").collect::<Vec<_>>();
+    nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    for node in nodes {
+        let Some(alias) = read_string(&node.data, "alias") else { continue };
+        let series_ref = node_series_ref(node, base_timeframe);
+        // A base-series indicator is read at the bar the conditions judge (the closed bar when
+        // a forming bar is appended); any other series keeps the base axis' last position.
+        let primary = series_ref.target == "self" && series_ref.timeframe == base_timeframe;
+        let value = collector
+            .primary_index
+            .filter(|_| primary)
+            .or(candles.len().checked_sub(1))
+            .and_then(|at| indicator_cache.get(&alias)?.get(at).copied())
+            .and_then(super::explain::finite);
+        collector.indicators.push(ExplainIndicatorValue {
+            node_id: node.id.clone(),
+            title: node.title.clone(),
+            indicator_id: read_string(&node.data, "indicator_id").unwrap_or_default(),
+            series_target: series_ref.target,
+            series_timeframe: series_ref.timeframe,
+            value,
+        });
+    }
+}
+
+/// Conditions the C1 observation guard turned into inert nodes are errors, not "unmet".
+fn record_guard_blocked_conditions(plan: &RuntimeGraphPlan, collector: &mut ExplainCollector) {
+    let mut blocked = plan
+        .nodes
+        .values()
+        .filter(|node| node.data.get(c1_observation::BLOCKED_KIND_KEY).and_then(Value::as_str) == Some("condition"))
+        .filter(|node| read_string(&node.data, "mode").as_deref() != Some("logic_group"))
+        .filter(|node| !collector.has(&node.id))
+        .map(|node| (node.id.clone(), node.title.clone()))
+        .collect::<Vec<_>>();
+    blocked.sort();
+    for (id, title) in blocked {
+        collector.record_trace(
+            &id,
+            &title,
+            Err("필요한 관측 자료를 쓸 수 없어 이 조건을 평가하지 못했습니다".to_string()),
+            ConditionTrace::default(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2882,3 +3232,7 @@ mod u11_wts_tests;
 #[cfg(test)]
 #[path = "w134_p2_tests.rs"]
 mod w134_p2_tests;
+
+#[cfg(test)]
+#[path = "explain_tests.rs"]
+mod explain_tests;

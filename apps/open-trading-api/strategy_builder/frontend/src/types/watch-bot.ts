@@ -389,7 +389,65 @@ export interface WatchBotBrokerStopProtection {
   waiting_for_session?: boolean;
 }
 
+/** One of exactly four condition outcomes of the last evaluation. */
+export type WatchBotExplainStatus = "met" | "unmet" | "unreached" | "error";
+
+export interface WatchBotExplainCondition {
+  node_id: string;
+  title: string;
+  status: WatchBotExplainStatus;
+  operator?: string | null;
+  left_label?: string;
+  left_value?: number | null;
+  right_label?: string;
+  right_value?: number | null;
+  /** Original error text; present for `status: "error"`. */
+  error?: string | null;
+}
+
+export interface WatchBotExplainIndicator {
+  node_id: string;
+  title: string;
+  indicator_id: string;
+  series_target: string;
+  series_timeframe: string;
+  value?: number | null;
+}
+
+/** Why the last graph evaluation decided what it did (diagnostic; stock detail only). */
+export interface WatchBotSignalExplain {
+  /** Unix seconds of the evaluated bar. */
+  evaluated_bar_ts?: number | null;
+  signal_action: "buy" | "sell" | "hold" | string;
+  signal_reason: string;
+  conditions: WatchBotExplainCondition[];
+  indicators: WatchBotExplainIndicator[];
+}
+
+export interface WatchBotIndicatorSeriesPoint {
+  /** Unix seconds, same clock as the chart candles. */
+  time: number;
+  value: number;
+}
+
+export interface WatchBotIndicatorSeriesLine {
+  node_id: string;
+  title: string;
+  indicator_id: string;
+  placement: "overlay" | "oscillator";
+  points: WatchBotIndicatorSeriesPoint[];
+}
+
+export interface WatchBotIndicatorSeriesData {
+  available: boolean;
+  reason?: string | null;
+  timeframe: string;
+  evaluated_timeframe: string;
+  series: WatchBotIndicatorSeriesLine[];
+}
+
 export interface WatchBotStockRuntime extends WatchBotProtection {
+  last_explain?: WatchBotSignalExplain | null;
   broker_stop_protection?: WatchBotBrokerStopProtection | null;
   protect?: {
     cursor_ts?: number | null;

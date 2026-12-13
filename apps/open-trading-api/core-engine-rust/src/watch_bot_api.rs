@@ -341,6 +341,44 @@ pub(crate) async fn auto_trading_stock_detail(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct WatchBotIndicatorSeriesQuery {
+    #[serde(default)]
+    timeframe: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Read-only: the job's frozen strategy and the cached bars only; no broker call.
+pub(crate) async fn auto_trading_indicator_series(
+    State(state): State<Arc<EngineState>>,
+    Path((job_id, stock_code)): Path<(String, String)>,
+    Query(query): Query<WatchBotQuery>,
+    Query(series_query): Query<WatchBotIndicatorSeriesQuery>,
+) -> Json<Value> {
+    let user_id = watch_bot_user_id(&query);
+    let mode = watch_bot_mode(&query);
+    let workspace_kind = watch_bot_workspace_kind(&query);
+    match state
+        .watch_bot
+        .get_indicator_series(
+            state.clone(),
+            &user_id,
+            &mode,
+            &workspace_kind,
+            &job_id,
+            &stock_code,
+            series_query.timeframe,
+            series_query.limit,
+        )
+        .await
+    {
+        Ok(Some(data)) => Json(json!({"status": "success", "data": data})),
+        Ok(None) => Json(json!({"status": "error", "message": "종목을 찾을 수 없습니다"})),
+        Err(message) => Json(json!({"status": "error", "message": message})),
+    }
+}
+
 pub(crate) async fn auto_trading_upsert_journal(
     State(state): State<Arc<EngineState>>,
     Path(job_id): Path<String>,

@@ -771,7 +771,10 @@ pub(super) fn rebuild_job_owned_state(
         let current_name = rows[index].name.clone();
         let current_exchange = rows[index].exchange.clone();
         let current_exchange_name = rows[index].exchange_name.clone();
+        // The ownership copy never carries the decision record; keep the row's own.
+        let current_explain = rows[index].last_explain.take();
         rows[index] = position.runtime.clone();
+        rows[index].last_explain = current_explain;
         rows[index].code = current_code;
         if !current_name.trim().is_empty() {
             rows[index].name = current_name;
@@ -2126,11 +2129,14 @@ pub(super) fn sync_job_runtime(job: &mut WatchBotPersistedJob, data_root: &str) 
             .or_insert_with(|| WatchBotOwnedPosition {
                 stock: descriptor.clone(),
                 accounting: accounting.clone(),
-                runtime: row.clone(),
+                runtime: WatchBotStockRuntime { last_explain: None, ..row.clone() },
                 ..WatchBotOwnedPosition::default()
             });
         position.stock = descriptor;
         position.runtime = row.clone();
+        // The decision record is a live diagnostic of the stock row only: not copied
+        // into (nor persisted with) the ownership checkpoint.
+        position.runtime.last_explain = None;
         position.instrument_generation = position
             .instrument_generation
             .or_else(|| current_generation(data_root, &code, &now));
@@ -3093,5 +3099,33 @@ mod tests {
         assert!(live_workspace.jobs[0].config.dry_run);
         assert!(!live_workspace.jobs[0].config.enabled);
         assert_eq!(live_workspace.jobs[0].runtime.status, "blocked");
+    }
+
+    fn explain_fixture() -> crate::graph_runtime::explain::SignalExplain {
+        crate::graph_runtime::explain::SignalExplain {
+            evaluated_bar_ts: Some(1),
+            signal_action: "hold".into(),
+            signal_reason: "신호 없음".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_decision_record_is_never_copied_into_the_ownership_checkpoint() {
+        let mut job = live_job();
+        job.fills.push(terminal_fill("explain-buy", "BUY", 1));
+        job.stocks[0].last_explain = Some(explain_fixture());
+        ensure_job_ownership(&mut job, "/missing", WatchBotMoney::KRW);
+        let position = &job.ownership.positions["005930"];
+        assert!(position.runtime.last_explain.is_none());
+        assert!(position.accounting.last_explain.is_none());
+        // the stock row keeps its own record, and a later sync still does not copy it
+        assert!(job.stocks[0].last_explain.is_some());
+        sync_job_runtime(&mut job, "/missing");
+        assert!(job.ownership.positions["005930"].runtime.last_explain.is_none());
+        // rebuilding the owned rows from the checkpoint does not wipe the row's record
+        let mut rows = job.stocks.clone();
+        rebuild_job_owned_state(&mut job, &mut rows, &HashMap::new(), WatchBotMoney::KRW);
+        assert_eq!(rows[0].last_explain, Some(explain_fixture()));
     }
 }
