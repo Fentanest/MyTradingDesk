@@ -115,6 +115,9 @@ impl InFlight {
 }
 impl Drop for InFlight {
     fn drop(&mut self) {
+        // Release the coordinate lease before waking the cancel ACK waiters, so a
+        // caller that observed the ACK already finds the lease free.
+        drop(self.lease.take());
         if let Some((c, k)) = &self.key {
             if let Some(e) = REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(k).filter(|e| e.wire == *c) {
                 e.inflight -= 1;
@@ -193,6 +196,8 @@ pub(crate) async fn cancel(Json(c): Json<Control>) -> Result<Json<serde_json::Va
             .get(&(c.owner_id.clone(), c.request_id.clone()))
             .is_some_and(|e| e.active);
         if still_active {
+            #[cfg(test)]
+            cancel_wait_entered(&c);
             tokio::time::timeout(std::time::Duration::from_secs(5), notified)
                 .await
                 .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
@@ -212,12 +217,24 @@ pub(crate) async fn cancel(Json(c): Json<Control>) -> Result<Json<serde_json::Va
             .get(&(c.owner_id.clone(), c.request_id.clone()))
             .is_some_and(|e| e.active);
         if still_active {
+            #[cfg(test)]
+            cancel_wait_entered(&c);
             tokio::time::timeout_at(deadline_for(&c), notified)
                 .await
                 .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
         }
     }
     Ok(Json(serde_json::json!({"cancelled":true})))
+}
+/// Test-only: signals that `cancel` is about to wait for a running store write.
+#[cfg(test)]
+pub(super) static CANCEL_WAIT: LazyLock<Mutex<BTreeMap<(String, String), std::sync::mpsc::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+#[cfg(test)]
+fn cancel_wait_entered(c: &Control) {
+    if let Some(tx) = CANCEL_WAIT.lock().unwrap_or_else(|e| e.into_inner()).get(&(c.owner_id.clone(), c.request_id.clone())) {
+        let _ = tx.send(());
+    }
 }
 pub(super) fn deadline_for(c: &Control) -> tokio::time::Instant {
     // Capture monotonic before UTC; conversion/processing can only shorten the remaining budget.
