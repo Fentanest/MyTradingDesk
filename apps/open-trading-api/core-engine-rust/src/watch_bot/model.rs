@@ -2056,6 +2056,14 @@ pub struct WatchBotEffectivePolicyView {
     pub force_exit_at_hhmm: Option<String>,
     pub buy_sizing_basis: Option<String>,
     pub buy_sizing_value: Option<f64>,
+    /// 전략 YAML `position_sizing` 원본(작업이 덮어써도 그대로). 없으면 생략.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_buy_sizing_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_buy_sizing_value: Option<f64>,
+    /// 작업 사이징이 전략 YAML `position_sizing` 을 덮어쓰는 중이면 true.
+    #[serde(default)]
+    pub sizing_overridden_by_job: bool,
     /// 전략 `risk.stop_loss` 가 켜져 있을 때의 기준(`entry_pct` | `equity_pct`)과 비율.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_loss_basis: Option<String>,

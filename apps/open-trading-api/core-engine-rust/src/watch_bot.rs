@@ -244,4 +244,8 @@ mod u7_legacy_activation_tests;
 #[path = "watch_bot/w1_safety_tests.rs"]
 mod w1_safety_tests;
 
+#[cfg(test)]
+#[path = "watch_bot/kill_switch_tests.rs"]
+mod kill_switch_tests;
+
 mod effective_policy;
