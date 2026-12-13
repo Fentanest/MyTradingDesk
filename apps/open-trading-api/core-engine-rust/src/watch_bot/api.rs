@@ -397,6 +397,7 @@ pub(super) fn build_dashboard_response(
         equity_tail,
         jobs,
         stocks,
+        recent_events: super::notifier::recent_events(workspace),
     }
 }
 

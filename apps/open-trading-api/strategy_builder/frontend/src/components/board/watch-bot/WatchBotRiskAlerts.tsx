@@ -1,14 +1,8 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useState, useSyncExternalStore } from "react";
 import { AlertTriangle, Bell, BellOff, BellRing, X } from "@/generated/frontend-shared/ui/icons";
 import {
-  trippedMetricKeys,
   type JobRisk,
   type RiskMetric,
   type WorkspaceRisk,
@@ -176,8 +170,8 @@ function AlertRow({
 
 /**
  * 워크스페이스의 서킷·킬스위치·오류·복구를 한 개의 조건부 주의 슬롯에 모은다.
- * 기존 대시보드 폴링 결과만 소비하며, 새로 트립된 지표에 한해서 브라우저 알림을
- * 한 번 전송한다. 알림 API가 없거나 권한이 거부돼도 화면 배너는 항상 남는다.
+ * 기존 대시보드 폴링 결과만 소비한다. 브라우저 알림·토스트는 `useWatchBotNotifications` 한 곳에서
+ * 서버 이벤트(recent_events)로만 보낸다(이중 발송 없음). 권한이 거부돼도 화면 배너는 항상 남는다.
  */
 export function WatchBotRiskAlerts({
   risk,
@@ -188,43 +182,6 @@ export function WatchBotRiskAlerts({
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(
     () => new Set(),
   );
-  const previousTrippedRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    const current = trippedMetricKeys(risk);
-    const fresh = [...current].filter(
-      (key) => !previousTrippedRef.current.has(key),
-    );
-    previousTrippedRef.current = current;
-    if (
-      fresh.length === 0 ||
-      typeof window === "undefined" ||
-      window.isSecureContext === false ||
-      !("Notification" in window) ||
-      Notification.permission !== "granted"
-    ) {
-      return;
-    }
-
-    const lines = collectLines(risk.jobRisks, "trip").filter((line) =>
-      fresh.includes(line.key),
-    );
-    const body = lines
-      .slice(0, 4)
-      .map(
-        (line) =>
-          `${line.jobName} · ${line.metric.label} ${formatNumber(line.metric.value)}/${formatNumber(line.metric.limit)}${line.metric.unit}`,
-      )
-      .join("\n");
-    try {
-      new Notification("워치봇 위험 한도 초과", {
-        body: body || "리스크 한도를 초과한 작업이 있습니다.",
-        tag: "watch-bot-risk",
-      });
-    } catch {
-      // 사용자 제스처 없는 알림 생성을 막는 브라우저에서는 화면 배너가 대체한다.
-    }
-  }, [risk]);
 
   const trips = collectLines(risk.jobRisks, "trip").filter(
     (line) => !dismissedKeys.has(line.key),

@@ -59,6 +59,7 @@ mod long_horizon;
 mod manager_api;
 mod market;
 mod model;
+pub(crate) mod notifier;
 mod observation;
 mod observation_inputs;
 mod order_outcome;
