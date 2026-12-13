@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CandlestickSeries,
   HistogramSeries,
+  LineSeries,
   createChart,
   createSeriesMarkers,
   LineStyle,
@@ -22,6 +23,9 @@ import {
   directionColors,
 } from "@/generated/frontend-shared/design/tokens";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
+import { getWatchBotIndicatorSeries } from "@/lib/api/watch-bot";
+import { WATCH_BOT_WORKSPACE_KIND } from "@/lib/watch-bot-profile";
+import { indicatorSeriesNotice, overlayLinesFor, type OverlayLine } from "@/lib/watch-bot/indicator-lines";
 import { US_CHART_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "@/components/markets/shared/desk/live/request-timeout";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import {
@@ -35,7 +39,7 @@ import {
   type WatchBotChartPeriod,
   type WatchBotPriceLine,
 } from "@/lib/watch-bot/stock-chart";
-import type { WatchBotFill } from "@/types/watch-bot";
+import type { WatchBotFill, WatchBotIndicatorSeriesData } from "@/types/watch-bot";
 
 type Period = WatchBotChartPeriod;
 const PERIODS: Array<[Period, string]> = [
@@ -50,6 +54,7 @@ const PERIODS: Array<[Period, string]> = [
   ["M", "월봉"],
 ];
 export function WatchBotStockChart({
+  jobId,
   code,
   market,
   exchange,
@@ -59,6 +64,7 @@ export function WatchBotStockChart({
   signalTimeframe,
   priceLines = [],
 }: {
+  jobId?: string;
   code: string;
   market: "kr" | "us";
   exchange?: string;
@@ -86,6 +92,13 @@ export function WatchBotStockChart({
   const [usSession, setUsSession] = useState("all");
   const [showLines, setShowLines] = useState(true);
   const showLinesRef = useRef(true);
+  // Strategy indicator lines: own refs, so toggling never reloads candles.
+  const [showIndicators, setShowIndicators] = useState(true);
+  const showIndicatorsRef = useRef(true);
+  const indicatorDataRef = useRef<WatchBotIndicatorSeriesData | null>(null);
+  const indicatorSeriesRefs = useRef<ISeriesApi<"Line">[]>([]);
+  const [indicatorLegend, setIndicatorLegend] = useState<OverlayLine[]>([]);
+  const [indicatorNotice, setIndicatorNotice] = useState<string | null>(null);
   const [excluded, setExcluded] = useState(0);
   const minuteMode = watchBotPeriodMinutes(period) > 0;
   const [loading, setLoading] = useState(false);
@@ -105,6 +118,30 @@ export function WatchBotStockChart({
     }));
     target.setMarkers(markers);
   }, [market, period, theme]);
+
+  const clearIndicatorLines = useCallback(() => {
+    for (const line of indicatorSeriesRefs.current) {
+      try { chartRef.current?.removeSeries(line); } catch { /* chart already replaced */ }
+    }
+    indicatorSeriesRefs.current = [];
+  }, []);
+
+  /** Draws the strategy's price-axis lines on the drawn candles; removes the previous ones first. */
+  const applyIndicatorLines = useCallback(() => {
+    clearIndicatorLines();
+    const chart = chartRef.current;
+    const minute = watchBotPeriodMinutes(period) > 0;
+    const drawn = new Map(shownRef.current.map(row => [row.time, (minute ? row.time : new Date(row.time * 1000).toISOString().slice(0, 10)) as Time]));
+    const lines = chart && showIndicatorsRef.current ? overlayLinesFor(indicatorDataRef.current, new Set(drawn.keys())) : [];
+    for (const line of lines) {
+      const series = chart!.addSeries(LineSeries, {
+        color: line.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, title: line.title,
+      });
+      series.setData(line.points.map(point => ({ time: drawn.get(point.time)!, value: point.value })));
+      indicatorSeriesRefs.current.push(series);
+    }
+    setIndicatorLegend(lines);
+  }, [clearIndicatorLines, period]);
 
   const applyPriceLines = useCallback(() => {
     const series = candleRef.current;
@@ -145,14 +182,48 @@ export function WatchBotStockChart({
     })));
     applyMarkers();
     applyPriceLines();
+    applyIndicatorLines();
     if (filtered.candles.length) chartRef.current?.timeScale().fitContent();
     return filtered.candles.length;
-  }, [applyMarkers, applyPriceLines, market, period, theme]);
+  }, [applyIndicatorLines, applyMarkers, applyPriceLines, market, period, theme]);
 
   useEffect(() => {
     showLinesRef.current = showLines;
     applyPriceLines();
   }, [showLines, applyPriceLines, lineKey]);
+
+  useEffect(() => {
+    showIndicatorsRef.current = showIndicators;
+    applyIndicatorLines();
+  }, [showIndicators, applyIndicatorLines]);
+
+  // The strategy lines are read from the stored bars (never the broker); a failure is a quiet notice.
+  useEffect(() => {
+    if (!jobId) return;
+    let active = true;
+    const controller = new AbortController();
+    indicatorDataRef.current = null;
+    setIndicatorNotice(null);
+    getWatchBotIndicatorSeries(WATCH_BOT_WORKSPACE_KIND, jobId, code, period, { signal: controller.signal })
+      .then(data => {
+        if (!active) return;
+        indicatorDataRef.current = data;
+        setIndicatorNotice(indicatorSeriesNotice(data, false));
+        applyIndicatorLines();
+      })
+      .catch(() => {
+        if (!active) return;
+        indicatorDataRef.current = null;
+        setIndicatorNotice(indicatorSeriesNotice(null, true));
+        applyIndicatorLines();
+      });
+    return () => {
+      active = false;
+      controller.abort();
+      indicatorDataRef.current = null;
+      clearIndicatorLines();
+    };
+  }, [jobId, code, period, applyIndicatorLines, clearIndicatorLines]);
 
   useEffect(() => {
     fillsRef.current = fills;
@@ -189,6 +260,7 @@ export function WatchBotStockChart({
     markersRef.current = createSeriesMarkers(candleRef.current, []);
     return () => {
       priceLineRefs.current = [];
+      indicatorSeriesRefs.current = [];
       chart.remove();
       chartRef.current = null;
       candleRef.current = null;
@@ -248,6 +320,16 @@ export function WatchBotStockChart({
             기준선 표시
           </button>
         ) : null}
+        {jobId ? (
+          <button
+            type="button"
+            aria-pressed={showIndicators}
+            className={`ds-btn ds-btn--sm ${showIndicators ? "ds-btn--primary" : "ds-btn--utility"}`}
+            onClick={() => setShowIndicators(value => !value)}
+          >
+            전략 지표선 표시
+          </button>
+        ) : null}
         {excluded > 0 ? <span className="ds-caption">세션 미확인 {excluded}봉 제외</span> : null}
         {input.sessions.length > 0 && !(market === "us" && !minuteMode) ? <span
           aria-hidden
@@ -276,6 +358,17 @@ export function WatchBotStockChart({
           </span>
         ) : null}
       </div>
+      {indicatorNotice ? <p className="ds-caption" role="status" style={{ margin: "0 0 6px" }}>{indicatorNotice}</p> : null}
+      {indicatorLegend.length > 0 ? (
+        <div className="ds-row ds-caption" style={{ flexWrap: "wrap", gap: 12, marginBottom: 6 }} aria-label="전략 지표선 범례">
+          {indicatorLegend.map(line => (
+            <span key={line.nodeId}>
+              <span aria-hidden style={{ display: "inline-block", width: 14, height: 3, background: line.color, marginRight: 4, verticalAlign: "middle" }} />
+              {line.title}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <div style={{ position: "relative", height: 390 }}>
         <div ref={containerRef} style={{ height: "100%" }} />
         {error ? (

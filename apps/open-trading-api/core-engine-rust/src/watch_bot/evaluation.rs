@@ -17,8 +17,8 @@ use super::helpers::{should_skip_duplicate_signal, signal_dedup_key};
 use super::*;
 use crate::graph_runtime::{
     interpreter::{
-        evaluate_graph_plan_for_event_with_session_context,
-        evaluate_graph_plan_with_session_context,
+        evaluate_graph_plan_for_event_with_session_context_explained,
+        evaluate_graph_plan_with_session_context_explained,
     },
     state::{apply_graph_state_updates, seed_graph_state_defaults},
 };
@@ -1397,6 +1397,11 @@ impl WatchBotManager {
                     );
                     continue;
                 }
+                // This stock is really evaluated from here on. A decision record from an earlier
+                // cycle must never explain this one, so it is cleared before every early exit of
+                // the evaluation, but never for a stock the loop skips above (another symbol's
+                // event cycle, stop-blocked, protection-only without a position).
+                row.last_explain = None;
                 super::protect_ledger::sync_slots(row, &updated.fills, &today);
                 super::protect_ledger::settle(row, &updated.fills);
                 let through = super::protect_ledger::pending_fill_cutoff(&updated, &stock_code, runtime_event.map(|r| r.dedupe_key.as_str()), candle_now);
@@ -1999,10 +2004,17 @@ impl WatchBotManager {
                                             .get(&normalized_code)
                                             .cloned()
                                             .unwrap_or_default();
-                                        let graph_signal = if let Some(record) = runtime_event {
+                                        // The bar the conditions really judge: the closed prefix, unless a
+                                        // condition explicitly reads the forming bar.
+                                        let explain_eval_len = if primary_forming {
+                                            graph_candles.len()
+                                        } else {
+                                            closed_count.saturating_sub(trimmed).min(graph_candles.len())
+                                        };
+                                        let (graph_result, graph_explain) = if let Some(record) = runtime_event {
                                             let graph_event =
                                                 super::event_runtime::to_graph_event(&record.event);
-                                            evaluate_graph_plan_for_event_with_session_context(
+                                            evaluate_graph_plan_for_event_with_session_context_explained(
                                                 plan,
                                                 row,
                                                 graph_candles,
@@ -2011,9 +2023,10 @@ impl WatchBotManager {
                                                 &graph_event,
                                                 &session_context,
                                                 updated.config.dry_run,
-                                            )?
+                                                explain_eval_len,
+                                            )
                                         } else {
-                                            evaluate_graph_plan_with_session_context(
+                                            evaluate_graph_plan_with_session_context_explained(
                                                 plan,
                                                 row,
                                                 graph_candles,
@@ -2021,8 +2034,12 @@ impl WatchBotManager {
                                                 &fundamentals,
                                                 &session_context,
                                                 updated.config.dry_run,
-                                            )?
+                                                explain_eval_len,
+                                            )
                                         };
+                                        // Kept even when the evaluation failed, so an erroring condition is visible.
+                                        row.last_explain = Some(graph_explain);
+                                        let graph_signal = graph_result?;
                                         if !graph_signal.immediate_state_updates.is_empty() {
                                             let (session_events, ordinary): (
                                                 BTreeMap<_, _>,
@@ -2180,6 +2197,11 @@ impl WatchBotManager {
                 };
                 row.last_signal_action = Some(action_label(&signal.action).to_string());
                 row.last_signal_reason = Some(signal.reason.clone());
+                // The record states the decision actually taken (after freshness / activation gates).
+                if let Some(explain) = row.last_explain.as_mut() {
+                    explain.signal_action = action_label(&signal.action).to_ascii_lowercase();
+                    explain.signal_reason = signal.reason.clone();
+                }
                 row.last_signal_strength = Some(signal.strength);
                 row.last_signal_at = Some(now_rfc3339());
                 // 총자산 분모가 없는 `equity_pct` 계획. 시세·봉은 신선하므로 보유 포지션의

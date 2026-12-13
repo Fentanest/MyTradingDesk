@@ -514,6 +514,15 @@ pub(crate) async fn repair_watch_minutes(
     Ok(until)
 }
 
+/// Newest cached bars of a coordinate, read from the cache files only: no broker or
+/// feed request, no cache write (the store's own recency touch aside). The rows are
+/// whatever was stored; callers that need closed bars filter by bar timing themselves.
+pub(crate) fn read_cached_recent(root: &str, key: &Key, limit: usize) -> Result<Vec<Candle>> {
+    let path = Path::new(root).join("history-cache").join(format!("{}.json", key.file_id()?));
+    let (saved, _) = load_report(&path, key, Some(limit.min(MAX_BARS)), None, false, false)?;
+    Ok(saved.map(|saved| saved.bars).unwrap_or_default())
+}
+
 /// Actual warmed rows for an already proved continuity window. This function
 /// issues neither a broker read nor a continuity claim of its own.
 pub(crate) fn warmed_watch_minute_history(root: &str, request: &Request) -> Result<Response> {

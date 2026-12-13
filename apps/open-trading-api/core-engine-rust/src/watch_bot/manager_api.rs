@@ -609,6 +609,44 @@ impl WatchBotManager {
         }))
     }
 
+    /// Read-only chart overlay lines of one stock (frozen strategy snapshot + cached bars).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_indicator_series(
+        &self,
+        state: Arc<EngineState>,
+        user_id: &str,
+        mode: &str,
+        workspace_kind: &str,
+        job_id: &str,
+        stock_code: &str,
+        timeframe: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<Option<super::indicator_series::IndicatorSeriesResponse>, String> {
+        let workspace = self
+            .workspace_snapshot_checked(user_id, mode, workspace_kind)
+            .await?;
+        let Some(job) = workspace.jobs.into_iter().find(|job| job.config.id == job_id) else {
+            return Ok(None);
+        };
+        if !job.stocks.iter().any(|stock| stock.code.eq_ignore_ascii_case(stock_code)) {
+            return Ok(None);
+        }
+        let stock_code = stock_code.to_string();
+        tokio::task::spawn_blocking(move || {
+            super::indicator_series::build_response(
+                &state,
+                &job,
+                &stock_code,
+                timeframe.as_deref(),
+                limit,
+                chrono::Utc::now(),
+            )
+        })
+        .await
+        .map(Some)
+        .map_err(|error| error.to_string())
+    }
+
     pub async fn decide_approval_candidate(
         &self,
         state: Arc<EngineState>,

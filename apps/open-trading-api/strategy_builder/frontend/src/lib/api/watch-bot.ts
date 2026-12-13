@@ -12,6 +12,7 @@ import type { WatchBotExecutionCapabilities } from "@/lib/watch-bot/execution-ca
 import type {
   UpsertWatchBotJobRequest,
   WatchBotDashboardData,
+  WatchBotIndicatorSeriesData,
   WatchBotJobSummary,
   WatchBotKillSwitchData,
   WatchBotPersistedJob,
@@ -530,6 +531,22 @@ export async function getWatchBotStockDetail(
   return normalizeStockDetail(
     unwrapEnvelope(response, "자동매매 종목 상세 조회 실패"),
   );
+}
+
+/** Read-only strategy indicator lines for the stock chart (frozen strategy + cached bars). */
+export async function getWatchBotIndicatorSeries(
+  kind: WatchBotWorkspaceKind,
+  jobId: string,
+  stockCode: string,
+  timeframe: string,
+  options?: { signal?: AbortSignal },
+): Promise<WatchBotIndicatorSeriesData> {
+  const workspace = watchBotWorkspaceEndpoint(kind);
+  const response = await apiGet<WatchBotEnvelope<WatchBotIndicatorSeriesData>>(
+    `${workspace.prefix}/jobs/${encodeURIComponent(jobId)}/stocks/${encodeURIComponent(stockCode)}/indicator-series${watchBotQuery(kind)}&timeframe=${encodeURIComponent(timeframe)}`,
+    options,
+  );
+  return unwrapEnvelope(response, "전략 지표선 조회 실패");
 }
 
 export async function upsertWatchBotJournal(

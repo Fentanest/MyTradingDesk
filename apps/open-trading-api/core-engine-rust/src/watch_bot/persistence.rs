@@ -592,6 +592,12 @@ fn workspace_persistence_value(workspace: &WatchBotWorkspaceFile) -> serde_json:
             for position in positions.values_mut() {
                 omit_protection_text(&mut position["accounting"]);
                 omit_protection_text(&mut position["runtime"]);
+                // The decision record is a live diagnostic of the stock row, never an ownership fact.
+                for key in ["accounting", "runtime"] {
+                    if let Some(copy) = position[key].as_object_mut() {
+                        copy.remove("last_explain");
+                    }
+                }
             }
         }
     }
@@ -2434,6 +2440,28 @@ mod tests {
             let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(saved, value, "checkpoint {index} changed on reload");
         }
+    }
+
+    #[test]
+    fn the_decision_record_is_not_persisted_in_ownership_copies() {
+        let record = serde_json::json!({"signal_action": "hold", "signal_reason": "r", "conditions": [], "indicators": []});
+        let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+        let job: super::super::WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
+            "config": {"id": "j", "name": "j", "strategy_name": "fixture"},
+            "stocks": [{"code": "005930", "last_explain": record}],
+            "ownership": {"positions": {"005930": {
+                "stock": {"code": "005930"},
+                "accounting": {"code": "005930", "last_explain": record},
+                "runtime": {"code": "005930", "last_explain": record}
+            }}},
+        })).unwrap();
+        assert!(job.stocks[0].last_explain.is_some());
+        assert!(job.ownership.positions["005930"].runtime.last_explain.is_some());
+        workspace.jobs.push(job);
+        let saved = workspace_persistence_value(&workspace).unwrap();
+        let position = &saved["jobs"][0]["ownership"]["positions"]["005930"];
+        assert!(position["accounting"].get("last_explain").is_none());
+        assert!(position["runtime"].get("last_explain").is_none());
     }
 
     #[test]

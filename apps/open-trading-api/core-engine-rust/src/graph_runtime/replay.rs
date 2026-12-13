@@ -127,6 +127,7 @@ pub(crate) fn replay_execute_preview_with_session(
         reason: "신호 없음".to_string(),
         immediate_state_updates: Default::default(),
         post_fill_state_updates: Default::default(),
+        explain: None,
     };
     let mut last_signal = hold();
     let mut forming_warning = None;

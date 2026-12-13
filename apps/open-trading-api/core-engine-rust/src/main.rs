@@ -152,7 +152,7 @@ use watch_bot_api::{
     auto_trading_decide_approval, auto_trading_delete_job, auto_trading_job_detail,
     auto_trading_jobs, auto_trading_kill_switch, auto_trading_research_outcomes,
     auto_trading_run_job_now, auto_trading_set_kill_switch, auto_trading_set_settings,
-    auto_trading_settings, auto_trading_start_job, auto_trading_stock_detail,
+    auto_trading_indicator_series, auto_trading_settings, auto_trading_start_job, auto_trading_stock_detail,
     auto_trading_stop_job, auto_trading_upsert_job, auto_trading_upsert_journal,
 };
 
@@ -319,6 +319,10 @@ async fn engine_main() -> i32 {
         .route(
             "/api/auto-trading/jobs/:job_id/stocks/:stock_code",
             get(auto_trading_stock_detail),
+        )
+        .route(
+            "/api/auto-trading/jobs/:job_id/stocks/:stock_code/indicator-series",
+            get(auto_trading_indicator_series),
         )
         .route(
             "/api/auto-trading/jobs/:job_id/journal",

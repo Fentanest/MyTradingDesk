@@ -29,6 +29,7 @@ func registerAutoTradingRoutes(g fiber.Router, d *Deps, workspaceKind string) {
 	g.Post("/jobs/:job_id/stop", autoTradingPathJSONProxy(d, "/api/auto-trading/jobs/:job_id/stop", workspaceKind, nil))
 	g.Post("/jobs/:job_id/run-now", autoTradingPathJSONProxy(d, "/api/auto-trading/jobs/:job_id/run-now", workspaceKind, nil))
 	g.Get("/jobs/:job_id/stocks/:stock_code", autoTradingPathQueryProxy(d, "/api/auto-trading/jobs/:job_id/stocks/:stock_code", workspaceKind))
+	g.Get("/jobs/:job_id/stocks/:stock_code/indicator-series", autoTradingPathQueryProxy(d, "/api/auto-trading/jobs/:job_id/stocks/:stock_code/indicator-series", workspaceKind))
 	g.Post("/jobs/:job_id/journal", autoTradingPathJSONProxy(d, "/api/auto-trading/jobs/:job_id/journal", workspaceKind, nil))
 	g.Post("/jobs/:job_id/approvals/:candidate_id", autoTradingPathJSONProxy(d, "/api/auto-trading/jobs/:job_id/approvals/:candidate_id", workspaceKind, nil))
 	g.Post("/jobs/:job_id/approval-policy", autoTradingPathJSONProxy(d, "/api/auto-trading/jobs/:job_id/approval-policy", workspaceKind, nil))
