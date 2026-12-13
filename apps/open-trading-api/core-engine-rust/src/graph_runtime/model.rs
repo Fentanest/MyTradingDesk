@@ -881,6 +881,25 @@ pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> Result<R
     let Some(risk) = strategy.risk.as_ref() else {
         return Ok(RuntimeRiskSettings::default());
     };
+    // S1 계약 확장(ATR·R배수·보유 한도·재진입 대기·추가매수 한도)은 S2 실행 구현 전까지
+    // 조용히 무시하지 않고 명시 거부한다(percent 가 없는 ATR 손절이 "손절 없음"이 되지 않게).
+    let s1_unsupported = |path: &str| format!("RISK_S1_EXECUTION_UNSUPPORTED: risk.{path} (S2 실행 구현 전)");
+    for (block, config) in [("stop_loss", &risk.stop_loss), ("take_profit", &risk.take_profit), ("trailing_stop", &risk.trailing_stop)] {
+        let Some(config) = config else { continue };
+        let basis = config.basis.as_deref().map(|b| b.trim().to_ascii_lowercase());
+        if config.enabled && matches!(basis.as_deref(), Some("atr" | "r_multiple")) {
+            return Err(s1_unsupported(&format!("{block}.basis")));
+        }
+    }
+    if risk.time_stop.as_ref().is_some_and(|t| t.max_bars.is_some() || t.max_days.is_some()) {
+        return Err(s1_unsupported("time_stop.max_bars/max_days"));
+    }
+    if risk.reentry_cooldown.as_ref().is_some_and(|c| c.enabled == Some(true)) {
+        return Err(s1_unsupported("reentry_cooldown"));
+    }
+    if risk.max_scale_in_count.is_some() {
+        return Err(s1_unsupported("max_scale_in_count"));
+    }
     let protect = risk.profit_protect.as_ref().filter(|c| c.enabled == Some(true)).map(profit_protect_config).transpose()?;
     let regime = risk.regime_guard.as_ref().filter(|c| c.enabled == Some(true)).map(regime_guard_config).transpose()?;
     Ok(RuntimeRiskSettings {
