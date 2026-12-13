@@ -1747,9 +1747,9 @@ fn unknown_keys_of<T: serde::de::DeserializeOwned + Serialize>(
     let parsed: T = serde_json::from_value(input.clone()).map_err(|e| format!("{path}: {e}"))?;
     let known = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
     let known = known.as_object();
-    for (key, value) in object {
-        // `skip_serializing_if` 필드는 null 이면 재직렬화에서 빠지므로 null 은 건너뛴다.
-        if value.is_null() || known.is_some_and(|k| k.contains_key(key)) { continue; }
+    for key in object.keys() {
+        // 세 중첩 타입에는 `skip_serializing_if` 가 없어 정상 키는 null 이어도 재직렬화에 남는다.
+        if known.is_some_and(|k| k.contains_key(key)) { continue; }
         return Err(format!("알 수 없는 필드: {path}.{key}"));
     }
     Ok(())
@@ -2282,6 +2282,10 @@ mod tests {
         }
         let mut v = min_request(); v["risk_policy"]["max_symbol_exposure"] = json!(1);
         assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("risk_policy.max_symbol_exposure"));
+        let mut v = min_request(); v["risk_policy"]["typo_null"] = json!(null);
+        assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("risk_policy.typo_null"));
+        let mut v = min_request(); v["risk_policy"]["max_symbol_exposure_pct"] = json!(null);
+        UpsertWatchBotJobRequest::from_strict_json(v).unwrap();
         let mut v = min_request(); v["execution_policy"]["slicng_mode"] = json!("x");
         assert!(UpsertWatchBotJobRequest::from_strict_json(v).unwrap_err().contains("execution_policy.slicng_mode"));
         let mut v = min_request(); v["stocks"][0]["exhange"] = json!("KRX");
