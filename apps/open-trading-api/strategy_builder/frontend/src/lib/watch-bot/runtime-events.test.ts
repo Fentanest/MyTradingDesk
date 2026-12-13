@@ -12,7 +12,6 @@ import { buildWatchBotJobRequest } from "@/lib/watch-bot/job-payload";
 import { buildInitialFormState } from "@/components/board/watch-bot/useWatchBotJobFormState";
 import {
   watchBotEventSourceDescriptions,
-  watchBotDaytimeMinuteNotice,
   watchBotMinuteInputNotice,
   eventSourceDisplayName,
   watchBotFillOnlyDeadStart,
@@ -213,24 +212,13 @@ test("watchBotMinuteInputNotice: 미장 분봉만 세션별 고정 안내, 국�
     assert.ok(notice?.includes("경계 교차 봉"));
   }
   const daytime = watchBotMinuteInputNotice("us", "5m", "daytime");
-  assert.ok(daytime?.includes("ET 20:00~04:00"));
-  assert.ok(daytime?.includes("보호 손절 복원 예외는 유지됩니다"));
+  assert.ok(daytime?.includes("주간·프리·정규·애프터 시간순(주말 제외, ET 20:00 자정 넘김 포함)"));
+  assert.ok(daytime?.includes("주간거래 봉이 끊기거나 낡으면 신규 주문이 차단됩니다"));
+  assert.ok(!daytime?.includes("신규 판단 주문을 내지 않으며"));
+  assert.ok(!daytime?.includes("보호 손절 복원 예외"));
   assert.equal(watchBotMinuteInputNotice("kr", "5m", "J"), null);
   assert.equal(watchBotMinuteInputNotice("us", "1d", "regular"), null);
   assert.equal(watchBotMinuteInputNotice("us", "1w", "daytime"), null);
   assert.equal(watchBotMinuteInputNotice("us", "5m", ""), null);
   assert.equal(watchBotMinuteInputNotice("mixed", "5m", "regular"), null);
-});
-
-test("watchBotDaytimeMinuteNotice: 목록·상세에는 주간거래 미장 분봉만, 같은 공용 문구", () => {
-  const form = watchBotMinuteInputNotice("us", "5m", "daytime");
-  assert.ok(form);
-  assert.equal(watchBotDaytimeMinuteNotice("daytime", "5m"), form);
-  assert.equal(watchBotDaytimeMinuteNotice("daytime", "15m"), watchBotMinuteInputNotice("us", "15m", "daytime"));
-  for (const session of ["premarket", "regular", "after", "J", "NX", "UN", "", null, undefined]) {
-    assert.equal(watchBotDaytimeMinuteNotice(session, "5m"), null, String(session));
-  }
-  for (const timeframe of ["1d", "1w", "1mo", "", null, undefined]) {
-    assert.equal(watchBotDaytimeMinuteNotice("daytime", timeframe), null, String(timeframe));
-  }
 });

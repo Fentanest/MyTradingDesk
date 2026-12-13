@@ -37,7 +37,8 @@ pub(crate) fn entry_health(response: &Response) -> Result<(), String> {
 }
 
 /// The indicator-input history coordinate (WTS #125 B2). US stock minute bars read the
-/// chronological `"all"` line; every other input equals the order coordinate.
+/// chronological `"all"` line (`"all_with_daytime"` for a `daytime` selection, D528); every other
+/// input equals the order coordinate.
 pub(crate) fn coordinate(
     root: &str,
     symbol: &str,
@@ -125,8 +126,9 @@ pub(crate) fn order_coordinate(
 }
 
 /// Coordinate of the indicator input history. US stock minute bars read the chronological
-/// `"all"` line (pre/regular/after, daytime excluded); everything else equals
-/// `order_coordinate`.
+/// `"all"` line (pre/regular/after, daytime excluded), or `"all_with_daytime"` when the strategy
+/// selected `daytime` (D528: weekly-daytime + pre/regular/after, 1,440 min/day); everything else
+/// equals `order_coordinate`.
 pub(crate) fn input_coordinate(
     root: &str,
     symbol: &str,
@@ -136,7 +138,7 @@ pub(crate) fn input_coordinate(
 ) -> Result<Key, String> {
     let mut key = order_coordinate(root, symbol, target, timeframe, session)?;
     if key.market == "us" && target == "self" && minute_ncnt(&key.timeframe).is_some() {
-        key.session = "all".into();
+        key.session = if session == crate::us_session::DAYTIME { "all_with_daytime" } else { "all" }.into();
     }
     Ok(key)
 }
@@ -156,11 +158,9 @@ pub(super) fn job_protection_keys(state: &EngineState, config: &WatchBotJobConfi
             vec![]
         }
     };
-    // The repair reader consumes its own 1m selected-session (order) key. The daytime
-    // selection never runs `minute_readiness` (no chronological input exists for it),
-    // so protecting that key would only pin an unused coordinate.
-    let repair_key = refs.iter().any(|r| r.target == "self" && minute_ncnt(&r.timeframe).is_some())
-        && session != crate::us_session::DAYTIME;
+    // The repair reader consumes its own 1m selected-session (order) key. Every session, the
+    // daytime one included (D528), runs `minute_readiness`, so that key stays protected.
+    let repair_key = refs.iter().any(|r| r.target == "self" && minute_ncnt(&r.timeframe).is_some());
     let mut keys = Vec::new();
     let add = |keys: &mut Vec<Key>, symbol: &str, target: &str, timeframe: &str| {
         match coordinate(&state.data_root, symbol, target, timeframe, session) {
@@ -787,12 +787,14 @@ fn request_start(key: &Key, to: chrono::NaiveDate, min_bars: usize) -> chrono::N
         tf if key.market == "kr" && key.symbol.len() == 6 && minute_ncnt(tf).is_some() => {
             (i64::from(minute_ncnt(tf).unwrap()) * 8).clamp(30, 400)
         }
-        // The chronological US line holds 960 minutes per trading day; sizing the span
-        // from the strategy's bar need keeps a warm `Tail` read to a page or two instead
-        // of re-reading 400 days. x2 + 14 covers weekends and holidays.
-        tf if key.all_sessions() => {
+        // The chronological US line holds 960 minutes per trading day (1,440 with the weekly
+        // daytime session); sizing the span from the strategy's bar need keeps a warm `Tail`
+        // read to a page or two instead of re-reading 400 days. x2 + 14 covers weekends and
+        // holidays.
+        tf if key.chronological_us_minutes() => {
             let minutes = i64::from(minute_ncnt(tf).unwrap_or(1));
-            ((min_bars.max(1) as i64 * minutes) / 960 * 2 + 14).clamp(14, 400)
+            let per_day = if key.all_sessions_with_daytime() { 1440 } else { 960 };
+            ((min_bars.max(1) as i64 * minutes) / per_day * 2 + 14).clamp(14, 400)
         }
         _ => 400,
     };
@@ -870,7 +872,7 @@ fn watch_request_for(
     }
     // The chronological line is keyed by the US trading date of `now`, not by a session
     // name (`trading_date("all")` does not exist).
-    let to = if key.all_sessions() {
+    let to = if key.chronological_us_minutes() {
         chrono::NaiveDate::parse_from_str(&crate::us_session::at(now.timestamp()).trading_date, "%Y-%m-%d")
             .map_err(|e| e.to_string())?
     } else {
@@ -900,9 +902,9 @@ pub(super) struct MinuteInput {
 }
 
 /// R2: the warmed shortcut only proves the selected-session `1m` window the readiness proof
-/// covered. It is never a source for the chronological `"all"` line.
+/// covered. It is never a source for a chronological line (`"all"` or `"all_with_daytime"`).
 fn warmed_shortcut_allowed(key: &Key) -> bool {
-    !key.all_sessions()
+    !key.chronological_us_minutes()
 }
 
 pub(super) async fn fetch_for_minute_input(
@@ -1182,14 +1184,16 @@ pub(super) fn merge_observed_minutes(
             adopted(clocks, ts, rows)
         }));
     }
-    // US stock minutes read the chronological pre/regular/after line. Daytime bars are
-    // not an input line: the realtime feed contributes nothing for the daytime selection.
-    if session == crate::us_session::DAYTIME {
-        return Ok(store);
-    }
+    // US stock minutes read the chronological pre/regular/after line; a `daytime` selection
+    // reads the line with the weekly-daytime session included (D528).
+    let admits = |ts: i64| if session == crate::us_session::DAYTIME {
+        crate::us_minute::is_us_chronological_minute_bar_with_daytime(ts, 1)
+    } else {
+        crate::us_minute::is_us_chronological_minute_bar(ts, 1)
+    };
     let mut direct = Vec::new();
     let mut crossing: Vec<(i64, Vec<Candle>)> = Vec::new();
-    for bar in minutes.iter().filter(|bar| crate::us_minute::is_us_chronological_minute_bar(bar.ts, 1)) {
+    for bar in minutes.iter().filter(|bar| admits(bar.ts)) {
         let bucket = crate::us_minute::expected_minute_bucket(bar.ts, interval);
         if interval > 1 && crate::us_session::at(bucket).code != session {
             match crossing.last_mut() {
@@ -1557,6 +1561,10 @@ mod tests;
 mod w125_p2_tests;
 
 #[cfg(test)]
+#[path = "w125_p3_tests.rs"]
+mod w125_p3_tests;
+
+#[cfg(test)]
 mod wb_base_tests {
     use super::*;
 
@@ -1710,9 +1718,13 @@ mod coordinate_split_tests {
                 assert_eq!(order.session, session, "{timeframe} {session}");
                 // The live history coordinate is the indicator-input line (WTS #125 B2).
                 assert_eq!(live, input, "{timeframe} {session}");
-                assert_eq!(input.session, "all", "{timeframe} {session}");
-                assert!(input.all_sessions(), "{timeframe} {session}");
-                assert!(!order.all_sessions(), "{timeframe} {session}");
+                // D528: only the `daytime` selection reads the weekly-daytime-inclusive line.
+                let daytime = session == "daytime";
+                assert_eq!(input.session, if daytime { "all_with_daytime" } else { "all" }, "{timeframe} {session}");
+                assert_eq!(input.all_sessions(), !daytime, "{timeframe} {session}");
+                assert_eq!(input.all_sessions_with_daytime(), daytime, "{timeframe} {session}");
+                assert!(input.chronological_us_minutes(), "{timeframe} {session}");
+                assert!(!order.chronological_us_minutes(), "{timeframe} {session}");
                 assert_eq!(Key { session: session.into(), ..input }, order, "{timeframe} {session}");
             }
         }

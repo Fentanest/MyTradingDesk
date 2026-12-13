@@ -186,18 +186,19 @@ impl Inputs {
                 })
                 .min()
                 .ok_or("봉 신선도 미확인 · 봉 없음")?;
-            // US chronological minute input (WTS #125 piece 2): `daytime` bars are not
-            // an input line yet, so ET 20:00~04:00 and closed instants never authorize
-            // a new decision (temporary fail-closed until BT #106 / piece 3).
-            if key.all_sessions()
-                && matches!(
-                    crate::us_session::at(at.timestamp()).code,
-                    crate::us_session::DAYTIME | crate::us_session::CLOSED
-                )
-            {
+            // US chronological minute input. The non-daytime line (`"all"`) never authorizes a
+            // decision in the ET 20:00~04:00 daytime window or while closed. The D528 line
+            // (`"all_with_daytime"`) includes daytime bars, so only `closed` (Friday 20:00 ET
+            // to Sunday 19:59 ET) is blocked here; a stale or missing daytime bar still fails
+            // the freshness walk below (Expired) exactly like any other session.
+            let code = crate::us_session::at(at.timestamp()).code;
+            if key.all_sessions() && matches!(code, crate::us_session::DAYTIME | crate::us_session::CLOSED) {
                 return Err(CheckError::Expired("주간거래 시간 · 시간순 분봉 입력 없음".into()));
             }
-            let mut date = if key.all_sessions() {
+            if key.all_sessions_with_daytime() && code == crate::us_session::CLOSED {
+                return Err(CheckError::Expired("미국장 휴장 시간 · 신규 판단 없음".into()));
+            }
+            let mut date = if key.chronological_us_minutes() {
                 chrono::NaiveDate::parse_from_str(&crate::us_session::at(at.timestamp()).trading_date, "%Y-%m-%d")
                     .map_err(|e| e.to_string())?
             } else {
@@ -208,7 +209,7 @@ impl Inputs {
                 if date < first {
                     return Err(CheckError::Expired("필요한 최근 완성봉 없음".into()));
                 }
-                let (required, previous) = if key.all_sessions() {
+                let (required, previous) = if key.chronological_us_minutes() {
                     (chronological_required(&engine, &key, date, at)?, date.pred_opt())
                 } else if key.timeframe.ends_with('m') {
                     let required = match engine
@@ -327,8 +328,9 @@ impl Inputs {
 }
 
 /// Latest settled slot of the US chronological line on `date`: the union of the three
-/// non-daytime sessions. Any unavailable session is unverified (fail-closed); a date on
-/// which every session is known closed has no slot and the caller walks back.
+/// non-daytime sessions, plus the daytime session for the D528 line (`"all_with_daytime"`).
+/// Any unavailable session is unverified (fail-closed); a date on which every session is
+/// known closed has no slot and the caller walks back.
 fn chronological_slots(
     engine: &crate::candle_expectations::ExpectationEngine<crate::history_cache::WtsCalendar>,
     key: &crate::history_cache::Key,
@@ -336,11 +338,16 @@ fn chronological_slots(
 ) -> Result<Vec<(i64, i64, i64)>, String> {
     let minutes = crate::candle_time::minute_ncnt(&key.timeframe).ok_or("minute interval")?;
     let mut rows = Vec::new();
-    for session in [crate::us_session::PREMARKET, crate::us_session::REGULAR, crate::us_session::AFTER] {
+    let sessions: &[&str] = if key.all_sessions_with_daytime() {
+        &[crate::us_session::DAYTIME, crate::us_session::PREMARKET, crate::us_session::REGULAR, crate::us_session::AFTER]
+    } else {
+        &[crate::us_session::PREMARKET, crate::us_session::REGULAR, crate::us_session::AFTER]
+    };
+    for &session in sessions {
         match engine.expected_slots(session, date, &key.timeframe).map_err(|e| e.to_string())? {
             SlotOutcome::Available { slots, .. } => rows.extend(
                 slots.into_iter()
-                    .filter(|s| crate::us_minute::is_us_chronological_minute_bar(s.ts, minutes))
+                    .filter(|s| key.admits_chronological_minute_bar(s.ts, minutes))
                     .map(|s| (s.ts, s.ts_end, s.settled_at)),
             ),
             SlotOutcome::KnownClosed { .. } => {}
@@ -371,7 +378,7 @@ fn next_settlement(
     timing: crate::history_cache::UsDailySignalTiming,
 ) -> Result<i64, String> {
     loop {
-        if key.all_sessions() {
+        if key.chronological_us_minutes() {
             if let Some(next) = chronological_slots(engine, key, date)?
                 .into_iter().map(|(_, _, settled)| settled).filter(|settled| *settled > at.timestamp()).min()
             {

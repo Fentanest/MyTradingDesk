@@ -4,21 +4,21 @@ use super::*;
 use crate::candle_expectations::CalendarState;
 use chrono::{DateTime, NaiveDate, Utc};
 
-fn et(date: &str, hour: u32, minute: u32, second: u32) -> i64 {
+pub(super) fn et(date: &str, hour: u32, minute: u32, second: u32) -> i64 {
     let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
     crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, second).unwrap())
 }
 
-fn at(ts: i64) -> DateTime<Utc> {
+pub(super) fn at(ts: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(ts, 0).unwrap()
 }
 
-fn bar(ts: i64) -> Candle {
+pub(super) fn bar(ts: i64) -> Candle {
     Candle::new(ts, 100.0, 101.0, 99.0, 100.0, 10.0)
 }
 
 /// Calendar + one-symbol US catalog. `open` days are ordinary sessions, `closed` days known holidays.
-fn fixture(name: &str, open: &[&str], closed: &[&str]) -> crate::test_temp::TestTempDir {
+pub(super) fn fixture(name: &str, open: &[&str], closed: &[&str]) -> crate::test_temp::TestTempDir {
     let dir = crate::test_temp::TestTempDir::new(name);
     let day = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
     let mut entries: Vec<_> = open
@@ -47,11 +47,11 @@ fn fixture(name: &str, open: &[&str], closed: &[&str]) -> crate::test_temp::Test
     dir
 }
 
-fn guard(root: &std::path::Path, session: &str, timeframe: &str, candles: &[Candle], now: i64) -> Result<(), String> {
+pub(super) fn guard(root: &std::path::Path, session: &str, timeframe: &str, candles: &[Candle], now: i64) -> Result<(), String> {
     Inputs::primary(timeframe, candles, Ok(())).check(root.to_str().unwrap(), "AAPL", session, at(now))
 }
 
-const NOV: [&str; 3] = ["2026-11-10", "2026-11-11", "2026-11-12"];
+pub(super) const NOV: [&str; 3] = ["2026-11-10", "2026-11-11", "2026-11-12"];
 
 /// R1 + U1: ET 20:00~04:00 and closed instants never authorize a new judgment, for every
 /// selected US session, on weekdays, Friday night, Sunday night and the DST Sundays.
@@ -66,7 +66,8 @@ fn r1_daytime_and_closed_instants_authorize_nothing() {
         ("DST-end Sun 21:00", et("2026-11-01", 21, 0, 0)),
         ("DST-start Sun 21:00", et("2026-03-08", 21, 0, 0)),
     ];
-    for session in ["premarket", "regular", "after", "daytime"] {
+    // The D528 `daytime` selection reads its own line; its guard is pinned in `w125_p3_tests`.
+    for session in ["premarket", "regular", "after"] {
         for (name, now) in instants {
             let error = guard(dir.path(), session, "5m", &[bar(now - 600)], now).unwrap_err();
             assert!(error.contains("주간거래 시간 · 시간순 분봉 입력 없음"), "{session} {name}: {error}");
@@ -146,7 +147,7 @@ fn n7_native_120m_and_240m_boundary_bars_pass_in_est_and_edt() {
 
 // ---- R4: realtime merge on the chronological line ------------------------------------------
 
-fn feed(minutes: &[Candle], observed: DateTime<Utc>, session: &str) -> series::CheckedCandleBatchSeries {
+pub(super) fn feed(minutes: &[Candle], observed: DateTime<Utc>, session: &str) -> series::CheckedCandleBatchSeries {
     series::CheckedCandleBatchSeries {
         bars: minutes.to_vec(),
         source: None,
@@ -229,19 +230,6 @@ fn r4_boundary_bucket_is_formed_only_from_a_stored_prefix() {
 }
 
 #[test]
-fn r4_daytime_realtime_minutes_are_not_merged() {
-    let start = et("2026-01-15", 20, 30, 0);
-    let minutes: Vec<Candle> = (0..5).map(|i| bar(start + i * 60)).collect();
-    let now = start + 5 * 60 + 5;
-    let feed = feed(&minutes, at(now - 3), "daytime");
-    let stored = vec![bar(et("2026-01-15", 19, 55, 0))];
-    let mut clocks: RowClocks = [(stored[0].ts, 7)].into();
-    let out = merge_observed_minutes(stored.clone(), &mut clocks, &minutes, "5m", &feed, "daytime", now).unwrap();
-    assert_eq!(out, stored);
-    assert_eq!(clocks, [(stored[0].ts, 7)].into());
-}
-
-#[test]
 fn r4_domestic_merge_is_the_unchanged_store_and_live_merge() {
     let kst_open = "2026-01-15T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(); // 09:00 KST
     let minutes: Vec<Candle> = (0..4).map(|i| Candle::new(kst_open + i * 60, 100.0, 101.0 + i as f64, 99.0, 100.5, 10.0)).collect();
@@ -278,7 +266,7 @@ fn r5_request_start_sizes_the_all_line_from_the_bar_need_only() {
     assert_eq!(days(&kr, 5000), 40);
 }
 
-fn state(root: &std::path::Path) -> crate::state::EngineState {
+pub(super) fn state(root: &std::path::Path) -> crate::state::EngineState {
     crate::state::EngineState { data_root: root.to_str().unwrap().into(), ..Default::default() }
 }
 
@@ -371,7 +359,7 @@ async fn r2_the_all_line_with_readiness_reads_the_provider_not_the_warmed_file()
     server.abort();
 }
 
-fn job_config(session: &str, timeframe: &str, code: &str, exchange: &str) -> WatchBotJobConfig {
+pub(super) fn job_config(session: &str, timeframe: &str, code: &str, exchange: &str) -> WatchBotJobConfig {
     serde_json::from_value(serde_json::json!({
         "id": "w125", "name": "w125", "strategy_name": "s", "dry_run": true,
         "execution_provider": "kis", "execution_profile": "prod",
@@ -381,8 +369,8 @@ fn job_config(session: &str, timeframe: &str, code: &str, exchange: &str) -> Wat
     .unwrap()
 }
 
-/// N-f: protection pins the indicator-input line and, outside `daytime`, the selected-session
-/// `1m` repair key — exactly the keys the evaluation reads.
+/// N-f: protection pins the indicator-input line and the selected-session `1m` repair key —
+/// exactly the keys the evaluation reads (the D528 `daytime` selection included, W2).
 #[test]
 fn n_f_job_protection_keys_match_what_the_evaluation_reads() {
     let dir = fixture("w125-nf", &NOV, &[]);
@@ -403,8 +391,14 @@ fn n_f_job_protection_keys_match_what_the_evaluation_reads() {
             "{session}"
         );
     }
-    // daytime: only the input line; no `1m` repair key (the evaluation never runs it).
-    assert_eq!(keys("daytime", "5m", "AAPL", "NAS"), vec![input_coordinate(root, "AAPL", "self", "5m", "daytime").unwrap()]);
+    // daytime (W2): the `all_with_daytime` input line and the daytime `1m` repair key.
+    assert_eq!(
+        keys("daytime", "5m", "AAPL", "NAS"),
+        vec![
+            order_coordinate(root, "AAPL", "self", "1m", "daytime").unwrap(),
+            input_coordinate(root, "AAPL", "self", "5m", "daytime").unwrap(),
+        ],
+    );
     // Daily bars and KR minutes keep the previous coordinates.
     assert_eq!(keys("regular", "1d", "AAPL", "NAS"), vec![order_coordinate(root, "AAPL", "self", "1d", "regular").unwrap()]);
     let kr = keys("J", "5m", "005930", "KRX");
@@ -418,18 +412,19 @@ fn n_f_job_protection_keys_match_what_the_evaluation_reads() {
 fn b8_chronological_minutes_annualise_over_960_minutes_a_day() {
     let closes = [100.0, 101.0, 100.5, 102.0, 101.0, 103.0, 102.0, 104.0, 103.0, 105.0];
     let candles: Vec<Candle> = closes.iter().enumerate().map(|(i, c)| Candle::new(i as i64 * 300, *c, *c, *c, *c, 1.0)).collect();
-    let run = |timeframe, chronological| {
-        super::portfolio_risk::volatility_target_quantity(&candles, 1000, timeframe, 20.0, 5, 10.0, chronological).unwrap()
+    use super::portfolio_risk::MinuteSessionSpan::{Chronological, Regular};
+    let run = |timeframe, span| {
+        super::portfolio_risk::volatility_target_quantity(&candles, 1000, timeframe, 20.0, 5, 10.0, span).unwrap()
     };
-    let (regular, chronological) = (run("5m", false), run("5m", true));
+    let (regular, chronological) = (run("5m", Regular), run("5m", Chronological));
     let ratio = chronological.realised_annual_pct / regular.realised_annual_pct;
     assert!((ratio - (192.0_f64 / 78.0).sqrt()).abs() < 1e-9, "{ratio}");
     assert!(chronological.quantity < regular.quantity);
     // Daily bars ignore the flag; 10m/120m/240m are supported.
-    assert_eq!(run("1d", true).realised_annual_pct, run("1d", false).realised_annual_pct);
+    assert_eq!(run("1d", Chronological).realised_annual_pct, run("1d", Regular).realised_annual_pct);
     for timeframe in ["10m", "120m", "240m"] {
-        assert!(run(timeframe, false).realised_annual_pct.is_finite(), "{timeframe}");
-        assert!(run(timeframe, true).realised_annual_pct > run(timeframe, false).realised_annual_pct, "{timeframe}");
+        assert!(run(timeframe, Regular).realised_annual_pct.is_finite(), "{timeframe}");
+        assert!(run(timeframe, Chronological).realised_annual_pct > run(timeframe, Regular).realised_annual_pct, "{timeframe}");
     }
 }
 

@@ -918,13 +918,7 @@ async fn execute_strategy_at(
                                 && r.timeframe != signal_timeframe
                                 && candle_time::minute_ncnt(&r.timeframe).is_some()
                         });
-                // US `daytime` minute bars are not an input line (WTS #125 piece 2): no
-                // auxiliary feed is read for them, exactly like the watch-bot evaluation.
-                let us_minute_preview = session_definition.is_us()
-                    && candle_time::minute_ncnt(&signal_timeframe).is_some();
-                let feed_batch = if needs_feed
-                    && !(us_minute_preview && selected_session == us_session::DAYTIME)
-                {
+                let feed_batch = if needs_feed {
                     series_fetch::fetch_feed_minute_candles_batch_checked(
                         &state,
                         std::slice::from_ref(code),

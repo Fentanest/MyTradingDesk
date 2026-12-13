@@ -967,6 +967,80 @@ def validate_us_minute_parity_contract() -> None:
     print(f"Validated contract schema: {name}")
 
 
+def validate_us_minute_daytime_inclusion_contract(
+    v1: dict[str, Any] | None = None, sibling: dict[str, Any] | None = None
+) -> None:
+    """WTS #125 piece 3 / BT #106 (D528): the daytime-inclusion contract may contradict the v1
+    chronological parity fixture only for order windows it explicitly supersedes."""
+    v1 = load_contract("us-minute-chronological-parity-v1.json") if v1 is None else v1
+    sibling = load_contract("us-minute-daytime-inclusion-contract.json") if sibling is None else sibling
+    require(sibling.get("version") == 1, "daytime_inclusion.version: 1이어야 합니다")
+    require(
+        sibling.get("extends") == "us-session-contract.json",
+        "daytime_inclusion.extends: us-session-contract.json",
+    )
+    modes = require_object(sibling.get("strategy_input_modes"), "daytime_inclusion.strategy_input_modes")
+    for window, mode in modes.items():
+        mode = require_object(mode, f"daytime_inclusion.strategy_input_modes.{window}")
+        require_string(mode.get("input_mode"), f"daytime_inclusion.strategy_input_modes.{window}.input_mode")
+        require_boolean(mode.get("daytime_included"), f"daytime_inclusion.strategy_input_modes.{window}.daytime_included")
+        require_integer(mode.get("minutes_per_day"), f"daytime_inclusion.strategy_input_modes.{window}.minutes_per_day")
+    supersedes = require_object(sibling.get("supersedes"), "daytime_inclusion.supersedes")
+    require(
+        supersedes.get("file") == "us-minute-chronological-parity-v1.json",
+        "daytime_inclusion.supersedes.file: us-minute-chronological-parity-v1.json이어야 합니다",
+    )
+    superseded = set(require_list(supersedes.get("order_windows"), "daytime_inclusion.supersedes.order_windows"))
+    require_string(supersedes.get("decision"), "daytime_inclusion.supersedes.decision")
+    # v1 fixtures only ever described pre/regular/after input (daytime excluded).
+    v1_windows = {window for window in require_list(v1.get("order_windows"), "minute_v1.order_windows") if window}
+    require(
+        superseded <= v1_windows,
+        "daytime_inclusion.supersedes.order_windows: v1에 없는 order window를 대체할 수 없습니다",
+    )
+    for window, mode in modes.items():
+        if mode["daytime_included"] and window in v1_windows:
+            require(
+                window in superseded,
+                f"order_window {window}: v1은 주간 제외, 형제 계약은 주간 포함인데 supersedes가 없습니다",
+            )
+        if not mode["daytime_included"]:
+            require(
+                window not in superseded,
+                f"order_window {window}: 주간 제외 창을 supersedes로 대체할 수 없습니다",
+            )
+    seen: set[str] = set()
+    for case in require_list(sibling.get("cases"), "daytime_inclusion.cases"):
+        case = require_object(case, "daytime_inclusion.cases[]")
+        case_id = case.get("id")
+        require_string(case_id, "daytime_inclusion.cases[].id")
+        require(case_id not in seen, f"daytime_inclusion.cases: 중복 id {case_id}")
+        seen.add(case_id)
+        require_boolean(case.get("include_when_daytime"), f"daytime_inclusion.cases.{case_id}.include_when_daytime")
+        require_boolean(case.get("include_when_non_daytime"), f"daytime_inclusion.cases.{case_id}.include_when_non_daytime")
+        code = case.get("expected_session_code")
+        require(
+            not case["include_when_non_daytime"] or case["include_when_daytime"],
+            f"daytime_inclusion.cases.{case_id}: 비주간 포함 봉은 주간 모드에도 포함되어야 합니다",
+        )
+        require(
+            code != "closed" or not (case["include_when_daytime"] or case["include_when_non_daytime"]),
+            f"daytime_inclusion.cases.{case_id}: closed 봉은 어느 모드에도 포함될 수 없습니다",
+        )
+        require(
+            code != "daytime" or not case["include_when_non_daytime"],
+            f"daytime_inclusion.cases.{case_id}: 주간 세션 봉은 비주간 모드에 포함될 수 없습니다",
+        )
+    parity = require_object(sibling.get("daytime_midnight_wrap_parity"), "daytime_inclusion.daytime_midnight_wrap_parity")
+    for key in ("expected_sha256_daytime", "expected_sha256_non_daytime"):
+        require_string(parity.get(key), f"daytime_inclusion.daytime_midnight_wrap_parity.{key}")
+        require(
+            re.fullmatch(r"[0-9a-f]{64}", parity[key]) is not None,
+            f"daytime_inclusion.daytime_midnight_wrap_parity.{key}: 소문자 hex 64자여야 합니다",
+        )
+    print("Validated US minute daytime-inclusion sibling contract")
+
+
 def run(label: str, *command: str, cwd: Path = OPEN_API_ROOT, quiet: bool = False) -> None:
     print(f"\n════ {label}", flush=True)
     subprocess.run(
@@ -1103,6 +1177,7 @@ def main() -> int:
         require_tools()
         validate_contracts()
         validate_us_minute_parity_contract()
+        validate_us_minute_daytime_inclusion_contract()
         regenerate()
         validate_output_manifest()
         run(

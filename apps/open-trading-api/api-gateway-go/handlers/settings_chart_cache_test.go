@@ -299,3 +299,33 @@ func TestChartCacheViewLogoutWhileAttachInFlight(t *testing.T) {
 		t.Fatalf("wrong cleanup prefixes %q %q", first, second)
 	}
 }
+
+// WTS #125 piece 3 (D528): the weekly-daytime-inclusive chronological line is a valid chart
+// view key only for US stock minute bars.
+func TestValidChartViewKeyAllWithDaytime(t *testing.T) {
+	key := func(mutate func(*chartCacheKey)) chartCacheKey {
+		k := chartCacheKey{Market: "us", Axis: "NAS", Symbol: "AAPL", Timeframe: "5m", Adjusted: false, Session: "all_with_daytime"}
+		mutate(&k)
+		return k
+	}
+	for _, timeframe := range []string{"1m", "5m", "240m", "7m"} {
+		if !validChartViewKey(key(func(k *chartCacheKey) { k.Timeframe = timeframe })) {
+			t.Fatalf("all_with_daytime %s must be a valid chart view key", timeframe)
+		}
+		if !validChartViewKey(key(func(k *chartCacheKey) { k.Timeframe = timeframe; k.Session = "all" })) {
+			t.Fatalf("all %s must stay valid", timeframe)
+		}
+	}
+	for name, mutate := range map[string]func(*chartCacheKey){
+		"us index":       func(k *chartCacheKey) { k.Symbol = "SPI@SPX"; k.Axis = "SPI"; k.Adjusted = true },
+		"daily":          func(k *chartCacheKey) { k.Timeframe = "D" },
+		"kr market":      func(k *chartCacheKey) { k.Market = "kr"; k.Axis = "J"; k.Symbol = "005930" },
+		"adjusted":       func(k *chartCacheKey) { k.Adjusted = true },
+		"over 240m":      func(k *chartCacheKey) { k.Timeframe = "241m" },
+		"unknown suffix": func(k *chartCacheKey) { k.Session = "all_with_night" },
+	} {
+		if validChartViewKey(key(mutate)) {
+			t.Fatalf("%s must be rejected for all_with_daytime", name)
+		}
+	}
+}
