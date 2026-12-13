@@ -158,6 +158,7 @@ export function watchBotStatusLabel(value?: string | null): string {
     "FORCE_EXIT": "종료 시각 청산",
     "BREAK_EVEN": "본전 청산",
     "TIME_STOP": "보유 시간 청산",
+    "TIME_WINDOW_GUARD": "거래 시간 밖 청산",
     "entry_quote_unavailable": "진입 시세 없음",
     "evaluation-contention": "평가 처리 경합",
     "kis": "한국투자증권",
