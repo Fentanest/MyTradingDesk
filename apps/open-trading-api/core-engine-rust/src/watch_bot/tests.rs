@@ -803,6 +803,8 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
         venue: Some("KRX".to_string()),
         broker_ord_dvsn: None,
         broker_org_no: Some("org-live".to_string()),
+        order_session: None,
+        pending_replace_after_cancel: false,
         cancel_replace_count: 0,
         submitted_quantity: Some(10),
         remaining_quantity: Some(10),

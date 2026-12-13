@@ -297,6 +297,7 @@ pub(super) fn fill_is_terminal(fill: &WatchBotFill) -> bool {
     if matches!(
         status.as_str(),
         "intent_persisted" | "submitted" | "partial" | "submission_unknown" | "unknown"
+            | "cancel_pending" | "cancel_unknown"
     ) {
         return false;
     }

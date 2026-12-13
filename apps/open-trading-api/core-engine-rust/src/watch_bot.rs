@@ -250,4 +250,8 @@ mod w1_safety_tests;
 #[path = "watch_bot/kill_switch_tests.rs"]
 mod kill_switch_tests;
 
+#[cfg(test)]
+#[path = "watch_bot/w2_cancel_tests.rs"]
+mod w2_cancel_tests;
+
 mod effective_policy;

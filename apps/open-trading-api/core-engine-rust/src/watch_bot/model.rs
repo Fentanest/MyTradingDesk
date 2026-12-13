@@ -1144,6 +1144,13 @@ pub struct WatchBotFill {
     pub broker_ord_dvsn: Option<String>,
     #[serde(default)]
     pub broker_org_no: Option<String>,
+    /// 미장 원주문을 실제로 보낸 세션("daytime"|"pre"|"premarket"|"regular"|"after").
+    /// 구 저장본에는 없으며, 없으면 미장 취소를 추측하지 않고 차단한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_session: Option<String>,
+    /// 취소 접수 뒤 브로커 대사가 잔량을 확정하면 남은 수량 재주문 계획을 열어야 함.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_replace_after_cancel: bool,
     #[serde(default)]
     pub cancel_replace_count: u32,
     #[serde(default)]

@@ -872,30 +872,55 @@ impl WatchBotManager {
                             .to_string(),
                     );
                 }
+                // 접수·불명이 한 건도 없으면(전부 확정 거절) 원주문은 그대로이므로 평가를 멈추지
+                // 않고 아래 대사·정상 평가로 계속한다(체결 갱신·다른 종목 보호 청산이 동결되면 안 됨).
+                let mut cancel_in_flight = false;
                 for cancellation in timeout_cancellations {
-                    // 모든 증권사가 같은 게이트웨이 취소 경로를 쓴다. KIS는 원주문
-                    // 주문구분이 확인되면 그 값을, 미확인이면 빈 값을 보내 코어가
-                    // 원주문 원문에서 확인하게 한다(거래소·구분 추측 금지).
-                    let confirmed = cancel_gateway_broker_stop(
-                        &state.data_root,
-                        &state.http,
-                        &state.gateway_internal_url,
-                        user_id,
-                        &execution_profile,
-                        &execution_provider,
-                        &cancellation.order_id,
-                        &cancellation.stock_code,
-                        cancellation.remaining_quantity,
-                        &cancellation.broker_org_no,
-                        cancellation.broker_ord_dvsn.as_deref(),
-                    )
-                    .await;
-                    super::execution_policy::complete_timeout_cancellation(
+                    // 국내는 기존 게이트웨이 취소(KIS 는 원주문 구분 확인, 미확인이면 빈 값).
+                    // 미장은 원주문 세션·거래소로만 취소하며 기록이 없으면 fail-closed 한다.
+                    let confirmed = match execution_capabilities.cancel {
+                        super::execution_policy::OrderAdapter::GatewayOverseas => {
+                            super::gateway::cancel_gateway_overseas_order(
+                                &state.data_root,
+                                &state.http,
+                                &state.gateway_internal_url,
+                                user_id,
+                                &execution_profile,
+                                &execution_provider,
+                                &cancellation.order_id,
+                                &cancellation.stock_code,
+                                &cancellation.side,
+                                cancellation.remaining_quantity,
+                                cancellation.order_session.as_deref(),
+                                cancellation.venue.as_deref(),
+                            )
+                            .await
+                            .map(|_| ())
+                        }
+                        _ => {
+                            cancel_gateway_broker_stop(
+                                &state.data_root,
+                                &state.http,
+                                &state.gateway_internal_url,
+                                user_id,
+                                &execution_profile,
+                                &execution_provider,
+                                &cancellation.order_id,
+                                &cancellation.stock_code,
+                                cancellation.remaining_quantity,
+                                &cancellation.broker_org_no,
+                                cancellation.broker_ord_dvsn.as_deref(),
+                            )
+                            .await
+                        }
+                    };
+                    let disposition = super::execution_policy::complete_timeout_cancellation(
                         &mut updated.fills,
-                        &mut updated.execution_plans,
                         &cancellation,
                         confirmed,
                     )?;
+                    use super::execution_policy::CancelDisposition;
+                    cancel_in_flight |= disposition != CancelDisposition::Rejected;
                     push_event(
                         &mut updated.events,
                         new_event(
@@ -903,37 +928,44 @@ impl WatchBotManager {
                             "warning",
                             Some(&cancellation.stock_code),
                             None,
-                            format!(
-                                "지정가 주문 {}이 시간 초과되어 남은 {}주를 취소했습니다{}.",
-                                cancellation.order_id,
-                                cancellation.remaining_quantity,
-                                if cancellation.replace_remaining {
-                                    " · 다음 평가에서 다시 주문"
-                                } else {
-                                    ""
-                                }
-                            ),
+                            match disposition {
+                                CancelDisposition::Accepted => format!(
+                                    "지정가 주문 {}이 시간 초과되어 취소를 접수했습니다. 브로커 대사로 잔량을 확인한 뒤{}.",
+                                    cancellation.order_id,
+                                    if cancellation.replace_remaining { " 남은 수량을 다시 주문합니다" } else { " 마칩니다" }
+                                ),
+                                CancelDisposition::Rejected => format!(
+                                    "지정가 주문 {} 취소가 거절되어 원주문을 그대로 유지합니다.",
+                                    cancellation.order_id
+                                ),
+                                CancelDisposition::Unknown => format!(
+                                    "지정가 주문 {} 취소 결과를 확인하지 못했습니다. 브로커 대사 전까지 새 주문을 보류합니다.",
+                                    cancellation.order_id
+                                ),
+                            },
                             true,
                             None,
                         ),
                     );
                 }
-                set_runtime_checkpoint(
-                    &mut updated.runtime,
-                    "limit_timeout_cancelled",
-                    "시간 초과된 미체결 잔량 취소를 저장했습니다. 다시 주문하면 다음 주기에 모든 확인을 다시 거칩니다.",
-                );
-                self.persist_job_update(
-                    &state.data_root,
-                    user_id,
-                    mode,
-                    workspace_kind,
-                    expected_revision,
-                    &execution_account,
-                    updated,
-                )
-                .await?;
-                return Ok(());
+                if cancel_in_flight {
+                    set_runtime_checkpoint(
+                        &mut updated.runtime,
+                        "limit_timeout_cancelled",
+                        "시간 초과된 미체결 잔량 취소 요청을 저장했습니다. 브로커 대사로 잔량을 확정한 뒤 다음 주기에 모든 확인을 다시 거칩니다.",
+                    );
+                    self.persist_job_update(
+                        &state.data_root,
+                        user_id,
+                        mode,
+                        workspace_kind,
+                        expected_revision,
+                        &execution_account,
+                        updated,
+                    )
+                    .await?;
+                    return Ok(());
+                }
             }
             if let Some(record) = runtime_event.filter(|record| record.event.kind == "order_fill") {
                 let strategy_qty_before = super::ownership::owned_quantity_for_symbol(
@@ -1001,6 +1033,9 @@ impl WatchBotManager {
             // Completed prefix bars/gap survive; the event is retried after history recovers.
             updated.fills = fills_before.clone();
             close_transition = None;
+        } else {
+            // 롤백되지 않은 대사 결과로만 재주문 계획을 연다(계획만 남는 불일치 방지).
+            super::execution_policy::finalize_cancelled_replace_plans(&mut updated.fills, &mut updated.execution_plans);
         }
         let mut next_rows =
             merge_stock_runtime_rows(&updated.config.stocks, updated.stocks.clone());
@@ -3894,10 +3929,15 @@ impl WatchBotManager {
                     }
                     _ => live_order,
                 };
+                let mut us_route: Option<(String, String)> = None;
                 let live_order_id = live_order.and_then(|payload| {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
                         "접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()
                     })?;
+                    us_route = payload["_wts_order_session"]
+                        .as_str()
+                        .zip(payload["_wts_order_venue"].as_str())
+                        .map(|(session, venue)| (session.to_string(), venue.to_string()));
                     Ok((
                         order_id,
                         extract_broker_org_no(&payload),
@@ -3926,6 +3966,7 @@ impl WatchBotManager {
                                 broker_org_no.as_deref(),
                                 persisted_venue,
                                 broker_ord_dvsn.as_deref(),
+                                us_route.as_ref().map(|(session, venue)| (session.as_str(), venue.as_str())),
                             )
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
@@ -3942,6 +3983,10 @@ impl WatchBotManager {
                             fill.broker_org_no = broker_org_no;
                             if let Some(venue) = persisted_venue {
                                 fill.venue = Some(venue.to_string());
+                            }
+                            if let Some((session, venue)) = us_route.take() {
+                                fill.order_session = Some(session);
+                                fill.venue = Some(venue);
                             }
                             if let Some(dvsn) = broker_ord_dvsn {
                                 fill.broker_ord_dvsn = Some(dvsn);

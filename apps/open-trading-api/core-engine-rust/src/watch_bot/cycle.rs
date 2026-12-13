@@ -956,6 +956,8 @@ impl WatchBotManager {
         broker_org_no: Option<&str>,
         broker_venue: Option<&str>,
         broker_ord_dvsn: Option<&str>,
+        // 미장 원주문의 (세션, 거래소). 바인드와 같은 디스크 기록에 넣어 크래시에도 남긴다.
+        us_route: Option<(&str, &str)>,
     ) -> Result<u64, String> {
         let key = workspace_key(user_id, mode, workspace_kind);
         let mut guard = self.inner.lock().await;
@@ -985,6 +987,10 @@ impl WatchBotManager {
             }
             if let Some(dvsn) = broker_ord_dvsn.map(str::trim).filter(|dvsn| !dvsn.is_empty()) {
                 fill.broker_ord_dvsn = Some(dvsn.to_string());
+            }
+            if let Some((session, venue)) = us_route {
+                fill.order_session = Some(session.to_string());
+                fill.venue = Some(venue.to_string());
             }
             if let Some(signal_key) = fill.signal_key.as_deref() {
                 super::approval::consume_candidate(&mut job.approval_candidates, signal_key);
@@ -2853,6 +2859,7 @@ mod tests {
                 "intent-crash-boundary",
                 "broker-1001",
                 Some("org-1001"),
+                None,
                 None,
                 None,
             )

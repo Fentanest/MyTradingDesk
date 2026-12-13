@@ -22,6 +22,7 @@ import {
   parseDefaultPositionLimitAmount,
   parseDefaultPositionLimitRatioPct,
   validateWatchBotJobForm,
+  applyWatchBotFormPatch,
   watchBotJobConfigToFormValues,
   type WatchBotJobFormValidationInput,
 } from "./useWatchBotJobFormState";
@@ -907,4 +908,12 @@ test("WTS #140 R1: 사이징 안내 상태 전이 — 덮어쓰기 → 복귀 �
   assert.equal(watchBotSizingNoticeState(follows, true), "overridden");
   assert.equal(watchBotSizingNoticeState({ strategySizing: null, sizingOverriddenByJob: false }, true), null);
   assert.equal(watchBotSizingNoticeState(null, true), null);
+});
+
+test("applyWatchBotFormPatch: 잔량 재주문 선택 시 횟수 0 은 1 로 맞춘다(화면·저장값 일치)", () => {
+  const base = { ...buildInitialFormState(), maxCancelReplace: 0 };
+  assert.equal(applyWatchBotFormPatch(base, { partialFillPolicy: "replace_remaining" }).maxCancelReplace, 1);
+  assert.equal(applyWatchBotFormPatch(base, { partialFillPolicy: "cancel_remaining" }).maxCancelReplace, 0);
+  const two = { ...base, maxCancelReplace: 2 };
+  assert.equal(applyWatchBotFormPatch(two, { partialFillPolicy: "replace_remaining" }).maxCancelReplace, 2);
 });

@@ -1213,9 +1213,110 @@ pub(super) async fn submit_gateway_overseas_order(
         .map_err(|reason| admission_rejected("order_input_unavailable", &reason))?;
     let payload = overseas_submission_payload(stock, side, quantity, submission, session, exchange)
         .map_err(|reason| admission_rejected("order_input_unavailable", &reason))?;
-    submit_gateway_order_input(
+    let mut accepted = submit_gateway_order_input(
         data_root, client, gateway_base, user_id, execution_profile, execution_provider, "us", payload, input,
-    ).await
+    ).await?;
+    // 취소는 원주문과 같은 세션·거래소로만 보낸다. 실제로 보낸 값을 응답 옆에 실어
+    // 호출자가 체결 기록에 영속화하게 한다(게이트웨이 응답 필드와 섞이지 않는 접두사).
+    if let Some(object) = accepted.as_object_mut() {
+        object.insert("_wts_order_session".into(), Value::String(session.to_string()));
+        object.insert("_wts_order_venue".into(), Value::String(exchange.to_string()));
+    }
+    Ok(accepted)
+}
+
+/// 해외 지정가 시간 초과 취소. 원주문 세션·거래소 기록이 없으면(구 저장본) 추측하지
+/// 않고 fail-closed 한다. ls/us 는 어댑터 표에서 이미 Unsupported 이며 여기서도 막는다.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn cancel_gateway_overseas_order(
+    data_root: &str,
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    execution_profile: &str,
+    execution_provider: &str,
+    order_no: &str,
+    stock_code: &str,
+    side: &str,
+    quantity: u64,
+    order_session: Option<&str>,
+    venue: Option<&str>,
+) -> Result<Value, String> {
+    crate::live_orders::require()?;
+    let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
+    let (session, venue) = match (
+        order_session.map(str::trim).filter(|v| !v.is_empty()),
+        venue.map(str::trim).filter(|v| !v.is_empty()),
+    ) {
+        (Some(session), Some(venue)) => (session, venue),
+        _ => {
+            return Err(admission_rejected(
+                "order_input_unavailable",
+                "원주문 세션 또는 거래소 기록이 없어 해외 주문을 취소할 수 없습니다",
+            ))
+        }
+    };
+    let path = overseas_cancel_path(execution_provider, session)
+        .map_err(|reason| admission_rejected("order_input_unavailable", &reason))?;
+    if matches!(execution_provider, "kiwoom") {
+        overseas_broker_window_gate(execution_provider, super::order_candle_guard::now())
+            .map_err(|reason| admission_rejected("order_session_ended", &reason))?;
+    }
+    let url = format!(
+        "{}{}?execution_provider={}&execution_profile={}",
+        gateway_base.trim_end_matches('/'),
+        path,
+        execution_provider,
+        execution_profile,
+    );
+    let dv = if side.eq_ignore_ascii_case("SELL") { "sell" } else { "buy" };
+    // KIS 는 게이트웨이가 요청 본문을 그대로 KIS 로 넘기므로 KIS 필드만 보낸다
+    // (`session`·`ord_dv` 미포함, `CTAC_TLNO` 는 주간 취소에만). 키움·토스는 게이트웨이의
+    // 통합 해외 변환이 `session`·`ord_dv` 를 읽는다(unified_orders.go·overseas_broker.go).
+    let mut body = serde_json::json!({
+        "OVRS_EXCG_CD": venue,
+        "PDNO": stock_code.trim().to_ascii_uppercase(),
+        "ORGN_ODNO": order_no,
+        "RVSE_CNCL_DVSN_CD": "02",
+        "ORD_QTY": quantity.to_string(),
+        "OVRS_ORD_UNPR": "0",
+    });
+    let fields = body.as_object_mut().expect("object literal");
+    if execution_provider == "kis" {
+        fields.insert("ORD_SVR_DVSN_CD".into(), "0".into());
+        fields.insert("MGCO_APTM_ODNO".into(), "".into());
+        if session == "daytime" {
+            fields.insert("CTAC_TLNO".into(), "".into());
+        }
+    } else {
+        fields.insert("ord_dv".into(), dv.into());
+        fields.insert("session".into(), session.into());
+    }
+    let response = client
+        .post(url)
+        .header("X-User-Id", sanitize_user_id(user_id))
+        .header(
+            "X-Trade-Mode",
+            if execution_profile.eq_ignore_ascii_case("paper") { "vps" } else { "prod" },
+        )
+        .header("X-Confirm-Live", "yes")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    let payload = response.bytes().await.map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    super::order_outcome::receive(std::path::Path::new(data_root), &payload)
+}
+
+/// 검증된 증권사·세션 조합만 취소 경로를 돌려준다. ls 와 미지 세션은 fail-closed.
+fn overseas_cancel_path(provider: &str, session: &str) -> Result<&'static str, String> {
+    let known = matches!(session, "daytime" | "pre" | "premarket" | "regular" | "after");
+    match provider {
+        "kis" if session == "daytime" => Ok("/api/overseas-stock/order/daytime-order-rvsecncl"),
+        "kis" | "kiwoom" | "toss" if known => Ok("/api/overseas-stock/order/order-rvsecncl"),
+        "ls" => Err("선택한 증권사는 해외 주문 취소를 지원하지 않습니다".into()),
+        _ => Err("해외 주문 취소 세션 또는 증권사를 확인할 수 없습니다".into()),
+    }
 }
 
 /// Market-neutral order target; only the payload adapter differs per market.

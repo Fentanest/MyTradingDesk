@@ -208,6 +208,8 @@ pub(super) fn apply_strategy_fill_to_row(
             venue: None,
             broker_ord_dvsn: None,
             broker_org_no: None,
+            order_session: None,
+            pending_replace_after_cancel: false,
             cancel_replace_count: 0,
             submitted_quantity: Some(filled_quantity),
             remaining_quantity: Some(0),

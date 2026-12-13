@@ -353,6 +353,18 @@ export function buildInitialFormState({
   };
 }
 
+/** 잔량 재주문을 고르면 최대 횟수는 1~3 이어야 한다(0 이면 1 로 맞춰 화면·저장값을 일치시킨다). */
+export function applyWatchBotFormPatch(
+  state: WatchBotJobFormStateValues,
+  patch: WatchBotJobFormPatch,
+): WatchBotJobFormStateValues {
+  const next = { ...state, ...patch };
+  if (next.partialFillPolicy === "replace_remaining" && !(next.maxCancelReplace >= 1)) {
+    next.maxCancelReplace = 1;
+  }
+  return next;
+}
+
 function watchBotJobFormReducer(
   state: WatchBotJobFormStateValues,
   action: WatchBotJobFormAction,
@@ -360,10 +372,7 @@ function watchBotJobFormReducer(
   if (action.type === "reset") {
     return action.next;
   }
-  return {
-    ...state,
-    ...action.patch,
-  };
+  return applyWatchBotFormPatch(state, action.patch);
 }
 
 export function useWatchBotJobFormState({

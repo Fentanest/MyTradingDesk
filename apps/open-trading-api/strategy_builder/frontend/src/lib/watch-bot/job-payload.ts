@@ -175,8 +175,13 @@ export function buildWatchBotJobRequest({
         values.orderPriceType === "limit" && values.limitTimeoutSeconds > 0
           ? values.limitTimeoutSeconds
           : null,
+      // 잔량 재주문을 고르고 횟수를 0 으로 두면 코어 기본값(1회)과 같게 보낸다.
       max_cancel_replace:
-        values.orderPriceType === "limit" ? values.maxCancelReplace : null,
+        values.orderPriceType !== "limit"
+          ? null
+          : values.partialFillPolicy === "replace_remaining"
+            ? Math.min(3, Math.max(1, values.maxCancelReplace))
+            : values.maxCancelReplace,
       partial_fill_policy:
         values.orderPriceType === "limit" ? values.partialFillPolicy : null,
       slicing_mode: values.slicingMode || null,
