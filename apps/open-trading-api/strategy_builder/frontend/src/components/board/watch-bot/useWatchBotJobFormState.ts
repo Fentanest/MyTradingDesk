@@ -1395,6 +1395,21 @@ export interface WatchBotEffectivePolicyText {
   forceExit: string;
 }
 
+export type WatchBotSizingNoticeState = "overridden" | "revert_on_save" | null;
+
+/**
+ * 폼 안내 상태: 초안이 YAML 을 덮어쓰면 "overridden"(복귀 버튼), 저장본은 덮어쓰지만 초안이 이미
+ * 전략 기본값 따름으로 돌아갔으면 "revert_on_save"(저장 안내만), 그 외 null.
+ */
+export function watchBotSizingNoticeState(
+  text: Pick<WatchBotEffectivePolicyText, "strategySizing" | "sizingOverriddenByJob"> | null,
+  draftOverrides: boolean,
+): WatchBotSizingNoticeState {
+  if (!text?.strategySizing) return null;
+  if (draftOverrides) return "overridden";
+  return text.sizingOverriddenByJob ? "revert_on_save" : null;
+}
+
 /** 작업 상세용: 작업 사이징이 전략 YAML 진입 크기를 덮어쓰는 중이면 안내 문구, 아니면 null. */
 export function watchBotSizingOverrideNotice(
   policy: WatchBotEffectivePolicy | null | undefined,

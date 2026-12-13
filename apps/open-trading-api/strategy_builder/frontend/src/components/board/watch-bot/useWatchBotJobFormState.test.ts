@@ -14,6 +14,7 @@ import {
   collectWatchBotJobSafetyWarnings,
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
+  watchBotSizingNoticeState,
   watchBotSizingOverrideNotice,
   describeWatchBotEquityPctStopNotice,
   watchBotStrategyStopLossBasis,
@@ -862,4 +863,17 @@ test("WTS #140 R1: 작업 사이징이 전략 YAML 진입 크기를 덮어쓰면
     }),
     null,
   );
+});
+
+test("WTS #140 R1: 사이징 안내 상태 전이 — 덮어쓰기 → 복귀 클릭 직후 저장 안내 → 해당 없음", () => {
+  const overriddenByJob = { strategySizing: "총자산 5%", sizingOverriddenByJob: true };
+  assert.equal(watchBotSizingNoticeState(overriddenByJob, true), "overridden");
+  // 복귀 버튼을 누른 직후(초안은 전략 기본값 따름): 경고·버튼 대신 저장 안내만.
+  assert.equal(watchBotSizingNoticeState(overriddenByJob, false), "revert_on_save");
+  // 저장본이 덮어쓰지 않고 초안도 따름이면 없음, 초안만 덮어쓰면 경고.
+  const follows = { strategySizing: "총자산 5%", sizingOverriddenByJob: false };
+  assert.equal(watchBotSizingNoticeState(follows, false), null);
+  assert.equal(watchBotSizingNoticeState(follows, true), "overridden");
+  assert.equal(watchBotSizingNoticeState({ strategySizing: null, sizingOverriddenByJob: false }, true), null);
+  assert.equal(watchBotSizingNoticeState(null, true), null);
 });

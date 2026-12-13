@@ -51,6 +51,7 @@ import {
   collectWatchBotJobSafetyWarnings,
   describeWatchBotEffectivePolicy,
   describeWatchBotEquityPctStopNotice,
+  watchBotSizingNoticeState,
   watchBotStrategyStopLossBasis,
   useWatchBotJobFormState,
   validateWatchBotJobForm,
@@ -427,8 +428,15 @@ function SizingOverrideNotice({
   onRevert: () => void;
 }) {
   const text = policy ? describeWatchBotEffectivePolicy(policy) : null;
-  if (!text?.strategySizing) return null;
-  if (!text.sizingOverriddenByJob && !draftOverrides) return null;
+  const state = watchBotSizingNoticeState(text, draftOverrides);
+  if (!text || !state) return null;
+  if (state === "revert_on_save") {
+    return (
+      <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
+        저장하면 전략 기본값({text.strategySizing})으로 복귀합니다.
+      </span>
+    );
+  }
   return (
     <span className="ds-caption" style={{ color: "var(--ds-warning)" }}>
       전략 YAML 진입 크기({text.strategySizing})가 작업 설정
