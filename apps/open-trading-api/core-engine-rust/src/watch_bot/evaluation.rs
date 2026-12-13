@@ -513,7 +513,20 @@ impl WatchBotManager {
         let broker_stop_spec = core_engine_rust::broker_stop_contract::spec(&execution_provider, execution_market);
         let broker_stop_eligible = broker_stop_use && !snapshot.config.dry_run
             && core_engine_rust::broker_stop_contract::is_supported(&execution_provider, execution_market);
-        let strategy_runtime = resolve_job_runtime(&state, &snapshot.config)?;
+        // 파라미터 오류 + 보유 포지션: 신규 진입은 막고 보호 청산 패스만 이어 간다.
+        let mut param_error_protection_only: Option<String> = None;
+        let strategy_runtime = match resolve_job_runtime(&state, &snapshot.config) {
+            Ok(runtime) => runtime,
+            Err(err) if super::fingerprint::is_strategy_param_validation_error(&err)
+                && super::fingerprint::job_has_open_exposure(&snapshot) =>
+            {
+                let runtime = super::decision::protection_only_runtime(&state, &snapshot.config)
+                    .map_err(|_| err.clone())?;
+                param_error_protection_only = Some(err);
+                runtime
+            }
+            Err(err) => return Err(err),
+        };
         let wake_on_repair = super::quote_runtime::uses_minute_wakeups(&snapshot.config, &strategy_runtime);
         if !wake_on_repair && runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event)) {
             return Err("분 경계 사건을 평가할 실전 분봉 마감 전략이 아닙니다".into());
@@ -681,7 +694,13 @@ impl WatchBotManager {
         updated.runtime.max_daily_buys_per_symbol = daily_buy_limit;
         updated.runtime.total_cycles += 1;
         updated.runtime.last_run_at = Some(now_rfc3339());
-        updated.runtime.last_error = None;
+        updated.runtime.last_error = param_error_protection_only.clone();
+        if param_error_protection_only.is_some() && updated.runtime.buy_halt.is_none() {
+            updated.runtime.buy_halt = Some(super::model::WatchBotBuyHalt {
+                reason: "STRATEGY_PARAM_INVALID_PROTECTION_ONLY".into(),
+                since: now_rfc3339(),
+            });
+        }
         updated.runtime.status = if kill_switch {
             "paused".to_string()
         } else {
@@ -1364,6 +1383,7 @@ impl WatchBotManager {
         // any symbol, auxiliary or correlation history can wait on broker/OWNER.
         let mut protection_attempted = HashSet::new();
         for protection_only in [true, false] {
+            if !protection_only && param_error_protection_only.is_some() { continue; }
             let history_deadline =
                 tokio::time::Instant::now() + super::history::CYCLE_HISTORY_BUDGET;
             let mut pending_orders: Vec<PendingOrderCandidate> = Vec::new();

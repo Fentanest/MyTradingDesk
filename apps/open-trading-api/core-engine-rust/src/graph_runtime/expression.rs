@@ -1914,6 +1914,60 @@ mod tests {
         assert!(!eval_to_bool("fund.psr > 0 && fund.psr < 5", &ctx).unwrap());
     }
 
+    /// #138 Slice C: the BT editor's 20 `fund.*` fields (FUNDAMENTAL_FIELD_OPTIONS) all
+    /// evaluate deterministically from one vendor payload through the live
+    /// `parse_fundamentals` → `fund.*` expression path, and fail closed when absent.
+    #[test]
+    fn all_twenty_editor_fund_fields_evaluate_from_a_payload() {
+        const FIELDS: [&str; 20] = [
+            "per", "pbr", "psr", "roe", "roa", "operating_margin", "net_margin", "gross_margin",
+            "debt_to_equity", "current_ratio", "dividend_yield", "earnings_yield", "revenue_yoy",
+            "eps_yoy", "eps", "bps", "market_cap", "graham_number", "margin_of_safety", "peg",
+        ];
+        let candles: &'static [Candle] = Box::leak(Box::new(vec![Candle::new(
+            1, 90_000.0, 91_000.0, 89_000.0, 90_000.0, 1_000.0,
+        )]));
+        let state = Box::leak(Box::new(BTreeMap::new()));
+        let params = Box::leak(Box::new(BTreeMap::new()));
+        let indicators = Box::leak(Box::new(HashMap::new()));
+        let payload = serde_json::json!({
+            "eps": 9000.0, "bps": 60000.0, "priceToSalesTrailing12Months": 2.5,
+            "returnOnEquity": "12.5%", "returnOnAssets": "6%", "operatingMargins": 0.15,
+            "profitMargins": 0.10, "grossMargins": "40%", "debtToEquity": 40.0,
+            "currentRatio": 1.8, "dividendYield": 0.02, "revenueGrowth": 0.12,
+            "earningsGrowth": 0.25, "marketCap": 5.0e12
+        });
+        let fundamentals = Box::leak(Box::new(crate::fundamentals::parse_fundamentals(&payload)));
+        let ctx = ExpressionContext {
+            candles, state, params, indicator_series: indicators, fundamentals,
+            cursor: candles.len().saturating_sub(1),
+        };
+        let graham = (22.5_f64 * 9000.0 * 60000.0).sqrt();
+        let expected: [(&str, f64); 20] = [
+            ("per", 10.0), ("pbr", 1.5), ("psr", 2.5), ("roe", 12.5), ("roa", 6.0),
+            ("operating_margin", 15.0), ("net_margin", 10.0), ("gross_margin", 40.0),
+            ("debt_to_equity", 40.0), ("current_ratio", 1.8), ("dividend_yield", 2.0),
+            ("earnings_yield", 10.0), ("revenue_yoy", 12.0), ("eps_yoy", 25.0), ("eps", 9000.0),
+            ("bps", 60000.0), ("market_cap", 5.0e12), ("graham_number", graham),
+            ("margin_of_safety", (graham - 90_000.0) / graham * 100.0), ("peg", 0.4),
+        ];
+        assert_eq!(expected.map(|(field, _)| field), FIELDS);
+        for (field, want) in expected {
+            let got = eval_to_value(&format!("fund.{field}"), &ctx).unwrap().as_f64()
+                .unwrap_or_else(|| panic!("fund.{field} unavailable"));
+            assert!((got - want).abs() <= 1e-9 * want.abs().max(1.0), "fund.{field}: {got} != {want}");
+            let direct = fundamental_value(field, ctx.fundamentals, Some(90_000.0)).unwrap();
+            assert_eq!(got.to_bits(), direct.to_bits(), "{field}: expression vs operand path");
+        }
+        // Without any fundamentals every field is null and comparisons fail closed.
+        let empty = Box::leak(Box::new(BTreeMap::<String, f64>::new()));
+        let none = ExpressionContext { fundamentals: empty, ..ctx };
+        for field in FIELDS {
+            assert!(eval_to_value(&format!("fund.{field}"), &none).unwrap().is_null(), "{field}");
+            assert!(!eval_to_bool(&format!("fund.{field} > -1000000000000000"), &none).unwrap(), "{field}");
+        }
+    }
+
     #[test]
     fn evaluates_session_anchors_for_surge_detection() {
         // Day 1: one bar (open 100). Day 2 (86_400s later): three intraday bars that

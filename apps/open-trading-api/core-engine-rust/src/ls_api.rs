@@ -1477,6 +1477,63 @@ async fn kis_stock_investor_history(
     ))
 }
 
+/// KIS `FHPTJ04160001` raw rows → ascending, de-duplicated investor-flow rows.
+/// Amounts are million KRW (`*_ntby_tr_pbmn`), quantities shares (`*_ntby_qty`).
+/// A row missing any of the six numbers is dropped, never zero-filled.
+pub(crate) fn parse_kis_investor_flow_rows(
+    rows: &[Value],
+) -> Vec<crate::graph_runtime::model::RuntimeInvestorFlowRow> {
+    let mut by_date = BTreeMap::new();
+    for row in rows {
+        let date = value_text(row, "stck_bsop_date");
+        if chrono::NaiveDate::parse_from_str(date, "%Y%m%d").is_err() {
+            continue;
+        }
+        let get = |key: &str| value_f64(Some(row), key).filter(|v| v.is_finite());
+        let (Some(fv), Some(fq), Some(iv), Some(iq), Some(rv), Some(rq)) = (
+            get("frgn_ntby_tr_pbmn"),
+            get("frgn_ntby_qty"),
+            get("orgn_ntby_tr_pbmn"),
+            get("orgn_ntby_qty"),
+            get("prsn_ntby_tr_pbmn"),
+            get("prsn_ntby_qty"),
+        ) else {
+            continue;
+        };
+        by_date.insert(
+            date.to_owned(),
+            crate::graph_runtime::model::RuntimeInvestorFlowRow {
+                date: date.to_owned(),
+                foreign_value: fv,
+                foreign_qty: fq,
+                inst_value: iv,
+                inst_qty: iq,
+                retail_value: rv,
+                retail_qty: rq,
+            },
+        );
+    }
+    by_date.into_values().collect()
+}
+
+/// Watch-bot read of the KR daily investor flow through the existing KIS
+/// `FHPTJ04160001` history (and its `kis-investor-daily` cache). No LS CSV.
+pub(crate) async fn load_watch_bot_investor_flow(
+    state: &EngineState,
+    code: &str,
+    exchange: &str,
+    from: &str,
+    to: &str,
+) -> Result<Vec<crate::graph_runtime::model::RuntimeInvestorFlowRow>, String> {
+    let (raw, _pages, _complete, _cache_error) =
+        kis_stock_investor_history(state, code, exchange, from, to)
+            .await
+            .map_err(|(status, _)| {
+                format!("INVESTOR_FLOW_UNAVAILABLE: {code}의 KIS 일별 투자자 수급(FHPTJ04160001) 조회에 실패했습니다(HTTP {status}).")
+            })?;
+    Ok(parse_kis_investor_flow_rows(&raw))
+}
+
 // 0404 explicitly forbids tr_cont; request the day before the oldest returned date.
 async fn kis_market_investor_history(
     state: &EngineState,

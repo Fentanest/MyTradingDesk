@@ -571,6 +571,13 @@ pub fn validate(s: &KisStrategy) -> ValidationReport {
             continue;
         }
         let indicator_id = static_indicator_id(s, &ind.id);
+        let ind_output = ind.output.as_deref().unwrap_or("value");
+        if let Err(message) = crate::indicator_map::validate_indicator_params(
+            &indicator_id, ind_output, &static_indicator_params(ind),
+            &format!("strategy.indicators.{}.params", if ind.alias.trim().is_empty() { ind.id.trim() } else { ind.alias.trim() }), true) {
+            errors.push(message);
+            continue;
+        }
         if resolve_indicator(&indicator_id, "value", &static_indicator_params(ind)).is_none() {
             let alias = if ind.alias.trim().is_empty() {
                 ind.id.trim()

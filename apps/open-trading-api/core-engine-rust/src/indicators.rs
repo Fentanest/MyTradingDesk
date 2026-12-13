@@ -30,6 +30,63 @@ pub use selected_oscillators::{kst, ppo, regression, schaff, stochrsi, tsi, ulto
 mod volume_volatility;
 pub use volume_volatility::{ad, adxr, adx_output, cho, cmf, force, kvo, mfi, natr, supertrend, supertrend_direction};
 
+/// Runtime indicator names computed from one input series (`resolve_series` feeds the
+/// close line; `source` chaining feeds another series). Single definition of both paths.
+pub fn is_single_series_indicator(name: &str) -> bool {
+    matches!(
+        name,
+        "ma" | "sma" | "ema" | "alma" | "dema" | "tema" | "t3" | "hma" | "lwma" | "trima" | "wma"
+            | "kama" | "vidya" | "zlema" | "rsi" | "roc" | "momentum" | "bb_upper" | "bb_middle"
+            | "bb_lower" | "bb_percent_b" | "bb_bandwidth" | "std" | "variance"
+    )
+}
+
+/// Compute a single-series indicator over `values` exactly as `resolve_series` does for
+/// the close line. `None` when `name` is not a single-series indicator.
+pub fn single_series_on(name: &str, params: &[f64], values: &[f64]) -> Option<Vec<f64>> {
+    let p = |i: usize| params.get(i).copied().unwrap_or(0.0) as usize;
+    let pf = |i: usize| params.get(i).copied().unwrap_or(0.0);
+    Some(match name {
+        "ma" | "sma" => sma(values, p(0)),
+        "ema" => ema(values, p(0)),
+        "alma" => alma(values, p(0), params.get(1).copied().unwrap_or(6.0), params.get(2).copied().unwrap_or(0.85)),
+        "dema" => dema(values, p(0)),
+        "tema" => tema(values, p(0)),
+        "t3" => t3(values, p(0), params.get(1).copied().unwrap_or(0.7)),
+        "hma" => hma(values, p(0)),
+        "lwma" => lwma(values, p(0)),
+        "trima" => trima(values, p(0)),
+        "wma" => wma(values, p(0)),
+        "kama" => kama(values, p(0)),
+        "vidya" => vidya(values, p(0)),
+        "zlema" => zlema(values, p(0)),
+        "rsi" => rsi(values, p(0)),
+        "roc" => roc(values, p(0)),
+        "momentum" => momentum(values, p(0)),
+        "bb_upper" => bbands(values, p(0), pf(1)).upper,
+        "bb_middle" => bbands(values, p(0), pf(1)).middle,
+        "bb_lower" => bbands(values, p(0), pf(1)).lower,
+        "bb_percent_b" => bb_percent_b(values, p(0), pf(1)),
+        "bb_bandwidth" => bb_bandwidth(values, p(0), pf(1)),
+        "std" => stddev(values, p(0)),
+        "variance" => variance(values, p(0)),
+        _ => return None,
+    })
+}
+
+/// [`single_series_on`] for an input whose warm-up bars are NaN (another indicator):
+/// the indicator starts at the first finite input and the leading bars stay NaN.
+pub fn single_series_on_chained(name: &str, params: &[f64], values: &[f64]) -> Option<Vec<f64>> {
+    let mut out = vec![f64::NAN; values.len()];
+    let Some(start) = values.iter().position(|v| v.is_finite()) else {
+        return is_single_series_indicator(name).then_some(out);
+    };
+    let tail = single_series_on(name, params, &values[start..])?;
+    out[start..].copy_from_slice(&tail);
+    Some(out)
+}
+
+
 /// Simple Moving Average over `period` bars.
 pub fn sma(values: &[f64], period: usize) -> Vec<f64> {
     let n = values.len();
@@ -2483,6 +2540,78 @@ pub fn turnover(candles: &[Candle], period: usize) -> Vec<f64> {
     } else {
         sma(&raw, period)
     }
+}
+
+/// Which side of the KR investor-flow row an indicator reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvestorFlowSide {
+    Foreign,
+    Institution,
+    Retail,
+}
+
+/// Which output of the investor-flow indicator is requested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvestorFlowOutput {
+    /// Net-buy amount, million KRW (sum over `period` trading days).
+    Value,
+    /// Net-buy quantity, shares (sum over `period` trading days).
+    Qty,
+    /// Consecutive trading days with a positive net-buy amount.
+    ConsecutiveDays,
+}
+
+/// KR investor net-buy series aligned to `candles`, without look-ahead.
+///
+/// Each bar sees only rows dated `<= D` (its KST calendar day) for daily bars.
+/// Intraday bars see `< D` before 15:40 KST (the day's KIS investor figure is not
+/// final yet) and `<= D` from 15:40 KST. A bar with fewer than `period` visible
+/// rows is NaN. `period` sums value/qty over the last `period` rows;
+/// `ConsecutiveDays` counts back from the latest visible row while amount > 0.
+pub fn investor_flow_indicator_series(
+    candles: &[Candle],
+    rows: &[crate::graph_runtime::model::RuntimeInvestorFlowRow],
+    side: InvestorFlowSide,
+    output: InvestorFlowOutput,
+    period: usize,
+    intraday: bool,
+) -> Vec<f64> {
+    let mut out = vec![NAN; candles.len()];
+    if period == 0 || rows.is_empty() {
+        return out;
+    }
+    let pick = |row: &crate::graph_runtime::model::RuntimeInvestorFlowRow| match side {
+        InvestorFlowSide::Foreign => (row.foreign_value, row.foreign_qty),
+        InvestorFlowSide::Institution => (row.inst_value, row.inst_qty),
+        InvestorFlowSide::Retail => (row.retail_value, row.retail_qty),
+    };
+    for (i, candle) in candles.iter().enumerate() {
+        let Some(local) = chrono::DateTime::from_timestamp(candle.ts, 0)
+            .map(|utc| utc.with_timezone(&chrono_tz::Asia::Seoul))
+        else {
+            continue;
+        };
+        let day = local.format("%Y%m%d").to_string();
+        let hhmm = local.hour() * 100 + local.minute();
+        let inclusive = !intraday || hhmm >= 1540;
+        let visible = rows.partition_point(|row| {
+            if inclusive { row.date.as_str() <= day.as_str() } else { row.date.as_str() < day.as_str() }
+        });
+        if visible < period {
+            continue;
+        }
+        let window = &rows[visible - period..visible];
+        out[i] = match output {
+            InvestorFlowOutput::Value => window.iter().map(|row| pick(row).0).sum(),
+            InvestorFlowOutput::Qty => window.iter().map(|row| pick(row).1).sum(),
+            InvestorFlowOutput::ConsecutiveDays => rows[..visible]
+                .iter()
+                .rev()
+                .take_while(|row| pick(row).0 > 0.0)
+                .count() as f64,
+        };
+    }
+    out
 }
 
 pub fn volume_ratio(volume: &[f64], period: usize, offset: usize) -> Vec<f64> {

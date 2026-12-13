@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::dsl::{Condition, Operand};
 use crate::graph_runtime::model::{
-    is_benchmark_indicator_id, node_series_ref, normalize_series_timeframe, RuntimeGraphPlan,
+    is_benchmark_indicator_id, node_series_ref, normalize_series_timeframe, RuntimeGraphNode,
+    RuntimeGraphPlan,
 };
 
 use super::requirements;
@@ -19,6 +20,51 @@ fn minute_tf_minutes(timeframe: &str) -> Option<u64> {
     }
     let n = tf[..tf.len() - 1].parse::<u64>().ok()?;
     Some(if tf.ends_with('h') { n * 60 } else { n })
+}
+
+/// Warm-up of one indicator node. A chained indicator (`source` = another indicator's
+/// alias) starts at its parent's first finite bar, so its requirement is
+/// `required(parent) + required(self) - 1`, summed through the whole chain.
+pub(crate) fn node_requirement(
+    node: &RuntimeGraphNode,
+    plan: &RuntimeGraphPlan,
+    depth: usize,
+) -> requirements::Checked<requirements::Requirement> {
+    let text = |key: &str| node.data.get(key).and_then(Value::as_str);
+    let params: BTreeMap<String, Value> = node
+        .data
+        .get("params")
+        .and_then(Value::as_object)
+        .map(|params| {
+            params
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::graph_runtime::interpreter::resolve_param_value(v, &plan.params)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut own = requirements::builder(text("indicator_id").unwrap_or_default(), text("output").unwrap_or("value"), &params, 0)?;
+    let Some(source) = params.get("source").and_then(Value::as_str).map(str::trim) else { return Ok(own) };
+    if ["", "close", "open", "high", "low", "volume", "hl2", "hlc3", "ohlc4"]
+        .contains(&source.to_ascii_lowercase().as_str())
+    {
+        return Ok(own);
+    }
+    let Some(parent) = plan
+        .nodes
+        .values()
+        .find(|n| n.kind == "indicator" && n.data.get("alias").and_then(Value::as_str) == Some(source))
+    else {
+        return Ok(own);
+    };
+    if depth >= 32 {
+        return Err(requirements::Unavailable::RequirementLimit);
+    }
+    let parent = node_requirement(parent, plan, depth + 1)?;
+    own.bars = requirements::add(parent.bars, own.bars.saturating_sub(1))?;
+    own.recursive |= parent.recursive;
+    own.window_authority |= parent.window_authority;
+    own.grouped |= parent.grouped;
+    Ok(own)
 }
 
 /// Rejects a minute strategy whose indicators cannot be reproduced identically

@@ -79,8 +79,7 @@ pub(crate) fn guard_observation_dependencies(
                         .collect::<BTreeMap<_, _>>()
                 })
                 .unwrap_or_default();
-            let requirement =
-                crate::c1_preparation::requirements::builder(indicator_id, output, &params, 0);
+            let requirement = crate::c1_preparation::preparation::node_requirement(node, plan, 0);
             let requirement_available = requirement.as_ref().is_ok_and(|requirement| {
                 !requirement.window_authority
                     && primary_rows.is_some_and(|rows| rows.len() >= requirement.bars as usize)

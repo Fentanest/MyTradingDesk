@@ -128,6 +128,39 @@ pub struct RuntimeSeriesContext {
     /// Market of the evaluated candles. Minute `obv`/`*_divergence`/`higher_tf_*`
     /// need it for the trading-day boundary; `None` keeps the daily definition.
     pub market: Option<crate::indicator_context::EvalMarket>,
+    /// KR daily investor net-buy rows (KIS `FHPTJ04160001`), ascending by date.
+    /// `None` means the plan did not load them; the investor-flow indicators then
+    /// stay NaN (activation/evaluation reject such plans before this point).
+    pub investor_flow: Option<Vec<RuntimeInvestorFlowRow>>,
+}
+
+/// One KIS daily investor net-buy row. Amounts are million KRW (`*_ntby_tr_pbmn`),
+/// quantities are shares (`*_ntby_qty`); `date` is `YYYYMMDD`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeInvestorFlowRow {
+    pub date: String,
+    pub foreign_value: f64,
+    pub foreign_qty: f64,
+    pub inst_value: f64,
+    pub inst_qty: f64,
+    pub retail_value: f64,
+    pub retail_qty: f64,
+}
+
+pub fn is_investor_flow_indicator_id(indicator_id: &str) -> bool {
+    matches!(
+        indicator_id.trim().to_ascii_lowercase().as_str(),
+        "foreign_net_buy" | "inst_net_buy" | "retail_net_buy"
+    )
+}
+
+/// True when any indicator node of `plan` reads KR investor flow.
+pub fn plan_uses_investor_flow(plan: &RuntimeGraphPlan) -> bool {
+    plan.nodes.values().any(|node| {
+        node.kind == "indicator"
+            && read_json_string(node.data.get("indicator_id"))
+                .is_some_and(|id| is_investor_flow_indicator_id(&id))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1635,6 +1668,8 @@ fn build_plan_from_legacy_strategy(
             .iter()
             .map(|(key, value)| (key.clone(), yaml_to_json(value)))
             .collect::<BTreeMap<_, _>>();
+        crate::indicator_map::validate_indicator_params(
+            &indicator_id, output, &resolved_params, &format!("strategy.indicators.{alias}.params"), false)?;
         if resolve_indicator(&indicator_id, output, &resolved_params).is_none() {
             if resolve_indicator(&indicator_id, "value", &resolved_params).is_some() {
                 return Err(format!("OUTPUT_UNSUPPORTED: indicators.{alias}.output={output}: 지표 {alias}에서 고른 출력은 계산할 수 없습니다 — 다른 출력을 고르세요"));
@@ -2028,6 +2063,68 @@ fn validate_risk_node_pairing(node: &RuntimeGraphNode, risk: &RuntimeRiskSetting
     if configured { Ok(()) } else { Err(missing(&format!("rule={rule}"))) }
 }
 
+/// `source` of a single-series indicator: a price field or another indicator's alias.
+/// Unknown aliases and cycles fail closed (`INDICATOR_SOURCE_INVALID` / `_CYCLE`).
+pub(crate) fn validate_indicator_sources(
+    nodes: &[RuntimeGraphNode],
+    effective_params: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    const FIELDS: [&str; 8] = ["close", "open", "high", "low", "volume", "hl2", "hlc3", "ohlc4"];
+    let aliases: HashMap<String, &RuntimeGraphNode> = nodes
+        .iter()
+        .filter(|n| n.kind == "indicator")
+        .filter_map(|n| read_json_string(n.data.get("alias")).map(|alias| (alias, n)))
+        .collect();
+    // alias -> alias it reads from (only alias sources, not price fields)
+    let mut edges: BTreeMap<String, String> = BTreeMap::new();
+    for node in nodes.iter().filter(|n| n.kind == "indicator") {
+        let alias = read_json_string(node.data.get("alias")).unwrap_or_else(|| node.id.clone());
+        let Some(raw) = node.data.get("params").and_then(Value::as_object).and_then(|p| p.get("source")) else { continue };
+        let resolved = super::interpreter::resolve_param_value(raw, effective_params);
+        let Some(src) = resolved.as_str().map(str::trim) else { continue };
+        if src.is_empty() || FIELDS.contains(&src.to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        let Some(parent) = aliases.get(src) else {
+            return Err(format!(
+                "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 지표 '{alias}'의 입력 원천 '{src}'을(를) 찾을 수 없습니다"
+            ));
+        };
+        if matches!(read_json_string(parent.data.get("indicator_id")).as_deref(), Some("beta" | "alpha")) {
+            return Err(format!(
+                "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 벤치마크 지표('{src}')는 source 입력 원천으로 연결할 수 없습니다"
+            ));
+        }
+        // A parent only reached through this child carries no series scope of its own
+        // (it is evaluated on the child's candles); an explicit, different scope is rejected.
+        let (child_ref, parent_ref) = (node_series_ref(node, "context"), node_series_ref(parent, "context"));
+        let parent_scoped = parent.data.contains_key("series_target") || parent.data.contains_key("series_timeframe");
+        if parent_scoped && child_ref != parent_ref {
+            return Err(format!(
+                "INDICATOR_SOURCE_INVALID: strategy.indicators.{alias}.params.source: 지표 '{alias}'과(와) 입력 원천 '{src}'의 대상·주기가 다릅니다 (같은 대상·주기 지표만 연결할 수 있습니다)"
+            ));
+        }
+        edges.insert(alias, src.to_string());
+    }
+    for start in edges.keys() {
+        let mut path = vec![start.as_str()];
+        let mut current = start.as_str();
+        while let Some(next) = edges.get(current) {
+            if let Some(pos) = path.iter().position(|a| *a == next.as_str()) {
+                let mut cycle = path[pos..].to_vec();
+                cycle.push(next.as_str());
+                return Err(format!(
+                    "INDICATOR_SOURCE_CYCLE: 지표 입력 원천(source) 순환 참조가 감지되었습니다: {}",
+                    cycle.join(" -> ")
+                ));
+            }
+            path.push(next.as_str());
+            current = next.as_str();
+        }
+    }
+    Ok(())
+}
+
 fn validate_watch_bot_nodes(
     effective_params: &BTreeMap<String, Value>,
     entry_trigger: &str,
@@ -2037,6 +2134,7 @@ fn validate_watch_bot_nodes(
     risk: &RuntimeRiskSettings,
 ) -> Result<(), String> {
     validate_graph_trigger(entry_trigger)?;
+    validate_indicator_sources(nodes, effective_params)?;
     let edge_sources = edges.iter().map(|edge| edge.source.as_str()).collect::<HashSet<_>>();
     let trigger_nodes = nodes
         .iter()

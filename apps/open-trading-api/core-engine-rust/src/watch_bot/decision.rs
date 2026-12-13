@@ -218,6 +218,30 @@ pub(super) fn resolve_job_runtime(
     Err("전략을 고르세요".to_string())
 }
 
+/// 전략 파라미터 오류(오타 키·타입 오류)로 `resolve_job_runtime` 이 실패한 작업의 보호 전용 런타임.
+/// 위험 정책(손절·익절·트레일링·본전·강제청산)만 해석하고 진입·청산 조건은 비운다.
+/// 보유 포지션의 보호 청산을 이어 가기 위한 것이며 신규 진입은 만들지 않는다.
+pub(super) fn protection_only_runtime(
+    state: &EngineState,
+    config: &WatchBotJobConfig,
+) -> Result<ResolvedJobRuntime, String> {
+    let doc = if let Some(builder_state) = &config.builder_state {
+        crate::graph_runtime::model::builder_policy_document(builder_state)?
+    } else if !config.strategy_id.trim().is_empty() {
+        load_job_strategy_doc(state, config)?
+    } else {
+        return Err("전략을 고르세요".to_string());
+    };
+    let (doc, policy) = super::effective_policy::resolve(&doc, config)?;
+    crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
+    let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc)?;
+    risk.policy = policy;
+    Ok(ResolvedJobRuntime::Legacy {
+        entry: None, trading: None, exit: None, risk,
+        position_sizing: crate::graph_runtime::model::validate_position_sizing(&doc)?,
+    })
+}
+
 fn sha256_hex(raw: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(raw.as_bytes()))
@@ -491,6 +515,20 @@ pub(super) fn benchmark_capability_snapshot(
     let ResolvedJobRuntime::Graph(plan) = resolve_job_runtime(state, config)? else {
         return Ok(BTreeMap::new());
     };
+    // #138 Slice C: investor-flow indicators are KR-only. Refuse activation for a
+    // US (or unresolvable) symbol; data presence/freshness is judged per evaluation.
+    if crate::graph_runtime::model::plan_uses_investor_flow(&plan) {
+        for stock in &config.stocks {
+            if stock.code.trim_start().starts_with('@') {
+                return Err(format!(
+                    "투자자 수급 지표는 유니버스 티커 {}에 쓸 수 없습니다 — 국내 종목을 직접 지정하세요",
+                    stock.code
+                ));
+            }
+            let market = super::history::eval_market_for_symbol(&stock.code)?;
+            super::history::validate_investor_flow_market(market.is_us())?;
+        }
+    }
     let requests = crate::graph_runtime::model::collect_runtime_benchmark_requests(
         &plan,
         &config.signal_timeframe,
