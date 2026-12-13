@@ -977,5 +977,181 @@ mod structural_count_tests {
         let values = higher_low_count(&candles, 4, 1);
         assert_eq!(values[4], 3.0);
     }
+}
 
+#[cfg(test)]
+mod slice_a_tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn approx(a: f64, b: f64, eps: f64) -> bool {
+        !a.is_nan() && !b.is_nan() && (a - b).abs() < eps
+    }
+
+    fn ts(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+        let naive = NaiveDate::from_ymd_opt(year, month, day)
+            .and_then(|date| date.and_hms_opt(hour, minute, 0))
+            .expect("valid KST wall clock");
+        crate::candle::kst_naive_to_epoch(naive)
+    }
+
+    fn same_series(a: &[f64], b: &[f64], eps: f64) {
+        assert_eq!(a.len(), b.len());
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!(
+                (x.is_nan() && y.is_nan()) || (!x.is_nan() && !y.is_nan() && (x - y).abs() < eps),
+                "index {i}: {x} vs {y}"
+            );
+        }
+    }
+
+    fn bar(ts: i64, high: f64, low: f64, close: f64, volume: f64) -> Candle {
+        Candle::new(ts, close, high, low, close, volume)
+    }
+
+    #[test]
+    fn session_vwap_resets_each_kr_trading_day_and_keeps_rolling_vwap() {
+        let candles = vec![
+            bar(ts(2026, 3, 2, 9, 0), 3.0, 1.0, 2.0, 1.0),
+            bar(ts(2026, 3, 2, 9, 5), 5.0, 3.0, 4.0, 2.0),
+            bar(ts(2026, 3, 3, 9, 0), 7.0, 5.0, 6.0, 1.0),
+            bar(ts(2026, 3, 3, 9, 5), 9.0, 7.0, 8.0, 3.0),
+        ];
+        let out = session_vwap_with_context(&candles, None);
+        same_series(&out, &[2.0, 10.0 / 3.0, 6.0, 7.5], 1e-12);
+        // The rolling vwap is untouched and keeps accumulating across days.
+        assert!(approx(vwap(&candles, 4)[3], (2.0 + 8.0 + 6.0 + 24.0) / 7.0, 1e-12));
+    }
+
+    #[test]
+    fn session_vwap_resets_on_us_20_et_rollover_across_est_and_edt() {
+        use chrono::TimeZone;
+        let et = |y, m, d, h, mi| {
+            chrono_tz::America::New_York.with_ymd_and_hms(y, m, d, h, mi, 0).unwrap().timestamp()
+        };
+        let ctx = crate::indicator_context::IndicatorEvalContext::new(
+            crate::indicator_context::MarketTimezone::Us,
+            "5m",
+        );
+        let candles = vec![
+            bar(et(2026, 3, 6, 10, 0), 3.0, 1.0, 2.0, 1.0), // EST
+            bar(et(2026, 3, 6, 19, 55), 5.0, 3.0, 4.0, 2.0), // same trading day
+            bar(et(2026, 3, 6, 20, 0), 7.0, 5.0, 6.0, 1.0), // 20:00 ET rolls to next day
+            bar(et(2026, 3, 9, 10, 0), 9.0, 7.0, 8.0, 3.0), // EDT, new day
+            bar(et(2026, 3, 9, 10, 5), 11.0, 9.0, 10.0, 1.0),
+        ];
+        let out = session_vwap_with_context(&candles, Some(&ctx));
+        same_series(&out, &[2.0, 10.0 / 3.0, 6.0, 8.0, (24.0 + 10.0) / 4.0], 1e-12);
+    }
+
+    #[test]
+    fn session_vwap_zero_volume_bar_is_nan_until_volume_arrives() {
+        let candles = vec![
+            bar(ts(2026, 3, 2, 9, 0), 3.0, 1.0, 2.0, 0.0),
+            bar(ts(2026, 3, 2, 9, 5), 5.0, 3.0, 4.0, 2.0),
+        ];
+        let out = session_vwap_with_context(&candles, None);
+        assert!(out[0].is_nan());
+        assert!(approx(out[1], 4.0, 1e-12));
+    }
+
+    const ST_H: [f64; 12] = [10., 12., 11., 13., 14., 13., 15., 16., 15., 14., 16., 17.];
+    const ST_L: [f64; 12] = [8., 9., 9., 10., 11., 11., 12., 13., 12., 11., 13., 14.];
+    const ST_C: [f64; 12] = [9., 11., 10., 12., 13., 12., 14., 15., 13., 12., 15., 16.];
+    const NA: f64 = f64::NAN;
+
+    #[test]
+    fn stoch_slow_smooth_one_is_bitwise_the_fast_stochastic() {
+        let (fk, fd) = stoch(&ST_H, &ST_L, &ST_C, 3, 3);
+        let (sk, sd) = stoch_slow(&ST_H, &ST_L, &ST_C, 3, 3, 1);
+        assert_eq!(fk.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), sk.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        assert_eq!(fd.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), sd.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        same_series(&fk, &[NA, NA, 50.0, 75.0, 80.0, 50.0, 75.0, 80.0, 25.0, 20.0, 80.0, 250.0 / 3.0], 1e-9);
+    }
+
+    #[test]
+    fn stoch_slow_smooths_k_and_honours_free_d_period() {
+        let (k, d) = stoch_slow(&ST_H, &ST_L, &ST_C, 3, 5, 3);
+        same_series(&k, &[NA, NA, NA, NA, 205.0 / 3.0, 205.0 / 3.0, 205.0 / 3.0, 205.0 / 3.0, 60.0, 125.0 / 3.0, 125.0 / 3.0, 550.0 / 9.0], 1e-9);
+        same_series(&d, &[NA, NA, NA, NA, NA, NA, NA, NA, 200.0 / 3.0, 61.333333333333336, 56.0, 54.55555555555556], 1e-9);
+        let (_, d2) = stoch_slow(&ST_H, &ST_L, &ST_C, 3, 2, 1);
+        same_series(&d2, &[NA, NA, NA, 62.5, 77.5, 65.0, 62.5, 77.5, 52.5, 22.5, 50.0, 81.666666666666667], 1e-9);
+    }
+
+    #[test]
+    fn dsl_stochastic_uses_the_authored_d_and_smooth_periods() {
+        use crate::dsl::{resolve_series, Operand};
+        let candles: Vec<Candle> = (0..12)
+            .map(|i| Candle::new(i as i64, ST_C[i], ST_H[i], ST_L[i], ST_C[i], 1.0))
+            .collect();
+        let op = |name: &str, params: Vec<f64>| Operand::Indicator { name: name.into(), params };
+        same_series(&resolve_series(&op("stoch_d", vec![3.0, 2.0]), &candles)[..4], &[NA, NA, NA, 62.5], 1e-9);
+        let slow_d = resolve_series(&op("stoch_d", vec![3.0, 5.0, 3.0]), &candles);
+        assert!(approx(slow_d[8], 200.0 / 3.0, 1e-9));
+        let slow_k = resolve_series(&op("stoch_k", vec![3.0, 3.0, 3.0]), &candles);
+        assert!(approx(slow_k[4], 205.0 / 3.0, 1e-9));
+        // Legacy call shape stays Fast with %D period 3.
+        let legacy = resolve_series(&op("stoch_d", vec![3.0]), &candles);
+        assert!(approx(legacy[4], 205.0 / 3.0, 1e-9));
+    }
+
+    #[test]
+    fn bollinger_percent_b_and_bandwidth_golden_and_flat_band() {
+        let v = [10., 11., 12., 11., 13., 14., 13., 12., 14., 15.];
+        same_series(
+            &bb_percent_b(&v, 5, 2.0),
+            &[NA, NA, NA, NA, 0.8922322703, 0.8858718166, 0.5980580676, 0.3529128986, 0.7672612419, 0.8432032365],
+            1e-9,
+        );
+        same_series(
+            &bb_bandwidth(&v, 5, 2.0),
+            &[NA, NA, NA, NA, 35.7825930778, 38.2357501301, 32.3747270704, 32.3747270704, 22.676711435, 29.9942324329],
+            1e-8,
+        );
+        let flat = [5.0; 6];
+        assert!(bb_percent_b(&flat, 3, 2.0).iter().all(|x| x.is_nan()));
+        assert!(approx(bb_bandwidth(&flat, 3, 2.0)[5], 0.0, 1e-12));
+        assert!(bb_bandwidth(&[0.0; 4], 2, 2.0).iter().all(|x| x.is_nan()));
+    }
+
+    #[test]
+    fn supertrend_direction_follows_trend_and_agrees_with_value() {
+        let mut candles = Vec::new();
+        for i in 0..25 {
+            let c = 100.0 + i as f64 * 2.0;
+            candles.push(bar(i, c + 1.0, c - 1.0, c, 1.0));
+        }
+        for i in 0..25 {
+            let c = 148.0 - i as f64 * 4.0;
+            candles.push(bar(25 + i, c + 1.0, c - 1.0, c, 1.0));
+        }
+        let dir = supertrend_direction(&candles, 5, 2.0);
+        let value = supertrend(&candles, 5, 2.0);
+        assert!(dir[..4].iter().all(|x| x.is_nan()));
+        assert_eq!(dir[24], 1.0);
+        assert_eq!(dir[49], -1.0);
+        for i in 4..candles.len() {
+            assert!(dir[i] == 1.0 || dir[i] == -1.0);
+            // +1 means the line is the lower band (below price), -1 the upper band.
+            if dir[i] == 1.0 {
+                assert!(value[i] < candles[i].close, "{i}");
+            } else {
+                assert!(value[i] > candles[i].close, "{i}");
+            }
+        }
+        assert!(supertrend_direction(&candles, 0, 2.0).iter().all(|x| x.is_nan()));
+    }
+
+    #[test]
+    fn volume_ema_and_turnover_values() {
+        same_series(&volume_ema(&[2.0, 4.0, 6.0, 8.0], 2), &[NA, 3.0, 5.0, 7.0], 1e-12);
+        let candles = vec![
+            bar(1, 2.0, 2.0, 2.0, 3.0),
+            bar(2, 4.0, 4.0, 4.0, 2.0),
+            bar(3, 5.0, 5.0, 5.0, 4.0),
+        ];
+        same_series(&turnover(&candles, 1), &[6.0, 8.0, 20.0], 1e-12);
+        same_series(&turnover(&candles, 2), &[NA, 7.0, 14.0], 1e-12);
+        assert!(turnover(&candles, 0).iter().all(|x| x.is_nan()));
+    }
 }
