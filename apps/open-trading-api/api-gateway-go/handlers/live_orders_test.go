@@ -51,16 +51,32 @@ func TestLiveOrdersDefaultLockBeforeCredentials(t *testing.T) {
 }
 
 func TestLiveOrdersEnabledAndSimulationUseMockOnly(t *testing.T) {
-	calls := 0
+	type mockCall struct {
+		method string
+		path   string
+		kind   string
+	}
+	var calls []mockCall
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		kind := r.URL.Query().Get("workspace_kind")
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode %s %s: %v", r.Method, r.URL.Path, err)
+			}
+			kind, _ = body["workspace_kind"].(string)
+		}
+		calls = append(calls, mockCall{method: r.Method, path: r.URL.Path, kind: kind})
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"success"}`))
 	}))
 	defer mock.Close()
 	app := fiber.New()
+	// Auth and broker deps remain nil so any real broker transport would fail;
+	// every call for both live-order (enabled) and dry-run must hit only the mock engine.
 	RegisterAutoTrading(app.Group("/api/auto-trading"), &Deps{RustEngine: mock.URL})
 	for _, tc := range []struct{ flag, kind string }{{"true", "live-order"}, {"false", "dry-run"}} {
+		calls = calls[:0]
 		t.Setenv("WTS_LIVE_ORDERS_ENABLED", tc.flag)
 		req := httptest.NewRequest("POST", "/api/auto-trading/"+tc.kind+"/jobs/demo/start", strings.NewReader(`{}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -70,11 +86,20 @@ func TestLiveOrdersEnabledAndSimulationUseMockOnly(t *testing.T) {
 		}
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
-			t.Fatal(resp.StatusCode)
+			t.Fatalf("%s: status = %d", tc.kind, resp.StatusCode)
 		}
-	}
-	if calls != 2 {
-		t.Fatalf("mock calls = %d", calls)
+		want := []mockCall{
+			{method: http.MethodGet, path: "/api/auto-trading/jobs/demo", kind: tc.kind},
+			{method: http.MethodPost, path: "/api/auto-trading/jobs/demo/start", kind: tc.kind},
+		}
+		if len(calls) != len(want) {
+			t.Fatalf("%s: mock calls = %+v, want %+v", tc.kind, calls, want)
+		}
+		for i := range want {
+			if calls[i] != want[i] {
+				t.Fatalf("%s: call[%d] = %+v, want %+v", tc.kind, i, calls[i], want[i])
+			}
+		}
 	}
 }
 

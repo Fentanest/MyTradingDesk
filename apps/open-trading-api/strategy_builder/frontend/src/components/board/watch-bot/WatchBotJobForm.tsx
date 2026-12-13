@@ -1,4 +1,5 @@
 "use client";
+import { UniverseBulkImport } from "./UniverseBulkImport";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { watchBotErrorMessage, watchBotStrategyName, watchBotFormMessage } from "./workspace-display";
@@ -322,6 +323,7 @@ export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps)
       <p className="ds-caption">
         국장과 미장 종목은 별도 작업으로 설정하세요.
       </p>
+      <UniverseBulkImport value={value} onChange={onChange} />
       <div className="ds-table-scroll" style={{ maxHeight: 280 }}>
         <table className="ds-table">
           <thead>
