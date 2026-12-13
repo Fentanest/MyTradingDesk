@@ -13,6 +13,9 @@ import { watchBotMarketForStocks } from "./runtime-events";
 /** 서버 정본 상수(core-engine-rust watch_bot::api::MAX_WATCH_BOT_STOCKS_PER_JOB)와 같다. */
 export const MAX_WATCH_BOT_STOCKS_PER_JOB = 50;
 
+/** 실전 계좌는 종목당 체결 1칸 + 호가 1칸을 쓴다. */
+export const SLOTS_PER_LIVE_SYMBOL = 2;
+
 export type WatchBotImportMarket = "kr" | "us";
 
 export type UniverseParseResult =
@@ -163,6 +166,9 @@ export function mergeImportedStocks(
     seen.add(key);
     fresh.push(stock);
   }
+  if (watchBotMarketForStocks([...current, ...fresh]) === "mixed") {
+    return { ...reject("국장과 미장 종목이 섞여 있어 가져올 수 없습니다."), duplicates, skippedOtherMarket: skipped };
+  }
   const total = current.length + fresh.length;
   if (total > MAX_WATCH_BOT_STOCKS_PER_JOB) {
     return {
@@ -182,7 +188,7 @@ function label(market: WatchBotImportMarket) {
 
 export interface ProviderSlotUsage {
   provider: RealtimeKeyProvider;
-  /** 체결 1칸 기준 남은 칸 합계(활성·오류 없는 키). */
+  /** 남은 구독 칸 합계(활성·오류 없는 키). */
   freeSlots: number;
   keys: number;
 }
@@ -196,7 +202,7 @@ export interface SlotAdvice {
   warnings: string[];
 }
 
-/** 실시간 키 현황으로 증권사별 남은 구독 칸을 구해 선택 종목 수와 비교한다(체결 1칸/종목 기준). */
+/** 실시간 키 현황으로 증권사별 남은 구독 칸을 구해 선택 종목 수와 비교한다(실전 종목당 체결+호가 2칸 기준). */
 export function computeSlotAdvice(
   response: RealtimeKeysResponse | null,
   selected: number,
@@ -211,11 +217,12 @@ export function computeSlotAdvice(
     providers.push({ provider, freeSlots, keys: usable.length });
   }
   const warnings: string[] = [];
+  const neededSlots = selected * SLOTS_PER_LIVE_SYMBOL;
   for (const usage of providers) {
     if (market === "us" && usage.provider === "kis") continue; // 한투는 미장 시세를 구독하지 않는다.
-    if (selected > usage.freeSlots) {
+    if (neededSlots > usage.freeSlots) {
       warnings.push(
-        `${usage.provider === "ls" ? "LS" : "한투"} 실시간 구독 여유 ${usage.freeSlots}칸보다 선택 종목(${selected}개)이 많아 일부는 실시간이 아닐 수 있습니다.`,
+        `${usage.provider === "ls" ? "LS" : "한투"} 실시간 구독 여유 ${usage.freeSlots}칸보다 실전 필요 칸(선택 ${selected}종목 × ${SLOTS_PER_LIVE_SYMBOL} = ${neededSlots}칸)이 많아 일부는 실시간이 아닐 수 있습니다.`,
       );
     }
   }

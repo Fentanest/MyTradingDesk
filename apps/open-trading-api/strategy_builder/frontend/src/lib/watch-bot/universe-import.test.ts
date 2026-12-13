@@ -76,10 +76,20 @@ test("slot advice: free slots per provider and warning when over", () => {
     keys: [{ id: "ls:0", provider: "ls", name: "k", active: true, session_limit: 1, session_subscription_budget: 10, sessions_used: 0, sessions: [] }],
     assignments: {}, demand: {}, apply: "",
   } as unknown as RealtimeKeysResponse;
-  const advice = computeSlotAdvice(response, 12, "kr");
+  const advice = computeSlotAdvice(response, 6, "kr");
   assert.equal(advice.providers[0].freeSlots, 10);
   assert.equal(advice.warnings.length, 1);
+  assert.match(advice.warnings[0], /6종목 × 2 = 12칸/);
   assert.equal(computeSlotAdvice(response, 5, "kr").warnings.length, 0);
   assert.equal(computeSlotAdvice(response, 51, "kr").overCap, true);
   assert.equal(computeSlotAdvice(null, 3, "kr").providers.length, 0);
+});
+
+test("merge: empty job with mixed KR/US CSV is rejected", () => {
+  const parsed = parseUniverseCsv("005930,삼성전자,kospi\nAAPL,Apple,nas");
+  assert.ok(parsed.ok);
+  const result = mergeImportedStocks([], parsed.ok ? parsed.stocks : []);
+  assert.equal(result.applied, false);
+  assert.match(result.error ?? "", /섞여/);
+  assert.equal(result.stocks.length, 0);
 });

@@ -90,8 +90,9 @@ export function UniverseBulkImport({ value, onChange }: UniverseBulkImportProps)
       setMessage({ tone: "error", text: parsed.error });
       return;
     }
-    apply(mergeImportedStocks(value, parsed.stocks, { declaredMarket: parsed.market }));
-    if (parsed.market) setText("");
+    const merged = mergeImportedStocks(value, parsed.stocks, { declaredMarket: parsed.market });
+    apply(merged);
+    if (merged.applied) setText("");
   };
 
   return (
@@ -104,7 +105,7 @@ export function UniverseBulkImport({ value, onChange }: UniverseBulkImportProps)
         <progress max={MAX_WATCH_BOT_STOCKS_PER_JOB} value={Math.min(value.length, MAX_WATCH_BOT_STOCKS_PER_JOB)} aria-valuenow={pct} style={{ width: "100%" }} />
         {advice.providers.length > 0 ? (
           <span className="ds-caption">
-            실시간 구독 여유(체결 1칸 기준):{" "}
+            실시간 구독 여유(실전 종목당 체결+호가 2칸 기준):{" "}
             {advice.providers.map((usage) => `${usage.provider === "ls" ? "LS" : "한투"} ${usage.freeSlots}칸`).join(" · ")}
           </span>
         ) : keysError ? (

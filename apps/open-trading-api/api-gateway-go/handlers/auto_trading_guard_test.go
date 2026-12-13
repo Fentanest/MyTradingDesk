@@ -90,3 +90,49 @@ func TestAutoTradingActivationPathsRejectNonStockAndOverCap(t *testing.T) {
 		t.Fatalf("listed stock run-now: %d %s", status, body)
 	}
 }
+
+func TestAutoTradingStartFailsClosedWhenStoredJobLookupFails(t *testing.T) {
+	var writes atomic.Int32
+	getStatus, getBody := http.StatusInternalServerError, `{"status":"error","message":"저장소 손상"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			w.WriteHeader(getStatus)
+			_, _ = io.WriteString(w, getBody)
+			return
+		}
+		writes.Add(1)
+		_, _ = io.WriteString(w, `{"status":"success"}`)
+	}))
+	defer upstream.Close()
+	app := fiber.New()
+	RegisterAutoTrading(app.Group("/api/auto-trading"), &Deps{RustEngine: upstream.URL, DataRoot: t.TempDir()})
+	post := func() int {
+		req := httptest.NewRequest(http.MethodPost, "/api/auto-trading/dry-run/jobs/job-1/start", bytes.NewBufferString(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := post(); status != http.StatusBadGateway || writes.Load() != 0 {
+		t.Fatalf("500 lookup must fail closed: %d writes=%d", status, writes.Load())
+	}
+	getStatus, getBody = http.StatusOK, `{"status":"error","message":"작업을 찾을 수 없습니다"}`
+	if status := post(); status != http.StatusOK || writes.Load() != 1 {
+		t.Fatalf("unknown job passes through to engine: %d writes=%d", status, writes.Load())
+	}
+}
+
+func TestAutoTradingCapCountsUniqueNormalizedCodes(t *testing.T) {
+	d := &Deps{DataRoot: t.TempDir()}
+	rows := make([]map[string]any, 0, 60)
+	for i := 0; i < 60; i++ {
+		rows = append(rows, map[string]any{"code": " 005930 ", "exchange": "kospi"})
+	}
+	if err := guardWatchBotStocks(d, rows); err != nil {
+		t.Fatalf("duplicates collapse below the cap: %v", err)
+	}
+}
