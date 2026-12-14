@@ -311,3 +311,15 @@ func TestRealtimeKeysExposeBotDemandStateAndTupleLists(t *testing.T) {
 		t.Fatal("a non-JSON tuple list must be left out, not sent as text")
 	}
 }
+
+func TestRealtimeKeysDemandDroppedCountsPassOrOmit(t *testing.T) {
+	app, _ := realtimeKeysApp(t, map[string]string{"keys": realtimeKeysFixture, "dropped_records": "4", "socket_journal_dropped": ""}, "")
+	_, body := realtimeRequest(t, app, http.MethodGet, "/api/markets/realtime/keys", "")
+	demand := body["demand"].(map[string]any)
+	if demand["dropped_records"] != "4" {
+		t.Fatalf("dropped_records not passed: %v", demand)
+	}
+	if _, present := demand["socket_journal_dropped"]; present {
+		t.Fatalf("unknown socket_journal_dropped must be omitted, not faked: %v", demand)
+	}
+}
