@@ -4,6 +4,8 @@
 //! Missing legacy state defaults to degraded; an old close never proves protection.
 #[path = "broker_stop.rs"]
 pub(super) mod broker_stop;
+#[path = "broker_stop_w3.rs"]
+pub(super) mod broker_stop_w3;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -424,6 +426,14 @@ pub struct WatchBotJobConfig {
     /// and no live-order effect until a funded account verifies it. KIS only for now.
     #[serde(default)]
     pub use_broker_stop: bool,
+    /// W3 — broker-stop limit slippage buffer in percent (`None`/0 = limit equals trigger,
+    /// the pre-W3 behaviour). Validated finite 0..=10 on save.
+    #[serde(default)]
+    pub broker_stop_slippage_pct: Option<f64>,
+    /// W3 — opt-in monotonic-up broker-stop ratchet via cancel → reconcile → re-register
+    /// (never an amend TR). Default false.
+    #[serde(default)]
+    pub broker_stop_trailing_ratchet: bool,
     /// 신규 실전 매수의 후보 종목 VI 관문. 기본 false(꺼짐).
     #[serde(flatten)]
     pub vi_guard: WatchBotViGuard,
@@ -1725,6 +1735,14 @@ pub struct UpsertWatchBotJobRequest {
     /// and no live-order effect until a funded account verifies it. KIS only for now.
     #[serde(default)]
     pub use_broker_stop: bool,
+    /// W3 — broker-stop limit slippage buffer in percent (`None`/0 = limit equals trigger,
+    /// the pre-W3 behaviour). Validated finite 0..=10 on save.
+    #[serde(default)]
+    pub broker_stop_slippage_pct: Option<f64>,
+    /// W3 — opt-in monotonic-up broker-stop ratchet via cancel → reconcile → re-register
+    /// (never an amend TR). Default false.
+    #[serde(default)]
+    pub broker_stop_trailing_ratchet: bool,
     #[serde(default)]
     pub block_buy_on_vi: Option<bool>,
     #[serde(default, skip_serializing)]

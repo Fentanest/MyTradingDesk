@@ -12,7 +12,7 @@ export interface WatchBotExecutionCapabilities {
 }
 
 export type WatchBotExecutionFormValues = Pick<WatchBotJobFormStateValues,
-  "useBrokerStop" | "slicingMode" | "limitTimeoutSeconds" | "partialFillPolicy" | "maxCancelReplace" |
+  "useBrokerStop" | "brokerStopSlippagePct" | "brokerStopTrailingRatchet" | "slicingMode" | "limitTimeoutSeconds" | "partialFillPolicy" | "maxCancelReplace" |
   "venueRouting" | "fixedVenue" | "fallbackVenue" | "krxFeeBps" | "nxtFeeBps"
 >;
 
@@ -23,6 +23,8 @@ export function normalizeWatchBotExecutionForm(
 ): WatchBotExecutionFormValues {
   const next: WatchBotExecutionFormValues = {
     useBrokerStop: capabilities.broker_stop === true && values.useBrokerStop,
+    brokerStopSlippagePct: capabilities.broker_stop === true && values.useBrokerStop ? values.brokerStopSlippagePct : null,
+    brokerStopTrailingRatchet: capabilities.broker_stop === true && values.useBrokerStop && values.brokerStopTrailingRatchet,
     slicingMode: values.slicingMode,
     limitTimeoutSeconds: values.limitTimeoutSeconds,
     partialFillPolicy: values.partialFillPolicy,

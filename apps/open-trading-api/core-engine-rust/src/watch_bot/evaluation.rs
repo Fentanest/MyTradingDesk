@@ -527,6 +527,10 @@ impl WatchBotManager {
             }
             Err(err) => return Err(err),
         };
+        let broker_stop_risk = match &strategy_runtime {
+            ResolvedJobRuntime::Graph(plan) => Some(&plan.risk),
+            _ => None,
+        };
         let wake_on_repair = super::quote_runtime::uses_minute_wakeups(&snapshot.config, &strategy_runtime);
         if !wake_on_repair && runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event)) {
             return Err("분 경계 사건을 평가할 실전 분봉 마감 전략이 아닙니다".into());
@@ -785,7 +789,43 @@ impl WatchBotManager {
                 let result = async {
                     stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
                     stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await?;
-                    stop_cycle.resolve_unresolved_submission(self, &mut updated, &mut expected_revision, &mut row).await
+                    stop_cycle.resolve_unresolved_submission(self, &mut updated, &mut expected_revision, &mut row).await?;
+                    if broker_stop_eligible && updated.config.broker_stop_trailing_ratchet {
+                        let desired = super::model::broker_stop_w3::derive_broker_stop_trigger(
+                            broker_stop_price, broker_stop_risk, &row, None,
+                        )
+                        .and_then(|(raw, explicit)| super::model::broker_stop_w3::broker_stop_ledger_prices(
+                            raw, explicit, updated.config.broker_stop_slippage_pct, money,
+                        ));
+                        let now_utc = super::order_candle_guard::now();
+                        let live_price = price_map
+                            .get(&row.code.to_uppercase())
+                            .filter(|q| q.price.is_finite() && q.price > 0.0
+                                && super::gateway::gateway_price_is_fresh_at(q.recv_ts, now_utc.timestamp_millis()))
+                            .map(|q| money.to_ledger(q.price));
+                        let venue_confirmed = !money.is_us()
+                            || lookup_watch_stock(&updated.config.stocks, &row.code).ok_or(()).and_then(|s| us_stop_venue(s).map_err(|_| ())).is_ok();
+                        let inputs = super::model::broker_stop_w3::RatchetInputs {
+                            provider: &execution_provider,
+                            market: execution_market,
+                            kill_switch,
+                            halted: snapshot.runtime.status == "halted",
+                            scope_blocked: scope_block_reason.is_some(),
+                            session_open: crate::n18_order_guard::policy()
+                                .check(now_utc, true, crate::n18_order_guard::Operation::New)
+                                .is_ok(),
+                            venue_confirmed,
+                            protection_phase: None,
+                            unresolved_live_intent: false,
+                            latched: false,
+                            resting_order_present: false,
+                            current_trigger: None,
+                            desired,
+                            live_price,
+                        };
+                        stop_cycle.ratchet(self, &mut updated, &mut expected_revision, &mut row, inputs).await?;
+                    }
+                    Ok(())
                 }.await;
                 if let Err(error) = result {
                     broker_stop::record_symbol_failure(&mut row, error)?;
@@ -4107,20 +4147,20 @@ impl WatchBotManager {
                             && row.broker_stop_order_no.is_none()
                             && us_venue.is_ok()
                         {
-                            if let Some(stop) = broker_stop_price.filter(|p| p.is_finite() && *p > 0.0) {
+                            let derived = super::model::broker_stop_w3::derive_broker_stop_trigger(
+                                broker_stop_price,
+                                broker_stop_risk,
+                                row,
+                                Some((quantity, candidate.market_price)),
+                            );
+                            if let Some((stop, stop_explicit)) = derived {
                                 let stop_quantity = quantity;
-                                // KR: 정수 원, US: exact USD×10_000 고정소수점(소수 4자리 초과·<$0.0001·오버플로우 차단).
-                                let stop_limit = if money.is_us() {
-                                    let Some(exact) = super::WatchBotMoney::to_ledger_usd4_exact(stop) else {
-                                        continue;
-                                    };
-                                    exact
-                                } else {
-                                    stop.round().max(1.0) as u64
-                                };
-                                if stop_limit == 0 {
+                                // KR: 정수 원(호가 정규화), US: exact USD×10_000 고정소수점. 슬리피지 None/0 이면 지정가 = 트리거.
+                                let Some((stop_trigger, stop_limit)) = super::model::broker_stop_w3::broker_stop_ledger_prices(
+                                    stop, stop_explicit, updated.config.broker_stop_slippage_pct, money,
+                                ) else {
                                     continue;
-                                }
+                                };
                                 let stop_venue = if money.is_us() {
                                     us_venue.unwrap_or("")
                                 } else if let Some(venue) = broker_stop_spec
@@ -4151,7 +4191,7 @@ impl WatchBotManager {
                                             "symbol": candidate.stock_code, "trading_date": date,
                                             "purpose": "decision_input", "side": "SELL", "order_type": "limit",
                                             "input_valid_until_utc": input_until, "venue": stop_venue,
-                                            "quantity": stop_quantity, "trigger_price": stop_limit, "limit_price": stop_limit,
+                                            "quantity": stop_quantity, "trigger_price": stop_trigger, "limit_price": stop_limit,
                                         });
                                         place_broker_stop(&stop_cycle, &operation, &scope, command).await
                                     },
@@ -4161,7 +4201,7 @@ impl WatchBotManager {
                                     parent_intent_id: &intent_id,
                                 };
                                 let (revision, child, placed) = self.submit_broker_stop_child(
-                                    &scope, expected_revision, row, stop_quantity, stop_limit, stop_venue, send,
+                                    &scope, expected_revision, row, stop_quantity, (stop_trigger, stop_limit), stop_venue, send,
                                 ).await?;
                                 expected_revision = revision;
                                 if let Some(parent) = updated.fills.iter_mut().find(|fill| fill.client_intent_id.as_deref() == Some(intent_id.as_str())) {

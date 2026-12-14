@@ -27,6 +27,7 @@ fn pending() -> State {
         reason: None,
         waiting_for_session: false,
         reattach: None,
+        ratchet: None,
     }
 }
 
@@ -1640,3 +1641,6 @@ async fn b3_us_stop_reconcile_uses_broker_stop_trading_date_across_daytime_and_k
     assert_eq!(reqs[0]["trading_date"], "20261211", "toss/us daytime 22:00 ET must query next US trading_date 20261211");
     assert_eq!(reqs[1]["trading_date"], "20261210", "US regular 11:00 ET (=KST next day 01:00) must query 20261210, not KST 20261211");
 }
+
+#[path = "w3_broker_stop_tests.rs"]
+mod w3;

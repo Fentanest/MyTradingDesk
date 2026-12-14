@@ -405,6 +405,32 @@ type stopCommand struct {
 	Quantity          uint64          `json:"quantity,omitempty"`
 	TriggerPrice      uint64          `json:"trigger_price,omitempty"`
 	LimitPrice        uint64          `json:"limit_price,omitempty"`
+	// W3 ratchet: a dependent cancellation may pre-declare one strictly higher
+	// replacement target. It is fixed at registration, before the cancel is sent.
+	RatchetTrigger uint64 `json:"ratchet_trigger_price,omitempty"`
+	RatchetLimit   uint64 `json:"ratchet_limit_price,omitempty"`
+}
+
+// restoreTarget is the only price pair a restore may place: the cancelled stop's
+// own prices, or the ratchet target declared on that same cancellation.
+func (c stopCommand) restoreTarget() (uint64, uint64) {
+	if c.RatchetTrigger != 0 {
+		return c.RatchetTrigger, c.RatchetLimit
+	}
+	return c.Stop.TriggerPrice, c.Stop.LimitPrice
+}
+
+func restoreMatches(cancel, restore stopCommand) bool {
+	trigger, limit := cancel.restoreTarget()
+	return trigger == restore.TriggerPrice && limit == restore.LimitPrice
+}
+
+func (c stopCommand) validRatchet() bool {
+	if c.RatchetTrigger == 0 && c.RatchetLimit == 0 {
+		return true
+	}
+	return c.Purpose == orderguard.DependentStopCancel && c.Stop != nil &&
+		c.RatchetTrigger > c.Stop.TriggerPrice && c.RatchetLimit > 0 && c.RatchetLimit <= c.RatchetTrigger
 }
 
 type stopObservation struct {
@@ -813,7 +839,7 @@ func (s stopLedger) verifiedCancellation(cmd stopCommand) bool {
 	var pre stopPreflightEvidence
 	return s.readEvidence(cmd.EvidenceRef, &pre) == nil && pre.Proof.Scope == cmd.Scope &&
 		pre.Query.Scope == cmd.Scope && pre.Query.Complete && pre.Proof.Complete && pre.Proof.PossibleQty > 0 &&
-		cmd.Stop != nil && pre.Proof.Stop == *cmd.Stop
+		cmd.Stop != nil && pre.Proof.Stop == *cmd.Stop && cmd.validRatchet()
 }
 
 // A linked operation is registered only when the parent cancellation also
@@ -907,6 +933,9 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 	if cmd.ReattachOf != "" && !s.matchesReattachment(cmd) {
 		return errors.New("unverified stop reattachment")
 	}
+	if !cmd.validRatchet() {
+		return errors.New("invalid stop ratchet target")
+	}
 	switch cmd.Purpose {
 	case orderguard.DependentStopCancel, "orphan_cancel":
 		if !s.verifiedCancellation(cmd) ||
@@ -972,7 +1001,7 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 			cancel.Command.Purpose != orderguard.DependentStopCancel || cancel.Observation == nil ||
 			cancel.Observation.Decision.Status != "confirmed" || !cancel.Observation.ChildrenComplete ||
 			cancel.Observation.CancelledQty == nil || *cancel.Observation.CancelledQty != cmd.Quantity ||
-			cancel.Command.Stop.TriggerPrice != cmd.TriggerPrice || cancel.Command.Stop.LimitPrice != cmd.LimitPrice ||
+			!restoreMatches(cancel.Command, cmd) ||
 			cancel.Command.Stop.Venue != cmd.Venue {
 			return errors.New("stop restore does not match the cancellation")
 		}

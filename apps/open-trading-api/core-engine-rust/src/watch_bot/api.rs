@@ -861,6 +861,7 @@ pub(super) fn normalize_upsert_request(
         validate_confirmed_listings(&request.stocks)?;
     }
     request.market_session = normalize_market_session(request.market_session.as_deref(), money)?;
+    validate_broker_stop_options(request.broker_stop_slippage_pct, request.broker_stop_trailing_ratchet, request.use_broker_stop)?;
     if request.use_broker_stop {
         let market = if money.is_us() { "us" } else { "kr" };
         if !core_engine_rust::broker_stop_contract::is_supported(&normalize_execution_provider(&request.execution_provider), market) {
@@ -1079,6 +1080,8 @@ pub(super) fn build_upserted_job(
         protective_stop_price,
         protective_take_profit_price,
         use_broker_stop,
+        broker_stop_slippage_pct,
+        broker_stop_trailing_ratchet,
         block_buy_on_vi,
         block_buy_on_market_halt,
         rebalance_cadence,
@@ -1144,6 +1147,8 @@ pub(super) fn build_upserted_job(
             protective_stop_price: None,
             protective_take_profit_price: None,
             use_broker_stop: false,
+            broker_stop_slippage_pct: None,
+            broker_stop_trailing_ratchet: false,
             vi_guard: super::model::WatchBotViGuard::default(),
             rebalance_cadence: None,
             order_price_type: None,
@@ -1232,6 +1237,8 @@ pub(super) fn build_upserted_job(
     existing.config.protective_take_profit_price =
         protective_take_profit_price.filter(|v| v.is_finite() && *v > 0.0);
     existing.config.use_broker_stop = use_broker_stop;
+    existing.config.broker_stop_slippage_pct = broker_stop_slippage_pct;
+    existing.config.broker_stop_trailing_ratchet = broker_stop_trailing_ratchet;
     // An old client omitting the option must preserve the saved choice.
     let vi_guard = &mut existing.config.vi_guard;
     if let Some(value) = block_buy_on_vi {
@@ -1674,4 +1681,22 @@ mod b4_tests {
         let mut saved = s3b_request(vec![serde_json::json!({"code":"005930"})], false);
         assert!(normalize_upsert_request(&mut saved, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).is_ok());
     }
+}
+
+
+/// W3 save-time validation of the broker-stop slippage buffer and ratchet opt-in.
+pub(super) fn validate_broker_stop_options(
+    slippage_pct: Option<f64>,
+    trailing_ratchet: bool,
+    use_broker_stop: bool,
+) -> Result<(), String> {
+    if let Some(slippage) = slippage_pct {
+        if !slippage.is_finite() || !(0.0..=super::model::broker_stop_w3::MAX_SLIPPAGE_PCT).contains(&slippage) {
+            return Err("증권사 손절 슬리피지 여유(%)는 0 이상 10 이하의 유한한 값이어야 합니다.".to_string());
+        }
+    }
+    if trailing_ratchet && !use_broker_stop {
+        return Err("증권사 추적 상향 갱신은 증권사 손절을 켠 작업에서만 사용할 수 있습니다.".to_string());
+    }
+    Ok(())
 }

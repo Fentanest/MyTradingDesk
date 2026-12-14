@@ -1614,6 +1614,34 @@ export function WatchBotJobForm({
               onChange={form.setUseBrokerStop}
               label="증권사 보호 주문 사용"
             />
+          ) : executionCapabilities ? (
+            <div className="ds-data-sm ds-muted">
+              증권사 보호 주문은 이 증권사·시장 조합에서 지원하지 않아 사용할 수 없습니다(감시형 손절만 사용).
+            </div>
+          ) : null}
+          {executionCapabilities?.broker_stop === true && form.useBrokerStop ? (
+            <>
+              <Field label="증권사 손절 슬리피지 여유(%)" hint="비움 = 0%(지정가=트리거) · 0~10">
+                <input
+                  className="ds-input"
+                  type="number"
+                  min={0}
+                  max={10}
+                  step={0.1}
+                  aria-label="증권사 손절 슬리피지 여유(%)"
+                  value={form.brokerStopSlippagePct ?? ""}
+                  placeholder="0"
+                  onChange={(event) =>
+                    form.setBrokerStopSlippagePct(optionalNumberValue(event.target.value))
+                  }
+                />
+              </Field>
+              <Check
+                checked={form.brokerStopTrailingRatchet}
+                onChange={form.setBrokerStopTrailingRatchet}
+                label="증권사 추적 상향 갱신 (정정 TR 미사용 · 취소→대사 확정→재등록 체인)"
+              />
+            </>
           ) : null}
         </div>
       ) : null}

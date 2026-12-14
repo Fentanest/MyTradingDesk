@@ -6,6 +6,8 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::super::model::broker_stop_w3::{check_ratchet_preconditions, RatchetInputs};
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     CancelPending,
@@ -67,6 +69,17 @@ pub struct State {
     pub waiting_for_session: bool,
     #[serde(default)]
     pub reattach: Option<ReattachIntent>,
+    /// W3: durable ratchet target recorded *before* the cancel is sent.
+    #[serde(default)]
+    pub ratchet: Option<RatchetTarget>,
+}
+
+/// New resting-stop target of a trailing ratchet (ledger units).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatchetTarget {
+    pub trigger_price: u64,
+    pub limit_price: u64,
+    pub quantity: u64,
 }
 
 impl Serialize for State {
@@ -87,9 +100,10 @@ impl Serialize for State {
             reason,
             waiting_for_session,
             reattach,
+            ratchet,
         } = self;
         let protection_text = reattach_protection_text(phase, reason.as_deref());
-        let fields = 14 + usize::from(reattach.is_some()) + usize::from(protection_text.is_some());
+        let fields = 14 + usize::from(reattach.is_some()) + usize::from(ratchet.is_some()) + usize::from(protection_text.is_some());
         let mut state = serializer.serialize_struct("State", fields)?;
         state.serialize_field("phase", phase)?;
         state.serialize_field("cancel_operation_id", cancel_operation_id)?;
@@ -107,6 +121,9 @@ impl Serialize for State {
         state.serialize_field("waiting_for_session", waiting_for_session)?;
         if let Some(reattach) = reattach {
             state.serialize_field("reattach", reattach)?;
+        }
+        if let Some(ratchet) = ratchet {
+            state.serialize_field("ratchet", ratchet)?;
         }
         if let Some(text) = protection_text {
             state.serialize_field("protection_text", text)?;
@@ -428,6 +445,45 @@ impl Cycle<'_> {
         decision_input: (&str, i64),
         orphan: bool,
     ) -> Result<(), String> {
+        self.cancel_stop(manager, job, revision, row, decision_input, orphan, None).await
+    }
+
+    /// W3 trailing ratchet: same Preflight → Cancel → Observation::cancellation →
+    /// restore chain, started only when the five pre-cancel invariants hold. No amend TR.
+    pub(in crate::watch_bot) async fn ratchet(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        mut inputs: RatchetInputs<'_>,
+    ) -> Result<(), String> {
+        inputs.protection_phase = row.broker_stop_protection.as_ref().map(|s| s.phase.clone());
+        inputs.resting_order_present = row.broker_stop_order_no.is_some();
+        inputs.latched = row.protect.latched;
+        inputs.unresolved_live_intent = super::super::reconcile::has_unresolved_live_order_intent(&job.fills);
+        // Cheap local gate first (no broker read when the invariants already fail).
+        inputs.current_trigger = Some(0);
+        if check_ratchet_preconditions(&inputs).is_err() {
+            return Ok(());
+        }
+        inputs.current_trigger = None;
+        let signal = format!("ratchet:{}", super::super::reconcile::new_attempt_id()?);
+        let until = super::super::order_candle_guard::now().timestamp() + 60;
+        self.cancel_stop(manager, job, revision, row, (&signal, until), false, Some(inputs)).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn cancel_stop(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        decision_input: (&str, i64),
+        orphan: bool,
+        ratchet: Option<RatchetInputs<'_>>,
+    ) -> Result<(), String> {
         if row.broker_stop_protection.as_ref().is_some_and(State::blocks_new_intents) {
             return Err("보호 주문 대사 진행 중".into());
         }
@@ -457,6 +513,23 @@ impl Cycle<'_> {
         if !pre.proves(&scope, row, self.gateway.provider, self.gateway.market) || pre.trading_date != date {
             return Err("보호 주문의 거래소·유형·귀속 미확인".into());
         }
+        // Invariant 4 is judged against the broker-reported resting trigger; any
+        // failure returns before a state is persisted or a cancel is registered.
+        let ratchet_target = match ratchet {
+            Some(mut inputs) => {
+                inputs.current_trigger = Some(pre.stop.trigger_price);
+                match check_ratchet_preconditions(&inputs) {
+                    Ok((trigger_price, limit_price)) => {
+                        Some(RatchetTarget { trigger_price, limit_price, quantity: pre.possible_qty })
+                    }
+                    Err(code) => {
+                        tracing::info!(symbol = %row.code, code, "broker stop ratchet skipped");
+                        return Ok(());
+                    }
+                }
+            }
+            None => None,
+        };
 
         let mut state = State {
             phase: Phase::CancelPending,
@@ -474,6 +547,7 @@ impl Cycle<'_> {
             reason: None,
             waiting_for_session: false,
             reattach: None,
+            ratchet: ratchet_target,
         };
         let command = serde_json::json!({
             "operation_id": state.cancel_operation_id, "scope": scope, "symbol": row.code,
@@ -481,6 +555,12 @@ impl Cycle<'_> {
             "input_valid_until_utc": (!orphan).then_some(valid_until),
             "purpose": if orphan { "orphan_cancel" } else { "dependent_stop_cancel" },
         });
+        let mut command = command;
+        if let Some(target) = &state.ratchet {
+            // Fixed in the gateway's cancel record before any cancel egress (invariant 5).
+            command["ratchet_trigger_price"] = serde_json::json!(target.trigger_price);
+            command["ratchet_limit_price"] = serde_json::json!(target.limit_price);
+        }
         if let Err(error) = self.register(&command, &state.cancel_operation_id, &scope).await {
             if !orphan {
                 return Err(error);
@@ -665,6 +745,18 @@ impl Cycle<'_> {
                         state.phase = Phase::CancelUnknown;
                         state.reason = Some("cancel_quantity_unverified".into());
                     }
+                }
+                if state.phase == Phase::Ready
+                    && state.ratchet.is_some()
+                    && state.owner_ack.as_ref().is_some_and(|ack| ack.cumulative_cursor > 0)
+                {
+                    // Partial/full fill of the resting stop: never re-attach a ratcheted stop.
+                    state.phase = Phase::Terminal;
+                    state.ratchet = None;
+                    state.reason = Some("ratchet_stop_filled".into());
+                }
+                if state.phase == Phase::Terminal {
+                    state.ratchet = None;
                 }
                 if state.phase == Phase::Ready
                     && !state.signal_key.is_empty()
@@ -1181,6 +1273,7 @@ impl Cycle<'_> {
             reason: None,
             waiting_for_session: false,
             reattach: None,
+            ratchet: None,
         };
         let ack = OwnerAck {
             order_no: observation.child_order_no.unwrap_or(observation.order_no),
@@ -1379,6 +1472,10 @@ impl Cycle<'_> {
         stop.order_no = order.into();
         stop.organization_no = org.into();
         stop.ordered = quantity;
+        if let Some(target) = state.ratchet.take() {
+            stop.trigger_price = target.trigger_price;
+            stop.limit_price = target.limit_price;
+        }
         let mut fill = self.ledger(row, &stop, &id, quantity);
         if let Some(attempt) = &state.reattach {
             fill.timestamp = attempt.created_at.clone();
@@ -1421,10 +1518,14 @@ impl Cycle<'_> {
             return Ok(());
         };
         let id = super::super::reconcile::new_attempt_id()?;
+        let target = state
+            .ratchet
+            .as_ref()
+            .map_or((state.stop.trigger_price, state.stop.limit_price), |t| (t.trigger_price, t.limit_price));
         let command = serde_json::json!({
             "operation_id": id, "scope": scope, "symbol": row.code, "trading_date": state.trading_date,
             "purpose": "stop_restore", "permit": permit, "quantity": quantity, "venue": state.stop.venue,
-            "trigger_price": state.stop.trigger_price, "limit_price": state.stop.limit_price,
+            "trigger_price": target.0, "limit_price": target.1,
             "evidence_ref": state.evidence_ref, "owner_accounting_revision": ack.owner_accounting_revision,
         });
         self.register(&command, &id, &scope).await?;
