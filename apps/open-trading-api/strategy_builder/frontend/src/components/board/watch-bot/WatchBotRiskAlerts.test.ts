@@ -58,6 +58,7 @@ test("WTS #140 R1 D538: 킬스위치 문구는 손절·익절(보호 청산) 중
     assert.ok(text.includes("손절") && text.includes("익절"), text);
   }
   assert.ok(KILL_SWITCH_CONFIRM_ON_TEXT.includes("잔류 스톱"));
+  assert.ok(KILL_SWITCH_WARNING_TEXT.includes("이미 증권사에 걸린 잔류 스톱은 남아 체결될 수 있습니다."));
   // 확인 모달·배지·경고 카드가 실제로 이 문구를 쓴다(옛 「기존 보유분을 매도하지 않습니다」 문구 부활 방지).
   const page = readFileSync(new URL("./WatchBotWorkspacePage.tsx", import.meta.url), "utf8");
   assert.ok(page.includes("KILL_SWITCH_CONFIRM_ON_TEXT"));

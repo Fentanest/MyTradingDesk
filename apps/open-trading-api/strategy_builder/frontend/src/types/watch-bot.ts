@@ -141,6 +141,8 @@ export interface WatchBotJobConfig {
   consecutive_loss_limit?: number | null;
   /** A3: 동시 보유 종목 수 상한 — 신규 종목 진입만 제한(추가매수는 허용). */
   max_concurrent_positions?: number | null;
+  /** R5a: 최소 현금 유보 비율(총자산 대비 %, 0 이상 100 미만). */
+  min_cash_reserve_pct?: number | null;
   risk_policy?: WatchBotRiskPolicy;
   /** D2: 표시 통화 절대가 보호 손절가 — 보유 중 이 가격 이하면 강제 청산. */
   protective_stop_price?: number | null;
@@ -659,6 +661,7 @@ export type WatchBotEffectivePolicySource =
   | "request_overlay"
   | "request_partial"
   | "risk"
+  | "merged_conservative"
   | "watch_bot"
   | "position_sizing"
   | "default"
@@ -679,6 +682,18 @@ export interface WatchBotEffectivePolicy {
   /** 전략 risk.stop_loss 가 켜져 있을 때의 손절 기준(entry_pct | equity_pct)과 비율. */
   stop_loss_basis?: string | null;
   stop_loss_pct?: number | null;
+  /** R5a/D540: 서버가 YAML↔작업을 보수적으로 병합한 포트폴리오 한도(출처는 sources). */
+  max_open_positions?: number | null;
+  daily_loss_limit_pct?: number | null;
+  max_drawdown_limit_pct?: number | null;
+  min_cash_reserve_pct?: number | null;
+  volatility_target_annual_pct?: number | null;
+  volatility_lookback_bars?: number | null;
+  volatility_max_scale?: number | null;
+  strategy_volatility_lookback_bars?: number | null;
+  job_volatility_lookback_bars?: number | null;
+  strategy_atr_period?: number | null;
+  strategy_atr_multiplier?: number | null;
   /** 키: allow_overnight·entry_allowed_after_hhmm·entry_allowed_before_hhmm·force_exit_at_hhmm·buy_sizing */
   sources: Record<string, WatchBotEffectivePolicySource | string>;
   error?: string | null;
@@ -721,6 +736,8 @@ export interface WatchBotJobSummary extends WatchBotProtection {
   max_drawdown_limit_pct?: number | null;
   consecutive_loss_limit?: number | null;
   max_concurrent_positions?: number | null;
+  /** R5a: 최소 현금 유보 비율(총자산 대비 %, 0 이상 100 미만). */
+  min_cash_reserve_pct?: number | null;
   risk_policy?: WatchBotRiskPolicy;
   risk_usage?: WatchBotRiskUsage;
   approval_mode?: "manual" | "automatic";
@@ -965,6 +982,8 @@ export interface UpsertWatchBotJobRequest {
   consecutive_loss_limit?: number | null;
   /** A3: 동시 보유 종목 수 상한 — 신규 종목 진입만 제한(추가매수는 허용). */
   max_concurrent_positions?: number | null;
+  /** R5a: 최소 현금 유보 비율(총자산 대비 %, 0 이상 100 미만). */
+  min_cash_reserve_pct?: number | null;
   risk_policy?: WatchBotRiskPolicy;
   /** D2: 표시 통화 절대가 보호 손절가 — 보유 중 이 가격 이하면 강제 청산. */
   protective_stop_price?: number | null;

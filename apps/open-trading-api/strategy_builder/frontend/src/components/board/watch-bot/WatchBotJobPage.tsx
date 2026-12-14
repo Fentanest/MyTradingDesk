@@ -19,7 +19,7 @@ import { useDsTheme } from "@/components/board/use-ds-theme";
 import { DsConfirmSheet } from "@/components/ui";
 import { useSheetHistory } from "@/hooks/useSheetHistory";
 import { useViewportMode } from "@/hooks/useViewportMode";
-import { computeJobRiskMetrics, type RiskSeverity } from "@/lib/watch-bot/risk";
+import { computeJobRiskMetrics, riskSourceLabel, type RiskSeverity } from "@/lib/watch-bot/risk";
 import { watchBotTotalReturnPct } from "@/lib/watch-bot/analytics";
 import {
   formatCount,
@@ -32,7 +32,11 @@ import {
   eventSourceDisplayName,
   watchBotPersistedSessionBlockReason,
 } from "@/lib/watch-bot/runtime-events";
-import type { WatchBotEvent, WatchBotPersistedJob } from "@/types/watch-bot";
+import type {
+  WatchBotEffectivePolicy,
+  WatchBotEvent,
+  WatchBotPersistedJob,
+} from "@/types/watch-bot";
 import { WatchBotAnalyticsPanel } from "./WatchBotAnalyticsPanel";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { watchBotSizingOverrideNotice } from "./useWatchBotJobFormState";
@@ -79,7 +83,13 @@ function Metric({
   );
 }
 
-function Overview({ job }: { job: WatchBotPersistedJob }) {
+function Overview({
+  job,
+  effectivePolicy,
+}: {
+  job: WatchBotPersistedJob;
+  effectivePolicy?: WatchBotEffectivePolicy | null;
+}) {
   const holdings = job.stocks.filter(
     (stock) => (stock.strategy_qty ?? stock.holding_qty ?? 0) > 0,
   ).length;
@@ -90,6 +100,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
     holdings,
     job.config.risk_policy,
     job.runtime.risk_usage,
+    effectivePolicy,
   );
   const curve = job.equity_curve;
   const values = curve.map((point) => point.equity);
@@ -293,7 +304,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
                 key={risk.key}
                 label={risk.label}
                 value={`${risk.value.toFixed(1)} / ${risk.limit}${risk.unit}`}
-                hint={`${Math.round(risk.ratio * 100)}% · ${RISK_SEVERITY_LABEL[risk.severity]}`}
+                hint={`${Math.round(risk.ratio * 100)}% · ${RISK_SEVERITY_LABEL[risk.severity]}${riskSourceLabel(risk.source) ? ` · ${riskSourceLabel(risk.source)}` : ""}`}
               />
             ))}
           </div>
@@ -839,7 +850,13 @@ function JobDetail({ jobId }: { jobId: string }) {
           </div>
         </div>
       ) : tab === "overview" ? (
-        <Overview job={job} />
+        <Overview
+          job={job}
+          effectivePolicy={
+            controller.dashboard?.jobs.find((summary) => summary.id === job.config.id)
+              ?.effective_policy ?? null
+          }
+        />
       ) : tab === "stocks" ? (
         <Stocks job={job} mobile={viewportMode === "mobile"} refresh={() => controller.refresh(true, true)} />
       ) : tab === "analytics" ? (

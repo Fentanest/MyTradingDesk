@@ -98,6 +98,10 @@ export function buildWatchBotJobRequest({
       values.consecutiveLossLimit > 0 ? values.consecutiveLossLimit : null,
     max_concurrent_positions:
       values.maxConcurrentPositions > 0 ? values.maxConcurrentPositions : null,
+    min_cash_reserve_pct:
+      values.minCashReservePct > 0 && values.minCashReservePct < 100
+        ? values.minCashReservePct
+        : null,
     risk_policy: {
       volatility_target_annual_pct:
         values.volatilityTargetAnnualPct > 0
