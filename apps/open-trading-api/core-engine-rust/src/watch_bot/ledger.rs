@@ -14,6 +14,29 @@ pub(super) struct StrategyFillOutcome {
     pub fill: WatchBotFill,
 }
 
+/// Stamp `last_exit_time` / `last_loss_exit_time` after a sell that closed the position
+/// (also for protection-latch exits, which carry no graph post-fill patch). The exit bar
+/// is the graph signal's own stamp, else the latched/cursor bar, so `reentry_cooldown`
+/// counts bars the same way the backtester does. Loss = fill below the pre-sell average.
+pub(super) fn record_full_exit(
+    row: &mut WatchBotStockRuntime,
+    graph_state_updates: &BTreeMap<String, serde_json::Value>,
+    prev_avg_entry: Option<f64>,
+    fill_display_price: f64,
+) {
+    if row.strategy_qty.unwrap_or_default() != 0 {
+        return;
+    }
+    let ts = graph_state_updates
+        .get(crate::graph_runtime::state::STATE_LAST_EXIT_TIME)
+        .and_then(serde_json::Value::as_i64)
+        .or(row.protect.latch_bar_ts)
+        .or(row.protect.cursor_ts)
+        .unwrap_or_else(|| Utc::now().timestamp());
+    let loss = prev_avg_entry.filter(|a| a.is_finite()).is_some_and(|avg| fill_display_price < avg);
+    crate::graph_runtime::state::record_exit_timestamp(row, ts, loss);
+}
+
 pub(super) fn refresh_strategy_row_metrics(
     row: &mut WatchBotStockRuntime,
     market_price: f64,
@@ -54,9 +77,10 @@ pub(super) fn apply_strategy_fill_to_row(
     dry_run: bool,
     order_id: Option<String>,
     note: Option<String>,
-    graph_state_updates: BTreeMap<String, serde_json::Value>,
+    mut graph_state_updates: BTreeMap<String, serde_json::Value>,
 ) -> StrategyFillOutcome {
     let previous_qty = row.strategy_qty.unwrap_or_default();
+    let prev_avg_entry = row.strategy_avg_entry_price;
     let previous_cost = row.strategy_cost_amount.unwrap_or_default();
     let mut realized_pnl = None;
     let cash_delta;
@@ -149,7 +173,14 @@ pub(super) fn apply_strategy_fill_to_row(
     let effective_display_price = money.to_display(effective_price);
     refresh_strategy_row_metrics(row, effective_display_price, money);
     sync_builtin_state_from_fill(row, side, previous_qty, effective_display_price);
+    if matches!(side, Side::Sell) && row.strategy_qty.unwrap_or_default() > 0 {
+        // A partial fill of a full-exit order must not clear/stamp the full-exit state.
+        crate::graph_runtime::state::strip_full_exit_updates(&mut graph_state_updates);
+    }
     apply_graph_state_updates(row, &graph_state_updates);
+    if matches!(side, Side::Sell) && filled_quantity > 0 {
+        record_full_exit(row, &graph_state_updates, prev_avg_entry, effective_display_price);
+    }
     let gross_amount = filled_quantity.saturating_mul(effective_price);
     // Unknown components stay None on the fill; the cash arithmetic above
     // can only use the known part.

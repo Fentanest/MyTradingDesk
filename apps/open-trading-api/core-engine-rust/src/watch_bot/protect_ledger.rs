@@ -337,6 +337,15 @@ pub(super) fn consume_bars(
     let closes = closed.iter().map(|b| b.candle.close).collect::<Vec<_>>();
     let regimes = config.regime.as_ref().map(|r| protection::bull_regime(r, &closes));
     let bull = regimes.as_ref().and_then(|r| r.last()).and_then(|r| r.bull);
+    // ATR trail: Wilder ATR per completed bar; warm-up bars stay `None` (never a 0/NaN line).
+    let atr = config
+        .trail
+        .as_ref()
+        .and_then(|t| t.atr_period)
+        .map(|period| crate::graph_runtime::state::atr_series(
+            &closed.iter().map(|b| b.candle).collect::<Vec<_>>(),
+            period,
+        ));
     if !config.enabled() || row.strategy_qty.unwrap_or_default() == 0 {
         return bull;
     }
@@ -346,8 +355,9 @@ pub(super) fn consume_bars(
     for (i, bar) in closed.iter().enumerate() {
         if first.is_some_and(|cursor| bar.candle.ts <= cursor) { continue; }
         on_bar(row, config, money, BarInput {
-            ts: bar.candle.ts, settled_at: bar.settlement_at, close: bar.candle.close,
+            ts: bar.candle.ts, settled_at: bar.settlement_at, high: bar.candle.high, close: bar.candle.close,
             bull: regimes.as_ref().and_then(|r| r.get(i)).and_then(|r| r.bull),
+            atr: atr.as_ref().and_then(|a| a.get(i)).copied().flatten(),
         });
     }
     bull
@@ -424,7 +434,7 @@ pub(super) async fn advance(
     }
     let minimum = config.regime.as_ref().map_or(1, |r| {
         (r.rsi_period + r.regime_lookback).max(r.trend_period)
-    });
+    }).max(config.trail.as_ref().and_then(|t| t.atr_period).map_or(1, |p| p + 1));
     // An explicit rebase may retain an unset peak. Its first accepted bar seeds
     // that peak; do not replace the operator's cursor with a new ownership epoch.
     let operator_rebased = row.protect_rebases.last().is_some_and(|record| Some(record.to_cursor_ts) == row.protect.cursor_ts);

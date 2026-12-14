@@ -162,7 +162,7 @@ pub(super) fn fresh_daily_history(uri: &axum::http::Uri, last: &str, close: f64)
     serde_json::json!({"rt_cd":"0","output2":rows})
 }
 
-struct Harness {
+pub(super) struct Harness {
     _tmp: crate::test_temp::TestTempDir,
     state: Arc<EngineState>,
     quote: Arc<std::sync::Mutex<Option<f64>>>,
@@ -410,4 +410,24 @@ async fn w1_w8a_dry_run_stale_candles_block_quote_protection_sell() {
     assert!(after.events.iter().any(|e| e.dry_run && e.message.contains("봉 신선도 미확인")), "{:?}", after.events);
     assert_eq!(h.non_get.load(Ordering::SeqCst), 0);
     h.server.abort();
+}
+
+// S2 safety tests reuse this module's mock harness.
+pub(super) fn job_for_s2(id: &str, risk: serde_json::Value, graph_state: serde_json::Value) -> WatchBotPersistedJob {
+    let mut v = serde_json::json!({
+        "config": {"protective_stop_price":null,"builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+            {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+            {"id":"risk","kind":"risk","data":{"rule":"RULE"}},
+            {"id":"sell","kind":"action","title":"Sell","data":{"action":"sell"}}],
+            "edges":[{"source":"trigger","target":"risk"},{"source":"risk","target":"sell","branch":"true"}]}},"risk":risk}},
+        "stocks":[{"code":"005930","strategy_qty":10,"graph_state":graph_state}]});
+    let rule = if risk.get("timeStop").is_some() { "time_stop" } else if risk.get("takeProfit").is_some() { "take_profit" } else { "stop_loss" };
+    v["config"]["builder_state"]["algorithm"]["graph"]["nodes"][1]["data"]["rule"] = rule.into();
+    job(id, "sell", v)
+}
+pub(super) async fn harness_for_s2(close: Option<f64>) -> Harness { harness(close).await }
+pub(super) async fn run_for_s2(h: &Harness, job: WatchBotPersistedJob) -> WatchBotPersistedJob { run(h, job).await }
+impl Harness {
+    pub(super) fn non_get_count(&self) -> usize { self.non_get.load(Ordering::SeqCst) }
+    pub(super) fn abort(&self) { self.server.abort(); }
 }

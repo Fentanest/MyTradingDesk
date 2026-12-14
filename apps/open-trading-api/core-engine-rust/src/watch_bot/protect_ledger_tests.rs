@@ -520,7 +520,7 @@ fn harness_b_reservation_latch_b2_mismatch_restart() {
 fn harness_b_received_bars_and_fill_order() {
     let start = 1_788_500_100;
     let config = ProtectConfig {
-        trail: Some(protection::TrailConfig { percent: 5.0, bull_percent: None, activation_profit_pct: None }),
+        trail: Some(protection::TrailConfig { percent: 5.0, bull_percent: None, activation_profit_pct: None, atr_period: None, atr_multiplier: None }),
         protect: Some(protection::ProfitConfig { activation_profit_pct: 10.0, protect_profit_pct: 5.0 }),
         regime: None,
     };
@@ -554,12 +554,12 @@ fn harness_b_received_bars_and_fill_order() {
     assert_eq!(row.strategy_unrealized_pnl, Some(-120));
     let before = serde_json::to_value(&row.protect).unwrap();
     on_bar(&mut row, &config, WatchBotMoney::KRW, protection::BarInput {
-        ts: start + 180, settled_at: start + 360, close: 200.0, bull: None });
+        ts: start + 180, settled_at: start + 360, high: 200.0, close: 200.0, bull: None, atr: None });
     assert_eq!(serde_json::to_value(&row.protect).unwrap(), before);
 }
 
 fn f1_config() -> ProtectConfig {
-    ProtectConfig { trail: Some(protection::TrailConfig { percent: 5.0, bull_percent: None, activation_profit_pct: None }), ..Default::default() }
+    ProtectConfig { trail: Some(protection::TrailConfig { percent: 5.0, bull_percent: None, activation_profit_pct: None, atr_period: None, atr_multiplier: None }), ..Default::default() }
 }
 
 #[tokio::test]
