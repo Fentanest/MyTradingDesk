@@ -325,6 +325,7 @@ type kisSession struct {
 	parseErrs int64
 	htsID     string
 	ciphers   map[string]kisCipherMaterial // reset at each socket generation
+	viProbe   *kisVIProbe                  // D543 diagnostic only; nil when unset
 }
 
 type kisCipherMaterial struct{ key, iv string }
@@ -346,6 +347,9 @@ func NewKISShard(id int, cfg Config, key kisKey, approvals *kisApprovals, symbol
 	if key.ID == kisOrderKeyID && key.SharedWithOrder && cfg.KISHTSID != "" {
 		shard.kis.htsID = cfg.KISHTSID
 		shard.notice = newNoticeSession(providerKIS)
+	}
+	if key.ID == kisOrderKeyID {
+		shard.kis.viProbe = newKISVIProbe(cfg.VIProbeSymbols)
 	}
 	for id, live := range quote {
 		shard.quotes.setLive(id, live)
@@ -492,7 +496,11 @@ func (s *Shard) readKIS(ctx context.Context, conn *websocket.Conn, generation ui
 			var recoveryErr error
 			parts := strings.SplitN(string(raw), "|", 3)
 			if len(parts) >= 2 && (parts[0] == "0" || parts[0] == "1") {
-				recoveryErr = s.invalidateKISVI(parts[1], "", "damaged_vi_frame")
+				if s.viProbeOwnsTR(parts[1]) {
+					log.Printf("vi-probe undecodable frame tr=%s: %v", parts[1], err)
+				} else {
+					recoveryErr = s.invalidateKISVI(parts[1], "", "damaged_vi_frame")
+				}
 			}
 			if s.bus != nil && s.bus.observations != nil {
 				s.bus.observations.MarkShardDiscard(s.id, generation, now, "kis_decode_failed")
@@ -638,7 +646,7 @@ func (s *Shard) decodeKISMessage(raw []byte) (kisDecodedMessage, error) {
 		}
 	}
 	frame := kisFrame{trCd: trID, refused: rtCd != "0", msgCD: msgCd, header: map[string]any{
-		"tr_cd": trID, "tr_key": trKey, "rsp_cd": rsp, "rsp_msg": msg1,
+		"tr_cd": trID, "tr_key": trKey, "rsp_cd": rsp, "rsp_msg": msg1, "rt_cd": rtCd, "msg_cd": msgCd,
 	}}
 	return kisDecodedMessage{tr: trID, frames: []kisFrame{frame}}, nil
 }

@@ -617,6 +617,8 @@ services:
       # trade·quote 만. LS VI·장운영(JIF)·투자자(BMT/UBT/NBT)는 등록하지 않는다(U20·U21):
       # md:vi·md:market-status 는 한투 H0STVIC0·H0STMKO0 만 기록한다. "vi" 를 적어도 무시된다.
       LS_FEED_SUBSCRIBE: ${LS_FEED_SUBSCRIBE:-trade,quote}
+      # D543 진단 전용(읽기 전용 VI 구독 6자리 코드, 쉼표 구분). 비우면 동작 변화 없음.
+      LS_FEED_VI_PROBE_SYMBOLS: ${LS_FEED_VI_PROBE_SYMBOLS:-}
       # 미장 종목 마스터(/app/data/shared/catalog/us/symbols.json). F1 부터 전종목 구독이
       # 아니라 관심종목·봇 종목의 구독 자격·거래소(exchcd) 판정에 쓴다(core-engine 이 KIS 정적
       # 마스터로 만든 파일). 로드된 마스터에 없는 티커는 구독하지 않는다.

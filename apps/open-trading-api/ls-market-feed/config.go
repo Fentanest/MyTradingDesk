@@ -63,6 +63,8 @@ type Config struct {
 	// GatewayInternalURL is the compose-internal gateway base. The NXT
 	// representative store uses its fixed CTPF1002R bridge (kis_nxt_representatives.go).
 	GatewayInternalURL string
+	// VIProbeSymbols is the D543 diagnostic read-only VI probe (kis_vi_probe.go).
+	VIProbeSymbols []string
 }
 
 func csv(v string) []string {
@@ -160,6 +162,7 @@ func LoadConfig() Config {
 	cfg.SocketJournalDir = env("LS_FEED_SOCKET_JOURNAL_DIR", filepath.Join(cfg.IndexObservationDir, "socket-journal"))
 	cfg.SocketJournalDays = max(1, envInt("LS_FEED_SOCKET_JOURNAL_DAYS", 60))
 	cfg.SocketJournalMaxBytes = int64(max(1, envInt("LS_FEED_SOCKET_JOURNAL_MAX_BYTES", 64<<20)))
+	cfg.VIProbeSymbols = parseVIProbeSymbols(os.Getenv("LS_FEED_VI_PROBE_SYMBOLS"))
 	cfg.KISRESTURL, cfg.KISWSURL, cfg.KISKeys = kisConfigFromEnv()
 	cfg.KISHTSID = strings.TrimSpace(os.Getenv("KIS_HTS_ID"))
 	return cfg
