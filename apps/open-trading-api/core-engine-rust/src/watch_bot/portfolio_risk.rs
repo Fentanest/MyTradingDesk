@@ -292,11 +292,17 @@ pub(super) fn cash_reserve_amount(equity: u64, min_cash_reserve_pct: f64) -> u64
     if frac.len() <= 18 {
         if let Ok(numerator) = format!("{int}{frac}").parse::<u128>() {
             let denominator = 10u128.pow(frac.len() as u32) * 100;
-            let product = equity as u128 * numerator;
-            return product.div_ceil(denominator).min(equity as u128) as u64;
+            if let Some(product) = (equity as u128).checked_mul(numerator) {
+                return product.div_ceil(denominator).min(equity as u128) as u64;
+            }
         }
     }
     ((equity as f64 * min_cash_reserve_pct / 100.0).ceil() as u64).min(equity)
+}
+
+/// B3: `atr_risk` and `volatility_target` size from confirmed bars only — never the forming bar.
+pub(super) fn closed_sizing_candles(candles: &[Candle], closed_count: usize) -> &[Candle] {
+    &candles[..closed_count.min(candles.len())]
 }
 
 pub(super) fn spendable_cash_with_reserve(

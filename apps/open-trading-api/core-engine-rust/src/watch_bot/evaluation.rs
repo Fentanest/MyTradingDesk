@@ -1325,7 +1325,10 @@ impl WatchBotManager {
         let initial_open_positions: u64 = if max_concurrent_positions.is_some() {
             next_rows
                 .iter()
-                .filter(|row| row.strategy_qty.unwrap_or_default() > 0)
+                .filter(|row| {
+                    row.strategy_qty.unwrap_or_default() > 0
+                        || super::protect_ledger::pending(&updated.fills, &row.code).buy > 0
+                })
                 .count() as u64
         } else {
             0
@@ -1776,6 +1779,8 @@ impl WatchBotManager {
                     .map(|q| gateway_price_is_fresh(q) && q.price.is_finite() && q.price > 0.0)
                     .unwrap_or(false);
                 let signal_candles = candles.as_slice();
+                // R5a/B3: ATR·변동성 사이징은 확정 봉만 쓴다(형성 봉 제외).
+                let closed_signal_candles = super::portfolio_risk::closed_sizing_candles(signal_candles, closed_count);
                 let mut order_candle_inputs = if protection_only {
                     super::order_candle_guard::Inputs::default()
                         .with_us_daily_signal_timing(updated.config.us_daily_signal_timing)
@@ -2377,9 +2382,10 @@ impl WatchBotManager {
                         Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk {
                             value_pct, atr_period, atr_multiplier,
                         }),
-                    ) => Some(match policy_sizing.as_ref() {
-                        Some(sizing) => super::portfolio_risk::atr_risk_quantity(
-                            signal_candles, sizing.total_basis_amount, value_pct,
+                    ) => Some(match risk_equity {
+                        // N4: 총자산(risk_equity)만 쓴다 — 매입 기준 합계로 대체하지 않는다.
+                        Some(equity) => super::portfolio_risk::atr_risk_quantity(
+                            closed_signal_candles, equity, value_pct,
                             atr_period, atr_multiplier, money,
                         ),
                         None => Err("ATR 위험 사이징: 계좌 총자산을 확인할 수 없어 신규 진입을 차단합니다".to_string()),
@@ -2398,7 +2404,11 @@ impl WatchBotManager {
                     graph_position_adjustment, strategy_committed_amount, money,
                 );
                 let base_order_decision = match (base_order_decision, &atr_sizing) {
-                    (OrderDecision::Ready { side: Side::Buy, signal_label, .. }, Some(Err(reason))) => {
+                    (
+                        OrderDecision::Ready { side: Side::Buy, signal_label, .. }
+                        | OrderDecision::Blocked { signal_label: signal_label @ "BUY", .. },
+                        Some(Err(reason)),
+                    ) => {
                         OrderDecision::Blocked { signal_label, message: reason.clone() }
                     }
                     (other, _) => other,
@@ -2520,7 +2530,7 @@ impl WatchBotManager {
                         note,
                     } if merged_risk.volatility_target_annual_pct.is_some() => {
                         match super::portfolio_risk::volatility_target_quantity(
-                            signal_candles,
+                            closed_signal_candles,
                             quantity,
                             &updated.config.signal_timeframe,
                             merged_risk.volatility_target_annual_pct.unwrap_or_default(),

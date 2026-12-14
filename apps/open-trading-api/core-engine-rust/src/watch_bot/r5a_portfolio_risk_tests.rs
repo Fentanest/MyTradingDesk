@@ -230,52 +230,48 @@ fn parity_min_cash_reserve() {
     assert_eq!(sizing::effective_buy_unit_amount(50_000, &costs), single["unit_cost_incl_fee"].as_u64().unwrap());
     assert_eq!(sizing::affordable_quantity_for_cash(spendable, 50_000, &costs), single["max_qty"].as_u64().unwrap());
 
-    // Same-cycle buys draw down one pre-reserved balance, so the reserve is never breached.
+    // Multi-symbol cycle: WTS pre-reserves once (real `spendable_cash_with_reserve`) and splits the
+    // remainder evenly across same-rank BUYs, while the fixture allocates sequentially (N2). Both keep
+    // the reserve; the real WTS allocation is asserted end-to-end in `r5a_cycle_tests` (cycle (a)).
     let multi = &section["multi_symbol_same_cycle"];
-    let mut planned = spendable_cash_with_reserve(multi["available_cash"].as_u64().unwrap(), multi["equity"].as_u64().unwrap(), Some(pct));
+    let (equity, available) = (multi["equity"].as_u64().unwrap(), multi["available_cash"].as_u64().unwrap());
+    let planned = spendable_cash_with_reserve(available, equity, Some(pct));
     assert_eq!(planned, multi["spendable_start"].as_u64().unwrap());
-    for order in multi["order"].as_array().unwrap() {
-        let unit = order["unit_cost_incl_fee"].as_u64().unwrap();
-        let qty = order["wanted_qty"].as_u64().unwrap().min(planned / unit);
-        assert_eq!(qty, order["filled_qty"].as_u64().unwrap(), "{order}");
-        planned = planned.saturating_sub(unit * qty);
-        assert_eq!(planned, order["planned_cash_balance_after"].as_u64().unwrap(), "{order}");
-    }
-    let final_cash = planned + cash_reserve_amount(multi["equity"].as_u64().unwrap(), pct);
-    assert_eq!(final_cash, multi["final_cash"].as_u64().unwrap());
+    assert_eq!(planned + cash_reserve_amount(equity, pct), available, "pre-deduction + reserve = available cash");
+    let fixture_final = multi["final_cash"].as_u64().unwrap();
+    assert!(fixture_final >= cash_reserve_amount(equity, pct) && multi["final_cash_not_below_reserve"] == true);
     assert_eq!(cash_reserve_amount(1_000, f64::NAN), 1_000, "non-finite reserve fails closed");
 }
 
 #[test]
 fn parity_max_open_positions() {
+    // WTS counts the cycle-start holdings (+ pending BUYs) and does not credit a same-cycle SELL (N1).
+    // The fixture frees the slot in a sell-first pass; that single case is a documented WTS divergence.
+    const WTS_DIVERGES: [&str; 1] = ["two_pass_sell_frees_slot"];
     let f = fixture();
     let section = &f["max_open_positions"];
     let limit = section["limit"].as_u64();
     for case in section["cases"].as_array().unwrap() {
-        let mut holdings: std::collections::BTreeSet<String> =
-            case["holdings"].as_object().unwrap().keys().cloned().collect();
-        let signals = case["signals"].as_array().unwrap();
-        // Pass 1: every sell first (frees slots); Pass 2: buys in deterministic order.
-        for s in signals.iter().filter(|s| s["side"] == "sell_all") {
-            holdings.remove(s["symbol"].as_str().unwrap());
-        }
-        let open_after_sells = holdings.len() as u64;
+        let name = case["name"].as_str().unwrap();
+        let holdings: std::collections::BTreeSet<String> = case["holdings"].as_object().unwrap().keys().cloned().collect();
+        let cycle_start_open = holdings.len() as u64;
         let mut opened = 0u64;
-        let mut results = Vec::new();
-        for s in signals.iter().filter(|s| s["side"] == "buy") {
+        for s in case["signals"].as_array().unwrap().iter().filter(|s| s["side"] == "buy") {
             let symbol = s["symbol"].as_str().unwrap();
             let is_new = !holdings.contains(symbol);
-            let allowed = position_count_allows_new_entry(open_after_sells, opened, is_new, limit);
+            let allowed = position_count_allows_new_entry(cycle_start_open, opened, is_new, limit);
             if allowed && is_new {
                 opened += 1;
             }
-            results.push((symbol.to_string(), allowed, open_after_sells + opened));
-        }
-        for expected in case["expected"].as_array().unwrap().iter().filter(|e| e["pass"] != 1) {
-            let (_, allowed, open_after) = results.iter().find(|r| r.0 == expected["symbol"].as_str().unwrap()).unwrap();
-            assert_eq!(*allowed, expected["decision"] == "allow", "{}", case["name"]);
-            if let Some(after) = expected["open_positions_after"].as_u64() {
-                assert_eq!(*open_after, after, "{}", case["name"]);
+            let expected = case["expected"].as_array().unwrap().iter().find(|e| e["symbol"] == symbol && e["pass"] != 1).unwrap();
+            let fixture_allows = expected["decision"] == "allow";
+            if WTS_DIVERGES.contains(&name) {
+                assert!(fixture_allows && !allowed, "{name}: WTS stays conservative, fixture allows");
+            } else {
+                assert_eq!(allowed, fixture_allows, "{name}");
+                if let Some(after) = expected["open_positions_after"].as_u64() {
+                    assert_eq!(cycle_start_open + opened, after, "{name}");
+                }
             }
         }
     }
@@ -320,9 +316,11 @@ fn effective_policy_view_exposes_the_merged_values_and_sources() {
     let config = job(json!({
         "strategy_kind": "graph", "market_session": "J", "signal_timeframe": "1d",
         "max_concurrent_positions": 3, "min_cash_reserve_pct": 10.0,
-        "risk": {"max_open_positions": 5, "min_cash_reserve_pct": 0, "volatility_target": {"enabled": true, "target_annual_pct": 20, "lookback_bars": 10, "max_scale": 1}},
         "risk_policy": {"volatility_target_annual_pct": 15.0, "volatility_lookback_bars": 30},
-        "builder_state": {"algorithm": {"graph": {"entryTrigger": "bar_close", "nodes": [
+        "builder_state": {
+            "risk": {"maxOpenPositions": 5, "minCashReservePct": 0,
+                "volatilityTarget": {"enabled": true, "targetAnnualPct": 20, "lookbackBars": 10, "maxScale": 1}},
+            "algorithm": {"graph": {"entryTrigger": "bar_close", "nodes": [
             {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
             {"id": "buy", "kind": "action", "data": {"action": "buy"}}],
             "edges": [{"source": "trigger", "target": "buy"}]}}}
@@ -373,4 +371,61 @@ fn min_cash_reserve_api_validation_and_legacy_json() {
     let legacy = job(json!({}));
     assert_eq!(legacy.min_cash_reserve_pct, None);
     assert!(serde_json::to_value(&legacy).unwrap().get("min_cash_reserve_pct").is_none());
+}
+
+#[test]
+fn b1_job_risk_overlay_cannot_weaken_yaml_portfolio_limits() {
+    let yaml = "risk:\n  daily_loss_limit_pct: 2\n  min_cash_reserve_pct: 10\n  volatility_target: {enabled: true, target_annual_pct: 15, lookback_bars: 20, max_scale: 1}\nstrategy:\n  id: p\n";
+    let doc = crate::parser::parse_yaml_str(yaml).unwrap();
+    let overlay = json!({"daily_loss_limit_pct": 100, "min_cash_reserve_pct": 0, "volatility_target": {"enabled": false}});
+    let job_risk = JobRiskPolicy { risk: overlay.as_object().cloned(), ..Default::default() };
+    let policy = EffectiveRiskPolicy::resolve(&doc, &job_risk);
+    let err = policy.validate(true).unwrap_err();
+    assert!(err.starts_with("RISK_POLICY_UNRESOLVED") && err.contains("포트폴리오 위험 한도"), "{err}");
+    // Without the overlay the YAML limits stay exactly as written.
+    let kept = EffectiveRiskPolicy::resolve(&doc, &JobRiskPolicy::default());
+    assert_eq!((kept.daily_loss_limit_pct, kept.min_cash_reserve_pct), (Some(2.0), Some(10.0)));
+    assert!(kept.volatility_target.is_some());
+    // Other overlay keys (entry window …) keep working.
+    let ok = JobRiskPolicy { risk: json!({"entry_window": {"enabled": true}}).as_object().cloned(), ..Default::default() };
+    assert!(EffectiveRiskPolicy::resolve(&doc, &ok).unresolved.iter().all(|r| !r.contains("포트폴리오")));
+    // The upsert API rejects it with 400 before it is ever persisted.
+    let mut req: UpsertWatchBotJobRequest = serde_json::from_value(json!({"name":"f","strategy_name":"f","strategy_id":"f",
+        "stocks":[{"code":"005930","exchange":"kospi"}],"market_session":"J","enabled":false,"execution_provider":"kis","risk": overlay})).unwrap();
+    let err = api::normalize_upsert_request(&mut req, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).unwrap_err();
+    assert_eq!(api::upsert_error_http_status(&err), Some(axum::http::StatusCode::BAD_REQUEST), "{err}");
+}
+
+#[test]
+fn b2_builder_state_atr_risk_sizing_resolves_and_passes_upsert() {
+    let state = json!({"positionSizing": {"enabled": true, "basis": "atr_risk", "value": 1, "atrPeriod": 14, "atrMultiplier": 2},
+        "risk": {"minCashReservePct": 10}});
+    let doc = crate::graph_runtime::model::builder_policy_document(&state).unwrap();
+    assert_eq!(
+        crate::graph_runtime::model::validate_position_sizing(&doc),
+        Ok(Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk { value_pct: 1.0, atr_period: 14, atr_multiplier: 2.0 }))
+    );
+    let root = crate::test_temp::TestTempDir::new("r5a-atr-upsert");
+    let engine = crate::series_fetch::tests::n7f_test_state(root.path(), "http://127.0.0.1:1");
+    let mut builder = state.clone();
+    builder["algorithm"] = json!({"graph": {"entryTrigger": "bar_close", "nodes": [
+        {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+        {"id": "buy", "kind": "action", "data": {"action": "buy"}}], "edges": [{"source": "trigger", "target": "buy"}]}});
+    let config = job(json!({"strategy_kind": "graph", "market_session": "J", "signal_timeframe": "1d", "builder_state": builder}));
+    assert_eq!(workspace::effective_policy_view(&engine, &config).error, None);
+    assert!(decision::resolve_job_runtime(&engine, &config).is_ok());
+    let mut req: UpsertWatchBotJobRequest = serde_json::from_value(json!({"name":"f","strategy_name":"f","builder_state": config.builder_state,
+        "stocks":[{"code":"005930","exchange":"kospi"}],"market_session":"J","enabled":false,"execution_provider":"kis"})).unwrap();
+    api::normalize_upsert_request(&mut req, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).unwrap();
+}
+
+#[test]
+fn n9_usd_atr_risk_uses_ledger_scale_and_reserve_never_panics() {
+    // Dollar ATR 2.0 x 2 = $4 per share = 40_000 ledger units at scale 10_000; $100 budget -> 25 shares.
+    let bars: Vec<Candle> = (0..6).map(|i| Candle::new(i * 86_400, 100.0, 101.0, 99.0, 100.0, 1.0)).collect();
+    let usd = WatchBotMoney::USD;
+    assert_eq!(atr_risk_quantity(&bars, 10_000 * usd.scale, 1.0, 3, 2.0, usd), Ok(25));
+    assert_eq!(cash_reserve_amount(u64::MAX, 33.3) as u128, (u64::MAX as u128 * 333).div_ceil(1000));
+    assert!(cash_reserve_amount(u64::MAX, 99.999999999999999) <= u64::MAX);
+    assert_eq!(cash_reserve_amount(u64::MAX, 100.0), u64::MAX);
 }

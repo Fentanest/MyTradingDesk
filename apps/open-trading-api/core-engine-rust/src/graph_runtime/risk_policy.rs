@@ -6,6 +6,30 @@ use serde_json::Value;
 
 use crate::parser::KisStrategy;
 
+/// R5a/B1: 포트폴리오 위험 한도 5개 키. 작업 `risk` 덮어쓰기로는 설정할 수 없다(D540 보수적 병합 우회 차단).
+pub const PORTFOLIO_RISK_KEYS: [&str; 5] = [
+    "max_open_positions",
+    "daily_loss_limit_pct",
+    "max_drawdown_limit_pct",
+    "min_cash_reserve_pct",
+    "volatility_target",
+];
+
+/// 작업 `risk` 덮어쓰기에 포트폴리오 위험 키가 있으면 거절 사유를 돌려준다.
+pub fn portfolio_overlay_rejection(risk: &serde_json::Map<String, Value>) -> Option<String> {
+    let keys: Vec<&str> = PORTFOLIO_RISK_KEYS
+        .iter()
+        .copied()
+        .filter(|k| risk.contains_key(*k))
+        .collect();
+    (!keys.is_empty()).then(|| {
+        format!(
+            "risk.{}: 포트폴리오 위험 한도는 전용 작업 필드(max_concurrent_positions·daily_loss_limit_pct·max_drawdown_limit_pct·min_cash_reserve_pct·risk_policy.volatility_*)로만 설정하세요",
+            keys.join(", risk.")
+        )
+    })
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct JobRiskPolicy {
     pub risk: Option<serde_json::Map<String, Value>>,
@@ -87,6 +111,9 @@ impl JobRiskPolicy {
         let Some(request) = &self.risk else {
             return Ok(doc.clone());
         };
+        if let Some(reason) = portfolio_overlay_rejection(request) {
+            return Err(reason);
+        }
         let mut document = serde_json::to_value(doc).map_err(|e| e.to_string())?;
         let mut risk = document
             .get("risk")
@@ -111,8 +138,10 @@ impl JobRiskPolicy {
 }
 
 impl EffectiveRiskPolicy {
-    pub fn resolve(doc: &KisStrategy, job: &JobRiskPolicy) -> Self {
-        let doc = match job.apply(doc) {
+    pub fn resolve(original: &KisStrategy, job: &JobRiskPolicy) -> Self {
+        // B1: 포트폴리오 한도는 덮어쓰기 전 원본 YAML 에서만 읽는다.
+        let yaml_risk = original.risk.clone().unwrap_or_default();
+        let doc = match job.apply(original) {
             Ok(doc) => doc,
             Err(reason) => {
                 return Self {
@@ -240,7 +269,7 @@ impl EffectiveRiskPolicy {
             out.unresolved
                 .push("risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다".into());
         }
-        out.resolve_portfolio_risk(&risk);
+        out.resolve_portfolio_risk(&yaml_risk);
         if let Some(request) = &job.risk {
             for (key, value) in request {
                 if let Some(fields) = value.as_object() {

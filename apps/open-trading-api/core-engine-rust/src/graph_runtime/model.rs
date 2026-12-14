@@ -841,7 +841,9 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
     if let Some(sizing) = state.get("positionSizing").filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true)) {
         doc["strategy"]["position_sizing"] = serde_json::json!({
             "basis": sizing.get("basis"), "value": sizing.get("value"),
-            "fixed_cash": sizing.get("fixedCash").or_else(|| sizing.get("fixed_cash"))
+            "fixed_cash": sizing.get("fixedCash").or_else(|| sizing.get("fixed_cash")),
+            "atr_period": sizing.get("atrPeriod").or_else(|| sizing.get("atr_period")),
+            "atr_multiplier": sizing.get("atrMultiplier").or_else(|| sizing.get("atr_multiplier"))
         });
     }
     let doc = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

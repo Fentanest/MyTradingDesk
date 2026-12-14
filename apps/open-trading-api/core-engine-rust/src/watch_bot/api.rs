@@ -67,11 +67,13 @@ pub(super) fn validate_confirmed_listings(stocks: &[WatchBotStock]) -> Result<()
 const STOCK_CAP_ERR_PREFIX: &str = "작업당 최대";
 const UNCONFIRMED_LISTING_ERR_PREFIX: &str = "상장 미확인:";
 const MIN_CASH_RESERVE_ERR_PREFIX: &str = "최소 현금 유보";
+const PORTFOLIO_RISK_OVERLAY_ERR_PREFIX: &str = "risk.";
 
 pub(crate) fn upsert_error_http_status(message: &str) -> Option<StatusCode> {
     if message.starts_with(STOCK_CAP_ERR_PREFIX)
         || message.starts_with(UNCONFIRMED_LISTING_ERR_PREFIX)
         || message.starts_with(MIN_CASH_RESERVE_ERR_PREFIX)
+        || (message.starts_with(PORTFOLIO_RISK_OVERLAY_ERR_PREFIX) && message.contains("포트폴리오 위험 한도"))
         || message.contains("미장 일봉 신호 시점") || message == CLIENT_REQUEST_ID_INVALID_ERR {
         Some(StatusCode::BAD_REQUEST)
     } else if message == CLIENT_REQUEST_ID_CONFLICT_ERR || message == CLIENT_REQUEST_ID_DELETED_ERR
@@ -945,6 +947,13 @@ pub(super) fn normalize_upsert_request(
         return Err(format!(
             "{MIN_CASH_RESERVE_ERR_PREFIX} 비율은 0 이상 100 미만이어야 합니다"
         ));
+    }
+    if let Some(reason) = request
+        .risk
+        .as_ref()
+        .and_then(crate::graph_runtime::risk_policy::portfolio_overlay_rejection)
+    {
+        return Err(reason);
     }
     normalize_risk_policy(&mut request.risk_policy)?;
     // Order execution quality (테마 B/B1): normalise the price type to
