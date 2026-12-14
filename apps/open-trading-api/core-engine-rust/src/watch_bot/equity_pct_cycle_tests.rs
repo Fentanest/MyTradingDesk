@@ -481,3 +481,34 @@ async fn us_stale_or_unconfirmed_equity_blocks_buy_warns_held_stop_and_keeps_obs
         }
     }
 }
+
+/// R5a: YAML-only `daily_loss_limit_pct` / `min_cash_reserve_pct` on a live job whose account
+/// equity is unconfirmed — new BUYs are blocked fail-closed, the protective SELL still goes out.
+#[tokio::test]
+async fn yaml_only_portfolio_limits_block_buy_but_not_sell_when_live_equity_is_unconfirmed() {
+    // The daily-loss variant must trip the YAML-only portfolio gate (critical `risk_trip` event);
+    // the reserve-only variant is blocked fail-closed as well (never a BUY on unknown equity).
+    for (risk, trip_event) in [
+        (json!({"dailyLossLimitPct": 2}), true),
+        (json!({"minCashReservePct": 10}), false),
+    ] {
+        let out = cycle_with(Equity::Unknown, true, true, |value| {
+            value["config"]["builder_state"]["risk"] = risk.clone();
+            // Purchase basis keeps the sizing snapshot alive while the evaluation total is unknown.
+            value["config"]["position_limit_basis"] = json!("purchase");
+            let graph = &mut value["config"]["builder_state"]["algorithm"]["graph"];
+            graph["nodes"] = json!([
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}}]);
+            graph["edges"] = json!([{"source":"trigger","target":"buy"}]);
+        }).await;
+        let unheld = row(&out.job, "000660");
+        assert_eq!(unheld.last_order_status.as_deref(), Some("limit_blocked"), "{risk}: {:?}", out.job.events);
+        let tripped = out.job.events.iter().any(|e| e.kind == "risk" && e.level == "critical"
+            && e.message.contains("포트폴리오 위험 한도를 판정할 수 없습니다"));
+        assert_eq!(tripped, trip_event, "{risk}: {:?}", out.job.events);
+        assert_eq!(out.order_posts, 1, "{risk}: only the protective SELL is sent: {:?}", out.job.events);
+        assert_eq!(out.job.fills.iter().filter(|f| f.side == "SELL" && !f.is_broker_stop_ledger).count(), 1, "{risk}");
+        assert!(out.job.fills.iter().all(|f| f.side != "BUY" || f.id == "owned"), "{risk}: no new BUY");
+    }
+}

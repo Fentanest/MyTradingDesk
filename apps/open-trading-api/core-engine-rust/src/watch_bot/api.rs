@@ -66,10 +66,14 @@ pub(super) fn validate_confirmed_listings(stocks: &[WatchBotStock]) -> Result<()
 
 const STOCK_CAP_ERR_PREFIX: &str = "작업당 최대";
 const UNCONFIRMED_LISTING_ERR_PREFIX: &str = "상장 미확인:";
+const MIN_CASH_RESERVE_ERR_PREFIX: &str = "최소 현금 유보";
+const PORTFOLIO_RISK_OVERLAY_ERR_PREFIX: &str = "risk.";
 
 pub(crate) fn upsert_error_http_status(message: &str) -> Option<StatusCode> {
     if message.starts_with(STOCK_CAP_ERR_PREFIX)
         || message.starts_with(UNCONFIRMED_LISTING_ERR_PREFIX)
+        || message.starts_with(MIN_CASH_RESERVE_ERR_PREFIX)
+        || (message.starts_with(PORTFOLIO_RISK_OVERLAY_ERR_PREFIX) && message.contains("포트폴리오 위험 한도"))
         || message.contains("미장 일봉 신호 시점") || message == CLIENT_REQUEST_ID_INVALID_ERR {
         Some(StatusCode::BAD_REQUEST)
     } else if message == CLIENT_REQUEST_ID_CONFLICT_ERR || message == CLIENT_REQUEST_ID_DELETED_ERR
@@ -935,6 +939,22 @@ pub(super) fn normalize_upsert_request(
         .map(|v| v.clamp(0.1, 100.0));
     request.consecutive_loss_limit = request.consecutive_loss_limit.filter(|v| *v > 0);
     request.max_concurrent_positions = request.max_concurrent_positions.filter(|v| *v > 0);
+    // R5a: 범위 밖·비유한 값은 조용히 보정하지 않고 거절한다(D540 병합이 이 값을 그대로 쓴다).
+    if request
+        .min_cash_reserve_pct
+        .is_some_and(|v| !(v.is_finite() && (0.0..100.0).contains(&v)))
+    {
+        return Err(format!(
+            "{MIN_CASH_RESERVE_ERR_PREFIX} 비율은 0 이상 100 미만이어야 합니다"
+        ));
+    }
+    if let Some(reason) = request
+        .risk
+        .as_ref()
+        .and_then(crate::graph_runtime::risk_policy::portfolio_overlay_rejection)
+    {
+        return Err(reason);
+    }
     normalize_risk_policy(&mut request.risk_policy)?;
     // Order execution quality (테마 B/B1): normalise the price type to
     // market|limit and bound the marketable-limit slippage cap.
@@ -1076,6 +1096,7 @@ pub(super) fn build_upserted_job(
         max_drawdown_limit_pct,
         consecutive_loss_limit,
         max_concurrent_positions,
+        min_cash_reserve_pct,
         risk_policy,
         protective_stop_price,
         protective_take_profit_price,
@@ -1143,6 +1164,7 @@ pub(super) fn build_upserted_job(
             max_drawdown_limit_pct: None,
             consecutive_loss_limit: None,
             max_concurrent_positions: None,
+            min_cash_reserve_pct: None,
             risk_policy: WatchBotRiskPolicy::default(),
             protective_stop_price: None,
             protective_take_profit_price: None,
@@ -1231,6 +1253,7 @@ pub(super) fn build_upserted_job(
     existing.config.max_drawdown_limit_pct = max_drawdown_limit_pct;
     existing.config.consecutive_loss_limit = consecutive_loss_limit;
     existing.config.max_concurrent_positions = max_concurrent_positions;
+    existing.config.min_cash_reserve_pct = min_cash_reserve_pct;
     existing.config.risk_policy = risk_policy;
     existing.config.protective_stop_price =
         protective_stop_price.filter(|v| v.is_finite() && *v > 0.0);

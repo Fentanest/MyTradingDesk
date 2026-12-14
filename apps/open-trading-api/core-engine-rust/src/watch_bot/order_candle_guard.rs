@@ -550,6 +550,10 @@ mod tests;
 mod equity_pct_cycle_tests;
 
 #[cfg(test)]
+#[path = "r5a_cycle_tests.rs"]
+mod r5a_cycle_tests;
+
+#[cfg(test)]
 mod wb_base_tests {
     use super::*;
 

@@ -403,6 +403,9 @@ pub struct WatchBotJobConfig {
     /// once). `None`/0 = unlimited.
     #[serde(default)]
     pub max_concurrent_positions: Option<u64>,
+    /// R5a — 최소 현금 유보 비율(총자산 대비 %, `0 <= x < 100`). `None` = 미설정.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cash_reserve_pct: Option<f64>,
     /// Account/portfolio risk limits introduced after the original per-job
     /// circuit breakers. Kept in one versionable object so the backend, API and
     /// UI consume the same source of truth instead of inventing parallel
@@ -999,10 +1002,10 @@ pub struct WatchBotPerformanceSummary {
     // --- Circuit-breaker tracking (개선계획 테마 A: A5/A6/A7) ---
     // Persisted so breakers survive restarts. Default 0/None = uninitialised,
     // seeded lazily from current equity on the next cycle (no behaviour change).
-    /// Equity at the start of the current KST trading day (basis for A5).
+    /// Equity at the start of the current market trading day (`market_date_key`) (basis for A5).
     #[serde(default)]
     pub day_start_equity: u64,
-    /// KST date (YYYY-MM-DD) the `day_start_equity` snapshot belongs to.
+    /// Market trading date (YYYY-MM-DD) the `day_start_equity` snapshot belongs to.
     #[serde(default)]
     pub day_start_date: Option<String>,
     /// All-time equity peak (basis for A6 drawdown circuit).
@@ -1724,6 +1727,9 @@ pub struct UpsertWatchBotJobRequest {
     /// once). `None`/0 = unlimited.
     #[serde(default)]
     pub max_concurrent_positions: Option<u64>,
+    /// R5a — 최소 현금 유보 비율(총자산 대비 %, `0 <= x < 100`). `None` = 미설정.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cash_reserve_pct: Option<f64>,
     #[serde(default)]
     pub risk_policy: WatchBotRiskPolicy,
     /// D2 — absolute protective stop in this job's display currency. When held and the market trades
@@ -2048,6 +2054,9 @@ pub struct WatchBotJobSummary {
     pub consecutive_loss_limit: Option<u64>,
     #[serde(default)]
     pub max_concurrent_positions: Option<u64>,
+    /// R5a — 최소 현금 유보 비율(총자산 대비 %, `0 <= x < 100`). `None` = 미설정.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cash_reserve_pct: Option<f64>,
     #[serde(default)]
     pub risk_policy: WatchBotRiskPolicy,
     #[serde(default)]
@@ -2132,6 +2141,29 @@ pub struct WatchBotEffectivePolicyView {
     pub stop_loss_basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_loss_pct: Option<f64>,
+    /// R5a: D540 보수적 병합 결과(YAML ↔ 작업). 출처는 `sources`(`risk`/`request`/`merged_conservative`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_open_positions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_loss_limit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_drawdown_limit_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cash_reserve_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volatility_target_annual_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volatility_lookback_bars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volatility_max_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_volatility_lookback_bars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_volatility_lookback_bars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_atr_period: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_atr_multiplier: Option<f64>,
     pub sources: BTreeMap<String, String>,
     pub error: Option<String>,
 }

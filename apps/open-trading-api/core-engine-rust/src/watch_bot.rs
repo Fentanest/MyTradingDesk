@@ -44,6 +44,9 @@ mod job_idempotency_tests;
 mod strategy_snapshot_tests;
 #[cfg(test)]
 mod u11_f12_job_policy_tests;
+#[cfg(test)]
+#[path = "watch_bot/r5a_portfolio_risk_tests.rs"]
+mod r5a_portfolio_risk_tests;
 mod ls_fill_hub;
 pub(crate) use ls_fill_hub::{fill_notice_mode, FillNoticeMode};
 mod freshness;
