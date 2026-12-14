@@ -157,6 +157,14 @@ func (s *Shard) kisRealVIRegistration(sub Sub) bool {
 	return real
 }
 
+func viProbeSymbolCode(raw string) (string, bool) {
+	code := strings.TrimSpace(raw)
+	if len(code) == 7 && (code[0] == 'Q' || code[0] == 'q') && validKRCode(code[1:]) {
+		return code[1:], true
+	}
+	return code, validKRCode(code)
+}
+
 func probeField(v any) string {
 	text := strings.TrimSpace(toStr(v))
 	if len(text) > 16 {
@@ -191,7 +199,7 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 		}
 		return true
 	}
-	code, ok := normalizeKISVICode(toStr(body["MKSC_SHRN_ISCD"]))
+	code, ok := viProbeSymbolCode(toStr(body["MKSC_SHRN_ISCD"]))
 	if ok {
 		if !s.viProbeOwns(trCd, code) {
 			return false
