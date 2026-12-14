@@ -742,8 +742,14 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	// this axis: fail that axis closed until its next registration ACK instead
 	// of silently trusting the previous REST "no VI" cache.
 	if isVI {
-		normalized, ok := normalizeKISVICode(code)
-		if !ok {
+		normalized, kind := classifyKISVICode(code)
+		if kind == kisVICodeNonTarget {
+			// An identified record for a symbol the desk can never order (9-char
+			// F-code fund): its VI state says nothing about any orderable
+			// stock, so the axis stays as it was and nothing re-registers.
+			return nil
+		}
+		if kind == kisVICodeUnidentified {
 			s.logUnroutableVIFrame(tr, body)
 			e.mu.Lock()
 			for key, c := range e.vi {
@@ -993,12 +999,37 @@ func validKRCode(v string) bool {
 	return true
 }
 
-// normalizeKISVICode maps a VI record's MKSC_SHRN_ISCD to the six-character
+// classifyKISVICode below maps a VI record's MKSC_SHRN_ISCD to the six-character
 // catalog code. KIS prefixes ETNs with Q ("Q530083"); the core master collector
 // (master.rs) and the gateway order-code normalizer (market_support.go) strip
 // the same prefix, so a VI event for an ETN routes to the code the desk orders.
-func normalizeKISVICode(raw string) (string, bool) {
+type kisVICodeKind int
+
+const (
+	// kisVICodeUnidentified: an unknown form; the axis must fail closed.
+	kisVICodeUnidentified kisVICodeKind = iota
+	// kisVICodeOrderable: a six-character catalog code (ETN Q-prefix stripped).
+	kisVICodeOrderable
+	// kisVICodeNonTarget: a known non-orderable instrument code.
+	kisVICodeNonTarget
+)
+
+// classifyKISVICode splits a VI record's MKSC_SHRN_ISCD (9 bytes in the VI
+// sheets) into orderable, identified non-target, and unidentified. The
+// non-target form is exactly 'F' + 8 uppercase alphanumerics: KRX standard-code
+// short codes for beneficiary certificates / real-estate funds, measured
+// 2026-12-14 (F74401BAA, F74201773; MRKT_DIV_CLS_CODE=2, ETP_YN=N). Orderable
+// codes are 6 characters (or Q + 6 digits), so the two sets cannot overlap.
+func classifyKISVICode(raw string) (string, kisVICodeKind) {
 	code := strings.TrimSpace(raw)
+	if len(code) == 9 && code[0] == 'F' {
+		for i := 1; i < len(code); i++ {
+			if (code[i] < '0' || code[i] > '9') && (code[i] < 'A' || code[i] > 'Z') {
+				return "", kisVICodeUnidentified
+			}
+		}
+		return code, kisVICodeNonTarget
+	}
 	if len(code) == 7 && (code[0] == 'Q' || code[0] == 'q') {
 		digits := true
 		for i := 1; i < len(code); i++ {
@@ -1008,13 +1039,13 @@ func normalizeKISVICode(raw string) (string, bool) {
 			}
 		}
 		if digits {
-			return code[1:], true
+			return code[1:], kisVICodeOrderable
 		}
 	}
 	if validKRCode(code) {
-		return code, true
+		return code, kisVICodeOrderable
 	}
-	return "", false
+	return "", kisVICodeUnidentified
 }
 
 func applyKISMarketCode(snap map[string]string, code string) {
