@@ -126,10 +126,12 @@ run_step "Track 9 생성물 드리프트" \
 # 바이트 단위로 같아야 한다. 형제 BT 가 없거나 아직 계약을 싣지 않은 단독
 # 포크에서는 파일 부재로 건너뛴다(스크립트가 안내 후 exit 0).
 BT_ROOT="${MTD_BT_ROOT:-}"
+bt_root_source="explicit"
 if [[ -z "${BT_ROOT}" ]]; then
   # 연결된 worktree에서도 WTS 본저장소 옆의 BT를 찾는다.
   git_common_dir="$(git -C "${ROOT}" rev-parse --path-format=absolute --git-common-dir)"
   BT_ROOT="${git_common_dir%/*}/../mytradingdesk-backtest"
+  bt_root_source="auto"
 fi
 if [[ -f "${BT_ROOT}/apps/open-trading-api/contracts/ls-coordinator-shared-contract.json" ]]; then
   run_step "ls-coordinator-shared-contract cross-repo drift" \
@@ -137,6 +139,17 @@ if [[ -f "${BT_ROOT}/apps/open-trading-api/contracts/ls-coordinator-shared-contr
 else
   echo "⏭️ ls-coordinator-shared-contract cross-repo drift: 형제 BT 계약 파일 없음 — 건너뜀"
 fi
+
+# 2-3 frontend-shared 전체 교차 드리프트: 구 검사는 4개 파일만 하드코딩해
+# strategy/yamlSerializer.test.ts 같은 공유 파일 누락을 놓쳤다. 이제 src 전체와
+# tsconfig.json 을 대조한다. 자동 탐색 시 BT 기본 폴더의 고정 HEAD 로 인한
+# 오탐을 피하려고 origin/main 이 있으면 그 ref 와 대조한다.
+frontend_shared_drift_args=("${BT_ROOT}")
+if [[ "${bt_root_source}" == "auto" ]] && git -C "${BT_ROOT}" rev-parse --verify origin/main >/dev/null 2>&1; then
+  frontend_shared_drift_args+=("--ref" "origin/main")
+fi
+run_step "frontend-shared cross-repo drift" \
+  bash "${ROOT}/apps/open-trading-api/scripts/check-frontend-shared-drift.sh" "${frontend_shared_drift_args[@]}"
 
 # #146: Go 시험(TestIndexObservationV2RealRustCoreAndGatewayRelay)·tz-matrix·
 # test-wts-startup.py 가 각자 core-engine-rust 를 cargo build 하던 것을 한 번으로 줄인다.
@@ -195,6 +208,7 @@ shell_tests=(
   "${ROOT}/scripts/tests/upstream-merge-scaffold.test.sh"
   "${ROOT}/scripts/tests/validate-evidence-retention.test.sh"
   "${ROOT}/scripts/tests/ls-coordinator-contract-drift.test.sh"
+  "${ROOT}/scripts/tests/frontend-shared-drift.test.sh"
 )
 for shell_test in "${shell_tests[@]}"; do
   run_step "shell test: ${shell_test##*/}" bash "${shell_test}"
