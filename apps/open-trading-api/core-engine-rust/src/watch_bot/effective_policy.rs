@@ -76,6 +76,8 @@ pub(super) fn order_config(
     runtime: &ResolvedJobRuntime,
     sizing: &PositionSizingSnapshot,
     money: WatchBotMoney,
+    // `atr_risk` quantity computed from candles by the caller (`atr_risk_quantity`).
+    atr_quantity: Option<u64>,
 ) -> WatchBotJobConfig {
     let mut out = config.clone();
     if out.buy_sizing_basis.as_deref() == Some("risk_per_trade_pct")
@@ -99,6 +101,7 @@ pub(super) fn order_config(
         PositionSizingRule::FixedCash(amount) => (amount * money.scale as f64 / unit).floor(),
         PositionSizingRule::EquityPct(pct) => (equity * pct / 100.0 / unit).floor(),
         PositionSizingRule::CashPct(pct) => (cash * pct / 100.0 / unit).floor(),
+        PositionSizingRule::AtrRisk { .. } => atr_quantity.unwrap_or(0) as f64,
         PositionSizingRule::RiskPct(pct) => super::sizing::risk_based_quantity(
             pct,
             config
@@ -114,7 +117,12 @@ pub(super) fn order_config(
     } else {
         0
     };
-    let qty = qty.min(sizing.available_cash / sizing.estimated_unit_amount.max(1));
+    // `atr_risk` is capped by cash only after volatility targeting (planned_cash_balance).
+    let qty = if matches!(default, PositionSizingRule::AtrRisk { .. }) {
+        qty
+    } else {
+        qty.min(sizing.available_cash / sizing.estimated_unit_amount.max(1))
+    };
     // available_cash_pct=0 is an existing explicit no-buy path (fixed quantity
     // historically rounds up to one). No new fallback for an unaffordable size.
     out.buy_sizing_basis = Some(
@@ -242,20 +250,20 @@ risk: {max_position_size: 0}
             estimated_unit_amount: 100,
         };
         assert_eq!(
-            order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
             Some(8.0)
         );
         let explicit = config(
             json!({"buy_sizing_basis":"available_cash_pct", "buy_sizing_value":0, "allow_overnight":false}),
         );
         assert_eq!(
-            order_config(&explicit, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            order_config(&explicit, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
             Some(0.0)
         );
         let quantity = config(json!({"quantity_per_trade":2}));
         let quantity_runtime = super::super::decision::runtime_from_strategy(&doc, &quantity).unwrap();
         assert_eq!(
-            order_config(&quantity, &quantity_runtime, &sizing, WatchBotMoney::KRW).quantity_per_trade,
+            order_config(&quantity, &quantity_runtime, &sizing, WatchBotMoney::KRW, None).quantity_per_trade,
             Some(2)
         );
         assert!(super::super::decision::runtime_from_strategy(&doc, &config(json!({"buy_sizing_value":10}))).err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
@@ -263,7 +271,7 @@ risk: {max_position_size: 0}
         // SPL-S8-F1/B4: fixed_cash=800 is money, not 800% of available cash.
         // The old Some(10.0) assertion pinned the unit-mixing defect.
         assert_eq!(
-            order_config(&partial, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            order_config(&partial, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
             None
         );
         assert!(super::super::decision::runtime_from_strategy(&doc, &partial)
@@ -274,7 +282,7 @@ risk: {max_position_size: 0}
         assert!(super::super::decision::runtime_from_strategy(&doc, &same_basis)
             .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
         assert_eq!(
-            order_config(&same_basis, &runtime, &sizing, WatchBotMoney::KRW).buy_sizing_value,
+            order_config(&same_basis, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
             None
         );
         // Existing saved fixed-quantity forms keep their effective shares
@@ -287,7 +295,7 @@ risk: {max_position_size: 0}
             let legacy = config(saved);
             let legacy = serde_json::from_value(serde_json::to_value(legacy).unwrap()).unwrap();
             let legacy_runtime = super::super::decision::runtime_from_strategy(&doc, &legacy).unwrap();
-            let order = order_config(&legacy, &legacy_runtime, &sizing, WatchBotMoney::KRW);
+            let order = order_config(&legacy, &legacy_runtime, &sizing, WatchBotMoney::KRW, None);
             assert_eq!(
                 super::super::sizing::resolve_buy_quantity(
                     &order, None, &sizing, 0, false, 0, WatchBotMoney::KRW,

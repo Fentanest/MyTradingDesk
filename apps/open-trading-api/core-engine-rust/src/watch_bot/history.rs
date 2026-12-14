@@ -729,9 +729,15 @@ pub(super) fn runtime_minimum(
         minimum =
             minimum.max(config.risk_policy.correlation_lookback_bars.unwrap_or(60) as usize + 1);
     }
-    if config.risk_policy.volatility_target_annual_pct.is_some() {
-        minimum =
-            minimum.max(config.risk_policy.volatility_lookback_bars.unwrap_or(20) as usize + 1);
+    // R5a: warmup covers the D540-merged volatility target (job or YAML) and a YAML `atr_risk`.
+    let merged = super::portfolio_risk::merge_portfolio_risk(&runtime.risk().policy, config);
+    if merged.volatility_target_annual_pct.is_some() {
+        minimum = minimum.max(merged.volatility_lookback_bars.unwrap_or(20) as usize + 1);
+    }
+    if let Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk { atr_period, .. }) =
+        runtime.position_sizing()
+    {
+        minimum = minimum.max(atr_period);
     }
     Ok(minimum)
 }

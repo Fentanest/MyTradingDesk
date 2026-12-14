@@ -384,7 +384,7 @@ mod tests {
                         "metadata: {{name: f6}}\nstrategy:\n  id: f6\n  position_sizing: {rule}\n"
                     )).unwrap();
                     let runtime = runtime_from_strategy(&doc,&yaml_config).unwrap();
-                    assert_eq!(effective_policy::order_config(&yaml_config,&runtime,&sizing,WatchBotMoney::KRW)
+                    assert_eq!(effective_policy::order_config(&yaml_config,&runtime,&sizing,WatchBotMoney::KRW,None)
                         .quantity_per_trade, d2);
                 }
             }

@@ -204,6 +204,8 @@ pub fn valid_benchmark_intersection_count(asset: &[Candle], benchmark: &[Candle]
 /// LEAN 코드젠(`generator._generate_sizing_helper`)과 짝이다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PositionSizingRule {
+    /// 총자산의 `value_pct`% 를 `atr * atr_multiplier` 손실폭 기준으로 수량 역산(Wilder ATR).
+    AtrRisk { value_pct: f64, atr_period: usize, atr_multiplier: f64 },
     /// 총자산(현금 + 평가금액)의 N% 만큼. 복리로 커진다.
     EquityPct(f64),
     /// **보유 현금**의 N% 만큼. 이미 다른 종목에 물려 있으면 그만큼 적게 들어간다.
@@ -925,17 +927,6 @@ pub(crate) fn collect_strategy_risk_settings(strategy: &KisStrategy) -> Result<R
         return Ok(RuntimeRiskSettings::default());
     };
     let invalid = |path: &str| format!("RISK_FIELD_INVALID: risk.{path}");
-    // R2 계약 확장(포트폴리오 위험 한도)은 R3(BT)/R5a(WTS) 실행 구현 전까지 조용히 무시하지 않고 명시 거부한다.
-    let r2_unsupported = |path: &str| format!("RISK_R2_EXECUTION_UNSUPPORTED: risk.{path} (R3/R5a 실행 구현 전)");
-    for (path, on) in [
-        ("max_open_positions", risk.max_open_positions.is_some()),
-        ("daily_loss_limit_pct", risk.daily_loss_limit_pct.is_some()),
-        ("max_drawdown_limit_pct", risk.max_drawdown_limit_pct.is_some()),
-        ("min_cash_reserve_pct", risk.min_cash_reserve_pct.is_some()),
-        ("volatility_target", risk.volatility_target.as_ref().is_some_and(|v| v.enabled)),
-    ] {
-        if on { return Err(r2_unsupported(path)); }
-    }
     let ext_basis = extended_basis;
     let atr_rule = |block: &str, config: &Option<crate::parser::RiskConfig>| -> Result<Option<AtrRule>, String> {
         let Some(config) = config.as_ref().filter(|c| c.enabled && ext_basis(block, c) == Some("atr")) else {
@@ -2553,9 +2544,12 @@ pub fn validate_position_sizing(strategy: &KisStrategy) -> Result<Option<Positio
         (None, None) if sizing.fixed_cash.is_none() => return Err(invalid("basis")),
         _ => {}
     }
-    // R2: atr_risk 는 R3/R5a 실행 구현 전까지 조용히 다른 규칙으로 바꾸지 않고 명시 거부한다.
-    if basis.is_some_and(|b| crate::parser::normalization::canonical_sizing_basis(b) == Some("atr_risk")) {
-        return Err("POSITION_SIZING_R2_EXECUTION_UNSUPPORTED: strategy.position_sizing.basis=atr_risk (R3/R5a 실행 구현 전)".into());
+    let is_atr_risk = basis.is_some_and(|b| crate::parser::normalization::canonical_sizing_basis(b) == Some("atr_risk"));
+    if !is_atr_risk && (sizing.atr_period.is_some() || sizing.atr_multiplier.is_some()) {
+        return Err(invalid("atr_period"));
+    }
+    if is_atr_risk && sizing.fixed_cash.is_some() {
+        return Err(invalid("fixed_cash"));
     }
     // 명시 금액이 가장 구체적인 지시라 비율 설정을 이긴다.
     if let Some(cash) = sizing.fixed_cash {
@@ -2564,6 +2558,20 @@ pub fn validate_position_sizing(strategy: &KisStrategy) -> Result<Option<Positio
     let (Some(basis), Some(value)) = (basis, sizing.value) else {
         return Err(invalid("basis"));
     };
+    if is_atr_risk {
+        if value > 100.0 {
+            return Err(invalid("value"));
+        }
+        let atr_period = sizing.atr_period.unwrap_or(14);
+        if atr_period < 1 {
+            return Err(invalid("atr_period"));
+        }
+        let atr_multiplier = sizing.atr_multiplier.unwrap_or(2.0);
+        if !positive(atr_multiplier) {
+            return Err(invalid("atr_multiplier"));
+        }
+        return Ok(Some(PositionSizingRule::AtrRisk { value_pct: value, atr_period: atr_period as usize, atr_multiplier }));
+    }
     PositionSizingRule::parse(basis, value).map(Some).ok_or_else(|| invalid("basis"))
 }
 
