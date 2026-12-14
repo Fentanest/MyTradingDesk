@@ -117,6 +117,15 @@ export function parseKnownCount(raw: unknown): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+export function DroppedCounts({ droppedRecords, socketJournalDropped }: { droppedRecords: number | null; socketJournalDropped: number | null }) {
+  return (
+    <>
+      <span className={`ds-data-sm ds-direction-info ${(droppedRecords ?? 0) > 0 ? "ds-down" : ""}`}>누락 기록 {droppedRecords ?? "―"}</span>
+      <span className={`ds-data-sm ds-direction-info ${(socketJournalDropped ?? 0) > 0 ? "ds-down" : ""}`}>저널 누락 {socketJournalDropped ?? "―"}</span>
+    </>
+  );
+}
+
 export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: string; recentErrors?: number }) {
   const [data, setData] = useState<RealtimeKeysResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -160,6 +169,8 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
   const overflow = parseKnownCount(data?.demand?.demand_overflow_symbols);
   // 없음·빈 문자열·null 은 모르는 것이다 — 0 이나 「마스터 없음」으로 보이지 않게 한다.
   const unknownUs = parseKnownCount(data?.demand?.demand_unknown_overseas);
+  const droppedRecords = parseKnownCount(data?.demand?.dropped_records);
+  const socketJournalDropped = parseKnownCount(data?.demand?.socket_journal_dropped);
   const usManifestMissing = data?.demand?.us_manifest_loaded === "false";
   const displayedSymbols = new Set([
     ...(data?.overflow ?? []),
@@ -224,6 +235,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
         {unknownUs !== null && (
           <span className={`ds-data-sm ds-direction-info ${unknownUs > 0 ? "ds-down" : ""}`}>미확인 미국 주식 {unknownUs}종목</span>
         )}
+        <DroppedCounts droppedRecords={droppedRecords} socketJournalDropped={socketJournalDropped} />
         <span className={`ds-data-sm ds-direction-info ${(recentErrors ?? 0) > 0 ? "ds-down" : ""}`}>최근 오류 {recentErrors ?? 0}</span>
       </div>
       <p className="ds-caption" style={{ marginTop: 6 }}>

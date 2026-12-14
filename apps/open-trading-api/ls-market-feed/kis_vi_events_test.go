@@ -1424,3 +1424,56 @@ func TestIssue86KISVIAckDuringCalendarGapKeepsPending(t *testing.T) {
 	}
 	issue86Alive(t, done, "discarded ACK recovery")
 }
+
+// TestIssue154FCodeVIRecordsDoNotFailTheAxis covers the 2026-12-14 measured
+// H0STVIC0 frames for 9-character F-code funds (F74401BAA, F74201773): they are
+// not orderable, so they must neither fail the KRX axis closed nor force a
+// re-registration. Unknown forms keep failing closed.
+func TestIssue154FCodeVIRecordsDoNotFailTheAxis(t *testing.T) {
+	const date = "20261214"
+	s := kisTestShard(nil, false)
+	s.kis.entry = newKISEntryState(nil)
+	s.resetKISEntry(date)
+	e := s.kis.entry
+	frame := func(code, cls string) map[string]any {
+		return map[string]any{"BSOP_DATE": date, "MKSC_SHRN_ISCD": code, "VI_CLS_CODE": cls,
+			"MRKT_DIV_CLS_CODE": "2", "ETP_YN": "N"}
+	}
+	snapshot := func() (marketdata.EntryConfirmation, bool, int) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.vi["krx"], e.reRegisterAxes["krx"], len(e.registrations)
+	}
+	e.mu.Lock()
+	e.vi["krx"] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_vi_snapshot", RegistrationRevision: 7}
+	e.mu.Unlock()
+	before, _, regs := snapshot()
+
+	for _, code := range []string{"F74401BAA", "F74201773"} {
+		for _, cls := range []string{"Y", "N"} {
+			if err := s.handleKISEntryFrame(context.Background(), "H0STVIC0", frame(code, cls), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, re, gotRegs := snapshot()
+	if got != before || re || gotRegs != regs {
+		t.Fatalf("F-code VI changed the axis: before=%+v after=%+v reRegister=%v registrations %d->%d", before, got, re, regs, gotRegs)
+	}
+
+	for _, code := range []string{"", "Z74401BAA", "F7440", "F74401BAAA", "F74401baa"} {
+		s.kis.entry.mu.Lock()
+		e.reRegisterAxes["krx"] = false
+		e.vi["krx"] = before
+		s.kis.entry.mu.Unlock()
+		if err := s.handleKISEntryFrame(context.Background(), "H0STVIC0", frame(code, "Y"), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		e.mu.Lock()
+		c, r := e.vi["krx"], e.reRegisterAxes["krx"]
+		e.mu.Unlock()
+		if c.Reason != "unidentified_vi_record" || !r {
+			t.Fatalf("%q: reason=%q reRegister=%v, want fail-closed + re-register", code, c.Reason, r)
+		}
+	}
+}

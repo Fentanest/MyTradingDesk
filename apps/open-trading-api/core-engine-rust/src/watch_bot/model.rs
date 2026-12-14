@@ -1520,6 +1520,14 @@ pub struct WatchBotStockRuntime {
     pub broker_stop_order_no: Option<String>,
     #[serde(default)]
     pub broker_stop_org_no: Option<String>,
+    /// W3 UI 표시용: 현재 걸려 있는 증권사 손절 조건가·지정가(원장 단위) 및 도출 근거
+    /// (`"explicit"` | `"stop_loss"` | `"stop_loss_atr"` | `"trailing_stop"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_stop_trigger_price: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_stop_limit_price: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_stop_trigger_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_stop_protection: Option<broker_stop::State>,
     #[serde(default)]

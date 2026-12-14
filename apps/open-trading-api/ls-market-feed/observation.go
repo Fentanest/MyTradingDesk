@@ -924,6 +924,13 @@ func observationRecordLess(a, b *observationRecord) bool {
 	return a.ID < b.ID
 }
 
+// DroppedRecords is the same count Health reports as dropped_records.
+func (s *observationStore) DroppedRecords() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.droppedRecords
+}
+
 func (s *observationStore) Health(values url.Values) map[string]any {
 	q := parseObservationQuery(values)
 	s.mu.RLock()

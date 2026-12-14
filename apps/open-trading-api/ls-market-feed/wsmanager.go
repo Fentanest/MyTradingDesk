@@ -366,7 +366,7 @@ func NewShard(id int, cfg Config, token string, symbols []Symbol, bus *RedisBus,
 	return shard
 }
 
-func (s *Shard) registrations() []Sub { return s.registrationSet(true) }
+func (s *Shard) registrations() []Sub { return s.withVIProbe(s.registrationSet(true)) }
 
 // An unused LS worker waits without opening a socket or reserving an LS slot.
 func (s *Shard) isIdleStandby() bool {
@@ -1657,6 +1657,9 @@ func (s *Shard) registrationMessage(sub Sub) map[string]any {
 // here already translated (kis_ws.go), so ACK activation, writer authority,
 // observation and publishing are shared by both providers.
 func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *writerGeneration, trCd string, header, body map[string]any, now time.Time) error {
+	if s.handleVIProbe(trCd, header, body, now) {
+		return nil // D543 diagnostic probe: journal and log only
+	}
 	if rsp := strings.TrimSpace(toStr(header["rsp_cd"])); quoteTRs[trCd] && rsp != "" && rsp != registerOK {
 		s.bookFrames.add(trCd, s.marketForCode(codeFromFrame(trCd, header, nil)), "registration_rejected")
 	}

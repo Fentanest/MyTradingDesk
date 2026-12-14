@@ -322,7 +322,8 @@ func marketRealtimeKeys(d *Deps) fiber.Handler {
 		}
 		// Unknown (field absent, empty before the feed's first plan) is omitted,
 		// never sent as "" which a reader could mistake for 0 / false.
-		for _, field := range []string{"demand_unknown_overseas", "us_manifest_loaded", "bot_demand_state", "bot_demand_error"} {
+		for _, field := range []string{"demand_unknown_overseas", "us_manifest_loaded", "bot_demand_state", "bot_demand_error",
+			"dropped_records", "socket_journal_dropped"} {
 			if value := strings.TrimSpace(status[field]); value != "" {
 				demand[field] = value
 			}

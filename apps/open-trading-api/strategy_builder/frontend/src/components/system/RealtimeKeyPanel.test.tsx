@@ -86,3 +86,16 @@ test("US unknown counts: absent, empty and null are unknown, never 0", async () 
   assert.equal(parseKnownCount("0"), 0);
   assert.equal(parseKnownCount("3"), 3);
 });
+
+test("dropped counts: 0 is normal, >0 warns, unknown shows a dash", async () => {
+  const { DroppedCounts } = await import("./RealtimeKeyPanel");
+  const render = (a: number | null, b: number | null) => renderToStaticMarkup(createElement(DroppedCounts, { droppedRecords: a, socketJournalDropped: b }));
+  assert.doesNotMatch(render(0, 0), /ds-down/);
+  const warn = render(2, 0);
+  assert.match(warn, /ds-down[^>]*>누락 기록 2/);
+  assert.doesNotMatch(warn, /ds-down[^>]*>저널 누락/);
+  assert.match(render(0, 5), /ds-down[^>]*>저널 누락 5/);
+  const unknown = render(null, null);
+  assert.ok(unknown.includes("누락 기록 ―") && unknown.includes("저널 누락 ―"));
+  assert.doesNotMatch(unknown, /ds-down/);
+});

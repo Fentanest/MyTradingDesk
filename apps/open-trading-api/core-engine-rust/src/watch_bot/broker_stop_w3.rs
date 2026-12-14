@@ -16,6 +16,59 @@ fn state_f64(row: &WatchBotStockRuntime, key: &str) -> Option<f64> {
     row.graph_state.get(key).and_then(serde_json::Value::as_f64).filter(|v| valid(*v))
 }
 
+/// Raw (display-currency) broker-stop trigger + derivation source tag.
+/// Source tags: `"explicit"` (명시값), `"trailing_stop"` (추적), `"stop_loss_atr"` (ATR),
+/// `"stop_loss"` (전략 손절). Priority: explicit `protective_stop_price` first, then the
+/// highest valid strategy-derived protection line.
+pub(in crate::watch_bot) fn derive_broker_stop_trigger_with_source(
+    explicit: Option<f64>,
+    risk: Option<&RuntimeRiskSettings>,
+    row: &WatchBotStockRuntime,
+    position: Option<(u64, f64)>,
+    entry_atr_override: Option<f64>,
+) -> Option<(f64, bool, &'static str)> {
+    if let Some(price) = explicit.filter(|p| valid(*p)) {
+        return Some((price, true, "explicit"));
+    }
+    let (qty, avg) = match position {
+        Some((qty, avg)) => (qty, avg),
+        None => (row.strategy_qty.filter(|q| *q > 0)?, row.strategy_avg_entry_price?),
+    };
+    if qty == 0 || !valid(avg) {
+        return None;
+    }
+    let mut candidates: Vec<(f64, &'static str)> = Vec::new();
+    if position.is_none() {
+        if let Some(level) = row.protect.exit_level {
+            candidates.push((level, "trailing_stop"));
+        }
+    }
+    if let Some(risk) = risk {
+        if let Some(rule) = risk.stop_loss_atr {
+            if let (Some(atr), true) = (
+                entry_atr_override.filter(|v| valid(*v)).or_else(|| state_f64(row, "entry_atr")),
+                valid(rule.multiplier),
+            ) {
+                candidates.push((avg - atr * rule.multiplier, "stop_loss_atr"));
+            }
+        } else if let Some(pct) = risk.stop_loss_pct.filter(|p| valid(*p)) {
+            match risk.stop_loss_basis {
+                StopLossBasis::EntryPct => candidates.push((avg * (1.0 - pct / 100.0), "stop_loss")),
+                StopLossBasis::EquityPct => {
+                    if let Some(equity) = state_f64(row, "account_equity") {
+                        candidates.push((avg - equity * pct / 100.0 / qty as f64, "stop_loss"));
+                    }
+                }
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|(p, _)| valid(*p))
+        .max_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(p, source)| (p, false, source))
+}
+
 /// Raw (display-currency) broker-stop trigger. Priority: explicit
 /// `protective_stop_price` (unchanged pre-W3 behaviour), then the highest valid
 /// strategy-derived protection line. `position` overrides the row's holding for
@@ -27,40 +80,8 @@ pub(in crate::watch_bot) fn derive_broker_stop_trigger(
     position: Option<(u64, f64)>,
     entry_atr_override: Option<f64>,
 ) -> Option<(f64, bool)> {
-    if let Some(price) = explicit.filter(|p| valid(*p)) {
-        return Some((price, true));
-    }
-    let (qty, avg) = match position {
-        Some((qty, avg)) => (qty, avg),
-        None => (row.strategy_qty.filter(|q| *q > 0)?, row.strategy_avg_entry_price?),
-    };
-    if qty == 0 || !valid(avg) {
-        return None;
-    }
-    let mut candidates = Vec::new();
-    if position.is_none() {
-        candidates.extend(row.protect.exit_level);
-    }
-    if let Some(risk) = risk {
-        if let Some(rule) = risk.stop_loss_atr {
-            if let (Some(atr), true) = (
-                entry_atr_override.filter(|v| valid(*v)).or_else(|| state_f64(row, "entry_atr")),
-                valid(rule.multiplier),
-            ) {
-                candidates.push(avg - atr * rule.multiplier);
-            }
-        } else if let Some(pct) = risk.stop_loss_pct.filter(|p| valid(*p)) {
-            match risk.stop_loss_basis {
-                StopLossBasis::EntryPct => candidates.push(avg * (1.0 - pct / 100.0)),
-                StopLossBasis::EquityPct => {
-                    if let Some(equity) = state_f64(row, "account_equity") {
-                        candidates.push(avg - equity * pct / 100.0 / qty as f64);
-                    }
-                }
-            }
-        }
-    }
-    candidates.into_iter().filter(|p| valid(*p)).max_by(f64::total_cmp).map(|p| (p, false))
+    derive_broker_stop_trigger_with_source(explicit, risk, row, position, entry_atr_override)
+        .map(|(price, explicit, _)| (price, explicit))
 }
 
 /// US prices from $1.00 up trade on a $0.01 tick; below that the $0.0001 grid is kept.
