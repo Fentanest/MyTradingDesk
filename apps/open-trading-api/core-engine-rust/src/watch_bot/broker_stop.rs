@@ -149,8 +149,14 @@ fn allows_soft_stop_fallback(reason: Option<&str>) -> bool {
 
 const NO_PROTECTION_TEXT: &str = "보호 없음 · 확인 대기";
 
-fn reattach_protection_text(phase: &Phase, reason: Option<&str>) -> Option<&'static str> {
+pub(in crate::watch_bot) fn reattach_protection_text(phase: &Phase, reason: Option<&str>) -> Option<&'static str> {
     let reason = reason?;
+    if *phase == Phase::Terminal
+        && matches!(reason, "ratchet_target_breached" | "ratchet_session_rollover" | "ratchet_restore_rejected"
+            | "ratchet_live_price_unavailable" | "ratchet_position_changed")
+    {
+        return Some("증권사 손절 없음 · 감시형 손절 유지");
+    }
     if reason == "awaiting_exit_settlement"
         || reason == "remaining_quantity_unverified"
         || reason.starts_with("reattach_")
@@ -1554,6 +1560,17 @@ impl Cycle<'_> {
             return Ok(());
         };
         let quantity = ownership::owned_quantity_for_symbol(job, &row.code, self.money);
+        if state.ratchet.is_some()
+            && (quantity == 0
+                || Some(quantity) != ack.cancelled_quantity
+                || super::super::protect_ledger::mismatch(job, &row.code).is_some())
+        {
+            // The holding changed under the pending ratchet: it can never be restored
+            // as planned, so free the soft stop today instead of waiting in RestoreDue.
+            state.abandon_ratchet("ratchet_position_changed");
+            row.broker_stop_protection = Some(state);
+            return self.save(manager, job, revision, row).await;
+        }
         if quantity == 0
             || Some(quantity) != ack.cancelled_quantity
             || super::super::protect_ledger::mismatch(job, &row.code).is_some()

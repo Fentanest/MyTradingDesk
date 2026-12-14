@@ -156,6 +156,11 @@ pub(in crate::watch_bot) fn check_ratchet_preconditions(i: &RatchetInputs) -> Re
     if trigger <= current || limit == 0 || limit > trigger {
         return Err("not_strictly_upward");
     }
+    // At least +0.5% per ratchet: a one-tick wiggle must not cost a cancel/re-register
+    // cycle (unprotected window and rate-limit budget).
+    if trigger < current.saturating_add((current / 200).max(1)) {
+        return Err("ratchet_step_too_small");
+    }
     if !i.live_price.is_some_and(|live| live > 0 && trigger < live) {
         return Err("trigger_not_below_live_price");
     }

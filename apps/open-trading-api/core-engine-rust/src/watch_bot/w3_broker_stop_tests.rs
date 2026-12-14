@@ -57,11 +57,37 @@ fn each_precondition_failure_blocks_the_cancel() {
     i.current_trigger = Some(93);
     i.desired = None;
     assert_eq!(check_ratchet_preconditions(&i), Err("no_desired_target"));
+    // minimum step: +0.5% of the resting trigger (at least one unit)
+    let mut i = good("kiwoom", "kr");
+    i.current_trigger = Some(10_000);
+    i.live_price = Some(20_000);
+    for (desired, ok) in [((10_001, 9_990), false), ((10_049, 10_000), false), ((10_050, 10_000), true), ((10_100, 10_000), true)] {
+        i.desired = Some(desired);
+        assert_eq!(check_ratchet_preconditions(&i).is_ok(), ok, "{desired:?}");
+        if !ok {
+            assert_eq!(check_ratchet_preconditions(&i), Err("ratchet_step_too_small"));
+        }
+    }
     for ok in [Phase::Active, Phase::Terminal] {
         let mut i = good("kiwoom", "kr");
         i.protection_phase = Some(ok);
         assert!(check_ratchet_preconditions(&i).is_ok());
     }
+}
+
+#[test]
+fn ended_ratchets_show_the_soft_stop_notice_but_a_filled_stop_does_not() {
+    use crate::watch_bot::model::broker_stop::reattach_protection_text;
+    for reason in ["ratchet_target_breached", "ratchet_session_rollover", "ratchet_restore_rejected",
+        "ratchet_live_price_unavailable", "ratchet_position_changed"] {
+        assert_eq!(reattach_protection_text(&Phase::Terminal, Some(reason)), Some("증권사 손절 없음 · 감시형 손절 유지"), "{reason}");
+        let mut state = pending();
+        state.phase = Phase::Terminal;
+        state.reason = Some(reason.into());
+        assert_eq!(serde_json::to_value(&state).unwrap()["protection_text"], "증권사 손절 없음 · 감시형 손절 유지");
+    }
+    assert_eq!(reattach_protection_text(&Phase::Terminal, Some("ratchet_stop_filled")), None);
+    assert_eq!(reattach_protection_text(&Phase::Gap, Some("ratchet_target_breached")), None);
 }
 
 #[test]
@@ -466,6 +492,53 @@ mod chain {
         assert_eq!(s.reason.as_deref(), Some("ratchet_session_rollover"));
         assert!(!s.blocks_new_intents());
         assert_eq!(rig.count("stop_restore"), 0);
+    }
+
+    #[tokio::test]
+    async fn one_tick_wiggle_never_starts_a_cancel_but_half_a_percent_does() {
+        let rig = Rig::new().await;
+        let (state, mut job) = job_fixture(&rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cyc = cycle(&state, &costs);
+        let mut row = job.stocks[0].clone();
+        let mut revision = job.runtime.state_revision;
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        // resting trigger is 93: 93 + max(93/200, 1) = 94 is the first allowed target
+        TEST_CANDLE_NOW
+            .scope(start, cyc.ratchet(&state.watch_bot, &mut job, &mut revision, &mut row, inputs(Some((93, 92)), Some(100))))
+            .await
+            .unwrap();
+        assert_eq!(rig.count("dependent_stop_cancel"), 0);
+        TEST_CANDLE_NOW
+            .scope(start, cyc.ratchet(&state.watch_bot, &mut job, &mut revision, &mut row, inputs(Some((94, 93)), Some(100))))
+            .await
+            .unwrap();
+        assert_eq!(rig.count("dependent_stop_cancel"), 1);
+    }
+
+    #[tokio::test]
+    async fn holding_change_under_a_pending_ratchet_frees_the_soft_stop_today() {
+        let rig = Rig::new().await;
+        let (state, mut job, mut row, mut revision) = cancelled_ratchet(&rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cyc = cycle(&state, &costs);
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(1), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, false, Some(100)))
+            .await
+            .unwrap();
+        assert_eq!(row.broker_stop_protection.as_ref().unwrap().phase, Phase::RestoreDue);
+        // the confirmed holding can no longer be proven while the restore was waiting
+        job.ownership.status = "unavailable".into();
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(2), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, Some(100)))
+            .await
+            .unwrap();
+        assert_eq!(rig.count("stop_restore"), 0);
+        let s = row.broker_stop_protection.as_ref().unwrap();
+        assert_eq!((s.phase.clone(), s.ratchet.clone()), (Phase::Terminal, None));
+        assert_eq!(s.reason.as_deref(), Some("ratchet_position_changed"));
+        assert!(!s.blocks_new_intents());
     }
 
     #[tokio::test]
