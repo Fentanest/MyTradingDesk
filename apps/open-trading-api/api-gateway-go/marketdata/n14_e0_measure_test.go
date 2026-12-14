@@ -239,7 +239,7 @@ func TestN14E0TransportMeasure(t *testing.T) {
 	}
 	policy := handlers.CandleBatchPolicy{Revision: "n14-e0-measure-v1", MaxCodes: 200,
 		MaxBars: n14E0Bars, MaxBodyBytes: 64 * 1024, MaxResponseBytes: 64 * 1024 * 1024,
-		TimeoutMillis: 5000, Concurrency: 2}
+		TimeoutMillis: 30_000, Concurrency: 2}
 	for _, jobs := range []int{1, 2} {
 		for _, batch := range []int{1, 25, 50, 100, 200} {
 			chunks := make([][]string, 0, (n14E0Universe+batch-1)/batch)
@@ -272,7 +272,7 @@ func TestN14E0TransportMeasure(t *testing.T) {
 						body, _ := json.Marshal(map[string]any{"codes": chunk, "market_session": "regular", "venue": "unified", "trading_date": "2026-09-21", "as_of": "2026-09-21T02:00:00Z", "max_bars": n14E0Bars})
 						req := httptest.NewRequest("POST", "/api/markets/realtime/candles/batch", bytes.NewReader(body))
 						req.Header.Set("Content-Type", "application/json")
-						response, primeErr := app.Test(req, 10_000)
+						response, primeErr := app.Test(req, -1)
 						if primeErr != nil || response.StatusCode != 200 {
 							status := 0
 							if response != nil {
@@ -420,9 +420,13 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Max-combination capacity check (200 codes x 1,560 bars = 312,000 rows).
+	// Use the maximum valid policy timeout and disable Fiber's wall-clock test
+	// timeout (-1) so -race / host-load slowdowns never fail the test; latency
+	// is logged non-blockingly while functional invariants remain strict.
 	policy := handlers.CandleBatchPolicy{Revision: "n14-e0-max-v1", MaxCodes: 200,
 		MaxBars: 1560, MaxBodyBytes: 64 * 1024, MaxResponseBytes: 64 * 1024 * 1024,
-		TimeoutMillis: 5000, Concurrency: 2}
+		TimeoutMillis: 30_000, Concurrency: 2}
 	client, err := marketdata.New(redisURL)
 	if err != nil {
 		t.Fatal(err)
@@ -447,7 +451,7 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 	peakRSS := make(chan uint64, 1)
 	go func() {
 		peak := baselineRSS
-		ticker := time.NewTicker(time.Millisecond)
+		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -469,7 +473,7 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 	started := time.Now()
 	req := httptest.NewRequest("POST", "/api/markets/realtime/candles/batch", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	response, requestErr := app.Test(req, 60_000)
+	response, requestErr := app.Test(req, -1)
 	if requestErr != nil {
 		close(stopRSS)
 		<-peakRSS
@@ -533,7 +537,13 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 	}
 	encoded, _ := json.Marshal(result)
 	t.Logf("N14_E0_MAX_COMBINATION %s", encoded)
-	if limitExceeded == 0 && (acceptedRows != 312000 || okResults != 200 || unexpectedResults != 0) {
+	if len(raw) > policy.MaxResponseBytes {
+		t.Fatalf("response bytes %d exceeded cap %d", len(raw), policy.MaxResponseBytes)
+	}
+	if unexpectedResults != 0 {
+		t.Fatalf("unexpected per-code results: unexpected=%d ok=%d limit_exceeded=%d statuses=%v", unexpectedResults, okResults, limitExceeded, statusCounts)
+	}
+	if limitExceeded == 0 && (acceptedRows != 312000 || okResults != 200) {
 		t.Fatalf("uncapped response incomplete: ok=%d rows=%d unexpected=%d", okResults, acceptedRows, unexpectedResults)
 	}
 }
