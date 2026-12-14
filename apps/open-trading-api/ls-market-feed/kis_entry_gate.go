@@ -408,7 +408,7 @@ func (s *Shard) nextKISVIWake(now time.Time) (time.Duration, bool) {
 func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(sub.TrCd)
-	if e == nil || !ok {
+	if e == nil || !ok || s.viProbeOwns(sub.TrCd, sub.TrKey) {
 		return
 	}
 	e.mu.Lock()
@@ -444,7 +444,7 @@ func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 func (s *Shard) retireKISSafetyRegistration(sub Sub) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(sub.TrCd)
-	if e == nil || !ok {
+	if e == nil || !ok || s.viProbeOwns(sub.TrCd, sub.TrKey) {
 		return
 	}
 	e.mu.Lock()
@@ -1080,7 +1080,7 @@ func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {
 			// still verified above; handleKISEntryFrame drops only that record.
 			return nil, fmt.Errorf("%s: safety record with a missing or invalid stock code (%d fields)", tr, len(values))
 		}
-		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr}, body: body})
+		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr, "field_count": len(values) / count}, body: body})
 	}
 	return out, nil
 }

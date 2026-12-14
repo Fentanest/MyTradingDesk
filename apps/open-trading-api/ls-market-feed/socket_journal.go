@@ -45,7 +45,24 @@ type socketJournalEvent struct {
 	MsgCD            string  `json:"msg_cd,omitempty"`
 	Msg1             string  `json:"msg1,omitempty"`
 	*socketJournalDisconnect
+	*socketJournalVIProbe
 	*socketJournalRegistration
+}
+
+// socketJournalVIProbe carries the D543 read-only VI probe fields.
+type socketJournalVIProbe struct {
+	VIProbe    bool   `json:"vi_probe"`
+	TRKey      string `json:"tr_key,omitempty"`
+	RtCd       string `json:"rt_cd,omitempty"`
+	FieldCount *int   `json:"field_count,omitempty"`
+	BsopDate   string `json:"bsop_date,omitempty"`
+	MksIscd    string `json:"mksc_shrn_iscd,omitempty"`
+	VICls      string `json:"vi_cls_code,omitempty"`
+	CntgVIHour string `json:"cntg_vi_hour,omitempty"`
+	VICnclHour string `json:"vi_cncl_hour,omitempty"`
+	VIKind     string `json:"vi_kind_code,omitempty"`
+	ExchCls    string `json:"exch_cls_code,omitempty"`
+	EtpYN      string `json:"etp_yn,omitempty"`
 }
 
 type socketJournalDisconnect struct {
