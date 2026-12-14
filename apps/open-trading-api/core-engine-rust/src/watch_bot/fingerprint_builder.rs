@@ -102,6 +102,8 @@ pub(super) fn document(s: &Value) -> Result<Value, String> {
             strategy["position_sizing"] = json!({"basis": sizing.get("declaredBasis").unwrap_or(&json!("fixed_cash")), "value": sizing.get("declaredValue").unwrap_or(&sizing["fixedCash"]), "fixed_cash": sizing["fixedCash"]});
         } else if sizing["value"].as_f64().is_some_and(|n| n > 0.0) { strategy["position_sizing"] = fields(sizing, "basis value"); }
     }
+    // O1: 전략 주문 유형은 실행 의미를 바꾸므로 지문에 들어간다(생략 = 키 없음, 기존 지문 불변).
+    if !s["strategyOrder"].is_null() { strategy["order"] = s["strategyOrder"].clone(); }
     let mut risk = json!({"max_position_size": s["maxPositionSize"], "max_daily_buys_per_symbol": s["risk"]["maxDailyBuysPerSymbol"]});
     for (name, source, mapping) in [
         ("stop_loss", "stopLoss", "enabled percent basis"),
@@ -129,6 +131,16 @@ pub(super) fn document(s: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn o1_strategy_order_is_part_of_the_builder_fingerprint_only_when_set() {
+        let plain = document(&json!({})).unwrap();
+        assert!(plain["strategy"].get("order").is_none());
+        let with = document(&json!({"strategyOrder": {"type": "limit", "time_in_force": "DAY"}})).unwrap();
+        assert_eq!(with["strategy"]["order"], json!({"type": "limit", "time_in_force": "DAY"}));
+        let digest = |doc| super::super::fingerprint::document_digest(doc, &Default::default(), "1d", "regular");
+        assert_ne!(digest(plain).unwrap_or_default(), digest(with).unwrap_or_default());
+    }
+
     #[test]
     fn builder_f10_frontend_save_matches_watch_bot_fingerprint() {
         let frontend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../strategy_builder/frontend");

@@ -3647,11 +3647,18 @@ impl WatchBotManager {
                 } else {
                     "SELL"
                 };
+                // O1: 전략이 지정가(DAY, % 오프셋)를 정했으면 일반 진입·청산 신호에만 적용한다.
+                // 보호·강제 청산은 전략 주문 유형과 무관하게 작업의 기존 주문 방식 그대로 나간다.
+                let (requested_order_type, limit_cap) = super::effective_policy::submission_order_request(
+                    strategy_runtime.risk().policy.strategy_limit_cap_pct, candidate.is_protective_exit,
+                    candidate.signal_label, updated.config.order_price_type.as_deref(),
+                    updated.config.limit_slippage_cap_pct,
+                );
                 let submission = execution_capabilities.validate_policy(&updated.config.execution_policy)
                     .and_then(|()| super::execution_policy::OrderSubmission::build(
-                        execution_capabilities, updated.config.order_price_type.as_deref(),
+                        execution_capabilities, requested_order_type,
                         candidate.market_price, matches!(candidate.side, Side::Buy),
-                        updated.config.limit_slippage_cap_pct.unwrap_or(0.5),
+                        limit_cap,
                     ));
                 let submission = match submission {
                     Ok(plan) => plan,

@@ -64,6 +64,9 @@ pub struct EffectiveRiskPolicy {
     pub unresolved: Vec<String>,
     /// `unresolved` 중 작업에서 값을 정하면 풀리는 `risk.*` ↔ `watch_bot.time_window` 차이.
     pub job_resolvable_conflicts: Vec<String>,
+    /// O1: 전략 `strategy.order` 가 `limit`+`DAY`+`offset_pct` 로 풀린 값(체결 허용 폭 %). `None` = 전략이
+    /// 주문 유형을 정하지 않음(작업 설정 그대로). 스톱·BAR·틱 오프셋은 여기까지 오지 못하고 해석에서 거절된다.
+    pub strategy_limit_cap_pct: Option<f64>,
 }
 
 impl Default for EffectiveRiskPolicy {
@@ -86,6 +89,7 @@ impl Default for EffectiveRiskPolicy {
             sources: BTreeMap::new(),
             unresolved: Vec::new(),
             job_resolvable_conflicts: Vec::new(),
+            strategy_limit_cap_pct: None,
         }
     }
 }
