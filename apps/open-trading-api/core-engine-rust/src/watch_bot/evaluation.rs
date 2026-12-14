@@ -797,12 +797,15 @@ impl WatchBotManager {
                     stop_cycle.recover_priced(self, &mut updated, &mut expected_revision, &mut row, allow_restore, ratchet_live_price).await?;
                     stop_cycle.resolve_unresolved_submission(self, &mut updated, &mut expected_revision, &mut row).await?;
                     if broker_stop_eligible && updated.config.broker_stop_trailing_ratchet {
-                        let desired = super::model::broker_stop_w3::derive_broker_stop_trigger(
+                        let derived = super::model::broker_stop_w3::derive_broker_stop_trigger_with_source(
                             broker_stop_price, broker_stop_risk, &row, None, None,
-                        )
-                        .and_then(|(raw, explicit)| super::model::broker_stop_w3::broker_stop_ledger_prices(
-                            raw, explicit, updated.config.broker_stop_slippage_pct, money,
-                        ));
+                        );
+                        let desired_source = derived.map(|(_, _, source)| source);
+                        let desired = derived.and_then(|(raw, explicit, _)| {
+                            super::model::broker_stop_w3::broker_stop_ledger_prices(
+                                raw, explicit, updated.config.broker_stop_slippage_pct, money,
+                            )
+                        });
                         let now_utc = super::order_candle_guard::now();
                         let live_price = ratchet_live_price;
                         let venue_confirmed = !money.is_us()
@@ -825,7 +828,7 @@ impl WatchBotManager {
                             desired,
                             live_price,
                         };
-                        stop_cycle.ratchet(self, &mut updated, &mut expected_revision, &mut row, inputs).await?;
+                        stop_cycle.ratchet_with_source(self, &mut updated, &mut expected_revision, &mut row, inputs, desired_source).await?;
                     }
                     Ok(())
                 }.await;
@@ -4149,14 +4152,14 @@ impl WatchBotManager {
                             && row.broker_stop_order_no.is_none()
                             && us_venue.is_ok()
                         {
-                            let derived = super::model::broker_stop_w3::derive_broker_stop_trigger(
+                            let derived = super::model::broker_stop_w3::derive_broker_stop_trigger_with_source(
                                 broker_stop_price,
                                 broker_stop_risk,
                                 row,
                                 Some((quantity, candidate.market_price)),
                                 candidate.graph_state_updates.get("entry_atr").and_then(serde_json::Value::as_f64),
                             );
-                            if let Some((stop, stop_explicit)) = derived {
+                            if let Some((stop, stop_explicit, stop_source)) = derived {
                                 let stop_quantity = quantity;
                                 // KR: 정수 원(호가 정규화), US: exact USD×10_000 고정소수점. 슬리피지 None/0 이면 지정가 = 트리거.
                                 let Some((stop_trigger, stop_limit)) = super::model::broker_stop_w3::broker_stop_ledger_prices(
@@ -4224,6 +4227,9 @@ impl WatchBotManager {
                                         row.broker_stop_order_no = Some(ono);
                                         row.broker_stop_org_no =
                                             if org.is_empty() { None } else { Some(org) };
+                                        row.broker_stop_trigger_price = Some(stop_trigger);
+                                        row.broker_stop_limit_price = Some(stop_limit);
+                                        row.broker_stop_trigger_source = Some(stop_source.into());
                                         push_event(
                                             &mut updated.events,
                                             new_event(

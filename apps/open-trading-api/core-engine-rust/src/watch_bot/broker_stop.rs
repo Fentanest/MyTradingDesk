@@ -72,6 +72,9 @@ pub struct State {
     /// W3: durable ratchet target recorded *before* the cancel is sent.
     #[serde(default)]
     pub ratchet: Option<RatchetTarget>,
+    /// W3 UI: derivation source of the stop price (`"explicit"` | `"stop_loss"` | `"stop_loss_atr"` | `"trailing_stop"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_source: Option<String>,
 }
 
 /// New resting-stop target of a trailing ratchet (ledger units).
@@ -80,6 +83,8 @@ pub struct RatchetTarget {
     pub trigger_price: u64,
     pub limit_price: u64,
     pub quantity: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_source: Option<String>,
 }
 
 impl Serialize for State {
@@ -101,9 +106,14 @@ impl Serialize for State {
             waiting_for_session,
             reattach,
             ratchet,
+            trigger_source,
         } = self;
         let protection_text = reattach_protection_text(phase, reason.as_deref());
-        let fields = 14 + usize::from(reattach.is_some()) + usize::from(ratchet.is_some()) + usize::from(protection_text.is_some());
+        let fields = 14
+            + usize::from(reattach.is_some())
+            + usize::from(ratchet.is_some())
+            + usize::from(trigger_source.is_some())
+            + usize::from(protection_text.is_some());
         let mut state = serializer.serialize_struct("State", fields)?;
         state.serialize_field("phase", phase)?;
         state.serialize_field("cancel_operation_id", cancel_operation_id)?;
@@ -124,6 +134,9 @@ impl Serialize for State {
         }
         if let Some(ratchet) = ratchet {
             state.serialize_field("ratchet", ratchet)?;
+        }
+        if let Some(trigger_source) = trigger_source {
+            state.serialize_field("trigger_source", trigger_source)?;
         }
         if let Some(text) = protection_text {
             state.serialize_field("protection_text", text)?;
@@ -472,7 +485,19 @@ impl Cycle<'_> {
         job: &mut WatchBotPersistedJob,
         revision: &mut u64,
         row: &mut WatchBotStockRuntime,
+        inputs: RatchetInputs<'_>,
+    ) -> Result<(), String> {
+        self.ratchet_with_source(manager, job, revision, row, inputs, None).await
+    }
+
+    pub(in crate::watch_bot) async fn ratchet_with_source(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
         mut inputs: RatchetInputs<'_>,
+        desired_source: Option<&'static str>,
     ) -> Result<(), String> {
         inputs.protection_phase = row.broker_stop_protection.as_ref().map(|s| s.phase.clone());
         inputs.resting_order_present = row.broker_stop_order_no.is_some();
@@ -486,7 +511,7 @@ impl Cycle<'_> {
         inputs.current_trigger = None;
         let signal = format!("ratchet:{}", super::super::reconcile::new_attempt_id()?);
         let until = super::super::order_candle_guard::now().timestamp() + 60;
-        self.cancel_stop(manager, job, revision, row, (&signal, until), false, Some(inputs)).await
+        self.cancel_stop(manager, job, revision, row, (&signal, until), false, Some((inputs, desired_source))).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -498,7 +523,7 @@ impl Cycle<'_> {
         row: &mut WatchBotStockRuntime,
         decision_input: (&str, i64),
         orphan: bool,
-        ratchet: Option<RatchetInputs<'_>>,
+        ratchet: Option<(RatchetInputs<'_>, Option<&'static str>)>,
     ) -> Result<(), String> {
         if row.broker_stop_protection.as_ref().is_some_and(State::blocks_new_intents) {
             return Err("보호 주문 대사 진행 중".into());
@@ -532,7 +557,7 @@ impl Cycle<'_> {
         // Invariant 4 is judged against the broker-reported resting trigger; any
         // failure returns before a state is persisted or a cancel is registered.
         let ratchet_target = match ratchet {
-            Some(mut inputs) => {
+            Some((mut inputs, desired_source)) => {
                 inputs.current_trigger = Some(pre.stop.trigger_price);
                 // Invariant 2: the gateway must prove the order session stays open for
                 // a while longer; otherwise the cancel could strand the position.
@@ -550,7 +575,12 @@ impl Cycle<'_> {
                     && end.is_some_and(|end| end >= super::super::order_candle_guard::now().timestamp() + RATCHET_MIN_SESSION_SECONDS);
                 match check_ratchet_preconditions(&inputs) {
                     Ok((trigger_price, limit_price)) => {
-                        Some(RatchetTarget { trigger_price, limit_price, quantity: pre.possible_qty })
+                        Some(RatchetTarget {
+                            trigger_price,
+                            limit_price,
+                            quantity: pre.possible_qty,
+                            trigger_source: desired_source.map(str::to_string),
+                        })
                     }
                     Err(code) => {
                         tracing::info!(symbol = %row.code, code, "broker stop ratchet skipped");
@@ -578,6 +608,7 @@ impl Cycle<'_> {
             waiting_for_session: false,
             reattach: None,
             ratchet: ratchet_target,
+            trigger_source: row.broker_stop_trigger_source.clone(),
         };
         let command = serde_json::json!({
             "operation_id": state.cancel_operation_id, "scope": scope, "symbol": row.code,
@@ -783,6 +814,9 @@ impl Cycle<'_> {
                         state.owner_ack = Some(ack);
                         row.broker_stop_order_no = None;
                         row.broker_stop_org_no = None;
+                        row.broker_stop_trigger_price = None;
+                        row.broker_stop_limit_price = None;
+                        row.broker_stop_trigger_source = None;
                     }
                 } else {
                     if observation.receipt_operation_id.as_deref() == Some(operation)
@@ -1328,6 +1362,7 @@ impl Cycle<'_> {
             waiting_for_session: false,
             reattach: None,
             ratchet: None,
+            trigger_source: row.broker_stop_trigger_source.clone(),
         };
         let ack = OwnerAck {
             order_no: observation.child_order_no.unwrap_or(observation.order_no),
@@ -1347,6 +1382,9 @@ impl Cycle<'_> {
         if remaining == 0 && !cancelling {
             row.broker_stop_order_no = None;
             row.broker_stop_org_no = None;
+            row.broker_stop_trigger_price = None;
+            row.broker_stop_limit_price = None;
+            row.broker_stop_trigger_source = None;
         }
         self.save(manager, job, revision, row).await
     }
@@ -1529,6 +1567,9 @@ impl Cycle<'_> {
         if let Some(target) = state.ratchet.take() {
             stop.trigger_price = target.trigger_price;
             stop.limit_price = target.limit_price;
+            if target.trigger_source.is_some() {
+                state.trigger_source = target.trigger_source;
+            }
         }
         let mut fill = self.ledger(row, &stop, &id, quantity);
         if let Some(attempt) = &state.reattach {
@@ -1538,6 +1579,9 @@ impl Cycle<'_> {
         job.fills.insert(0, fill);
         row.broker_stop_order_no = Some(order.into());
         row.broker_stop_org_no = Some(org.into()).filter(|org: &String| !org.is_empty());
+        row.broker_stop_trigger_price = Some(stop.trigger_price);
+        row.broker_stop_limit_price = Some(stop.limit_price);
+        row.broker_stop_trigger_source = state.trigger_source.clone();
         state.stop = stop;
         state.phase = Phase::Active;
         state.reason = None;

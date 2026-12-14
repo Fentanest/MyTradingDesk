@@ -2,7 +2,7 @@ import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WatchBotBrokerStopProtection as State } from "@/types/watch-bot";
-import { brokerStopProtectionView as view } from "./WatchBotBrokerStopProtection";
+import { brokerStopDerivationNotice, brokerStopProtectionView as view } from "./WatchBotBrokerStopProtection";
 
 const base = (patch: Partial<State>): State => ({
   phase: "Ready", cancel_operation_id: "op", trading_date: "20261129",
@@ -88,4 +88,62 @@ test("서버 문구가 없는 구 응답에서 손절 미부착 사유별 보호
       assert.doesNotMatch(status.detail, /10주/);
     }
   }
+});
+
+test("W3 래칫 종료 5종은 Terminal·cancelled_quantity>0 이어도 가리지 않고 한국어 사유와 감시형 손절 복귀를 표시한다", () => {
+  const cases = [
+    ["ratchet_target_breached", /조건가 아래로 내려가/],
+    ["ratchet_session_rollover", /거래일이 바뀌어/],
+    ["ratchet_restore_rejected", /증권사가 상향 손절 재등록을 거절/],
+    ["ratchet_live_price_unavailable", /신선한 현재가를 확인할 수 없어/],
+    ["ratchet_position_changed", /보유 수량 또는 소유 상태가 바뀌어/],
+  ] as const;
+  for (const [reason, pattern] of cases) {
+    const status = view(base({
+      phase: "Terminal",
+      reason,
+      owner_ack: { cancelled_quantity: 10 },
+      protection_text: "증권사 손절 없음 · 감시형 손절 유지",
+    }));
+    assert.ok(status, `${reason} must not return null`);
+    assert.equal(status.kind, "gap", reason);
+    assert.equal(status.label, "손절 미부착", reason);
+    assert.match(status.detail, pattern, reason);
+    assert.match(status.detail, /증권사 손절 없음 · 감시형 손절 유지/, reason);
+    assert.doesNotMatch(status.detail, /기타 사유|ratchet_/, reason);
+    assert.equal(status.diagnostic, reason);
+  }
+  // 일반 Terminal(보호 문구 없음, cancelled_quantity>0)은 기존처럼 null 유지.
+  assert.equal(view(base({ phase: "Terminal", owner_ack: { cancelled_quantity: 10 } })), null);
+});
+
+test("W3 활성 카드와 초기 진입 잔류 스톱은 도출 근거(명시값·전략 손절·ATR·추적)와 가격을 표시한다", () => {
+  for (const [source, expected] of [
+    ["explicit", "명시값"],
+    ["stop_loss", "전략 손절"],
+    ["stop_loss_atr", "ATR"],
+    ["trailing_stop", "추적"],
+  ] as const) {
+    const active = view(base({
+      phase: "Active",
+      trigger_source: source,
+      stop: { order_no: "2", venue: "KRX", ordered: 7, trigger_price: 95, limit_price: 94 },
+    }))!;
+    assert.equal(active.label, "보호 중", source);
+    assert.equal(active.detail, `7주 · 근거 ${expected} · 조건가 95 · 지정가 94`, source);
+
+    // 초기 진입 직후(broker_stop_protection 아직 없음): activeStop 으로 가격·근거 표시.
+    const initial = view(null, false, {
+      order_no: "OD1", trigger_price: 95, limit_price: 94, trigger_source: source,
+    })!;
+    assert.equal(initial.label, "보호 중", source);
+    assert.equal(initial.detail, `근거 ${expected} · 조건가 95 · 지정가 94`, source);
+  }
+});
+
+test("W3 폼 안내: 증권사 보호 주문 켜고 명시 손절가가 비면 전략 규칙 자동 도출을 안내한다", () => {
+  assert.equal(brokerStopDerivationNotice(false, 0), null);
+  assert.match(brokerStopDerivationNotice(true, 0)!, /전략 규칙.*자동 도출/);
+  assert.match(brokerStopDerivationNotice(true, null)!, /전략 규칙.*자동 도출/);
+  assert.match(brokerStopDerivationNotice(true, 95000)!, /명시 손절가.*우선/);
 });

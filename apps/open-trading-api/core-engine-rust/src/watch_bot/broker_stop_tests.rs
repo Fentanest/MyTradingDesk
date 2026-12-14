@@ -28,6 +28,7 @@ fn pending() -> State {
         waiting_for_session: false,
         reattach: None,
         ratchet: None,
+        trigger_source: None,
     }
 }
 
