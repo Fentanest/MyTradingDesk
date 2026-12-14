@@ -390,6 +390,7 @@ export interface WatchBotBrokerStopProtection {
   owner_ack?: { cancelled_quantity?: number | null } | null;
   reason?: string | null;
   protection_text?: string | null;
+  trigger_source?: string | null;
   waiting_for_session?: boolean;
 }
 
@@ -452,6 +453,10 @@ export interface WatchBotIndicatorSeriesData {
 
 export interface WatchBotStockRuntime extends WatchBotProtection {
   last_explain?: WatchBotSignalExplain | null;
+  broker_stop_order_no?: string | null;
+  broker_stop_trigger_price?: number | null;
+  broker_stop_limit_price?: number | null;
+  broker_stop_trigger_source?: string | null;
   broker_stop_protection?: WatchBotBrokerStopProtection | null;
   protect?: {
     cursor_ts?: number | null;

@@ -3,6 +3,7 @@ import { UniverseBulkImport } from "./UniverseBulkImport";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { watchBotErrorMessage, watchBotStrategyName, watchBotFormMessage } from "./workspace-display";
+import { brokerStopDerivationNotice } from "./WatchBotBrokerStopProtection";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/icons";
@@ -1621,6 +1622,9 @@ export function WatchBotJobForm({
           ) : null}
           {executionCapabilities?.broker_stop === true && form.useBrokerStop ? (
             <>
+              <div className="ds-data-sm ds-muted" data-testid="broker-stop-derivation-notice">
+                {brokerStopDerivationNotice(form.useBrokerStop, form.protectiveStopPrice)}
+              </div>
               <Field label="증권사 손절 슬리피지 여유(%)" hint="비움 = 0%(지정가=트리거) · 0~10">
                 <input
                   className="ds-input"

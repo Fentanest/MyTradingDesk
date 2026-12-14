@@ -393,7 +393,16 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                     <div className="ds-caption">
                       {watchBotStatusLabel(stock.current_regime)}
                       {stock.protect?.gap && <div>보호 주문 상태를 확인하지 못했습니다</div>}
-                      <WatchBotBrokerStopProtection state={stock.broker_stop_protection} ownershipMismatch={job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed"} />
+                      <WatchBotBrokerStopProtection
+                        state={stock.broker_stop_protection}
+                        ownershipMismatch={job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed"}
+                        activeStop={{
+                          order_no: stock.broker_stop_order_no,
+                          trigger_price: stock.broker_stop_trigger_price,
+                          limit_price: stock.broker_stop_limit_price,
+                          trigger_source: stock.broker_stop_trigger_source,
+                        }}
+                      />
                       {job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed" && <div>계좌 불일치: 자동 주문 보류</div>}
                       {job.runtime.buy_halt && <div>매수 보류 · {watchBotMessage(job.runtime.buy_halt.reason)}</div>}
                       {stock.last_order_message && <div>{watchBotMessage(stock.last_order_message)}</div>}

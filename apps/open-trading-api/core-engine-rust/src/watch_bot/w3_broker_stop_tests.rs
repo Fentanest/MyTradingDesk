@@ -248,7 +248,10 @@ mod chain {
                                     &root, &identity).unwrap();
                                 let state = saved.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
                                 assert_eq!(state.phase, Phase::CancelPending);
-                                assert_eq!(state.ratchet, Some(RatchetTarget { trigger_price: 95, limit_price: 94, quantity: 10 }));
+                                assert_eq!(
+                                    state.ratchet.as_ref().map(|r| (r.trigger_price, r.limit_price, r.quantity)),
+                                    Some((95, 94, 10))
+                                );
                                 order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"2345678"}"#)
                             }
                             "reconcile" => facts.lock().unwrap().clone().expect("reconciliation fixture"),
@@ -621,5 +624,71 @@ mod chain {
         assert!(s.ratchet.is_none());
         assert_eq!(s.reason.as_deref(), Some("ratchet_stop_filled"));
         assert!(row.broker_stop_order_no.is_none());
+    }
+
+    #[test]
+    fn w3_ui_trigger_source_derivation_and_legacy_deserialization() {
+        use crate::watch_bot::model::broker_stop_w3::derive_broker_stop_trigger_with_source;
+        use crate::graph_runtime::model::{AtrRule, RuntimeRiskSettings, StopLossBasis};
+        let mut r = WatchBotStockRuntime {
+            code: "005930".into(),
+            strategy_qty: Some(10),
+            strategy_avg_entry_price: Some(100.0),
+            ..Default::default()
+        };
+        let pct = RuntimeRiskSettings { stop_loss_pct: Some(5.0), stop_loss_basis: StopLossBasis::EntryPct, ..Default::default() };
+        let atr = RuntimeRiskSettings { stop_loss_atr: Some(AtrRule { period: 14, multiplier: 2.0 }), ..Default::default() };
+
+        assert_eq!(derive_broker_stop_trigger_with_source(Some(91.0), Some(&pct), &r, None, None), Some((91.0, true, "explicit")));
+        assert_eq!(derive_broker_stop_trigger_with_source(None, Some(&pct), &r, None, None), Some((95.0, false, "stop_loss")));
+        r.graph_state.insert("entry_atr".into(), json!(3.0));
+        assert_eq!(derive_broker_stop_trigger_with_source(None, Some(&atr), &r, None, None), Some((94.0, false, "stop_loss_atr")));
+        r.protect.exit_level = Some(104.5);
+        assert_eq!(derive_broker_stop_trigger_with_source(None, Some(&pct), &r, None, None), Some((104.5, false, "trailing_stop")));
+
+        // Legacy JSON without new trigger_source / broker_stop_trigger_* fields still loads cleanly.
+        let legacy: WatchBotStockRuntime = serde_json::from_value(json!({"code": "005930", "name": "삼성전자"})).unwrap();
+        assert_eq!((legacy.broker_stop_trigger_price, legacy.broker_stop_limit_price, legacy.broker_stop_trigger_source), (None, None, None));
+    }
+
+    #[tokio::test]
+    async fn w3_ui_ratchet_with_source_persists_and_serializes_trigger_source() {
+        let rig = Rig::new().await;
+        let (state, mut job) = job_fixture(&rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cycle = cycle(&state, &costs);
+        let mut row = job.stocks[0].clone();
+        let mut revision = job.runtime.state_revision;
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        TEST_CANDLE_NOW
+            .scope(
+                start,
+                cycle.ratchet_with_source(
+                    &state.watch_bot,
+                    &mut job,
+                    &mut revision,
+                    &mut row,
+                    inputs(Some((95, 94)), Some(100)),
+                    Some("trailing_stop"),
+                ),
+            )
+            .await
+            .unwrap();
+        let pending_state = row.broker_stop_protection.as_ref().unwrap().clone();
+        facts_for(&rig, &pending_state, &cycle, Some(0), Some(10), None);
+        TEST_CANDLE_NOW
+            .scope(
+                start + chrono::Duration::seconds(1),
+                cycle.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, Some(100)),
+            )
+            .await
+            .unwrap();
+        let s = row.broker_stop_protection.as_ref().unwrap();
+        assert_eq!(s.phase, Phase::Active);
+        assert_eq!(s.trigger_source.as_deref(), Some("trailing_stop"));
+        assert_eq!(row.broker_stop_trigger_source.as_deref(), Some("trailing_stop"));
+        assert_eq!((row.broker_stop_trigger_price, row.broker_stop_limit_price), (Some(95), Some(94)));
+        let wire = serde_json::to_value(s).unwrap();
+        assert_eq!(wire["trigger_source"], json!("trailing_stop"));
     }
 }
