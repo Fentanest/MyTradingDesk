@@ -41,6 +41,15 @@ impl PortfolioRiskLimits {
         }
     }
 
+    /// D540 merged limits (YAML ↔ job); `consecutive_loss_limit` is job-only.
+    pub(super) fn from_merged(merged: &MergedPortfolioRisk, config: &WatchBotJobConfig) -> Self {
+        Self {
+            daily_loss_limit_pct: merged.daily_loss_limit_pct,
+            max_drawdown_limit_pct: merged.max_drawdown_limit_pct,
+            consecutive_loss_limit: config.consecutive_loss_limit.filter(|v| *v > 0),
+        }
+    }
+
     pub(super) fn any_enabled(&self) -> bool {
         self.daily_loss_limit_pct.is_some()
             || self.max_drawdown_limit_pct.is_some()
@@ -171,6 +180,180 @@ pub(super) fn position_count_allows_new_entry(
     currently_open.saturating_add(opened_this_cycle) < max
 }
 
+/// D540 — the conservative YAML ↔ job merge of the portfolio-level risk values. Single source
+/// of truth for both order evaluation and `effective_policy_view`. Source codes:
+/// `risk` (YAML only) / `request` (job only) / `merged_conservative` (both set).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct MergedPortfolioRisk {
+    pub(super) max_open_positions: Option<u64>,
+    pub(super) daily_loss_limit_pct: Option<f64>,
+    pub(super) max_drawdown_limit_pct: Option<f64>,
+    pub(super) min_cash_reserve_pct: Option<f64>,
+    pub(super) volatility_target_annual_pct: Option<f64>,
+    pub(super) volatility_lookback_bars: Option<u64>,
+    pub(super) volatility_max_scale: Option<f64>,
+    pub(super) strategy_volatility_lookback_bars: Option<u64>,
+    pub(super) job_volatility_lookback_bars: Option<u64>,
+    pub(super) sources: BTreeMap<String, String>,
+}
+
+fn merge_pair<T: Copy>(
+    yaml: Option<T>,
+    job: Option<T>,
+    both: impl Fn(T, T) -> T,
+) -> (Option<T>, Option<&'static str>) {
+    match (yaml, job) {
+        (Some(y), Some(j)) => (Some(both(y, j)), Some("merged_conservative")),
+        (Some(y), None) => (Some(y), Some("risk")),
+        (None, Some(j)) => (Some(j), Some("request")),
+        (None, None) => (None, None),
+    }
+}
+
+pub(super) fn merge_portfolio_risk(
+    policy: &crate::graph_runtime::risk_policy::EffectiveRiskPolicy,
+    config: &WatchBotJobConfig,
+) -> MergedPortfolioRisk {
+    let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
+    let mut out = MergedPortfolioRisk::default();
+    let mut note = |key: &str, source: Option<&'static str>| {
+        if let Some(source) = source {
+            out.sources.insert(key.to_string(), source.to_string());
+        }
+    };
+    let (v, src) = merge_pair(
+        policy.max_open_positions.filter(|v| *v > 0),
+        config.max_concurrent_positions.filter(|v| *v > 0),
+        u64::min,
+    );
+    out.max_open_positions = v;
+    note("max_open_positions", src);
+    let (v, src) = merge_pair(
+        positive(policy.daily_loss_limit_pct),
+        positive(config.daily_loss_limit_pct),
+        f64::min,
+    );
+    out.daily_loss_limit_pct = v;
+    note("daily_loss_limit_pct", src);
+    let (v, src) = merge_pair(
+        positive(policy.max_drawdown_limit_pct),
+        positive(config.max_drawdown_limit_pct),
+        f64::min,
+    );
+    out.max_drawdown_limit_pct = v;
+    note("max_drawdown_limit_pct", src);
+    // Higher reserve is the safer one.
+    let valid_reserve = |v: Option<f64>| v.filter(|v| v.is_finite() && (0.0..100.0).contains(v));
+    let (v, src) = merge_pair(
+        valid_reserve(policy.min_cash_reserve_pct),
+        valid_reserve(config.min_cash_reserve_pct),
+        f64::max,
+    );
+    out.min_cash_reserve_pct = v;
+    note("min_cash_reserve_pct", src);
+
+    let yaml_vol = policy
+        .volatility_target
+        .as_ref()
+        .filter(|v| v.enabled)
+        .and_then(|v| positive(v.target_annual_pct).map(|t| (t, v.lookback_bars, v.max_scale)));
+    let job_policy = &config.risk_policy;
+    let job_vol = positive(job_policy.volatility_target_annual_pct);
+    out.strategy_volatility_lookback_bars = yaml_vol.map(|(_, l, _)| l.unwrap_or(20));
+    out.job_volatility_lookback_bars = job_vol.and(job_policy.volatility_lookback_bars);
+    let (target, src) = merge_pair(yaml_vol.map(|v| v.0), job_vol, f64::min);
+    out.volatility_target_annual_pct = target;
+    note("volatility_target", src);
+    if target.is_some() {
+        let yaml_scale = yaml_vol.map(|v| v.2.unwrap_or(1.0));
+        let job_scale = job_vol.map(|_| job_policy.volatility_max_scale.unwrap_or(1.0));
+        out.volatility_max_scale = merge_pair(yaml_scale, job_scale, f64::min).0;
+        out.volatility_lookback_bars = Some(
+            out.job_volatility_lookback_bars
+                .or(out.strategy_volatility_lookback_bars)
+                .unwrap_or(20),
+        );
+    }
+    out
+}
+
+/// Exact conservative reserve `ceil(equity * pct / 100)` in ledger units. The percent is read
+/// as its shortest decimal text so `10%` of `10_000_000` is exactly `1_000_000` (no binary
+/// rounding artefact); a non-finite percent reserves everything (fail-closed).
+pub(super) fn cash_reserve_amount(equity: u64, min_cash_reserve_pct: f64) -> u64 {
+    if !min_cash_reserve_pct.is_finite() || min_cash_reserve_pct >= 100.0 {
+        return equity;
+    }
+    if min_cash_reserve_pct <= 0.0 {
+        return 0;
+    }
+    let text = format!("{min_cash_reserve_pct}");
+    let (int, frac) = text.split_once('.').unwrap_or((&text, ""));
+    if frac.len() <= 18 {
+        if let Ok(numerator) = format!("{int}{frac}").parse::<u128>() {
+            let denominator = 10u128.pow(frac.len() as u32) * 100;
+            if let Some(product) = (equity as u128).checked_mul(numerator) {
+                return product.div_ceil(denominator).min(equity as u128) as u64;
+            }
+        }
+    }
+    ((equity as f64 * min_cash_reserve_pct / 100.0).ceil() as u64).min(equity)
+}
+
+/// B3: `atr_risk` and `volatility_target` size from confirmed bars only — never the forming bar.
+pub(super) fn closed_sizing_candles(candles: &[Candle], closed_count: usize) -> &[Candle] {
+    &candles[..closed_count.min(candles.len())]
+}
+
+pub(super) fn spendable_cash_with_reserve(
+    available_cash: u64,
+    equity: u64,
+    min_cash_reserve_pct: Option<f64>,
+) -> u64 {
+    available_cash.saturating_sub(min_cash_reserve_pct.map_or(0, |pct| cash_reserve_amount(equity, pct)))
+}
+
+/// `atr_risk` sizing: `floor(equity * value% / (ATR * multiplier))` from Wilder ATR over the
+/// confirmed candles. Any missing/non-positive input is an explicit error — never a fallback.
+pub(super) fn atr_risk_quantity(
+    candles: &[Candle],
+    equity: u64,
+    value_pct: f64,
+    atr_period: usize,
+    atr_multiplier: f64,
+    money: WatchBotMoney,
+) -> Result<u64, String> {
+    if equity == 0 {
+        return Err("ATR 위험 사이징: 총자산을 확인할 수 없어 신규 진입을 차단합니다".to_string());
+    }
+    if atr_period == 0 || candles.len() < atr_period {
+        return Err(format!(
+            "ATR 위험 사이징 데이터 부족: 필요 {atr_period}봉, 보유 {}봉",
+            candles.len()
+        ));
+    }
+    let highs: Vec<f64> = candles.iter().map(|c| c.high).collect();
+    let lows: Vec<f64> = candles.iter().map(|c| c.low).collect();
+    let closes: Vec<f64> = candles.iter().map(|c| c.close).collect();
+    let atr = crate::indicators::atr(&highs, &lows, &closes, atr_period)
+        .last()
+        .copied()
+        .unwrap_or(f64::NAN);
+    if !(atr.is_finite() && atr > 0.0) {
+        return Err("ATR 위험 사이징: ATR이 유효하지 않거나 0입니다".to_string());
+    }
+    let risk_per_share = atr * atr_multiplier * money.scale as f64;
+    if !(risk_per_share.is_finite() && risk_per_share > 0.0) {
+        return Err("ATR 위험 사이징: 주당 위험폭이 유효하지 않습니다".to_string());
+    }
+    let risk_budget = equity as f64 * (value_pct / 100.0);
+    let quantity = (risk_budget / risk_per_share).floor();
+    if !(quantity.is_finite() && quantity >= 1.0) {
+        return Err("ATR 위험 사이징 결과 주문 수량이 0입니다(위험 예산 부족)".to_string());
+    }
+    Ok(quantity as u64)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct VolatilitySizingDecision {
     pub(super) realised_annual_pct: f64,
@@ -181,8 +364,10 @@ pub(super) struct VolatilitySizingDecision {
 /// Minutes per trading day of the minute input line a US stock strategy reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MinuteSessionSpan {
-    /// KR minutes and any non-chronological input: the 390-minute regular session.
+    /// KR `J` minutes and any non-chronological input: the 390-minute regular session.
     Regular,
+    /// KR `NX`/`UN` (NXT·통합) minutes: 720 minutes a day.
+    KrExtended,
     /// US pre/regular/after chronological line (`"all"`): 04:00–20:00 ET, 960 minutes a day.
     Chronological,
     /// D528 `daytime` selection (`"all_with_daytime"`): 20:00–20:00 ET, 1,440 minutes a day.
@@ -195,6 +380,8 @@ impl MinuteSessionSpan {
             Self::ChronologicalWithDaytime
         } else if key.all_sessions() {
             Self::Chronological
+        } else if key.market == "kr" && matches!(key.session.as_str(), "NX" | "UN") {
+            Self::KrExtended
         } else {
             Self::Regular
         }
@@ -203,6 +390,7 @@ impl MinuteSessionSpan {
     fn minutes_per_day(self) -> f64 {
         match self {
             Self::Regular => 390.0,
+            Self::KrExtended => 720.0,
             Self::Chronological => 960.0,
             Self::ChronologicalWithDaytime => 1440.0,
         }
@@ -809,15 +997,15 @@ pub(super) fn update_circuit_tracking(
     prev_peak_equity: u64,
     prev_consecutive_losses: u64,
     current_equity: u64,
-    today_kst: &str,
+    market_trading_date: &str,
     new_wins: u64,
     new_losses: u64,
 ) -> CircuitTracking {
     let peak_equity = prev_peak_equity.max(current_equity);
 
-    let day_changed = prev_day_start_date != Some(today_kst);
+    let day_changed = prev_day_start_date != Some(market_trading_date);
     let (day_start_equity, day_start_date) = if day_changed || prev_day_start_equity == 0 {
-        (current_equity, Some(today_kst.to_string()))
+        (current_equity, Some(market_trading_date.to_string()))
     } else {
         (
             prev_day_start_equity,

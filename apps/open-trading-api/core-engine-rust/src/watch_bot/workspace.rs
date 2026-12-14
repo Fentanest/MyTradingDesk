@@ -74,6 +74,7 @@ pub(super) fn job_summary(job: &WatchBotPersistedJob) -> WatchBotJobSummary {
         max_drawdown_limit_pct: job.config.max_drawdown_limit_pct,
         consecutive_loss_limit: job.config.consecutive_loss_limit,
         max_concurrent_positions: job.config.max_concurrent_positions,
+        min_cash_reserve_pct: job.config.min_cash_reserve_pct,
         risk_policy: job.config.risk_policy.clone(),
         risk_usage: job.runtime.risk_usage.clone(),
         approval_mode: job.config.approval_mode.clone(),
@@ -194,6 +195,12 @@ pub(super) fn effective_policy_view(
             }
         }
     };
+    let (strategy_atr_period, strategy_atr_multiplier) = match strategy_rule {
+        Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk { atr_period, atr_multiplier, .. }) => {
+            (Some(atr_period as u64), Some(atr_multiplier))
+        }
+        _ => (None, None),
+    };
     let strategy_sizing = strategy_rule.map(|rule| {
         use crate::graph_runtime::model::PositionSizingRule;
         let (basis, value) = match rule {
@@ -202,6 +209,7 @@ pub(super) fn effective_policy_view(
             PositionSizingRule::EquityPct(v) => ("equity_pct", v),
             PositionSizingRule::CashPct(v) => ("available_cash_pct", v),
             PositionSizingRule::RiskPct(v) => ("risk_per_trade_pct", v),
+            PositionSizingRule::AtrRisk { value_pct, .. } => ("atr_risk", value_pct),
         };
         (basis.to_string(), value)
     });
@@ -242,7 +250,21 @@ pub(super) fn effective_policy_view(
             }
         }
     };
+    // D540: the same merge helper the order evaluation uses (single source of truth).
+    let merged = super::portfolio_risk::merge_portfolio_risk(&policy, config);
+    sources.extend(merged.sources.clone());
     WatchBotEffectivePolicyView {
+        max_open_positions: merged.max_open_positions,
+        daily_loss_limit_pct: merged.daily_loss_limit_pct,
+        max_drawdown_limit_pct: merged.max_drawdown_limit_pct,
+        min_cash_reserve_pct: merged.min_cash_reserve_pct,
+        volatility_target_annual_pct: merged.volatility_target_annual_pct,
+        volatility_lookback_bars: merged.volatility_lookback_bars,
+        volatility_max_scale: merged.volatility_max_scale,
+        strategy_volatility_lookback_bars: merged.strategy_volatility_lookback_bars,
+        job_volatility_lookback_bars: merged.job_volatility_lookback_bars,
+        strategy_atr_period,
+        strategy_atr_multiplier,
         stop_loss_basis,
         stop_loss_pct,
         allow_overnight: policy.allow_overnight,

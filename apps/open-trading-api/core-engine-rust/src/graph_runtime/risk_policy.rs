@@ -6,6 +6,30 @@ use serde_json::Value;
 
 use crate::parser::KisStrategy;
 
+/// R5a/B1: 포트폴리오 위험 한도 5개 키. 작업 `risk` 덮어쓰기로는 설정할 수 없다(D540 보수적 병합 우회 차단).
+pub const PORTFOLIO_RISK_KEYS: [&str; 5] = [
+    "max_open_positions",
+    "daily_loss_limit_pct",
+    "max_drawdown_limit_pct",
+    "min_cash_reserve_pct",
+    "volatility_target",
+];
+
+/// 작업 `risk` 덮어쓰기에 포트폴리오 위험 키가 있으면 거절 사유를 돌려준다.
+pub fn portfolio_overlay_rejection(risk: &serde_json::Map<String, Value>) -> Option<String> {
+    let keys: Vec<&str> = PORTFOLIO_RISK_KEYS
+        .iter()
+        .copied()
+        .filter(|k| risk.contains_key(*k))
+        .collect();
+    (!keys.is_empty()).then(|| {
+        format!(
+            "risk.{}: 포트폴리오 위험 한도는 전용 작업 필드(max_concurrent_positions·daily_loss_limit_pct·max_drawdown_limit_pct·min_cash_reserve_pct·risk_policy.volatility_*)로만 설정하세요",
+            keys.join(", risk.")
+        )
+    })
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct JobRiskPolicy {
     pub risk: Option<serde_json::Map<String, Value>>,
@@ -28,6 +52,13 @@ pub struct EffectiveRiskPolicy {
     pub force_exit: Option<u32>,
     pub allow_overnight: bool,
     pub max_position_size: Option<f64>,
+    /// R5a: YAML 포트폴리오 위험 한도(범위 검증 후 노출). 켜지 않으면 `None`.
+    pub max_open_positions: Option<u64>,
+    pub daily_loss_limit_pct: Option<f64>,
+    pub max_drawdown_limit_pct: Option<f64>,
+    pub min_cash_reserve_pct: Option<f64>,
+    /// `enabled == true` 일 때만 채운다.
+    pub volatility_target: Option<crate::parser::VolatilityTargetConfig>,
     pub snapshot: Value,
     pub sources: BTreeMap<String, String>,
     pub unresolved: Vec<String>,
@@ -49,6 +80,11 @@ impl Default for EffectiveRiskPolicy {
             entry_before: None,
             force_exit: None,
             max_position_size: None,
+            max_open_positions: None,
+            daily_loss_limit_pct: None,
+            max_drawdown_limit_pct: None,
+            min_cash_reserve_pct: None,
+            volatility_target: None,
             snapshot: Value::Null,
             sources: BTreeMap::new(),
             unresolved: Vec::new(),
@@ -79,6 +115,9 @@ impl JobRiskPolicy {
         let Some(request) = &self.risk else {
             return Ok(doc.clone());
         };
+        if let Some(reason) = portfolio_overlay_rejection(request) {
+            return Err(reason);
+        }
         let mut document = serde_json::to_value(doc).map_err(|e| e.to_string())?;
         let mut risk = document
             .get("risk")
@@ -103,8 +142,10 @@ impl JobRiskPolicy {
 }
 
 impl EffectiveRiskPolicy {
-    pub fn resolve(doc: &KisStrategy, job: &JobRiskPolicy) -> Self {
-        let doc = match job.apply(doc) {
+    pub fn resolve(original: &KisStrategy, job: &JobRiskPolicy) -> Self {
+        // B1: 포트폴리오 한도는 덮어쓰기 전 원본 YAML 에서만 읽는다.
+        let yaml_risk = original.risk.clone().unwrap_or_default();
+        let doc = match job.apply(original) {
             Ok(doc) => doc,
             Err(reason) => {
                 return Self {
@@ -232,20 +273,7 @@ impl EffectiveRiskPolicy {
             out.unresolved
                 .push("risk.max_position_size: 최대 포지션 비중은 0에서 1 사이여야 합니다".into());
         }
-        // R2 계약 확장은 R3/R5a 실행 구현 전까지 조용히 무시되지 않도록 fail-closed 한다.
-        for (name, on) in [
-            ("max_open_positions", risk.max_open_positions.is_some()),
-            ("daily_loss_limit_pct", risk.daily_loss_limit_pct.is_some()),
-            ("max_drawdown_limit_pct", risk.max_drawdown_limit_pct.is_some()),
-            ("min_cash_reserve_pct", risk.min_cash_reserve_pct.is_some()),
-            ("volatility_target", risk.volatility_target.as_ref().is_some_and(|v| v.enabled)),
-        ] {
-            if on {
-                out.unresolved.push(format!(
-                    "risk.{name}는 아직 실행을 지원하지 않습니다(R3/R5a 구현 전)"
-                ));
-            }
-        }
+        out.resolve_portfolio_risk(&yaml_risk);
         if let Some(request) = &job.risk {
             for (key, value) in request {
                 if let Some(fields) = value.as_object() {
@@ -261,6 +289,52 @@ impl EffectiveRiskPolicy {
             }
         }
         out
+    }
+
+    /// R5a: YAML 포트폴리오 위험 한도를 노출하되, 범위 밖·비유한 값은 조용히 쓰지 않고 fail-closed 한다.
+    fn resolve_portfolio_risk(&mut self, risk: &crate::parser::Risk) {
+        let mut bad = |name: &str, why: &str| {
+            self.unresolved.push(format!("risk.{name}: {why}"));
+        };
+        let pct = |v: f64, max_exclusive: bool| {
+            v.is_finite() && v > 0.0 && if max_exclusive { v < 100.0 } else { v <= 100.0 }
+        };
+        let mut out = (None, None, None, None, None);
+        match risk.max_open_positions {
+            Some(0) => bad("max_open_positions", "최대 동시 보유 종목 수는 1 이상이어야 합니다"),
+            v => out.0 = v,
+        }
+        match risk.daily_loss_limit_pct {
+            Some(v) if !pct(v, false) => bad("daily_loss_limit_pct", "일일 손실 한도는 0 초과 100 이하여야 합니다"),
+            v => out.1 = v,
+        }
+        match risk.max_drawdown_limit_pct {
+            Some(v) if !pct(v, false) => bad("max_drawdown_limit_pct", "누적 낙폭 한도는 0 초과 100 이하여야 합니다"),
+            v => out.2 = v,
+        }
+        match risk.min_cash_reserve_pct {
+            Some(v) if !(v.is_finite() && (0.0..100.0).contains(&v)) => {
+                bad("min_cash_reserve_pct", "최소 현금 유보 비율은 0 이상 100 미만이어야 합니다")
+            }
+            v => out.3 = v,
+        }
+        if let Some(vt) = risk.volatility_target.as_ref().filter(|v| v.enabled) {
+            let ok = vt.target_annual_pct.is_some_and(|v| v.is_finite() && v > 0.0)
+                && vt.lookback_bars.is_none_or(|n| n >= 3)
+                && vt.max_scale.is_none_or(|v| v.is_finite() && v > 0.0);
+            if ok {
+                out.4 = Some(vt.clone());
+            } else {
+                bad("volatility_target", "target_annual_pct>0, lookback_bars>=3, max_scale>0 이어야 합니다");
+            }
+        }
+        (
+            self.max_open_positions,
+            self.daily_loss_limit_pct,
+            self.max_drawdown_limit_pct,
+            self.min_cash_reserve_pct,
+            self.volatility_target,
+        ) = out;
     }
 
     pub fn validate(&self, intraday: bool) -> Result<(), String> {
@@ -370,29 +444,59 @@ mod tests {
     }
 
     #[test]
-    fn r2_portfolio_risk_fails_closed_until_r3_r5a() {
+    fn r5a_portfolio_risk_resolves_and_invalid_values_fail_closed() {
         let base = "version: \"1.2\"\nmetadata: {name: t}\nstrategy:\n  id: t\n  indicators: [{id: sma, alias: sma_1, params: {period: 5}}]\n  entry: {logic: AND, conditions: [{indicator: close, operator: greater_than, compare_to: sma_1}]}\n  exit: {logic: OR, conditions: [{indicator: close, operator: less_than, compare_to: sma_1}]}\n";
-        for risk in [
-            "  max_open_positions: 2\n",
-            "  daily_loss_limit_pct: 2\n",
-            "  max_drawdown_limit_pct: 10\n",
-            "  min_cash_reserve_pct: 5\n",
-            "  volatility_target: {enabled: true, target_annual_pct: 15, lookback_bars: 20, max_scale: 1}\n",
-        ] {
+        let resolve = |risk: &str| {
             let doc = crate::parser::parse_yaml_str(&format!("{base}risk:\n{risk}")).unwrap();
-            let err = EffectiveRiskPolicy::resolve(&doc, &JobRiskPolicy::default()).validate(true).unwrap_err();
-            assert!(err.contains("RISK_POLICY_UNRESOLVED") && err.contains("R3/R5a"), "{risk}: {err}");
-            let err = crate::graph_runtime::model::collect_strategy_risk_settings(&doc).map(|_| ()).unwrap_err();
-            assert!(err.starts_with("RISK_R2_EXECUTION_UNSUPPORTED: risk."), "{risk}: {err}");
+            EffectiveRiskPolicy::resolve(&doc, &JobRiskPolicy::default())
+        };
+        let ok = resolve("  max_open_positions: 2\n  daily_loss_limit_pct: 2\n  max_drawdown_limit_pct: 10\n  min_cash_reserve_pct: 0\n  volatility_target: {enabled: true, target_annual_pct: 15, lookback_bars: 20, max_scale: 1}\n");
+        ok.validate(true).unwrap();
+        assert_eq!(ok.max_open_positions, Some(2));
+        assert_eq!(ok.daily_loss_limit_pct, Some(2.0));
+        assert_eq!(ok.max_drawdown_limit_pct, Some(10.0));
+        assert_eq!(ok.min_cash_reserve_pct, Some(0.0));
+        assert_eq!(ok.volatility_target.as_ref().and_then(|v| v.target_annual_pct), Some(15.0));
+        for bad in [
+            "  max_open_positions: 0\n",
+            "  daily_loss_limit_pct: 0\n",
+            "  daily_loss_limit_pct: 101\n",
+            "  max_drawdown_limit_pct: -1\n",
+            "  min_cash_reserve_pct: 100\n",
+            "  min_cash_reserve_pct: -1\n",
+            "  volatility_target: {enabled: true, target_annual_pct: 15, lookback_bars: 2}\n",
+            "  volatility_target: {enabled: true, target_annual_pct: 15, max_scale: 0}\n",
+        ] {
+            // The canonical parser and the policy resolver both reject it (fail-closed either way).
+            let parsed = crate::parser::parse_yaml_str(&format!("{base}risk:\n{bad}"));
+            if let Ok(doc) = parsed {
+                let err = EffectiveRiskPolicy::resolve(&doc, &JobRiskPolicy::default()).validate(true).unwrap_err();
+                assert!(err.contains("RISK_POLICY_UNRESOLVED"), "{bad}: {err}");
+            }
         }
-        let sizing = crate::parser::parse_yaml_str(&format!("{base}  position_sizing: {{basis: atr_risk, value: 1, atr_period: 14, atr_multiplier: 2}}\n")).unwrap();
-        let err = crate::graph_runtime::model::validate_position_sizing(&sizing).unwrap_err();
-        assert!(err.starts_with("POSITION_SIZING_R2_EXECUTION_UNSUPPORTED"), "{err}");
-        // 꺼진 변동성 목표와 기존 위험·사이징은 영향이 없다.
-        let off = crate::parser::parse_yaml_str(&format!("{base}  position_sizing: {{basis: equity_pct, value: 10}}\nrisk:\n  volatility_target: {{enabled: false}}\n  stop_loss: {{enabled: true, percent: 3}}\n")).unwrap();
-        assert!(EffectiveRiskPolicy::resolve(&off, &JobRiskPolicy::default()).validate(true).is_ok());
-        assert!(crate::graph_runtime::model::collect_strategy_risk_settings(&off).is_ok());
-        assert!(crate::graph_runtime::model::validate_position_sizing(&off).is_ok());
+        // 꺼진 변동성 목표는 노출하지 않는다.
+        assert!(resolve("  volatility_target: {enabled: false}\n").volatility_target.is_none());
+        let sizing = |body: &str| {
+            // The canonical parser may already reject the document with the same error code.
+            let doc = crate::parser::parse_yaml_str(&format!("{base}  position_sizing: {body}\n")).map_err(|e| e.to_string())?;
+            crate::graph_runtime::model::validate_position_sizing(&doc)
+        };
+        use crate::graph_runtime::model::PositionSizingRule::AtrRisk;
+        // The parser contract (R2) requires explicit period/multiplier.
+        assert!(sizing("{basis: atr_risk, value: 1}").is_err());
+        assert_eq!(sizing("{basis: atr_risk, value: 1, atr_period: 3, atr_multiplier: 1.5}"), Ok(Some(AtrRisk { value_pct: 1.0, atr_period: 3, atr_multiplier: 1.5 })));
+        for bad in [
+            "{basis: atr_risk, value: 0}",
+            "{basis: atr_risk, value: 101}",
+            "{basis: atr_risk, value: 1, atr_period: 0}",
+            "{basis: atr_risk, value: 1, atr_multiplier: 0}",
+            "{basis: equity_pct, value: 10, atr_period: 3}",
+        ] {
+            assert!(sizing(bad).unwrap_err().starts_with("POSITION_SIZING_INVALID"), "{bad}");
+        }
+        // 일반 위험·사이징은 영향이 없다.
+        let plain = crate::parser::parse_yaml_str(&format!("{base}  position_sizing: {{basis: equity_pct, value: 10}}\nrisk:\n  stop_loss: {{enabled: true, percent: 3}}\n")).unwrap();
+        assert!(crate::graph_runtime::model::collect_strategy_risk_settings(&plain).is_ok());
     }
 
     #[test]

@@ -1278,8 +1278,18 @@ impl WatchBotManager {
         // once per cycle from the job's carried-in performance, then applied to
         // every new BUY this cycle. Exits are never gated. Opt-in: a job with no
         // limits set produces `Allow` and behaves exactly as before.
+        // D540: YAML ↔ job conservative merge (same helper as `effective_policy_view`).
+        let merged_risk =
+            super::portfolio_risk::merge_portfolio_risk(&strategy_runtime.risk().policy, &updated.config);
         let portfolio_limits =
-            super::portfolio_risk::PortfolioRiskLimits::from_config(&updated.config);
+            super::portfolio_risk::PortfolioRiskLimits::from_merged(&merged_risk, &updated.config);
+        // R5a: the reserve is always measured on total equity, independent of `position_limit_basis`.
+        let reserve_pct = merged_risk.min_cash_reserve_pct.filter(|p| *p > 0.0);
+        let cash_reserve = match (reserve_pct, risk_equity) {
+            (Some(pct), Some(equity)) => Some(super::portfolio_risk::cash_reserve_amount(equity, pct)),
+            _ => None,
+        };
+        let reserve_unconfirmed = reserve_pct.is_some() && cash_reserve.is_none();
         let portfolio_gate = if portfolio_limits.any_enabled() {
             // AU-W-COST-F3: unresolved fill costs are not 0 for the breakers —
             // their conservative bound comes off the equity they compare. F5:
@@ -1311,11 +1321,14 @@ impl WatchBotManager {
         // A3: cap on the number of distinct symbols held at once. Count what is
         // already open at cycle start; new-symbol buys opened this cycle are
         // tallied as they are queued so the cap bounds the whole working set.
-        let max_concurrent_positions = updated.config.max_concurrent_positions.filter(|m| *m > 0);
+        let max_concurrent_positions = merged_risk.max_open_positions;
         let initial_open_positions: u64 = if max_concurrent_positions.is_some() {
             next_rows
                 .iter()
-                .filter(|row| row.strategy_qty.unwrap_or_default() > 0)
+                .filter(|row| {
+                    row.strategy_qty.unwrap_or_default() > 0
+                        || super::protect_ledger::pending(&updated.fills, &row.code).buy > 0
+                })
                 .count() as u64
         } else {
             0
@@ -1766,6 +1779,8 @@ impl WatchBotManager {
                     .map(|q| gateway_price_is_fresh(q) && q.price.is_finite() && q.price > 0.0)
                     .unwrap_or(false);
                 let signal_candles = candles.as_slice();
+                // R5a/B3: ATR·변동성 사이징은 확정 봉만 쓴다(형성 봉 제외).
+                let closed_signal_candles = super::portfolio_risk::closed_sizing_candles(signal_candles, closed_count);
                 let mut order_candle_inputs = if protection_only {
                     super::order_candle_guard::Inputs::default()
                         .with_us_daily_signal_timing(updated.config.us_daily_signal_timing)
@@ -2356,14 +2371,55 @@ impl WatchBotManager {
                     } else if let Some(equity) = risk_equity { sizing.total_basis_amount = equity; }
                     sizing
                 });
+                // R5a: YAML `atr_risk` sizes the base quantity only while the job omits its own
+                // sizing. Any shortfall blocks the BUY below — it never falls back to a fixed size.
+                let atr_sizing: Option<Result<u64, String>> = match (
+                    super::effective_policy::sizing_request_state(&updated.config),
+                    strategy_runtime.position_sizing(),
+                ) {
+                    (
+                        Ok(super::effective_policy::SizingRequestState::Omitted),
+                        Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk {
+                            value_pct, atr_period, atr_multiplier,
+                        }),
+                    ) => {
+                        let atr_equity = if updated.config.dry_run {
+                            Some(updated.performance.cash_balance.saturating_add(strategy_market_total))
+                        } else {
+                            // N4: 실전은 총자산(risk_equity)만 쓴다 — 매입 기준 합계로 대체하지 않는다.
+                            risk_equity
+                        };
+                        Some(match atr_equity {
+                            Some(equity) => super::portfolio_risk::atr_risk_quantity(
+                                closed_signal_candles, equity, value_pct,
+                                atr_period, atr_multiplier, money,
+                            ),
+                            None => Err("ATR 위험 사이징: 계좌 총자산을 확인할 수 없어 신규 진입을 차단합니다".to_string()),
+                        })
+                    }
+                    _ => None,
+                };
                 let order_config = policy_sizing.as_ref().map(|sizing|
-                    super::effective_policy::order_config(&updated.config, &strategy_runtime, sizing, money)
+                    super::effective_policy::order_config(
+                        &updated.config, &strategy_runtime, sizing, money,
+                        atr_sizing.as_ref().and_then(|r| r.as_ref().ok().copied()),
+                    )
                 ).unwrap_or_else(|| updated.config.clone());
                 let base_order_decision = desired_order_for_signal(
                     &order_config, config_stock, &signal.action, decision_holding_qty,
                     pending_qty, sizing.as_ref(), graph_order_size, episode_base_qty,
                     graph_position_adjustment, strategy_committed_amount, money,
                 );
+                let base_order_decision = match (base_order_decision, &atr_sizing) {
+                    (
+                        OrderDecision::Ready { side: Side::Buy, signal_label, .. }
+                        | OrderDecision::Blocked { signal_label: signal_label @ "BUY", .. },
+                        Some(Err(reason)),
+                    ) => {
+                        OrderDecision::Blocked { signal_label, message: reason.clone() }
+                    }
+                    (other, _) => other,
+                };
                 let mut signal_key = signal_dedup_key(
                     action_label(&signal.action),
                     candle_ts,
@@ -2479,20 +2535,14 @@ impl WatchBotManager {
                         quantity,
                         signal_label,
                         note,
-                    } if updated
-                        .config
-                        .risk_policy
-                        .volatility_target_annual_pct
-                        .is_some() =>
-                    {
-                        let policy = &updated.config.risk_policy;
+                    } if merged_risk.volatility_target_annual_pct.is_some() => {
                         match super::portfolio_risk::volatility_target_quantity(
-                            signal_candles,
+                            closed_signal_candles,
                             quantity,
                             &updated.config.signal_timeframe,
-                            policy.volatility_target_annual_pct.unwrap_or_default(),
-                            policy.volatility_lookback_bars.unwrap_or(20) as usize,
-                            policy.volatility_max_scale.unwrap_or(1.0),
+                            merged_risk.volatility_target_annual_pct.unwrap_or_default(),
+                            merged_risk.volatility_lookback_bars.unwrap_or(20) as usize,
+                            merged_risk.volatility_max_scale.unwrap_or(1.0),
                             // US stock minute bars follow the 960-minute chronological line
                             // (1,440 minutes with the D528 `daytime` selection).
                             super::history::input_coordinate(
@@ -2505,7 +2555,7 @@ impl WatchBotManager {
                                 let volatility_note = format!(
                                     "실현변동성 {:.2}% / 목표 {:.2}% / 배수 {:.3}",
                                     decision.realised_annual_pct,
-                                    policy.volatility_target_annual_pct.unwrap_or_default(),
+                                    merged_risk.volatility_target_annual_pct.unwrap_or_default(),
                                     decision.scale
                                 );
                                 OrderDecision::Ready {
@@ -3072,6 +3122,15 @@ impl WatchBotManager {
                 balance_summary.as_ref().and_then(|summary|
                     super::sizing::available_buy_cash(&updated.config, summary, money))
             };
+            // R5a: pre-deduct the reserve once, so later buys in this cycle never breach it.
+            // Unknown equity/cash with a reserve configured blocks BUYs (sells stay allowed).
+            planned_cash_balance = match (planned_cash_balance, reserve_pct, risk_equity) {
+                (Some(cash), Some(pct), Some(equity)) => Some(
+                    super::portfolio_risk::spendable_cash_with_reserve(cash, equity, Some(pct)),
+                ),
+                (_, Some(_), _) => None,
+                (cash, None, _) => cash,
+            };
             let mut remaining_buy_candidates = pending_orders
                 .iter()
                 .filter(|candidate| matches!(candidate.side, Side::Buy))
@@ -3122,7 +3181,12 @@ impl WatchBotManager {
                         continue;
                     }
                     let Some(cash) = planned_cash_balance else {
-                        record_blocked_attempt(row, candidate.signal_label, "account_unconfirmed", "계좌 미확인");
+                        let message = if reserve_unconfirmed {
+                            "현금 유보 기준(총자산·주문가능현금)을 확인할 수 없어 BUY를 차단합니다."
+                        } else {
+                            "계좌 미확인"
+                        };
+                        record_blocked_attempt(row, candidate.signal_label, "account_unconfirmed", message);
                         continue;
                     };
                     let distributable_cash = if remaining_buy_candidates <= 1 {
@@ -3136,7 +3200,9 @@ impl WatchBotManager {
                         &candidate_costs,
                     );
                     if affordable_quantity == 0 {
-                        let message = if updated.config.dry_run {
+                        let message = if cash_reserve.is_some_and(|reserve| reserve > 0) {
+                            "현금 유보 비율을 지키고 남은 현금이 부족해 이번 BUY를 건너뜁니다."
+                        } else if updated.config.dry_run {
                             "가상 현금 분배 한도가 부족해 이번 BUY 진입을 건너뜁니다."
                         } else {
                             "예상 가용 현금 분배 한도가 부족해 이번 BUY 주문을 건너뜁니다."
@@ -3280,7 +3346,9 @@ impl WatchBotManager {
                     strategy_market_total = strategy_market_total
                         .saturating_sub(before_market)
                         .saturating_add(row.strategy_market_value.unwrap_or_default());
-                    planned_cash_balance = Some(updated.performance.cash_balance);
+                    planned_cash_balance = Some(
+                        updated.performance.cash_balance.saturating_sub(cash_reserve.unwrap_or(0)),
+                    );
                     push_event(
                         &mut updated.events,
                         new_event(
