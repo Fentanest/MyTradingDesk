@@ -417,6 +417,31 @@ fn b2_builder_state_atr_risk_sizing_resolves_and_passes_upsert() {
     let mut req: UpsertWatchBotJobRequest = serde_json::from_value(json!({"name":"f","strategy_name":"f","builder_state": config.builder_state,
         "stocks":[{"code":"005930","exchange":"kospi"}],"market_session":"J","enabled":false,"execution_provider":"kis"})).unwrap();
     api::normalize_upsert_request(&mut req, "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN).unwrap();
+
+    // B2-r2 regression: `DEFAULT_POSITION_SIZING` carries `atrPeriod:14, atrMultiplier:2` on
+    // non-`atr_risk` builder states (including imported `fixed_cash`); those defaults must NOT
+    // break `builder_policy_document`, job save, or protective-exit runtime resolution.
+    for non_atr in [
+        json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": 500_000, "atrPeriod": 14, "atrMultiplier": 2}),
+        json!({"enabled": true, "basis": "equity_pct", "value": 20, "fixedCash": null, "atrPeriod": 14, "atrMultiplier": 2}),
+    ] {
+        let mut s = builder.clone();
+        s["positionSizing"] = non_atr.clone();
+        let d = crate::graph_runtime::model::builder_policy_document(&s).unwrap_or_else(|e| panic!("{non_atr}: {e}"));
+        let rule = crate::graph_runtime::model::validate_position_sizing(&d).unwrap();
+        assert!(!matches!(rule, Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk { .. })));
+        let cfg = job(json!({"strategy_kind": "graph", "market_session": "J", "signal_timeframe": "1d", "builder_state": s}));
+        assert_eq!(workspace::effective_policy_view(&engine, &cfg).error, None);
+        assert!(decision::resolve_job_runtime(&engine, &cfg).is_ok());
+    }
+    // `atr_risk` with explicit `fixedCash: null` still forwards `atrPeriod`/`atrMultiplier`.
+    let mut atr_null_fc = builder;
+    atr_null_fc["positionSizing"] = json!({"enabled": true, "basis": "atr_risk", "value": 1, "fixedCash": null, "atrPeriod": 14, "atrMultiplier": 2});
+    let d = crate::graph_runtime::model::builder_policy_document(&atr_null_fc).unwrap();
+    assert_eq!(
+        crate::graph_runtime::model::validate_position_sizing(&d),
+        Ok(Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk { value_pct: 1.0, atr_period: 14, atr_multiplier: 2.0 }))
+    );
 }
 
 #[test]

@@ -181,7 +181,7 @@ async fn cycle_a_yaml_min_cash_reserve_holds_across_symbols_and_blocks_at_the_re
 }
 
 fn atr_job_extra() -> Value {
-    let mut extra = json!({"config": {"quantity_per_trade": null,
+    let extra = json!({"config": {"quantity_per_trade": null,
         "builder_state": {
             "positionSizing": {"enabled": true, "basis": "atr_risk", "value": 1, "atrPeriod": 3, "atrMultiplier": 2},
             "risk": {"volatilityTarget": {"enabled": true, "targetAnnualPct": 15, "lookbackBars": 3, "maxScale": 1}}}}});

@@ -2382,14 +2382,21 @@ impl WatchBotManager {
                         Some(crate::graph_runtime::model::PositionSizingRule::AtrRisk {
                             value_pct, atr_period, atr_multiplier,
                         }),
-                    ) => Some(match risk_equity {
-                        // N4: 총자산(risk_equity)만 쓴다 — 매입 기준 합계로 대체하지 않는다.
-                        Some(equity) => super::portfolio_risk::atr_risk_quantity(
-                            closed_signal_candles, equity, value_pct,
-                            atr_period, atr_multiplier, money,
-                        ),
-                        None => Err("ATR 위험 사이징: 계좌 총자산을 확인할 수 없어 신규 진입을 차단합니다".to_string()),
-                    }),
+                    ) => {
+                        let atr_equity = if updated.config.dry_run {
+                            Some(updated.performance.cash_balance.saturating_add(strategy_market_total))
+                        } else {
+                            // N4: 실전은 총자산(risk_equity)만 쓴다 — 매입 기준 합계로 대체하지 않는다.
+                            risk_equity
+                        };
+                        Some(match atr_equity {
+                            Some(equity) => super::portfolio_risk::atr_risk_quantity(
+                                closed_signal_candles, equity, value_pct,
+                                atr_period, atr_multiplier, money,
+                            ),
+                            None => Err("ATR 위험 사이징: 계좌 총자산을 확인할 수 없어 신규 진입을 차단합니다".to_string()),
+                        })
+                    }
                     _ => None,
                 };
                 let order_config = policy_sizing.as_ref().map(|sizing|

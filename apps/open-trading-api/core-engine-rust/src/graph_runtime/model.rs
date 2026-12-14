@@ -839,12 +839,36 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
     let mut doc = serde_json::json!({"version":"1.2","metadata":{"name":"builder risk"},"strategy":{"id":"builder"},"risk":normalized});
     if let Some(watch) = state.get("watchBot") { doc["watch_bot"] = watch.clone(); }
     if let Some(sizing) = state.get("positionSizing").filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true)) {
-        doc["strategy"]["position_sizing"] = serde_json::json!({
+        // R5a/B2-r2: `DEFAULT_POSITION_SIZING` carries `atrPeriod:14, atrMultiplier:2` on every
+        // builder state (including imported `fixed_cash`). Match frontend `serializePositionSizing`:
+        // forward ATR fields only when `basis == atr_risk` and `fixedCash` is absent.
+        let fixed_cash = sizing
+            .get("fixedCash")
+            .or_else(|| sizing.get("fixed_cash"))
+            .filter(|v| !v.is_null());
+        let is_atr_risk = fixed_cash.is_none()
+            && sizing
+                .get("basis")
+                .and_then(Value::as_str)
+                .and_then(crate::parser::normalization::canonical_sizing_basis)
+                == Some("atr_risk");
+        let mut ps = serde_json::json!({
             "basis": sizing.get("basis"), "value": sizing.get("value"),
-            "fixed_cash": sizing.get("fixedCash").or_else(|| sizing.get("fixed_cash")),
-            "atr_period": sizing.get("atrPeriod").or_else(|| sizing.get("atr_period")),
-            "atr_multiplier": sizing.get("atrMultiplier").or_else(|| sizing.get("atr_multiplier"))
+            "fixed_cash": fixed_cash,
         });
+        if is_atr_risk {
+            ps["atr_period"] = sizing
+                .get("atrPeriod")
+                .or_else(|| sizing.get("atr_period"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            ps["atr_multiplier"] = sizing
+                .get("atrMultiplier")
+                .or_else(|| sizing.get("atr_multiplier"))
+                .cloned()
+                .unwrap_or(Value::Null);
+        }
+        doc["strategy"]["position_sizing"] = ps;
     }
     let doc = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(doc)
