@@ -31,7 +31,74 @@ pub(crate) fn sizing_request_state(
     }
 }
 
+/// O1: `strategy.order` 를 워치봇 실행 정책으로 푼다. 워치봇이 실행하는 것은 `limit` + `time_in_force: DAY`
+/// + `offset_pct`(0~10, 시장가 대비 체결 허용 폭)뿐이다. 그 밖의 설정은 **조용히 시장가로 내리지 않고**
+/// `RISK_POLICY_UNRESOLVED: strategy.order.<필드>` 로 활성화·해석 시점에 거절한다.
+/// 생략·`market` = `None`(작업 설정 그대로). 작업이 이미 지정가(`order_price_type = limit`)를 확정했다면
+/// 전략 오프셋과 작업 허용 폭이 같아야 하고, 다르면 어느 한쪽을 고르지 않고 거절한다.
+pub(super) fn strategy_order_limit_cap(
+    doc: &crate::parser::KisStrategy,
+    config: &WatchBotJobConfig,
+) -> Result<Option<f64>, String> {
+    use crate::graph_runtime::model::{validate_strategy_order, OrderOffset, StrategyOrderKind};
+    let Some(rule) = validate_strategy_order(doc)? else {
+        return Ok(None);
+    };
+    let unresolved = |field: &str, why: &str| format!("RISK_POLICY_UNRESOLVED: strategy.order.{field}: {why}");
+    if rule.kind == StrategyOrderKind::Stop {
+        return Err(unresolved("type", "스톱 주문은 워치봇이 지원하지 않습니다(백테스트 전용). 시장가 또는 지정가로 바꿔 주세요"));
+    }
+    if !rule.day {
+        return Err(unresolved("time_in_force", "봉 단위 자동 취소(BAR)는 워치봇이 지원하지 않습니다(백테스트 전용). 당일 유효(DAY)로 바꿔 주세요"));
+    }
+    let cap = match rule.offset {
+        OrderOffset::Ticks(_) => {
+            return Err(unresolved("offset_ticks", "틱 단위 오프셋은 워치봇이 지원하지 않습니다(백테스트 전용). % 오프셋으로 바꿔 주세요"));
+        }
+        OrderOffset::Pct(pct) => pct,
+    };
+    if !(0.0..=10.0).contains(&cap) {
+        return Err(unresolved("offset_pct", "워치봇 지정가 오프셋은 시장가 대비 체결 허용 폭이라 0 이상 10 이하(%)만 지원합니다"));
+    }
+    if config.order_price_type.as_deref() == Some("limit") {
+        let job_cap = config.limit_slippage_cap_pct.unwrap_or(0.5);
+        if (job_cap - cap).abs() > 1e-9 {
+            return Err(unresolved(
+                "offset_pct",
+                &format!("작업의 지정가 허용 폭({job_cap}%)과 전략 오프셋({cap}%)이 다릅니다. 한쪽을 맞춰 주세요"),
+            ));
+        }
+    }
+    Ok(Some(cap))
+}
+
+/// O1: 주문 제출에 쓸 (주문 방식, 지정가 허용 폭 %). 전략이 지정가를 정했으면 일반 진입·청산 신호(`BUY`·`SELL`)에만
+/// 적용한다. 보호·강제 청산은 전략 주문 유형과 무관하게 작업의 기존 주문 방식 그대로 나간다.
+pub(super) fn submission_order_request<'a>(
+    strategy_limit_cap_pct: Option<f64>,
+    is_protective_exit: bool,
+    signal_label: &str,
+    job_order_type: Option<&'a str>,
+    job_limit_cap_pct: Option<f64>,
+) -> (Option<&'a str>, f64) {
+    match strategy_limit_cap_pct.filter(|_| !is_protective_exit && matches!(signal_label, "BUY" | "SELL")) {
+        Some(cap) => (Some("limit"), cap),
+        None => (job_order_type, job_limit_cap_pct.unwrap_or(0.5)),
+    }
+}
+
 pub(super) fn resolve(
+    doc: &crate::parser::KisStrategy,
+    config: &WatchBotJobConfig,
+) -> Result<(crate::parser::KisStrategy, EffectiveRiskPolicy), String> {
+    let (doc, mut policy) = resolve_risk(doc, config)?;
+    policy.strategy_limit_cap_pct = strategy_order_limit_cap(&doc, config)?;
+    Ok((doc, policy))
+}
+
+/// 위험 정책만 푼다. 신규 진입을 만들지 않는 보호 전용 런타임이 쓰며 전략 주문 유형은 보지 않는다
+/// (보유분 보호 청산은 항상 작업의 기존 주문 방식 그대로 나간다).
+pub(super) fn resolve_risk(
     doc: &crate::parser::KisStrategy,
     config: &WatchBotJobConfig,
 ) -> Result<(crate::parser::KisStrategy, EffectiveRiskPolicy), String> {
@@ -364,5 +431,69 @@ risk: {max_position_size: 0}
         let mut yaml_clock = doc;
         yaml_clock.watch_bot.as_mut().unwrap().time_window.as_mut().unwrap().force_exit_at_hhmm = Some("15:15".into());
         assert_eq!(resolve(&yaml_clock, &config(json!({"allow_overnight":false}))).unwrap().1.force_exit, Some(915));
+    }
+
+    /// O1: `strategy.order` 의 5가지 설정. 허용 2종은 실행 정책으로 풀리고, 스톱·BAR·틱 오프셋은
+    /// 활성화·해석 시점에 `RISK_POLICY_UNRESOLVED: strategy.order.<필드>` 로 거절한다(침묵 시장가 폴백 없음).
+    #[test]
+    fn o1_strategy_limit_applies_to_general_signals_only() {
+        let job = (Some("market"), Some(0.7));
+        let pick = |cap, protective, label| submission_order_request(cap, protective, label, job.0, job.1);
+        assert_eq!(pick(Some(0.3), false, "BUY"), (Some("limit"), 0.3));
+        assert_eq!(pick(Some(0.3), false, "SELL"), (Some("limit"), 0.3));
+        // 보호·강제 청산과 그 밖의 표지는 작업 설정 그대로.
+        assert_eq!(pick(Some(0.3), true, "SELL"), (Some("market"), 0.7));
+        for label in ["PROTECTIVE_SELL", "FORCE_SELL", "PROTECT_TRAIL", "PROTECT_PROFIT", "LONG_HORIZON_SELL"] {
+            assert_eq!(pick(Some(0.3), false, label), (Some("market"), 0.7), "{label}");
+        }
+        // 전략이 주문 유형을 정하지 않았으면 작업 설정(없으면 기본 허용 폭 0.5).
+        assert_eq!(pick(None, false, "BUY"), (Some("market"), 0.7));
+        assert_eq!(submission_order_request(None, false, "BUY", None, None), (None, 0.5));
+    }
+
+    #[test]
+    fn o1_strategy_order_is_mapped_or_explicitly_refused_never_silently_market() {
+        let doc_with = |order: &str| {
+            let order = if order.is_empty() { String::new() } else { format!("  order: {order}\n") };
+            crate::parser::parse_yaml_str(&format!("metadata: {{name: o1}}\nstrategy:\n  id: o1\n{order}")).unwrap()
+        };
+        let cap = |order: &str, job: serde_json::Value| resolve(&doc_with(order), &config(job)).map(|(_, p)| p.strategy_limit_cap_pct);
+        // 허용 1: 생략·market = 작업 설정 그대로.
+        assert_eq!(cap("", json!({})).unwrap(), None);
+        assert_eq!(cap("{type: market}", json!({})).unwrap(), None);
+        // 허용 2: limit + DAY + offset_pct(오프셋 생략 = 0).
+        assert_eq!(cap("{type: limit, time_in_force: DAY, offset_pct: 0.3}", json!({})).unwrap(), Some(0.3));
+        assert_eq!(cap("{type: limit, time_in_force: DAY}", json!({})).unwrap(), Some(0.0));
+        // 거절 3종과 그 경로.
+        for (order, field) in [
+            ("{type: limit, offset_pct: 0.3}", "time_in_force"),
+            ("{type: limit, time_in_force: BAR, offset_pct: 0.3}", "time_in_force"),
+            ("{type: limit, time_in_force: DAY, offset_ticks: 2}", "offset_ticks"),
+            ("{type: stop, offset_pct: 1}", "type"),
+            ("{type: stop, offset_pct: 1, time_in_force: DAY}", "type"),
+            ("{type: stop, offset_ticks: 1, time_in_force: DAY}", "type"),
+            ("{type: limit, time_in_force: DAY, offset_pct: -0.5}", "offset_pct"),
+            ("{type: limit, time_in_force: DAY, offset_pct: 10.5}", "offset_pct"),
+        ] {
+            let err = cap(order, json!({})).err().unwrap_or_else(|| panic!("{order} must be refused"));
+            assert!(err.starts_with(&format!("RISK_POLICY_UNRESOLVED: strategy.order.{field}")), "{order} -> {err}");
+            // 활성화 경로(런타임 해석)도 같은 거절이다.
+            let runtime = super::super::decision::runtime_from_strategy(&doc_with(order), &config(json!({})));
+            assert!(runtime.err().unwrap().starts_with(&format!("RISK_POLICY_UNRESOLVED: strategy.order.{field}")), "{order}");
+        }
+        // 작업이 지정가를 이미 확정했다면 허용 폭이 같아야 하고, 다르면 거절한다.
+        let job = json!({"order_price_type":"limit","limit_slippage_cap_pct":0.3});
+        assert_eq!(cap("{type: limit, time_in_force: DAY, offset_pct: 0.3}", job.clone()).unwrap(), Some(0.3));
+        let err = cap("{type: limit, time_in_force: DAY, offset_pct: 0.4}", job).err().unwrap();
+        assert!(err.starts_with("RISK_POLICY_UNRESOLVED: strategy.order.offset_pct"), "{err}");
+        // 보호 전용 런타임은 전략 주문 유형을 보지 않는다(보유분 보호 청산 경로를 막지 않는다).
+        assert!(resolve_risk(&doc_with("{type: stop, offset_pct: 1}"), &config(json!({}))).is_ok());
+        // 편집기가 저장한 builder_state 의 strategyOrder 도 같은 정책 문서로 들어온다.
+        let builder = json!({"strategyOrder":{"type":"stop","offset_pct":1}});
+        let doc = crate::graph_runtime::model::builder_policy_document(&builder).unwrap();
+        assert!(resolve(&doc, &config(json!({}))).err().unwrap().starts_with("RISK_POLICY_UNRESOLVED: strategy.order.type"));
+        let builder = json!({"strategyOrder":{"type":"limit","offset_pct":0.2,"time_in_force":"DAY"}});
+        let doc = crate::graph_runtime::model::builder_policy_document(&builder).unwrap();
+        assert_eq!(resolve(&doc, &config(json!({}))).unwrap().1.strategy_limit_cap_pct, Some(0.2));
     }
 }

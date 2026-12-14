@@ -232,7 +232,7 @@ pub(super) fn protection_only_runtime(
     } else {
         return Err("전략을 고르세요".to_string());
     };
-    let (doc, policy) = super::effective_policy::resolve(&doc, config)?;
+    let (doc, policy) = super::effective_policy::resolve_risk(&doc, config)?;
     crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc)?;
     risk.policy = policy;

@@ -832,6 +832,8 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
         normalized.insert("max_position_size".into(), cap.clone());
     }
     let mut doc = serde_json::json!({"version":"1.2","metadata":{"name":"builder risk"},"strategy":{"id":"builder"},"risk":normalized});
+    // O1: 편집기가 저장한 전략 주문 유형도 정책 문서에 실어야 한다(빠지면 스톱이 조용히 시장가가 된다).
+    if let Some(order) = state.get("strategyOrder").filter(|v| !v.is_null()) { doc["strategy"]["order"] = order.clone(); }
     if let Some(watch) = state.get("watchBot") { doc["watch_bot"] = watch.clone(); }
     if let Some(sizing) = state.get("positionSizing").filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true)) {
         doc["strategy"]["position_sizing"] = serde_json::json!({
@@ -2512,6 +2514,61 @@ pub fn build_plan_from_builder_state(
         nodes,
         edges,
     ))
+}
+
+/// O1: 지정가·스톱의 가격 오프셋.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OrderOffset { Pct(f64), Ticks(i64) }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StrategyOrderKind { Limit, Stop }
+
+/// O1: `strategy.order`(limit·stop). market·생략은 규칙이 없다(`None`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrategyOrderRule {
+    pub kind: StrategyOrderKind,
+    pub offset: OrderOffset,
+    /// `time_in_force: DAY` 면 같은 거래일 안의 다음 봉으로 이월, 아니면(BAR) 다음 1봉만 유효.
+    pub day: bool,
+}
+
+/// O1: 직접 만든 `KisStrategy`도 파서와 같은 규칙으로 검사한다(조용히 market 으로 내리지 않는다).
+pub fn validate_strategy_order(strategy: &KisStrategy) -> Result<Option<StrategyOrderRule>, String> {
+    let Some(order) = strategy.strategy.order.as_ref() else { return Ok(None) };
+    let invalid = |field: &str| format!("ORDER_FIELD_INVALID: strategy.order.{field}");
+    let kind = order.order_type.as_deref().map(|v| v.trim().to_ascii_lowercase()).unwrap_or_else(|| "market".into());
+    let tif = order.time_in_force.as_deref().map(|v| v.trim().to_ascii_uppercase());
+    if let Some(pct) = order.offset_pct {
+        if !pct.is_finite() || !(-20.0..=20.0).contains(&pct) { return Err(invalid("offset_pct")); }
+    }
+    if let Some(ticks) = order.offset_ticks {
+        if !(-500..=500).contains(&ticks) { return Err(invalid("offset_ticks")); }
+    }
+    if tif.as_deref().is_some_and(|v| !matches!(v, "BAR" | "DAY")) { return Err(invalid("time_in_force")); }
+    let kind = match kind.as_str() {
+        "market" => {
+            if order.offset_pct.is_some() { return Err(invalid("offset_pct")); }
+            if order.offset_ticks.is_some() { return Err(invalid("offset_ticks")); }
+            if tif.is_some() { return Err(invalid("time_in_force")); }
+            return Ok(None);
+        }
+        "limit" => StrategyOrderKind::Limit,
+        "stop" => StrategyOrderKind::Stop,
+        _ => return Err(invalid("type")),
+    };
+    if order.offset_pct.is_some() && order.offset_ticks.is_some() { return Err(invalid("offset_ticks")); }
+    let offset = match (order.offset_pct, order.offset_ticks) {
+        (Some(pct), None) => OrderOffset::Pct(pct),
+        (None, Some(ticks)) => OrderOffset::Ticks(ticks),
+        _ => OrderOffset::Pct(0.0),
+    };
+    if kind == StrategyOrderKind::Stop {
+        let missing_or_zero = matches!(offset, OrderOffset::Pct(p) if p == 0.0) || matches!(offset, OrderOffset::Ticks(0));
+        if missing_or_zero {
+            return Err(invalid(if order.offset_ticks.is_some() { "offset_ticks" } else { "offset_pct" }));
+        }
+    }
+    Ok(Some(StrategyOrderRule { kind, offset, day: tif.as_deref() == Some("DAY") }))
 }
 
 /// 전략 문서의 `position_sizing` 을 검증해 진입 크기 규칙으로 바꾼다(#130).
