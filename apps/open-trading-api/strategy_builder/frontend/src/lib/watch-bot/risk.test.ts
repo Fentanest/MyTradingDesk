@@ -5,6 +5,7 @@ import type { WatchBotDashboardData } from "@/types/watch-bot";
 import {
   computeJobRiskMetrics,
   computeWorkspaceRisk,
+  riskSourceLabel,
   severityOf,
   trippedMetricKeys,
 } from "./risk";
@@ -131,4 +132,55 @@ test("P4-F1: 미확인 금액은 이전 성과·0으로 대체하지 않고 확�
 
   dashboard.account.eval_amount = null;
   assert.equal(computeWorkspaceRisk(dashboard).exposure.exposurePct, null);
+});
+
+test("WTS #140 R5b D540: 서버 유효 정책(YAML 단독·병합)이 작업 한도보다 우선하고 출처가 붙는다", () => {
+  const perf = {
+    current_equity: 88,
+    cash_balance: 10,
+    day_start_equity: 100,
+    peak_equity: 100,
+  };
+  const effective = {
+    allow_overnight: true,
+    daily_loss_limit_pct: 5,
+    max_drawdown_limit_pct: 30,
+    max_open_positions: 2,
+    min_cash_reserve_pct: 20,
+    sources: {
+      daily_loss_limit_pct: "merged_conservative",
+      max_drawdown_limit_pct: "risk",
+      max_open_positions: "request",
+      min_cash_reserve_pct: "risk",
+    },
+  };
+  // 작업 한도는 비었거나 더 느슨 — 서버 유효값이 이겨야 한다.
+  const metrics = computeJobRiskMetrics(
+    "j",
+    { daily_loss_limit_pct: 10, max_drawdown_limit_pct: null },
+    perf,
+    2,
+    undefined,
+    undefined,
+    effective,
+  );
+  const by = Object.fromEntries(metrics.map((m) => [m.key, m]));
+  assert.equal(by["j:daily"].limit, 5);
+  assert.equal(by["j:daily"].severity, "trip");
+  assert.equal(by["j:daily"].source, "merged_conservative");
+  assert.equal(by["j:dd"].limit, 30);
+  assert.equal(by["j:dd"].source, "risk");
+  assert.equal(by["j:concurrent"].limit, 2);
+  // 현금 11.4% < 유보 20% → 투입 88.6% / 한도 80% → 트립
+  assert.equal(by["j:cash-reserve"].limit, 80);
+  assert.equal(by["j:cash-reserve"].severity, "trip");
+  // 유효 정책이 없으면 작업 값만 쓴다.
+  assert.deepEqual(
+    computeJobRiskMetrics("j", { daily_loss_limit_pct: 10 }, perf, 0).map((m) => m.limit),
+    [10],
+  );
+  assert.deepEqual(
+    [riskSourceLabel("risk"), riskSourceLabel("position_sizing"), riskSourceLabel("request"), riskSourceLabel("merged_conservative"), riskSourceLabel("default")],
+    ["전략 YAML", "전략 YAML", "작업 설정", "보수적 병합", "기본값"],
+  );
 });

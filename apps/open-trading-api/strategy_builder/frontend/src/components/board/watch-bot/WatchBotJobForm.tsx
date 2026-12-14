@@ -51,6 +51,8 @@ import type {
 import {
   collectWatchBotJobSafetyWarnings,
   describeWatchBotEffectivePolicy,
+  describeWatchBotPortfolioLimit,
+  describeWatchBotVolatilityLookback,
   describeWatchBotEquityPctStopNotice,
   watchBotSizingNoticeState,
   watchBotStrategyStopLossBasis,
@@ -479,6 +481,23 @@ function EffectiveNote({
   );
 }
 
+/** D540: 서버 유효 정책의 포트폴리오 한도 적용값·출처를 그대로 보여준다(우선순위는 서버가 정함). */
+function PortfolioLimitNote({
+  policy,
+  field,
+}: {
+  policy: WatchBotEffectivePolicy | null | undefined;
+  field: Parameters<typeof describeWatchBotPortfolioLimit>[1];
+}) {
+  const text = describeWatchBotPortfolioLimit(policy, field);
+  if (!text) return null;
+  return (
+    <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
+      현재 적용: {text}
+    </span>
+  );
+}
+
 export function WatchBotJobForm({
   kind,
   config,
@@ -705,6 +724,7 @@ export function WatchBotJobForm({
     maxFactorExposurePct: form.maxFactorExposurePct,
     riskClassificationsJson: form.riskClassificationsJson,
     maxPairCorrelation: form.maxPairCorrelation,
+    minCashReservePct: form.minCashReservePct,
     rejectionRateLimitPct: form.rejectionRateLimitPct,
     rejectionWindowOrders: form.rejectionWindowOrders,
     rejectionMinSamples: form.rejectionMinSamples,
@@ -1291,6 +1311,7 @@ export function WatchBotJobForm({
                 form.setDailyLossLimitPct(numberValue(event.target.value))
               }
             />
+            <PortfolioLimitNote policy={effectivePolicy} field="daily_loss_limit_pct" />
           </Field>
           <Field label="최대 낙폭 서킷(%)">
             <input
@@ -1302,6 +1323,7 @@ export function WatchBotJobForm({
                 form.setMaxDrawdownLimitPct(numberValue(event.target.value))
               }
             />
+            <PortfolioLimitNote policy={effectivePolicy} field="max_drawdown_limit_pct" />
           </Field>
           <Field label="연속 손실 차단(회)">
             <input
@@ -1324,6 +1346,29 @@ export function WatchBotJobForm({
                 form.setMaxConcurrentPositions(numberValue(event.target.value))
               }
             />
+            <PortfolioLimitNote policy={effectivePolicy} field="max_open_positions" />
+          </Field>
+          <Field
+            label="최소 현금 유보 비율 (%)"
+            hint="총자산 대비 최소 현금 유보 비율 (0이면 미사용, 100 미만)"
+          >
+            <input
+              className="ds-input"
+              type="number"
+              min={0}
+              max={99.9}
+              step={0.5}
+              value={form.minCashReservePct}
+              onChange={(event) =>
+                form.setMinCashReservePct(numberValue(event.target.value))
+              }
+            />
+            {validation.minCashReservePct ? (
+              <span className="ds-caption" style={{ color: "var(--ds-danger)" }}>
+                {validation.minCashReservePct}
+              </span>
+            ) : null}
+            <PortfolioLimitNote policy={effectivePolicy} field="min_cash_reserve_pct" />
           </Field>
           <details style={{ gridColumn: "1 / -1" }}>
             <summary className="ds-data-sm" style={{ cursor: "pointer", fontWeight: 600 }}>고급 리스크 설정 (변동성·비중·상관·거부율·업종 분류)</summary>
@@ -1338,6 +1383,7 @@ export function WatchBotJobForm({
                 form.setVolatilityTargetAnnualPct(numberValue(event.target.value))
               }
             />
+            <PortfolioLimitNote policy={effectivePolicy} field="volatility_target" />
           </Field>
           <Field label="변동성 계산 기간(봉)">
             <input
@@ -1349,6 +1395,11 @@ export function WatchBotJobForm({
                 form.setVolatilityLookbackBars(numberValue(event.target.value))
               }
             />
+            {describeWatchBotVolatilityLookback(effectivePolicy) ? (
+              <span className="ds-caption" style={{ color: "var(--ds-ink-muted)" }}>
+                {describeWatchBotVolatilityLookback(effectivePolicy)}
+              </span>
+            ) : null}
           </Field>
           <Field label="변동성 수량 배수 상한">
             <input

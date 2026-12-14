@@ -15,6 +15,7 @@ import {
   isMinuteStrategyTimeframe,
   strategyTimeframeLabel,
 } from "@/lib/markets/strategy-timeframes";
+import { riskSourceLabel } from "@/lib/watch-bot/risk";
 import { normalizeWatchBotStocksForEditor } from "@/lib/watch-bot-stocks";
 import { MAX_WATCH_BOT_STOCKS_PER_JOB } from "@/lib/watch-bot/universe-import";
 import { formatRoundedWon } from "@/lib/markets/shared/desk-format";
@@ -55,6 +56,7 @@ export interface WatchBotJobFormStateValues {
   maxDrawdownLimitPct: number;
   consecutiveLossLimit: number;
   maxConcurrentPositions: number;
+  minCashReservePct: number;
   volatilityTargetAnnualPct: number;
   volatilityLookbackBars: number;
   volatilityMaxScale: number;
@@ -293,6 +295,7 @@ export function buildInitialFormState({
     dailyLossLimitPct: 3, // 일일 손실 3% 도달 시 신규 진입 차단
     maxDrawdownLimitPct: 10, // 자산 고점 대비 -10% 도달 시 신규 진입 차단
     consecutiveLossLimit: 5, // 5연속 손절 시 신규 진입 차단
+    minCashReservePct: 0,
     maxConcurrentPositions: 10, // 동시 보유 최대 10종목(유니버스 폭주 방지)
     volatilityTargetAnnualPct: 0,
     volatilityLookbackBars: 20,
@@ -473,6 +476,8 @@ export function useWatchBotJobFormState({
         patchFormState({ consecutiveLossLimit }),
       setMaxConcurrentPositions: (maxConcurrentPositions: number) =>
         patchFormState({ maxConcurrentPositions }),
+      setMinCashReservePct: (minCashReservePct: number) =>
+        patchFormState({ minCashReservePct }),
       setVolatilityTargetAnnualPct: (volatilityTargetAnnualPct: number) =>
         patchFormState({ volatilityTargetAnnualPct }),
       setVolatilityLookbackBars: (volatilityLookbackBars: number) =>
@@ -656,6 +661,7 @@ export function watchBotJobConfigToFormValues(
     maxDrawdownLimitPct: config.max_drawdown_limit_pct ?? 0,
     consecutiveLossLimit: config.consecutive_loss_limit ?? 0,
     maxConcurrentPositions: config.max_concurrent_positions ?? 0,
+    minCashReservePct: config.min_cash_reserve_pct ?? 0,
     volatilityTargetAnnualPct:
       config.risk_policy?.volatility_target_annual_pct ?? 0,
     volatilityLookbackBars:
@@ -757,6 +763,7 @@ export type WatchBotJobFormErrorField =
   | "entryWindow"
   | "riskClassificationsJson"
   | "maxPairCorrelation"
+  | "minCashReservePct"
   | "rejectionWindowOrders";
 
 export type WatchBotJobFormFieldErrors = Partial<
@@ -793,6 +800,7 @@ export interface WatchBotJobFormValidationInput {
   maxFactorExposurePct?: number;
   riskClassificationsJson?: string;
   maxPairCorrelation?: number;
+  minCashReservePct?: number;
   rejectionRateLimitPct?: number;
   rejectionWindowOrders?: number;
   rejectionMinSamples?: number;
@@ -883,6 +891,15 @@ export function validateWatchBotJobForm(
   ) {
     errors.maxPairCorrelation = "상관 상한은 0(비활성) 또는 0보다 크고 1보다 작아야 합니다.";
   }
+  if (
+    input.minCashReservePct != null &&
+    !(Number.isFinite(input.minCashReservePct) &&
+      input.minCashReservePct >= 0 &&
+      input.minCashReservePct < 100)
+  ) {
+    errors.minCashReservePct =
+      "최소 현금 유보 비율은 0 이상 100 미만이어야 합니다(0이면 미사용).";
+  }
   if ((input.rejectionRateLimitPct ?? 0) > 0) {
     if (
       !(input.rejectionWindowOrders && input.rejectionWindowOrders >= 2) ||
@@ -935,7 +952,8 @@ export function collectWatchBotJobSafetyWarnings(
     !(values.dailyLossLimitPct > 0) &&
     !(values.maxDrawdownLimitPct > 0) &&
     !(values.consecutiveLossLimit > 0) &&
-    !(values.maxConcurrentPositions > 0);
+    !(values.maxConcurrentPositions > 0) &&
+    !(values.minCashReservePct > 0);
   if (circuitAllOff) {
     warnings.push({
       key: "circuitBreakersAllOff",
@@ -1120,6 +1138,11 @@ const WATCH_BOT_JOB_FORM_FIELD_DESCRIPTORS: WatchBotJobFormFieldDescriptor[] = [
     key: "maxConcurrentPositions",
     label: "동시 보유 종목 수",
     format: (v) => zeroAs(v.maxConcurrentPositions, (n) => `${n}개`, "무제한"),
+  },
+  {
+    key: "minCashReservePct",
+    label: "최소 현금 유보",
+    format: (v) => zeroAs(v.minCashReservePct, formatPctValue, "off"),
   },
   {
     key: "dailyLossLimitPct",
@@ -1359,8 +1382,13 @@ export function watchBotEffectiveSourceLabel(source: string | undefined): string
 function formatEffectiveSizing(
   basis: string | null | undefined,
   value: number | null | undefined,
+  atr?: { period?: number | null; multiplier?: number | null },
 ): string {
   if (!basis || value == null) return "미확정";
+  if (basis === "atr_risk" && atr?.period != null && atr.multiplier != null) {
+    const v = value.toLocaleString("ko-KR", { maximumFractionDigits: 3 });
+    return `ATR 위험 ${v}% (기간 ${atr.period}, 배수 ${atr.multiplier}x)`;
+  }
   const n = value.toLocaleString("ko-KR", { maximumFractionDigits: 3 });
   switch (basis) {
     case "fixed_quantity":
@@ -1373,6 +1401,8 @@ function formatEffectiveSizing(
       return `총자산 ${n}%`;
     case "fixed_cash":
       return `고정 금액 ${n}`;
+    case "atr_risk":
+      return `ATR 위험 ${n}%`;
     default:
       return `${basis} ${n}`;
   }
@@ -1461,9 +1491,19 @@ export function describeWatchBotEffectivePolicy(
   const after = policy.entry_allowed_after_hhmm;
   const before = policy.entry_allowed_before_hhmm;
   return {
-    sizing: formatEffectiveSizing(policy.buy_sizing_basis, policy.buy_sizing_value),
+    sizing: formatEffectiveSizing(
+      policy.buy_sizing_basis,
+      policy.buy_sizing_value,
+      policy.sizing_overridden_by_job
+        ? undefined
+        : { period: policy.strategy_atr_period, multiplier: policy.strategy_atr_multiplier },
+    ),
     strategySizing: policy.strategy_buy_sizing_basis
-      ? formatEffectiveSizing(policy.strategy_buy_sizing_basis, policy.strategy_buy_sizing_value)
+      ? formatEffectiveSizing(
+          policy.strategy_buy_sizing_basis,
+          policy.strategy_buy_sizing_value,
+          { period: policy.strategy_atr_period, multiplier: policy.strategy_atr_multiplier },
+        )
       : null,
     sizingOverriddenByJob: policy.sizing_overridden_by_job === true,
     overnight: policy.allow_overnight ? "허용" : "허용 안 함",
@@ -1475,4 +1515,37 @@ export function describeWatchBotEffectivePolicy(
       ? policy.force_exit_at_hhmm
       : "없음",
   };
+}
+
+/** D540: 전략 YAML 과 작업의 변동성 기간이 다르면 둘 다 나란히 보여준다(서버 적용값 포함). */
+export function describeWatchBotVolatilityLookback(
+  policy: WatchBotEffectivePolicy | null | undefined,
+): string | null {
+  if (!policy || policy.error) return null;
+  const s = policy.strategy_volatility_lookback_bars;
+  const j = policy.job_volatility_lookback_bars;
+  if (s == null || j == null || s === j) return null;
+  const eff = policy.volatility_lookback_bars;
+  return `전략 YAML ${s}봉 · 작업 설정 ${j}봉${eff != null ? ` → ${eff}봉 적용` : ""}`;
+}
+
+/** D540: 포트폴리오 위험 한도 5종의 서버 적용값 + 출처 배지 문구. 값이 없으면 null. */
+export function describeWatchBotPortfolioLimit(
+  policy: WatchBotEffectivePolicy | null | undefined,
+  field:
+    | "max_open_positions"
+    | "daily_loss_limit_pct"
+    | "max_drawdown_limit_pct"
+    | "min_cash_reserve_pct"
+    | "volatility_target",
+): string | null {
+  if (!policy || policy.error) return null;
+  const value =
+    field === "volatility_target"
+      ? policy.volatility_target_annual_pct
+      : policy[field];
+  if (value == null) return null;
+  const unit = field === "max_open_positions" ? "종목" : "%";
+  const label = riskSourceLabel(policy.sources?.[field]);
+  return `${value.toLocaleString("ko-KR", { maximumFractionDigits: 3 })}${unit}${label ? ` · ${label}` : ""}`;
 }
