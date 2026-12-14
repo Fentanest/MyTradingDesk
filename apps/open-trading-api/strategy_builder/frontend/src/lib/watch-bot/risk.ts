@@ -4,6 +4,7 @@
 
 import type {
   WatchBotDashboardData,
+  WatchBotEffectivePolicy,
   WatchBotJobSummary,
   WatchBotRiskPolicy,
   WatchBotRiskUsage,
@@ -21,6 +22,25 @@ export interface RiskMetric {
   /** 0~1+ — 한도 대비 소진율(1 이상이면 트립). */
   ratio: number;
   severity: RiskSeverity;
+  /** D540 서버 유효 정책 출처(request·risk·merged_conservative 등) — 있으면 배지로 표시. */
+  source?: string;
+}
+
+/** D540 출처 → 짧은 한국어 배지. 우선순위 판단 없이 서버가 준 출처만 옮긴다. */
+export function riskSourceLabel(source: string | null | undefined): string | null {
+  switch (source) {
+    case "risk":
+    case "position_sizing":
+      return "전략 YAML";
+    case "request":
+      return "작업 설정";
+    case "merged_conservative":
+      return "보수적 병합";
+    case "default":
+      return "기본값";
+    default:
+      return null;
+  }
 }
 
 export interface JobRisk {
@@ -66,6 +86,7 @@ function makeMetric(
   value: number,
   limit: number,
   unit: string,
+  source?: string,
 ): RiskMetric {
   const safeLimit = limit > 0 ? limit : 0;
   const ratio = safeLimit > 0 ? value / safeLimit : 0;
@@ -77,6 +98,7 @@ function makeMetric(
     unit,
     ratio,
     severity: severityOf(ratio),
+    ...(source ? { source } : {}),
   };
 }
 
@@ -92,11 +114,13 @@ export interface JobCircuitLimits {
   max_drawdown_limit_pct?: number | null;
   consecutive_loss_limit?: number | null;
   max_concurrent_positions?: number | null;
+  min_cash_reserve_pct?: number | null;
 }
 
 /** 잡 단위 서킷 추적값 입력 — WatchBotPerformanceSummary 부분집합. */
 export interface JobCircuitPerformance {
   current_equity: number;
+  cash_balance?: number | null;
   cost_reserve?: number | null;
   day_start_equity?: number | null;
   peak_equity?: number | null;
@@ -114,12 +138,22 @@ export function computeJobRiskMetrics(
   holdings: number,
   policy?: WatchBotRiskPolicy,
   usage?: WatchBotRiskUsage,
+  effective?: WatchBotEffectivePolicy | null,
 ): RiskMetric[] {
   const metrics: RiskMetric[] = [];
+  // D540: 서버가 병합한 유효 한도를 우선한다(YAML 단독·보수적 병합 포함). 우선순위는 서버가 정한다.
+  const eff = effective && !effective.error ? effective : null;
+  const src = (key: string, effValue: number | null | undefined) =>
+    eff && effValue != null ? eff.sources?.[key] : undefined;
+  const dailyLimit = eff?.daily_loss_limit_pct ?? limits.daily_loss_limit_pct;
+  const ddLimit = eff?.max_drawdown_limit_pct ?? limits.max_drawdown_limit_pct;
+  const concurrentLimit =
+    eff?.max_open_positions ?? limits.max_concurrent_positions;
+  const reserveLimit = eff?.min_cash_reserve_pct ?? limits.min_cash_reserve_pct;
   // 코어 서킷과 같은 기준: 미확인 비용 상한을 뺀 평가금액(시작·고점도 같은 기준).
   const equity = perf.current_equity - (perf.cost_reserve ?? 0);
 
-  if (limits.daily_loss_limit_pct && perf.day_start_equity) {
+  if (dailyLimit && perf.day_start_equity) {
     const dayPnlPct =
       ((equity - perf.day_start_equity) / perf.day_start_equity) *
       100;
@@ -129,13 +163,14 @@ export function computeJobRiskMetrics(
         "daily",
         "일일손실",
         Math.max(0, -dayPnlPct),
-        limits.daily_loss_limit_pct,
+        dailyLimit,
         "%",
+        src("daily_loss_limit_pct", eff?.daily_loss_limit_pct),
       ),
     );
   }
   if (
-    limits.max_drawdown_limit_pct &&
+    ddLimit &&
     perf.peak_equity &&
     perf.peak_equity > 0
   ) {
@@ -147,8 +182,9 @@ export function computeJobRiskMetrics(
         "dd",
         "드로다운",
         Math.max(0, ddPct),
-        limits.max_drawdown_limit_pct,
+        ddLimit,
         "%",
+        src("max_drawdown_limit_pct", eff?.max_drawdown_limit_pct),
       ),
     );
   }
@@ -164,15 +200,37 @@ export function computeJobRiskMetrics(
       ),
     );
   }
-  if (limits.max_concurrent_positions) {
+  if (concurrentLimit) {
     metrics.push(
       makeMetric(
         jobId,
         "concurrent",
         "동시보유",
         holdings,
-        limits.max_concurrent_positions,
+        concurrentLimit,
         "종목",
+        src("max_open_positions", eff?.max_open_positions),
+      ),
+    );
+  }
+  // 현금 유보: 투입 비중(100−현금%)이 투입 가능 한도(100−유보%)에 얼마나 찼는지. 1 이상이면 유보선 도달.
+  if (
+    reserveLimit != null &&
+    reserveLimit > 0 &&
+    reserveLimit < 100 &&
+    perf.current_equity > 0 &&
+    perf.cash_balance != null
+  ) {
+    const cashPct = (perf.cash_balance / perf.current_equity) * 100;
+    metrics.push(
+      makeMetric(
+        jobId,
+        "cash-reserve",
+        "현금 유보",
+        Math.max(0, 100 - cashPct),
+        100 - reserveLimit,
+        "%",
+        src("min_cash_reserve_pct", eff?.min_cash_reserve_pct),
       ),
     );
   }
@@ -295,6 +353,7 @@ export function computeWorkspaceRisk(
         holdings,
         job.risk_policy,
         job.risk_usage,
+        job.effective_policy,
       );
       return { job, holdings, metrics, worst: worstSeverity(metrics) };
     })

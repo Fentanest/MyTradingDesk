@@ -2,6 +2,7 @@
 
 import { Activity, AlertTriangle, ShieldCheck } from "@/generated/frontend-shared/ui/icons";
 import { watchBotAccountMoney } from "./workspace-display";
+import { riskSourceLabel } from "@/lib/watch-bot/risk";
 import type {
   RiskMetric,
   RiskSeverity,
@@ -56,7 +57,14 @@ function RiskGauge({ metric }: { metric: RiskMetric }) {
   return (
     <div aria-label={`${metric.label} 위험 한도 여유 ${remainingPct}%`}>
       <div className="ds-row" style={{ justifyContent: "space-between" }}>
-        <span className="ds-caption">{metric.label}</span>
+        <span className="ds-caption">
+          {metric.label}
+          {riskSourceLabel(metric.source) ? (
+            <span className="ds-badge ds-badge--muted" style={{ marginLeft: 6 }}>
+              {riskSourceLabel(metric.source)}
+            </span>
+          ) : null}
+        </span>
         <strong className="ds-data-sm" style={{ color }}>
           {formatNumber(metric.value)}/{formatNumber(metric.limit)}
           {metric.unit}

@@ -14,6 +14,8 @@ import {
   collectWatchBotJobSafetyWarnings,
   compareWatchBotJobFormValues,
   describeWatchBotEffectivePolicy,
+  describeWatchBotPortfolioLimit,
+  describeWatchBotVolatilityLookback,
   watchBotSizingNoticeState,
   watchBotSizingOverrideNotice,
   describeWatchBotEquityPctStopNotice,
@@ -916,4 +918,57 @@ test("applyWatchBotFormPatch: 잔량 재주문 선택 시 횟수 0 은 1 로 맞
   assert.equal(applyWatchBotFormPatch(base, { partialFillPolicy: "cancel_remaining" }).maxCancelReplace, 0);
   const two = { ...base, maxCancelReplace: 2 };
   assert.equal(applyWatchBotFormPatch(two, { partialFillPolicy: "replace_remaining" }).maxCancelReplace, 2);
+});
+
+test("WTS #140 R5b: minCashReservePct 로드·페이로드·검증", () => {
+  assert.equal(buildInitialFormState().minCashReservePct, 0);
+  assert.equal(
+    watchBotJobConfigToFormValues(makeConfig({ min_cash_reserve_pct: 12.5 })).minCashReservePct,
+    12.5,
+  );
+  const req = (minCashReservePct: number) =>
+    s8uiRequest({ ...buildInitialFormState(), minCashReservePct });
+  assert.equal(req(0).min_cash_reserve_pct, null);
+  assert.equal(req(10).min_cash_reserve_pct, 10);
+  for (const bad of [-1, 100, 150, Number.NaN]) {
+    assert.ok(validateWatchBotJobForm(validInput({ minCashReservePct: bad })).minCashReservePct, String(bad));
+  }
+  for (const ok of [0, 0.5, 99.9]) {
+    assert.equal(validateWatchBotJobForm(validInput({ minCashReservePct: ok })).minCashReservePct, undefined);
+  }
+});
+
+test("WTS #140 R5b D540: 유효 정책 출처 배지·변동성 기간 병기·ATR 사이징", () => {
+  const policy = {
+    allow_overnight: true,
+    max_open_positions: 3,
+    daily_loss_limit_pct: 2,
+    min_cash_reserve_pct: 20,
+    volatility_target_annual_pct: 15,
+    volatility_lookback_bars: 30,
+    strategy_volatility_lookback_bars: 20,
+    job_volatility_lookback_bars: 30,
+    buy_sizing_basis: "atr_risk",
+    buy_sizing_value: 1,
+    strategy_buy_sizing_basis: "atr_risk",
+    strategy_buy_sizing_value: 1,
+    strategy_atr_period: 14,
+    strategy_atr_multiplier: 2,
+    sources: {
+      max_open_positions: "request",
+      daily_loss_limit_pct: "risk",
+      min_cash_reserve_pct: "merged_conservative",
+      volatility_target: "merged_conservative",
+    },
+  };
+  assert.equal(describeWatchBotPortfolioLimit(policy, "max_open_positions"), "3종목 · 작업 설정");
+  assert.equal(describeWatchBotPortfolioLimit(policy, "daily_loss_limit_pct"), "2% · 전략 YAML");
+  assert.equal(describeWatchBotPortfolioLimit(policy, "min_cash_reserve_pct"), "20% · 보수적 병합");
+  assert.equal(describeWatchBotPortfolioLimit(policy, "max_drawdown_limit_pct"), null);
+  assert.equal(
+    describeWatchBotVolatilityLookback(policy),
+    "전략 YAML 20봉 · 작업 설정 30봉 → 30봉 적용",
+  );
+  assert.equal(describeWatchBotVolatilityLookback({ ...policy, job_volatility_lookback_bars: 20 }), null);
+  assert.equal(describeWatchBotEffectivePolicy(policy)?.sizing, "ATR 위험 1% (기간 14, 배수 2x)");
 });
