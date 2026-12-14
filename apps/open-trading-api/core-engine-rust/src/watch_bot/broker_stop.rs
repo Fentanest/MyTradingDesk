@@ -166,6 +166,13 @@ fn reattach_protection_text(phase: &Phase, reason: Option<&str>) -> Option<&'sta
 }
 
 impl State {
+    /// A ratchet that cannot be completed ends the chain without blocking the soft stop.
+    fn abandon_ratchet(&mut self, reason: &str) {
+        self.ratchet = None;
+        self.phase = Phase::Terminal;
+        self.reason = Some(reason.into());
+    }
+
     pub(in crate::watch_bot) fn blocks_new_intents(&self) -> bool {
         !matches!(self.phase, Phase::Active | Phase::Terminal)
     }
@@ -381,6 +388,9 @@ pub(in crate::watch_bot) struct Cycle<'a> {
     pub costs: &'a super::super::cost_schedule::JobCostPolicy,
 }
 
+/// A ratchet cancel needs at least this much order session left to finish its restore.
+const RATCHET_MIN_SESSION_SECONDS: i64 = 60;
+
 const STOP_SAVE_ERROR: &str = "보호 주문 상태 저장 실패 · ";
 
 pub(in crate::watch_bot) fn record_symbol_failure(row: &mut WatchBotStockRuntime, error: String) -> Result<(), String> {
@@ -518,6 +528,20 @@ impl Cycle<'_> {
         let ratchet_target = match ratchet {
             Some(mut inputs) => {
                 inputs.current_trigger = Some(pre.stop.trigger_price);
+                // Invariant 2: the gateway must prove the order session stays open for
+                // a while longer; otherwise the cancel could strand the position.
+                let session_query = serde_json::json!({
+                    "scope": scope, "symbol": row.code, "trading_date": date, "venue": pre.stop.venue,
+                });
+                let end = match self.gateway.read::<Value>("stop_session", session_query).await {
+                    Ok(value) => value["session_end_utc"].as_i64(),
+                    Err(error) => {
+                        tracing::warn!(symbol = %row.code, %error, "broker stop ratchet session unavailable");
+                        None
+                    }
+                };
+                inputs.session_open = inputs.session_open
+                    && end.is_some_and(|end| end >= super::super::order_candle_guard::now().timestamp() + RATCHET_MIN_SESSION_SECONDS);
                 match check_ratchet_preconditions(&inputs) {
                     Ok((trigger_price, limit_price)) => {
                         Some(RatchetTarget { trigger_price, limit_price, quantity: pre.possible_qty })
@@ -689,6 +713,13 @@ impl Cycle<'_> {
         }) {
             event_reattach_gap(job, row, reason);
             self.save(manager, job, revision, row).await?;
+        }
+        if state.ratchet.is_some() && state.phase == Phase::RestoreDue && self.date() != state.trading_date {
+            // The trading day ended before the new stop could be placed: it cannot be
+            // restored under this scope any more. Free the soft stop instead of waiting.
+            state.abandon_ratchet("ratchet_session_rollover");
+            row.broker_stop_protection = Some(state);
+            return self.save(manager, job, revision, row).await;
         }
         if state.reattach.is_some() {
             if state.reason.as_deref() == Some("reattach_unconfirmed") {
@@ -1535,14 +1566,19 @@ impl Cycle<'_> {
         let Some(permit) = state.permit(observation) else {
             return Ok(());
         };
-        if state.ratchet.as_ref().is_some_and(|t| live_price.is_some_and(|live| live <= t.trigger_price)) {
-            // The market already crossed the new trigger: a dead stop is never sent.
-            // Terminal (not Gap) so the soft protective exit is not blocked.
-            state.ratchet = None;
-            state.phase = Phase::Terminal;
-            state.reason = Some("ratchet_target_breached".into());
-            row.broker_stop_protection = Some(state);
-            return self.save(manager, job, revision, row).await;
+        if let Some(target) = &state.ratchet {
+            // Never send a stop on an unknown or already crossed market. Terminal (not
+            // Gap) keeps the soft protective exit unblocked.
+            let reason = match live_price {
+                None => Some("ratchet_live_price_unavailable"),
+                Some(live) if live <= target.trigger_price => Some("ratchet_target_breached"),
+                Some(_) => None,
+            };
+            if let Some(reason) = reason {
+                state.abandon_ratchet(reason);
+                row.broker_stop_protection = Some(state);
+                return self.save(manager, job, revision, row).await;
+            }
         }
         let id = super::super::reconcile::new_attempt_id()?;
         let target = state
@@ -1583,6 +1619,14 @@ impl Cycle<'_> {
             Outcome::Rejected(rejected) => Some(if rejected.code.is_empty() { rejected.reason } else { rejected.code }),
             _ => return,
         };
+        if state.ratchet.is_some()
+            && !matches!(reason.as_deref(), Some("order_session_unavailable" | "order_session_ended"))
+        {
+            // The broker refused the new price (or it was not sent for a non-session
+            // reason): retrying cannot succeed, so do not strand the position.
+            state.abandon_ratchet("ratchet_restore_rejected");
+            return;
+        }
         state.phase = Phase::RestoreDue;
         state.reason = reason;
     }

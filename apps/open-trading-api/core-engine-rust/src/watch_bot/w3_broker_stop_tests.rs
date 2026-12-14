@@ -173,7 +173,7 @@ mod chain {
     use super::*;
     use crate::watch_bot::{history::TEST_CANDLE_NOW, persistence, tests::MockLiveConsent};
     use axum::{extract::{Path, State as AxumState}, routing::post, Json, Router};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{atomic::{AtomicBool, AtomicI64, Ordering}, Arc, Mutex};
 
     type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -181,6 +181,8 @@ mod chain {
         fixture: StopTestWorkspace,
         calls: Calls,
         facts: Arc<Mutex<Option<Value>>>,
+        session_end: Arc<AtomicI64>,
+        restore_reject: Arc<AtomicBool>,
         base: String,
         _server: tokio::task::JoinHandle<()>,
         // Declared last: the env restore in `fixture` happens while the lock is still held.
@@ -194,9 +196,11 @@ mod chain {
             let root = fixture.root.to_str().unwrap().to_string();
             let calls: Calls = Arc::new(Mutex::new(Vec::new()));
             let facts = Arc::new(Mutex::new(None::<Value>));
+            let session_end = Arc::new(AtomicI64::new(4_000_000_000));
+            let restore_reject = Arc::new(AtomicBool::new(false));
             let app = Router::new()
                 .route("/internal/watch-bot/stop/:action", post(
-                    |Path(action): Path<String>, AxumState((calls, facts, root)): AxumState<(Calls, Arc<Mutex<Option<Value>>>, String)>,
+                    |Path(action): Path<String>, AxumState((calls, facts, root, session_end, restore_reject)): AxumState<(Calls, Arc<Mutex<Option<Value>>>, String, Arc<AtomicI64>, Arc<AtomicBool>)>,
                      Json(body): Json<Value>| async move {
                         calls.lock().unwrap().push((action.clone(), body.clone()));
                         Json(match action.as_str() {
@@ -223,15 +227,20 @@ mod chain {
                             }
                             "reconcile" => facts.lock().unwrap().clone().expect("reconciliation fixture"),
                             "decision_input" => json!({"sent":null}),
+                            "stop_session" => json!({"session_end_utc": session_end.load(Ordering::SeqCst)}),
+                            "stop_restore" if restore_reject.load(Ordering::SeqCst) => {
+                                let d = crate::order_response::classify("kiwoom", "", "kt10000", 200, br#"{"return_code":1}"#, true);
+                                json!({"kiwoom":{"_order_response": d}})
+                            }
                             "stop_restore" => order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"2345679"}"#),
                             _ => panic!("unexpected action {action}"),
                         })
                     }))
-                .with_state((calls.clone(), facts.clone(), root));
+                .with_state((calls.clone(), facts.clone(), root, session_end.clone(), restore_reject.clone()));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            Self { _consent: consent, fixture, calls, facts, base, _server: server }
+            Self { fixture, calls, facts, session_end, restore_reject, base, _server: server, _consent: consent }
         }
 
         fn count(&self, action: &str) -> usize {
@@ -355,7 +364,7 @@ mod chain {
         facts_for(&rig, &persisted, &cycle, Some(0), Some(10), None);
         // One recover pass one second later restores: no decision_input wait, no unprotected gap.
         TEST_CANDLE_NOW
-            .scope(start + chrono::Duration::seconds(1), cycle.recover(&state.watch_bot, &mut job, &mut revision, &mut row, true))
+            .scope(start + chrono::Duration::seconds(1), cycle.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, Some(100)))
             .await
             .unwrap();
         assert_eq!(rig.count("decision_input"), 0);
@@ -368,7 +377,7 @@ mod chain {
         assert!(done.ratchet.is_none());
         assert_eq!(row.broker_stop_order_no.as_deref(), Some("2345679"));
         let actions = rig.calls.lock().unwrap().iter().map(|(a, _)| a.clone()).collect::<std::collections::BTreeSet<_>>();
-        assert!(actions.iter().all(|a| ["preflight", "register", "registration", "dependent_stop_cancel", "reconcile", "decision_input", "stop_restore"].contains(&a.as_str())),
+        assert!(actions.iter().all(|a| ["preflight", "register", "registration", "dependent_stop_cancel", "reconcile", "stop_session", "stop_restore"].contains(&a.as_str())),
             "unexpected transport action: {actions:?}");
     }
 
@@ -392,6 +401,108 @@ mod chain {
             .await
             .unwrap();
         (state, row)
+    }
+
+    /// Ratchet + confirmed zero-fill cancel, returning everything needed to drive `recover`.
+    async fn cancelled_ratchet(rig: &Rig) -> (Arc<EngineState>, WatchBotPersistedJob, WatchBotStockRuntime, u64) {
+        let (state, mut job) = job_fixture(rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cyc = cycle(&state, &costs);
+        let mut row = job.stocks[0].clone();
+        let mut revision = job.runtime.state_revision;
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        TEST_CANDLE_NOW
+            .scope(start, cyc.ratchet(&state.watch_bot, &mut job, &mut revision, &mut row, inputs(Some((95, 94)), Some(100))))
+            .await
+            .unwrap();
+        let persisted = row.broker_stop_protection.clone().unwrap();
+        facts_for(rig, &persisted, &cyc, Some(0), Some(10), None);
+        (state, job, row, revision)
+    }
+
+    #[tokio::test]
+    async fn closed_or_ending_order_session_blocks_the_ratchet_cancel() {
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        for end in [0, start.timestamp() + 30, start.timestamp() + 59] {
+            let rig = Rig::new().await;
+            rig.session_end.store(end, Ordering::SeqCst);
+            let (state, mut job) = job_fixture(&rig).await;
+            let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+            let cyc = cycle(&state, &costs);
+            let mut row = job.stocks[0].clone();
+            let mut revision = job.runtime.state_revision;
+            TEST_CANDLE_NOW
+                .scope(start, cyc.ratchet(&state.watch_bot, &mut job, &mut revision, &mut row, inputs(Some((95, 94)), Some(100))))
+                .await
+                .unwrap();
+            assert_eq!(rig.count("stop_session"), 1, "session end {end}");
+            assert_eq!(rig.count("dependent_stop_cancel"), 0, "session end {end}");
+            assert_eq!(rig.count("register"), 0);
+            assert!(row.broker_stop_protection.is_none());
+            assert_eq!(row.broker_stop_order_no.as_deref(), Some("1234567"));
+        }
+    }
+
+    #[tokio::test]
+    async fn trading_day_rollover_before_restore_frees_the_soft_stop() {
+        let rig = Rig::new().await;
+        let (state, mut job, mut row, mut revision) = cancelled_ratchet(&rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cyc = cycle(&state, &costs);
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        // Restore not allowed yet (e.g. engine halted): the chain waits in RestoreDue.
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(1), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, false, Some(100)))
+            .await
+            .unwrap();
+        assert_eq!(row.broker_stop_protection.as_ref().unwrap().phase, Phase::RestoreDue);
+        assert!(row.broker_stop_protection.as_ref().unwrap().blocks_new_intents());
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::days(1), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, Some(100)))
+            .await
+            .unwrap();
+        let s = row.broker_stop_protection.as_ref().unwrap();
+        assert_eq!((s.phase.clone(), s.ratchet.clone()), (Phase::Terminal, None));
+        assert_eq!(s.reason.as_deref(), Some("ratchet_session_rollover"));
+        assert!(!s.blocks_new_intents());
+        assert_eq!(rig.count("stop_restore"), 0);
+    }
+
+    #[tokio::test]
+    async fn broker_refusal_of_the_new_price_does_not_strand_the_position() {
+        let rig = Rig::new().await;
+        rig.restore_reject.store(true, Ordering::SeqCst);
+        let (state, mut job, mut row, mut revision) = cancelled_ratchet(&rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cyc = cycle(&state, &costs);
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(1), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, Some(100)))
+            .await
+            .unwrap();
+        assert_eq!(rig.count("stop_restore"), 1);
+        let s = row.broker_stop_protection.as_ref().unwrap();
+        assert_eq!((s.phase.clone(), s.ratchet.clone()), (Phase::Terminal, None));
+        assert_eq!(s.reason.as_deref(), Some("ratchet_restore_rejected"));
+        assert!(!s.blocks_new_intents());
+    }
+
+    #[tokio::test]
+    async fn unknown_live_price_at_restore_time_sends_nothing() {
+        let rig = Rig::new().await;
+        let (state, mut job, mut row, mut revision) = cancelled_ratchet(&rig).await;
+        let costs = crate::watch_bot::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+        let cyc = cycle(&state, &costs);
+        let start: DateTime<Utc> = T0.parse().unwrap();
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(1), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, None))
+            .await
+            .unwrap();
+        assert_eq!(rig.count("stop_restore"), 0);
+        let s = row.broker_stop_protection.as_ref().unwrap();
+        assert_eq!((s.phase.clone(), s.ratchet.clone()), (Phase::Terminal, None));
+        assert_eq!(s.reason.as_deref(), Some("ratchet_live_price_unavailable"));
+        assert!(!s.blocks_new_intents());
     }
 
     #[tokio::test]

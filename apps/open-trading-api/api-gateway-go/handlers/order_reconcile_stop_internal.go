@@ -966,7 +966,7 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 			break
 		}
 		cancel, err := s.read(cmd.CancelOperationID)
-		if err != nil || cancel.Command.Scope != cmd.Scope || cancel.Command.Purpose != orderguard.DependentStopCancel ||
+		if err != nil || cancel.Command.RatchetTrigger != 0 || cancel.Command.Scope != cmd.Scope || cancel.Command.Purpose != orderguard.DependentStopCancel ||
 			!stopObservationMatches(cancel.Observation, cmd.OwnerAck) || cancel.Command.InputEnd == nil ||
 			*cmd.InputEnd > *cancel.Command.InputEnd ||
 			(cancel.ExitOperation != "" && cancel.ExitOperation != cmd.OperationID) {
@@ -1182,6 +1182,19 @@ func (s stopLedger) claimAttempt(id, scope string, now time.Time) error {
 			parent, err := s.read(cancelID)
 			if err != nil || parent.Observation == nil {
 				return errors.New("latest stop accounting is unavailable")
+			}
+			if cmd.Permit != nil && parent.Command.RatchetTrigger != 0 {
+				// A pre-declared ratchet has no exit: only a confirmed, fully cancelled,
+				// unfilled stop may claim its one send.
+				obs := parent.Observation
+				if parent.ExitOperation != "" || obs.Decision.Status != "confirmed" || !obs.ChildrenComplete ||
+					obs.FilledQty == nil || *obs.FilledQty != 0 ||
+					obs.CancelledQty == nil || *obs.CancelledQty != cmd.Quantity ||
+					obs.Revision < cmd.OwnerRevision {
+					return errors.New("latest stop accounting is unavailable")
+				}
+				record.Attempted = true
+				return nil
 			}
 			if cmd.Permit != nil {
 				exit, err := s.read(parent.ExitOperation)
