@@ -283,19 +283,23 @@ func (f *Feed) statusTicker(ctx context.Context) {
 			"index_rate_per_second":      rate(c.indexticks, previous.indexticks),
 			"observed_at_unix_ms":        strconv.FormatInt(now.UnixMilli(), 10),
 			// 유실 관측 — 부하 시험은 이 넷이 0 인지로 판정한다.
-			"publish_errs":     strconv.FormatInt(c.publishErrs, 10),
-			"reconnects":       strconv.FormatInt(c.reconnects, 10),
-			"read_gap_max_us":  strconv.FormatInt(readGapMaxUs, 10),
-			"candle_drops":     strconv.FormatInt(f.bus.CandleDrops(), 10),
-			"recent_errors":    strconv.FormatInt(recentErrors, 10),
-			"sockets":          string(sockets),
-			"session":          f.sessionLabel(),
-			"feed_mode":        f.cfg.FeedMode,
-			"startup_state":    startupState,
-			"last_error_class": lastErrClass,
-			"retry_attempt":    strconv.FormatInt(f.initRetries.Load(), 10),
-			"next_retry_at":    nextRetryAt,
-			"last_success_at":  lastSuccessAt,
+			"publish_errs":           strconv.FormatInt(c.publishErrs, 10),
+			"reconnects":             strconv.FormatInt(c.reconnects, 10),
+			"read_gap_max_us":        strconv.FormatInt(readGapMaxUs, 10),
+			"candle_drops":           strconv.FormatInt(f.bus.CandleDrops(), 10),
+			"recent_errors":          strconv.FormatInt(recentErrors, 10),
+			"socket_journal_dropped": strconv.FormatUint(f.socketJournal.health().Dropped, 10),
+			"sockets":                string(sockets),
+			"session":                f.sessionLabel(),
+			"feed_mode":              f.cfg.FeedMode,
+			"startup_state":          startupState,
+			"last_error_class":       lastErrClass,
+			"retry_attempt":          strconv.FormatInt(f.initRetries.Load(), 10),
+			"next_retry_at":          nextRetryAt,
+			"last_success_at":        lastSuccessAt,
+		}
+		if f.bus.observations != nil {
+			status["dropped_records"] = strconv.FormatUint(f.bus.observations.DroppedRecords(), 10)
 		}
 		if f.wsSessions != nil {
 			encoded, err := json.Marshal(f.wsSessions.View())
