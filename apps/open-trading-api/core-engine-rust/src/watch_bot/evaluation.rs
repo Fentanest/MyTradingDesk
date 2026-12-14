@@ -786,23 +786,25 @@ impl WatchBotManager {
         if !updated.config.dry_run {
             for mut row in updated.stocks.clone() {
                 let allow_restore = !kill_switch && snapshot.runtime.status != "halted" && scope_block_reason.is_none();
+                // Fresh live price in ledger units; unknown when absent or stale.
+                let ratchet_live_price = price_map
+                    .get(&row.code.to_uppercase())
+                    .filter(|q| q.price.is_finite() && q.price > 0.0
+                        && super::gateway::gateway_price_is_fresh_at(q.recv_ts, super::order_candle_guard::now().timestamp_millis()))
+                    .map(|q| money.to_ledger(q.price));
                 let result = async {
                     stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
-                    stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await?;
+                    stop_cycle.recover_priced(self, &mut updated, &mut expected_revision, &mut row, allow_restore, ratchet_live_price).await?;
                     stop_cycle.resolve_unresolved_submission(self, &mut updated, &mut expected_revision, &mut row).await?;
                     if broker_stop_eligible && updated.config.broker_stop_trailing_ratchet {
                         let desired = super::model::broker_stop_w3::derive_broker_stop_trigger(
-                            broker_stop_price, broker_stop_risk, &row, None,
+                            broker_stop_price, broker_stop_risk, &row, None, None,
                         )
                         .and_then(|(raw, explicit)| super::model::broker_stop_w3::broker_stop_ledger_prices(
                             raw, explicit, updated.config.broker_stop_slippage_pct, money,
                         ));
                         let now_utc = super::order_candle_guard::now();
-                        let live_price = price_map
-                            .get(&row.code.to_uppercase())
-                            .filter(|q| q.price.is_finite() && q.price > 0.0
-                                && super::gateway::gateway_price_is_fresh_at(q.recv_ts, now_utc.timestamp_millis()))
-                            .map(|q| money.to_ledger(q.price));
+                        let live_price = ratchet_live_price;
                         let venue_confirmed = !money.is_us()
                             || lookup_watch_stock(&updated.config.stocks, &row.code).ok_or(()).and_then(|s| us_stop_venue(s).map_err(|_| ())).is_ok();
                         let inputs = super::model::broker_stop_w3::RatchetInputs {
@@ -812,7 +814,7 @@ impl WatchBotManager {
                             halted: snapshot.runtime.status == "halted",
                             scope_blocked: scope_block_reason.is_some(),
                             session_open: crate::n18_order_guard::policy()
-                                .check(now_utc, true, crate::n18_order_guard::Operation::New)
+                                .check(now_utc, !money.is_us(), crate::n18_order_guard::Operation::New)
                                 .is_ok(),
                             venue_confirmed,
                             protection_phase: None,
@@ -4152,6 +4154,7 @@ impl WatchBotManager {
                                 broker_stop_risk,
                                 row,
                                 Some((quantity, candidate.market_price)),
+                                candidate.graph_state_updates.get("entry_atr").and_then(serde_json::Value::as_f64),
                             );
                             if let Some((stop, stop_explicit)) = derived {
                                 let stop_quantity = quantity;

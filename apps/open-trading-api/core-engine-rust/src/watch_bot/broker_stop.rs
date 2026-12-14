@@ -656,6 +656,20 @@ impl Cycle<'_> {
         row: &mut WatchBotStockRuntime,
         allow_restore: bool,
     ) -> Result<(), String> {
+        self.recover_priced(manager, job, revision, row, allow_restore, None).await
+    }
+
+    /// `live_price` is the fresh quote in ledger units (None = unknown); a ratchet
+    /// restore is refused when the price already sits at or below its new trigger.
+    pub(in crate::watch_bot) async fn recover_priced(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        allow_restore: bool,
+        live_price: Option<u64>,
+    ) -> Result<(), String> {
         let Some(mut state) = row.broker_stop_protection.clone().filter(State::blocks_new_intents) else {
             return Ok(());
         };
@@ -746,14 +760,17 @@ impl Cycle<'_> {
                         state.reason = Some("cancel_quantity_unverified".into());
                     }
                 }
-                if state.phase == Phase::Ready
-                    && state.ratchet.is_some()
-                    && state.owner_ack.as_ref().is_some_and(|ack| ack.cumulative_cursor > 0)
-                {
-                    // Partial/full fill of the resting stop: never re-attach a ratcheted stop.
-                    state.phase = Phase::Terminal;
-                    state.ratchet = None;
-                    state.reason = Some("ratchet_stop_filled".into());
+                if state.phase == Phase::Ready && state.ratchet.is_some() {
+                    if state.owner_ack.as_ref().is_some_and(|ack| ack.cumulative_cursor > 0) {
+                        // Partial/full fill of the resting stop: never re-attach a ratcheted stop.
+                        state.phase = Phase::Terminal;
+                        state.reason = Some("ratchet_stop_filled".into());
+                    } else {
+                        // Nothing was sold and no exit decision exists: restore at once
+                        // (this same call), without any decision-input wait.
+                        state.exit_nosend_revision = Some(observation.revision);
+                        state.phase = Phase::RestoreDue;
+                    }
                 }
                 if state.phase == Phase::Terminal {
                     state.ratchet = None;
@@ -870,7 +887,7 @@ impl Cycle<'_> {
             && observation.session_open
             && self.date() == state.trading_date
         {
-            self.restore(manager, job, revision, row, state, &observation).await?;
+            self.restore(manager, job, revision, row, state, &observation, live_price).await?;
         }
         Ok(())
     }
@@ -1004,7 +1021,7 @@ impl Cycle<'_> {
             "scope": scope, "symbol": row.code, "trading_date": date, "venue": state.stop.venue,
         });
         let session = if crate::n18_order_guard::policy()
-            .check(super::super::order_candle_guard::now(), true, crate::n18_order_guard::Operation::New)
+            .check(super::super::order_candle_guard::now(), !self.money.is_us(), crate::n18_order_guard::Operation::New)
             .is_ok()
         {
             self.gateway.read::<Value>("stop_session", query).await
@@ -1499,6 +1516,7 @@ impl Cycle<'_> {
         row: &mut WatchBotStockRuntime,
         mut state: State,
         observation: &Observation,
+        live_price: Option<u64>,
     ) -> Result<(), String> {
         let scope = self.gateway.scope(&row.code, &state.trading_date);
         let Some(ack) = state.owner_ack.as_ref() else {
@@ -1509,7 +1527,7 @@ impl Cycle<'_> {
             || Some(quantity) != ack.cancelled_quantity
             || super::super::protect_ledger::mismatch(job, &row.code).is_some()
             || crate::n18_order_guard::policy()
-                .check(super::super::order_candle_guard::now(), true, crate::n18_order_guard::Operation::New)
+                .check(super::super::order_candle_guard::now(), !self.money.is_us(), crate::n18_order_guard::Operation::New)
                 .is_err()
         {
             return Ok(());
@@ -1517,6 +1535,15 @@ impl Cycle<'_> {
         let Some(permit) = state.permit(observation) else {
             return Ok(());
         };
+        if state.ratchet.as_ref().is_some_and(|t| live_price.is_some_and(|live| live <= t.trigger_price)) {
+            // The market already crossed the new trigger: a dead stop is never sent.
+            // Terminal (not Gap) so the soft protective exit is not blocked.
+            state.ratchet = None;
+            state.phase = Phase::Terminal;
+            state.reason = Some("ratchet_target_breached".into());
+            row.broker_stop_protection = Some(state);
+            return self.save(manager, job, revision, row).await;
+        }
         let id = super::super::reconcile::new_attempt_id()?;
         let target = state
             .ratchet

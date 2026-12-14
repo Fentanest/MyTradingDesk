@@ -25,6 +25,7 @@ pub(in crate::watch_bot) fn derive_broker_stop_trigger(
     risk: Option<&RuntimeRiskSettings>,
     row: &WatchBotStockRuntime,
     position: Option<(u64, f64)>,
+    entry_atr_override: Option<f64>,
 ) -> Option<(f64, bool)> {
     if let Some(price) = explicit.filter(|p| valid(*p)) {
         return Some((price, true));
@@ -42,7 +43,10 @@ pub(in crate::watch_bot) fn derive_broker_stop_trigger(
     }
     if let Some(risk) = risk {
         if let Some(rule) = risk.stop_loss_atr {
-            if let (Some(atr), true) = (state_f64(row, "entry_atr"), valid(rule.multiplier)) {
+            if let (Some(atr), true) = (
+                entry_atr_override.filter(|v| valid(*v)).or_else(|| state_f64(row, "entry_atr")),
+                valid(rule.multiplier),
+            ) {
                 candidates.push(avg - atr * rule.multiplier);
             }
         } else if let Some(pct) = risk.stop_loss_pct.filter(|p| valid(*p)) {
@@ -57,6 +61,11 @@ pub(in crate::watch_bot) fn derive_broker_stop_trigger(
         }
     }
     candidates.into_iter().filter(|p| valid(*p)).max_by(f64::total_cmp).map(|p| (p, false))
+}
+
+/// US prices from $1.00 up trade on a $0.01 tick; below that the $0.0001 grid is kept.
+pub(in crate::watch_bot) fn floor_us_tick(usd4: u64) -> u64 {
+    if usd4 >= 10_000 { usd4 / 100 * 100 } else { usd4 }
 }
 
 fn floor_krx_tick(price: u64) -> u64 {
@@ -78,7 +87,8 @@ pub(in crate::watch_bot) fn broker_stop_ledger_prices(
     }
     let trigger = if money.is_us() {
         let raw = if explicit { raw_trigger } else { (raw_trigger * 10_000.0).floor() / 10_000.0 };
-        WatchBotMoney::to_ledger_usd4_exact(raw)?
+        let exact = WatchBotMoney::to_ledger_usd4_exact(raw)?;
+        if explicit { exact } else { floor_us_tick(exact) }
     } else if explicit {
         raw_trigger.round().max(1.0) as u64
     } else {
@@ -96,7 +106,7 @@ pub(in crate::watch_bot) fn broker_stop_ledger_prices(
                 return None;
             }
             let raw = raw as u64;
-            if money.is_us() { raw } else { floor_krx_tick(raw) }
+            if money.is_us() { floor_us_tick(raw) } else { floor_krx_tick(raw) }
         }
         Some(_) => return None,
     };

@@ -80,7 +80,7 @@ fn slippage_default_is_zero_and_buffer_floors_onto_the_tick_grid() {
     let us = WatchBotMoney::USD;
     assert_eq!(broker_stop_ledger_prices(100.0, true, None, us), Some((1_000_000, 1_000_000)));
     assert_eq!(broker_stop_ledger_prices(100.0, true, Some(1.0), us), Some((1_000_000, 990_000)));
-    assert_eq!(broker_stop_ledger_prices(100.123456, false, None, us), Some((1_001_234, 1_001_234)));
+    assert_eq!(broker_stop_ledger_prices(100.123456, false, None, us), Some((1_001_200, 1_001_200)));
     // fail-closed: bad slippage, non-positive or non-finite trigger, limit that floors to zero
     for s in [-0.1, 10.1, f64::NAN, f64::INFINITY] {
         assert_eq!(broker_stop_ledger_prices(10_000.0, true, Some(s), kr), None, "{s}");
@@ -107,39 +107,66 @@ fn row(qty: u64, avg: f64) -> WatchBotStockRuntime {
 fn trigger_derivation_prefers_explicit_then_highest_valid_strategy_line() {
     let pct = RuntimeRiskSettings { stop_loss_pct: Some(5.0), ..Default::default() };
     // explicit wins and is flagged explicit
-    assert_eq!(derive_broker_stop_trigger(Some(90.0), Some(&pct), &row(10, 100.0), None), Some((90.0, true)));
+    assert_eq!(derive_broker_stop_trigger(Some(90.0), Some(&pct), &row(10, 100.0), None, None), Some((90.0, true)));
     // percent stop from entry
-    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &row(10, 100.0), None), Some((95.0, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &row(10, 100.0), None, None), Some((95.0, false)));
     // protection line above the percent stop is the higher (chosen) line
     let mut r = row(10, 100.0);
     r.protect.exit_level = Some(104.5);
-    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &r, None), Some((104.5, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &r, None, None), Some((104.5, false)));
     // ... and a lower one is ignored
     r.protect.exit_level = Some(90.0);
-    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &r, None), Some((95.0, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &r, None, None), Some((95.0, false)));
     // ATR stop uses the stamped entry ATR and overrides the percent rule
     let atr = RuntimeRiskSettings {
         stop_loss_pct: Some(5.0), stop_loss_atr: Some(AtrRule { period: 14, multiplier: 2.0 }), ..Default::default()
     };
     let mut r = row(10, 100.0);
-    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &r, None), None, "no entry ATR yet");
+    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &r, None, None), None, "no entry ATR yet");
     r.graph_state.insert("entry_atr".into(), json!(3.0));
-    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &r, None), Some((94.0, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &r, None, None), Some((94.0, false)));
     // equity_pct: 1% of 10_000 equity over 10 shares = 10 below entry
     let eq = RuntimeRiskSettings { stop_loss_pct: Some(1.0), stop_loss_basis: StopLossBasis::EquityPct, ..Default::default() };
     let mut r = row(10, 100.0);
-    assert_eq!(derive_broker_stop_trigger(None, Some(&eq), &r, None), None, "equity unknown");
+    assert_eq!(derive_broker_stop_trigger(None, Some(&eq), &r, None, None), None, "equity unknown");
     r.graph_state.insert("account_equity".into(), json!(10_000.0));
-    assert_eq!(derive_broker_stop_trigger(None, Some(&eq), &r, None), Some((90.0, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&eq), &r, None, None), Some((90.0, false)));
     // flat or invalid: nothing (broker stop not registered, soft stop stays)
-    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &row(0, 100.0), None), None);
-    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &row(10, f64::NAN), None), None);
+    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &row(0, 100.0), None, None), None);
+    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &row(10, f64::NAN), None, None), None);
     let huge = RuntimeRiskSettings { stop_loss_pct: Some(100.0), ..Default::default() };
-    assert_eq!(derive_broker_stop_trigger(None, Some(&huge), &row(10, 100.0), None), None);
+    assert_eq!(derive_broker_stop_trigger(None, Some(&huge), &row(10, 100.0), None, None), None);
     // a fresh entry derives from its own fill basis and ignores a stale protection line
     let mut flat = row(0, 0.0);
     flat.strategy_qty = None;
-    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &flat, Some((5, 200.0))), Some((190.0, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&pct), &flat, Some((5, 200.0)), None), Some((190.0, false)));
+}
+
+#[test]
+fn us_stop_prices_use_the_cent_tick_from_one_dollar() {
+    let us = WatchBotMoney::USD;
+    // derived trigger 123.456789 -> $123.4567 -> $123.45
+    assert_eq!(broker_stop_ledger_prices(123.456789, false, None, us), Some((1_234_500, 1_234_500)));
+    // 1% slippage on $200.00 = $198.00; on $100.55 -> 99.5445 -> $99.54
+    assert_eq!(broker_stop_ledger_prices(200.0, true, Some(1.0), us), Some((2_000_000, 1_980_000)));
+    assert_eq!(broker_stop_ledger_prices(100.55, true, Some(1.0), us), Some((1_005_500, 995_400)));
+    // below $1 the $0.0001 grid is kept
+    assert_eq!(broker_stop_ledger_prices(0.5432, false, None, us), Some((5_432, 5_432)));
+    assert_eq!(broker_stop_ledger_prices(0.5432, true, Some(1.0), us), Some((5_432, 5_377)));
+    // explicit trigger stays exactly as entered (pre-W3 behaviour)
+    assert_eq!(broker_stop_ledger_prices(100.0001, true, None, us), Some((1_000_001, 1_000_001)));
+}
+
+#[test]
+fn entry_atr_override_arms_the_atr_stop_at_a_fresh_entry() {
+    let atr = RuntimeRiskSettings {
+        stop_loss_atr: Some(AtrRule { period: 14, multiplier: 2.0 }), ..Default::default()
+    };
+    let mut flat = row(0, 0.0);
+    flat.strategy_qty = None;
+    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &flat, Some((5, 200.0)), None), None);
+    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &flat, Some((5, 200.0)), Some(3.0)), Some((194.0, false)));
+    assert_eq!(derive_broker_stop_trigger(None, Some(&atr), &flat, Some((5, 200.0)), Some(f64::NAN)), None);
 }
 
 mod chain {
@@ -151,12 +178,13 @@ mod chain {
     type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
     struct Rig {
-        _consent: MockLiveConsent,
         fixture: StopTestWorkspace,
         calls: Calls,
         facts: Arc<Mutex<Option<Value>>>,
         base: String,
         _server: tokio::task::JoinHandle<()>,
+        // Declared last: the env restore in `fixture` happens while the lock is still held.
+        _consent: MockLiveConsent,
     }
 
     impl Rig {
@@ -325,13 +353,12 @@ mod chain {
 
         let persisted = row.broker_stop_protection.clone().unwrap();
         facts_for(&rig, &persisted, &cycle, Some(0), Some(10), None);
-        let later = start + chrono::Duration::seconds(61);
-        for _ in 0..3 {
-            TEST_CANDLE_NOW
-                .scope(later, cycle.recover(&state.watch_bot, &mut job, &mut revision, &mut row, true))
-                .await
-                .unwrap();
-        }
+        // One recover pass one second later restores: no decision_input wait, no unprotected gap.
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(1), cycle.recover(&state.watch_bot, &mut job, &mut revision, &mut row, true))
+            .await
+            .unwrap();
+        assert_eq!(rig.count("decision_input"), 0);
         assert_eq!(rig.count("stop_restore"), 1);
         let restore = rig.calls.lock().unwrap().iter().find(|(a, _)| a == "stop_restore").unwrap().1.clone();
         assert_eq!((restore["trigger_price"].as_u64(), restore["limit_price"].as_u64()), (Some(95), Some(94)));
@@ -345,7 +372,7 @@ mod chain {
             "unexpected transport action: {actions:?}");
     }
 
-    async fn after_cancel(rig: &Rig, filled: Option<u64>, cancelled: Option<u64>, amount: Option<u64>)
+    async fn after_cancel(rig: &Rig, filled: Option<u64>, cancelled: Option<u64>, amount: Option<u64>, live: Option<u64>)
         -> (Arc<EngineState>, WatchBotStockRuntime)
     {
         let (state, mut job) = job_fixture(rig).await;
@@ -360,19 +387,17 @@ mod chain {
             .unwrap();
         let persisted = row.broker_stop_protection.clone().unwrap();
         facts_for(rig, &persisted, &cyc, filled, cancelled, amount);
-        for _ in 0..3 {
-            TEST_CANDLE_NOW
-                .scope(start + chrono::Duration::seconds(61), cyc.recover(&state.watch_bot, &mut job, &mut revision, &mut row, true))
-                .await
-                .unwrap();
-        }
+        TEST_CANDLE_NOW
+            .scope(start + chrono::Duration::seconds(1), cyc.recover_priced(&state.watch_bot, &mut job, &mut revision, &mut row, true, live))
+            .await
+            .unwrap();
         (state, row)
     }
 
     #[tokio::test]
     async fn unknown_cancel_outcome_never_reattaches() {
         let rig = Rig::new().await;
-        let (_state, row) = after_cancel(&rig, None, None, None).await;
+        let (_state, row) = after_cancel(&rig, None, None, None, Some(100)).await;
         assert_eq!(rig.count("dependent_stop_cancel"), 1);
         assert_eq!(rig.count("stop_restore"), 0);
         assert_eq!(rig.count("decision_input"), 0);
@@ -382,9 +407,29 @@ mod chain {
     }
 
     #[tokio::test]
+    async fn price_at_or_below_new_trigger_at_restore_time_sends_no_dead_stop() {
+        for live in [95, 90] {
+            let rig = Rig::new().await;
+            let (_state, row) = after_cancel(&rig, Some(0), Some(10), None, Some(live)).await;
+            assert_eq!(rig.count("stop_restore"), 0, "live {live}");
+            let s = row.broker_stop_protection.as_ref().unwrap();
+            // Terminal, not Gap: a Gap would block the soft protective exit.
+            assert_eq!((s.phase.clone(), s.ratchet.clone()), (Phase::Terminal, None));
+            assert_eq!(s.reason.as_deref(), Some("ratchet_target_breached"));
+            assert!(row.broker_stop_order_no.is_none());
+            assert!(!s.blocks_new_intents());
+        }
+        // just above the trigger still restores
+        let rig = Rig::new().await;
+        let (_state, row) = after_cancel(&rig, Some(0), Some(10), None, Some(96)).await;
+        assert_eq!(rig.count("stop_restore"), 1);
+        assert_eq!(row.broker_stop_protection.as_ref().unwrap().phase, Phase::Active);
+    }
+
+    #[tokio::test]
     async fn partial_fill_during_cancel_never_reattaches_the_ratcheted_stop() {
         let rig = Rig::new().await;
-        let (_state, row) = after_cancel(&rig, Some(4), Some(6), Some(400)).await;
+        let (_state, row) = after_cancel(&rig, Some(4), Some(6), Some(400), Some(100)).await;
         assert_eq!(rig.count("stop_restore"), 0);
         assert_eq!(rig.count("decision_input"), 0);
         let s = row.broker_stop_protection.as_ref().unwrap();

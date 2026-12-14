@@ -1005,15 +1005,25 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 			cancel.Command.Stop.Venue != cmd.Venue {
 			return errors.New("stop restore does not match the cancellation")
 		}
-		exit, err := s.read(cancel.ExitOperation)
-		if err != nil || !stopObservationMatches(&ownerEvidence.Observation, exit.Command.OwnerAck) ||
-			cancel.Observation.FilledQty == nil ||
-			*cancel.Observation.FilledQty != exit.Command.OwnerAck.CumulativeCursor {
-			return errors.New("stop restore owner accounting unavailable")
-		}
-		code, valid := stopNoSend(exit.Receipt)
-		if !valid || (code != "stale_candles" && code != "order_input_expired") {
-			return errors.New("stop restore requires proven stale exit non-submission")
+		if cancel.Command.RatchetTrigger != 0 {
+			// A pre-declared ratchet has no exit decision: the cancel must have
+			// confirmed a zero fill of the whole stop and no exit is linked to it.
+			if cancel.ExitOperation != "" || cancel.Observation.FilledQty == nil || *cancel.Observation.FilledQty != 0 ||
+				ownerEvidence.Observation.FilledQty == nil || *ownerEvidence.Observation.FilledQty != 0 ||
+				ownerEvidence.Observation.CancelledQty == nil || *ownerEvidence.Observation.CancelledQty != cmd.Quantity {
+				return errors.New("stop ratchet restore requires a fully cancelled, unfilled stop")
+			}
+		} else {
+			exit, err := s.read(cancel.ExitOperation)
+			if err != nil || !stopObservationMatches(&ownerEvidence.Observation, exit.Command.OwnerAck) ||
+				cancel.Observation.FilledQty == nil ||
+				*cancel.Observation.FilledQty != exit.Command.OwnerAck.CumulativeCursor {
+				return errors.New("stop restore owner accounting unavailable")
+			}
+			code, valid := stopNoSend(exit.Receipt)
+			if !valid || (code != "stale_candles" && code != "order_input_expired") {
+				return errors.New("stop restore requires proven stale exit non-submission")
+			}
 		}
 		if cmd.Permit.PreviousTerminalAttempt == nil {
 			if cancel.RestoreID != "" || cmd.Permit.ResolvedObservationRevision != cmd.OwnerRevision {
