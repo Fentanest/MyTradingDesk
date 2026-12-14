@@ -195,7 +195,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
     };
     let (revision, child, result) = state
         .watch_bot
-        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, "", send)
+        .submit_broker_stop_child(&scope, revision, &mut row, 5, (95, 95), "", send)
         .await
         .unwrap();
     assert!(result.is_err());
@@ -243,7 +243,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
     let counter = resent.clone();
     assert!(state
         .watch_bot
-        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, "", async move {
+        .submit_broker_stop_child(&scope, revision, &mut row, 5, (95, 95), "", async move {
             counter.fetch_add(1, Ordering::SeqCst);
             Ok(("1234567".into(), String::new()))
         })
@@ -412,7 +412,7 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
         };
         let (_, child, result) = state
             .watch_bot
-            .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, "", async {
+            .submit_broker_stop_child(&scope, revision, &mut row, 5, (95, 95), "", async {
                 assert_eq!(
                     read_job(text).fills[0]
                         .broker_stop_intent
@@ -532,7 +532,7 @@ async fn child_persistence_failure_never_polls_the_sender() {
     let count = sends.clone();
     assert!(state
         .watch_bot
-        .submit_broker_stop_child(&scope, 0, &mut row, 5, 95, "", async move {
+        .submit_broker_stop_child(&scope, 0, &mut row, 5, (95, 95), "", async move {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(("1234567".into(), String::new()))
         })

@@ -80,6 +80,8 @@ export interface WatchBotJobFormStateValues {
   protectiveStopPrice: number;
   protectiveTakeProfitPrice: number;
   useBrokerStop: boolean;
+  brokerStopSlippagePct: number | null;
+  brokerStopTrailingRatchet: boolean;
   rebalanceCadence: "" | "weekly" | "monthly" | "quarterly";
   orderPriceType: "market" | "limit";
   limitSlippageCapPct: number;
@@ -317,6 +319,8 @@ export function buildInitialFormState({
     protectiveStopPrice: 0,
     protectiveTakeProfitPrice: 0,
     useBrokerStop: false,
+    brokerStopSlippagePct: null,
+    brokerStopTrailingRatchet: false,
     rebalanceCadence: "",
     orderPriceType: "market",
     limitSlippageCapPct: 0.5,
@@ -519,6 +523,10 @@ export function useWatchBotJobFormState({
         patchFormState({ protectiveTakeProfitPrice }),
       setUseBrokerStop: (useBrokerStop: boolean) =>
         patchFormState({ useBrokerStop }),
+      setBrokerStopSlippagePct: (brokerStopSlippagePct: number | null) =>
+        patchFormState({ brokerStopSlippagePct }),
+      setBrokerStopTrailingRatchet: (brokerStopTrailingRatchet: boolean) =>
+        patchFormState({ brokerStopTrailingRatchet }),
       setRebalanceCadence: (
         rebalanceCadence: "" | "weekly" | "monthly" | "quarterly",
       ) => patchFormState({ rebalanceCadence }),
@@ -692,6 +700,8 @@ export function watchBotJobConfigToFormValues(
     protectiveStopPrice: config.protective_stop_price ?? 0,
     protectiveTakeProfitPrice: config.protective_take_profit_price ?? 0,
     useBrokerStop: config.use_broker_stop ?? false,
+    brokerStopSlippagePct: config.broker_stop_slippage_pct ?? null,
+    brokerStopTrailingRatchet: config.broker_stop_trailing_ratchet ?? false,
     rebalanceCadence: config.rebalance_cadence ?? "",
     orderPriceType: config.order_price_type === "limit" ? "limit" : "market",
     limitSlippageCapPct: config.limit_slippage_cap_pct ?? 0.5,
@@ -1140,6 +1150,16 @@ const WATCH_BOT_JOB_FORM_FIELD_DESCRIPTORS: WatchBotJobFormFieldDescriptor[] = [
     key: "useBrokerStop",
     label: "브로커 잔류 스톱",
     format: (v) => (v.useBrokerStop ? "사용" : "미사용"),
+  },
+  {
+    key: "brokerStopSlippagePct",
+    label: "증권사 손절 슬리피지 여유",
+    format: (v) => (v.brokerStopSlippagePct ? `${v.brokerStopSlippagePct}%` : "0%"),
+  },
+  {
+    key: "brokerStopTrailingRatchet",
+    label: "증권사 추적 상향 갱신",
+    format: (v) => (v.brokerStopTrailingRatchet ? "사용" : "미사용"),
   },
   {
     key: "rebalanceCadence",

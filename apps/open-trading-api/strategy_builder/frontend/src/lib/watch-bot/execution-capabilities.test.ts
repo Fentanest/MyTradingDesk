@@ -64,6 +64,34 @@ test("broker protection follows server support and is cleared in the saved paylo
   }
 });
 
+test("W3 broker-stop options default off, follow server support and serialize safely", () => {
+  const support = { slicing: true, cancel: true, venue_candidates: [] };
+  const base = { ...configured, useBrokerStop: true, brokerStopSlippagePct: 0.5 as number | null, brokerStopTrailingRatchet: true };
+  const send = (values: Record<string, unknown>) => buildWatchBotJobRequest({ kind: "dry-run", values: values as typeof configured, strategy,
+    params: {}, enabled: false, liveConfirmed: false });
+  const on = normalizeWatchBotExecutionForm(base, { ...support, broker_stop: true });
+  assert.equal(send({ ...base, ...on }).broker_stop_slippage_pct, 0.5);
+  assert.equal(send({ ...base, ...on }).broker_stop_trailing_ratchet, true);
+  // unsupported combination (kis/us, ls/kr, ls/us): cleared, never sent
+  for (const broker_stop of [undefined, false]) {
+    const off = normalizeWatchBotExecutionForm(base, { ...support, broker_stop });
+    assert.equal(off.brokerStopSlippagePct, null);
+    assert.equal(off.brokerStopTrailingRatchet, false);
+    const request = send({ ...base, ...off });
+    assert.equal(request.broker_stop_slippage_pct, null);
+    assert.equal(request.broker_stop_trailing_ratchet, false);
+  }
+  // blank / zero slippage means 0% (null on the wire), ratchet defaults to false
+  const blank = { ...base, brokerStopSlippagePct: null, brokerStopTrailingRatchet: false };
+  assert.equal(send(blank).broker_stop_slippage_pct, null);
+  assert.equal(send({ ...blank, brokerStopSlippagePct: 0 }).broker_stop_slippage_pct, null);
+  assert.equal(send(blank).broker_stop_trailing_ratchet, false);
+  // protection off drops both sub-options
+  const noStop = { ...base, useBrokerStop: false };
+  assert.equal(send(noStop).broker_stop_trailing_ratchet, false);
+  assert.equal(send(noStop).broker_stop_slippage_pct, null);
+});
+
 test("US cancel support: replace_remaining with zero count sends the core default 1; unsupported (ls/us) clears", () => {
   const values = { ...configured, maxCancelReplace: 0, stocks: [{ code: "AAPL", exchange: "NAS", name: "AAPL" }] };
   const supported = normalizeWatchBotExecutionForm(values, { slicing: true, cancel: true, venue_candidates: [] });

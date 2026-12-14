@@ -191,7 +191,7 @@ impl WatchBotManager {
         expected_revision: u64,
         row: &mut WatchBotStockRuntime,
         quantity: u64,
-        price: u64,
+        (trigger, price): (u64, u64),
         venue: &str,
         send: F,
     ) -> Result<
@@ -205,14 +205,14 @@ impl WatchBotManager {
     where
         F: std::future::Future<Output = Result<(String, String), String>>,
     {
-        if quantity == 0 || price == 0 || row.broker_stop_order_no.is_some() {
+        if quantity == 0 || price == 0 || trigger < price || row.broker_stop_order_no.is_some() {
             return Err("보호 주문 수량·가격 미확인".into());
         }
         let mut child = WatchBotBrokerStopIntent {
             id: format!("{}:broker-stop", scope.parent_intent_id),
             created_at: now_rfc3339(),
             quantity,
-            trigger_price: price,
+            trigger_price: trigger,
             limit_price: price,
             venue: venue.to_string(),
             state: State::Pending,

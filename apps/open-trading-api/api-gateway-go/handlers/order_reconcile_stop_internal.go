@@ -405,6 +405,32 @@ type stopCommand struct {
 	Quantity          uint64          `json:"quantity,omitempty"`
 	TriggerPrice      uint64          `json:"trigger_price,omitempty"`
 	LimitPrice        uint64          `json:"limit_price,omitempty"`
+	// W3 ratchet: a dependent cancellation may pre-declare one strictly higher
+	// replacement target. It is fixed at registration, before the cancel is sent.
+	RatchetTrigger uint64 `json:"ratchet_trigger_price,omitempty"`
+	RatchetLimit   uint64 `json:"ratchet_limit_price,omitempty"`
+}
+
+// restoreTarget is the only price pair a restore may place: the cancelled stop's
+// own prices, or the ratchet target declared on that same cancellation.
+func (c stopCommand) restoreTarget() (uint64, uint64) {
+	if c.RatchetTrigger != 0 {
+		return c.RatchetTrigger, c.RatchetLimit
+	}
+	return c.Stop.TriggerPrice, c.Stop.LimitPrice
+}
+
+func restoreMatches(cancel, restore stopCommand) bool {
+	trigger, limit := cancel.restoreTarget()
+	return trigger == restore.TriggerPrice && limit == restore.LimitPrice
+}
+
+func (c stopCommand) validRatchet() bool {
+	if c.RatchetTrigger == 0 && c.RatchetLimit == 0 {
+		return true
+	}
+	return c.Purpose == orderguard.DependentStopCancel && c.Stop != nil &&
+		c.RatchetTrigger > c.Stop.TriggerPrice && c.RatchetLimit > 0 && c.RatchetLimit <= c.RatchetTrigger
 }
 
 type stopObservation struct {
@@ -813,7 +839,7 @@ func (s stopLedger) verifiedCancellation(cmd stopCommand) bool {
 	var pre stopPreflightEvidence
 	return s.readEvidence(cmd.EvidenceRef, &pre) == nil && pre.Proof.Scope == cmd.Scope &&
 		pre.Query.Scope == cmd.Scope && pre.Query.Complete && pre.Proof.Complete && pre.Proof.PossibleQty > 0 &&
-		cmd.Stop != nil && pre.Proof.Stop == *cmd.Stop
+		cmd.Stop != nil && pre.Proof.Stop == *cmd.Stop && cmd.validRatchet()
 }
 
 // A linked operation is registered only when the parent cancellation also
@@ -907,6 +933,9 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 	if cmd.ReattachOf != "" && !s.matchesReattachment(cmd) {
 		return errors.New("unverified stop reattachment")
 	}
+	if !cmd.validRatchet() {
+		return errors.New("invalid stop ratchet target")
+	}
 	switch cmd.Purpose {
 	case orderguard.DependentStopCancel, "orphan_cancel":
 		if !s.verifiedCancellation(cmd) ||
@@ -937,7 +966,7 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 			break
 		}
 		cancel, err := s.read(cmd.CancelOperationID)
-		if err != nil || cancel.Command.Scope != cmd.Scope || cancel.Command.Purpose != orderguard.DependentStopCancel ||
+		if err != nil || cancel.Command.RatchetTrigger != 0 || cancel.Command.Scope != cmd.Scope || cancel.Command.Purpose != orderguard.DependentStopCancel ||
 			!stopObservationMatches(cancel.Observation, cmd.OwnerAck) || cancel.Command.InputEnd == nil ||
 			*cmd.InputEnd > *cancel.Command.InputEnd ||
 			(cancel.ExitOperation != "" && cancel.ExitOperation != cmd.OperationID) {
@@ -972,19 +1001,29 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 			cancel.Command.Purpose != orderguard.DependentStopCancel || cancel.Observation == nil ||
 			cancel.Observation.Decision.Status != "confirmed" || !cancel.Observation.ChildrenComplete ||
 			cancel.Observation.CancelledQty == nil || *cancel.Observation.CancelledQty != cmd.Quantity ||
-			cancel.Command.Stop.TriggerPrice != cmd.TriggerPrice || cancel.Command.Stop.LimitPrice != cmd.LimitPrice ||
+			!restoreMatches(cancel.Command, cmd) ||
 			cancel.Command.Stop.Venue != cmd.Venue {
 			return errors.New("stop restore does not match the cancellation")
 		}
-		exit, err := s.read(cancel.ExitOperation)
-		if err != nil || !stopObservationMatches(&ownerEvidence.Observation, exit.Command.OwnerAck) ||
-			cancel.Observation.FilledQty == nil ||
-			*cancel.Observation.FilledQty != exit.Command.OwnerAck.CumulativeCursor {
-			return errors.New("stop restore owner accounting unavailable")
-		}
-		code, valid := stopNoSend(exit.Receipt)
-		if !valid || (code != "stale_candles" && code != "order_input_expired") {
-			return errors.New("stop restore requires proven stale exit non-submission")
+		if cancel.Command.RatchetTrigger != 0 {
+			// A pre-declared ratchet has no exit decision: the cancel must have
+			// confirmed a zero fill of the whole stop and no exit is linked to it.
+			if cancel.ExitOperation != "" || cancel.Observation.FilledQty == nil || *cancel.Observation.FilledQty != 0 ||
+				ownerEvidence.Observation.FilledQty == nil || *ownerEvidence.Observation.FilledQty != 0 ||
+				ownerEvidence.Observation.CancelledQty == nil || *ownerEvidence.Observation.CancelledQty != cmd.Quantity {
+				return errors.New("stop ratchet restore requires a fully cancelled, unfilled stop")
+			}
+		} else {
+			exit, err := s.read(cancel.ExitOperation)
+			if err != nil || !stopObservationMatches(&ownerEvidence.Observation, exit.Command.OwnerAck) ||
+				cancel.Observation.FilledQty == nil ||
+				*cancel.Observation.FilledQty != exit.Command.OwnerAck.CumulativeCursor {
+				return errors.New("stop restore owner accounting unavailable")
+			}
+			code, valid := stopNoSend(exit.Receipt)
+			if !valid || (code != "stale_candles" && code != "order_input_expired") {
+				return errors.New("stop restore requires proven stale exit non-submission")
+			}
 		}
 		if cmd.Permit.PreviousTerminalAttempt == nil {
 			if cancel.RestoreID != "" || cmd.Permit.ResolvedObservationRevision != cmd.OwnerRevision {
@@ -1143,6 +1182,19 @@ func (s stopLedger) claimAttempt(id, scope string, now time.Time) error {
 			parent, err := s.read(cancelID)
 			if err != nil || parent.Observation == nil {
 				return errors.New("latest stop accounting is unavailable")
+			}
+			if cmd.Permit != nil && parent.Command.RatchetTrigger != 0 {
+				// A pre-declared ratchet has no exit: only a confirmed, fully cancelled,
+				// unfilled stop may claim its one send.
+				obs := parent.Observation
+				if parent.ExitOperation != "" || obs.Decision.Status != "confirmed" || !obs.ChildrenComplete ||
+					obs.FilledQty == nil || *obs.FilledQty != 0 ||
+					obs.CancelledQty == nil || *obs.CancelledQty != cmd.Quantity ||
+					obs.Revision < cmd.OwnerRevision {
+					return errors.New("latest stop accounting is unavailable")
+				}
+				record.Attempted = true
+				return nil
 			}
 			if cmd.Permit != nil {
 				exit, err := s.read(parent.ExitOperation)

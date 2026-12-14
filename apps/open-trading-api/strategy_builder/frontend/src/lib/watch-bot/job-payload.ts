@@ -163,6 +163,11 @@ export function buildWatchBotJobRequest({
         ? values.protectiveTakeProfitPrice
         : null,
     use_broker_stop: values.useBrokerStop,
+    broker_stop_slippage_pct:
+      values.useBrokerStop && values.brokerStopSlippagePct != null && values.brokerStopSlippagePct > 0
+        ? values.brokerStopSlippagePct
+        : null,
+    broker_stop_trailing_ratchet: values.useBrokerStop && values.brokerStopTrailingRatchet,
     rebalance_cadence: values.rebalanceCadence || null,
     order_price_type: values.orderPriceType === "limit" ? "limit" : null,
     limit_slippage_cap_pct:

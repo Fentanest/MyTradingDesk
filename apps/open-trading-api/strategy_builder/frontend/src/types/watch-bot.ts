@@ -148,6 +148,10 @@ export interface WatchBotJobConfig {
   protective_take_profit_price?: number | null;
   /** B2: 브로커 잔류 스톱 사용(진입 시 KIS CNDT_PRIC로 보호스톱 발주, OCO). 기본 false. */
   use_broker_stop?: boolean;
+  /** W3: 증권사 손절 슬리피지 여유(%) — 비움/0 이면 지정가 = 트리거. 0~10. */
+  broker_stop_slippage_pct?: number | null;
+  /** W3: 증권사 추적 상향 갱신(취소→대사 확정→재등록 체인, 정정 TR 미사용). 기본 false. */
+  broker_stop_trailing_ratchet?: boolean;
   /** L4: 리밸런싱 주기 — 신규 진입을 주기 첫 사이클로 제한(가치 포트폴리오). */
   rebalance_cadence?: "weekly" | "monthly" | "quarterly" | null;
   /** B1: 주문 가격 유형 — "market"(기본) | "limit"(슬리피지 캡 마케터블 리밋). */
@@ -963,6 +967,10 @@ export interface UpsertWatchBotJobRequest {
   protective_take_profit_price?: number | null;
   /** B2: 브로커 잔류 스톱 사용(진입 시 KIS CNDT_PRIC로 보호스톱 발주, OCO). 기본 false. */
   use_broker_stop?: boolean;
+  /** W3: 증권사 손절 슬리피지 여유(%) — 비움/0 이면 지정가 = 트리거. 0~10. */
+  broker_stop_slippage_pct?: number | null;
+  /** W3: 증권사 추적 상향 갱신(취소→대사 확정→재등록 체인, 정정 TR 미사용). 기본 false. */
+  broker_stop_trailing_ratchet?: boolean;
   /** L4: 리밸런싱 주기 — 신규 진입을 주기 첫 사이클로 제한(가치 포트폴리오). */
   rebalance_cadence?: "weekly" | "monthly" | "quarterly" | null;
   /** B1: 주문 가격 유형 — "market"(기본) | "limit"(슬리피지 캡 마케터블 리밋). */
