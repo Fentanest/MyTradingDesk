@@ -188,8 +188,17 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 			return false
 		}
 		msgCD := socketJournalKISCode(strings.TrimSpace(toStr(header["msg_cd"])))
-		msg1 := socketJournalRefusalReason(msgCD, toStr(header["rsp_msg"]))
 		rt := probeField(header["rt_cd"])
+		accepted := toStr(header["rsp_cd"]) == registerOK && (rt == "" || rt == "0")
+		msg1 := "ok"
+		if accepted {
+			// Match wsmanager.go's aggregate socket counter so /health sockets[]
+			// stays accurate (subscribed == total, status == "ok") while probe
+			// registrations remain completely isolated from entry_safety and Redis.
+			s.subscribed.Add(1)
+		} else {
+			msg1 = socketJournalRefusalReason(msgCD, toStr(header["rsp_msg"]))
+		}
 		log.Printf("vi-probe ack tr=%s key=%s rt_cd=%s msg_cd=%s", trCd, key, rt, msgCD)
 		if s.socketJournal != nil {
 			event := s.journalEvent("vi_probe_ack")

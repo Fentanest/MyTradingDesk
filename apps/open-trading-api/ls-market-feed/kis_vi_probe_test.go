@@ -104,7 +104,11 @@ func TestD543VIProbeIsReadOnlyForEntrySafety(t *testing.T) {
 		s.prepareKISSafetyRegistration(sub) // writer path must skip probe subs
 	}
 	ack := func(tr, key, rt, msgCD string) {
-		header := map[string]any{"tr_cd": tr, "tr_key": key, "rsp_cd": registerOK, "rsp_msg": "SUBSCRIBE SUCCESS", "rt_cd": rt, "msg_cd": msgCD}
+		rspCD := registerOK
+		if rt != "0" {
+			rspCD = msgCD
+		}
+		header := map[string]any{"tr_cd": tr, "tr_key": key, "rsp_cd": rspCD, "rsp_msg": "SUBSCRIBE SUCCESS", "rt_cd": rt, "msg_cd": msgCD}
 		if err := s.handleFrame(ctx, 1, nil, tr, header, nil, now); err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +161,10 @@ func TestD543VIProbeIsReadOnlyForEntrySafety(t *testing.T) {
 	if len(got["vi_probe_ack"]) != 2 || len(got["vi_probe_frame"]) != 3 {
 		t.Fatalf("journal events: %v", got)
 	}
-	if a := got["vi_probe_ack"][1]; a["rt_cd"] != "1" || a["msg_cd"] != "OPSP0008" || a["vi_probe"] != true {
+	if a := got["vi_probe_ack"][0]; a["rt_cd"] != "0" || a["msg_cd"] != "OPSP0000" || a["msg1"] != "ok" || a["vi_probe"] != true {
+		t.Fatalf("accepted ack = %v", a)
+	}
+	if a := got["vi_probe_ack"][1]; a["rt_cd"] != "1" || a["msg_cd"] != "OPSP0008" || a["msg1"] == "ok" || a["vi_probe"] != true {
 		t.Fatalf("refusal ack = %v", a)
 	}
 	f1, f2 := got["vi_probe_frame"][0], got["vi_probe_frame"][1]
@@ -166,5 +173,75 @@ func TestD543VIProbeIsReadOnlyForEntrySafety(t *testing.T) {
 	}
 	if f2["tr_id"] != "H0UNVIC0" || f2["field_count"] != float64(16) || f2["vi_cls_code"] != "N" || f2["exch_cls_code"] != "2" || f2["tr_key"] != "005930" {
 		t.Fatalf("unified frame = %v", f2)
+	}
+}
+
+func TestIssue159VIProbeAckUpdatesSocketHealthAndJournalMsg1(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := probeShard(t, []string{"005930", "086520"}, 3)
+	s.connected.Store(true)
+	s.socketJournal = startSocketJournal(ctx, Config{SocketJournalDir: filepath.Join(t.TempDir(), "j"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}, "boot", time.Now())
+	dir := s.socketJournal.dir
+	subs := s.registrations()
+	if len(subs) != 7 {
+		t.Fatalf("expected 3 normal + 4 probe = 7 subs, got %d", len(subs))
+	}
+	now := time.Now()
+	for _, sub := range subs {
+		header := map[string]any{
+			"tr_cd": sub.TrCd, "tr_key": sub.TrKey, "rsp_cd": registerOK,
+			"rsp_msg": "SUBSCRIBE SUCCESS", "rt_cd": "0", "msg_cd": "OPSP0000",
+		}
+		if err := s.handleFrame(ctx, 1, nil, sub.TrCd, header, nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statuses := socketStatuses([]*Shard{s})
+	if len(statuses) != 1 {
+		t.Fatalf("statuses = %+v", statuses)
+	}
+	if statuses[0].Subscribed != 7 || statuses[0].Total != 7 || statuses[0].Status != "ok" {
+		t.Fatalf("socket status distorted by probe ACK: %+v", statuses[0])
+	}
+	// A refused probe ACK must not increment subscribed and must keep refusal msg1.
+	beforeRefusal := s.subscribed.Load()
+	refused := map[string]any{
+		"tr_cd": "H0NXVIC0", "tr_key": "005930", "rsp_cd": "OPSP0008",
+		"rsp_msg": "MAX SUBSCRIBE OVER", "rt_cd": "1", "msg_cd": "OPSP0008",
+	}
+	if err := s.handleFrame(ctx, 1, nil, "H0NXVIC0", refused, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if s.subscribed.Load() != beforeRefusal {
+		t.Fatalf("refused probe ACK incremented subscribed: %d -> %d", beforeRefusal, s.subscribed.Load())
+	}
+	s.socketJournal.emit(now, socketJournalEvent{Event: "process_stop", Intentional: true})
+	stopSocketJournalTest(t, s.socketJournal, cancel)
+	paths, _ := filepath.Glob(filepath.Join(dir, "socket-events-*.jsonl"))
+	var acks []map[string]any
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range bytes.Split(bytes.TrimSpace(b), []byte("\n")) {
+			var ev map[string]any
+			if json.Unmarshal(line, &ev) == nil && ev["event"] == "vi_probe_ack" {
+				acks = append(acks, ev)
+			}
+		}
+	}
+	if len(acks) != 5 {
+		t.Fatalf("expected 5 vi_probe_ack events, got %d: %v", len(acks), acks)
+	}
+	for i := 0; i < 4; i++ {
+		if acks[i]["msg1"] != "ok" {
+			t.Fatalf("accepted ack[%d] msg1=%v want ok", i, acks[i]["msg1"])
+		}
+	}
+	if msg, _ := acks[4]["msg1"].(string); msg == "" || msg == "ok" {
+		t.Fatalf("refused ack msg1=%q want refusal classification", msg)
 	}
 }
