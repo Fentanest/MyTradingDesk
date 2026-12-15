@@ -803,6 +803,17 @@ fn value_as_f64(value: Option<&Value>) -> Option<f64> {
 }
 
 pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, String> {
+    builder_policy_document_inner(state, true)
+}
+
+/// #162: 보유 포지션의 보호 청산 전용 런타임용 정책 문서.
+/// `risk`·`watch_bot` 등 위험 규칙은 그대로 fail-closed 검증하고 신규 진입에서만 쓰는
+/// `positionSizing` 만 제외한다.
+pub(crate) fn builder_policy_document_protection_only(state: &Value) -> Result<KisStrategy, String> {
+    builder_policy_document_inner(state, false)
+}
+
+fn builder_policy_document_inner(state: &Value, include_position_sizing: bool) -> Result<KisStrategy, String> {
     let empty = Map::new();
     let risk = state.get("risk").and_then(Value::as_object).unwrap_or(&empty);
     let mut normalized = Map::new();
@@ -840,6 +851,7 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
     // O1: 편집기가 저장한 전략 주문 유형도 정책 문서에 실어야 한다(빠지면 스톱이 조용히 시장가가 된다).
     if let Some(order) = state.get("strategyOrder").filter(|v| !v.is_null()) { doc["strategy"]["order"] = order.clone(); }
     if let Some(watch) = state.get("watchBot") { doc["watch_bot"] = watch.clone(); }
+    if include_position_sizing {
     if let Some(sizing) = state.get("positionSizing").filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true)) {
         // #161 (and R5a/B2-r2): match frontend `serializePositionSizing` (`yamlSerializer.ts`)
         // and the shared contract (`positionSizingError` / `validate_position_sizing`):
@@ -897,6 +909,7 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
             }
         };
         doc["strategy"]["position_sizing"] = ps;
+    }
     }
     let doc = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(doc)

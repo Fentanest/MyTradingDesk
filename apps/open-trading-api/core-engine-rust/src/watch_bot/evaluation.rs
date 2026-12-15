@@ -521,7 +521,7 @@ impl WatchBotManager {
                 && super::fingerprint::job_has_open_exposure(&snapshot) =>
             {
                 let runtime = super::decision::protection_only_runtime(&state, &snapshot.config)
-                    .map_err(|_| err.clone())?;
+                    .map_err(|protect_err| super::fingerprint::format_protection_fallback_error(&err, &protect_err))?;
                 param_error_protection_only = Some(err);
                 runtime
             }
