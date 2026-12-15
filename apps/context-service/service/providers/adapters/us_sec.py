@@ -172,10 +172,12 @@ def _sec_state_path(data_root: str | Path | None = None) -> Path:
     return root / "diagnostics" / "sec-outbound-state.json"
 
 
-def _configured_sec_recovery_gid() -> int:
+def _configured_sec_recovery_gid() -> int | None:
     raw = os.getenv(_SEC_RECOVERY_FILE_GID_ENV, "").strip()
     if not raw:
-        return _SEC_DEFAULT_RECOVERY_FILE_GID
+        if os.geteuid() == 0:
+            return _SEC_DEFAULT_RECOVERY_FILE_GID
+        return None
     try:
         gid = int(raw)
     except ValueError as exc:
@@ -199,7 +201,7 @@ def _secure_sec_artifact(path: Path, *, mode: int = 0o640) -> None:
     if euid != 0 and stat.st_uid != euid:
         return
     gid = _configured_sec_recovery_gid()
-    if stat.st_gid != gid:
+    if gid is not None and stat.st_gid != gid:
         os.chown(path, -1, gid)
     if (stat.st_mode & 0o777) != mode:
         os.chmod(path, mode)
