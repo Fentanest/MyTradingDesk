@@ -841,35 +841,61 @@ pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, Stri
     if let Some(order) = state.get("strategyOrder").filter(|v| !v.is_null()) { doc["strategy"]["order"] = order.clone(); }
     if let Some(watch) = state.get("watchBot") { doc["watch_bot"] = watch.clone(); }
     if let Some(sizing) = state.get("positionSizing").filter(|s| s.get("enabled").and_then(Value::as_bool) == Some(true)) {
-        // R5a/B2-r2: `DEFAULT_POSITION_SIZING` carries `atrPeriod:14, atrMultiplier:2` on every
-        // builder state (including imported `fixed_cash`). Match frontend `serializePositionSizing`:
-        // forward ATR fields only when `basis == atr_risk` and `fixedCash` is absent.
-        let fixed_cash = sizing
+        // #161 (and R5a/B2-r2): match frontend `serializePositionSizing` (`yamlSerializer.ts`)
+        // and the shared contract (`positionSizingError` / `validate_position_sizing`):
+        // - `fixedCash > 0` activates fixed-cash mode using `declaredBasis ?? "fixed_cash"`
+        //   and `declaredValue ?? fixedCash` (no ATR fields).
+        // - `fixedCash` absent / `null` / `0` means no fixed-cash override (UI clears to 0/null);
+        //   forward `basis`/`value`, plus `atr_period`/`atr_multiplier` only for `atr_risk`.
+        // - Negative or non-numeric `fixedCash` stays fail-closed via the parser.
+        let raw_fixed_cash = sizing
             .get("fixedCash")
             .or_else(|| sizing.get("fixed_cash"))
             .filter(|v| !v.is_null());
-        let is_atr_risk = fixed_cash.is_none()
-            && sizing
-                .get("basis")
-                .and_then(Value::as_str)
-                .and_then(crate::parser::normalization::canonical_sizing_basis)
-                == Some("atr_risk");
-        let mut ps = serde_json::json!({
-            "basis": sizing.get("basis"), "value": sizing.get("value"),
-            "fixed_cash": fixed_cash,
-        });
-        if is_atr_risk {
-            ps["atr_period"] = sizing
-                .get("atrPeriod")
-                .or_else(|| sizing.get("atr_period"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            ps["atr_multiplier"] = sizing
-                .get("atrMultiplier")
-                .or_else(|| sizing.get("atr_multiplier"))
-                .cloned()
-                .unwrap_or(Value::Null);
-        }
+        let ps = match raw_fixed_cash {
+            Some(fc) if fc.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) => {
+                let basis = sizing
+                    .get("declaredBasis")
+                    .or_else(|| sizing.get("declared_basis"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("fixed_cash".into()));
+                let value = sizing
+                    .get("declaredValue")
+                    .or_else(|| sizing.get("declared_value"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| fc.clone());
+                serde_json::json!({ "basis": basis, "value": value, "fixed_cash": fc })
+            }
+            Some(fc) if fc.as_f64() != Some(0.0) => serde_json::json!({
+                "basis": sizing.get("basis"), "value": sizing.get("value"),
+                "fixed_cash": fc,
+            }),
+            _ => {
+                let is_atr_risk = sizing
+                    .get("basis")
+                    .and_then(Value::as_str)
+                    .and_then(crate::parser::normalization::canonical_sizing_basis)
+                    == Some("atr_risk");
+                let mut ps = serde_json::json!({
+                    "basis": sizing.get("basis"), "value": sizing.get("value"),
+                });
+                if is_atr_risk {
+                    ps["atr_period"] = sizing
+                        .get("atrPeriod")
+                        .or_else(|| sizing.get("atr_period"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    ps["atr_multiplier"] = sizing
+                        .get("atrMultiplier")
+                        .or_else(|| sizing.get("atr_multiplier"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                }
+                ps
+            }
+        };
         doc["strategy"]["position_sizing"] = ps;
     }
     let doc = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

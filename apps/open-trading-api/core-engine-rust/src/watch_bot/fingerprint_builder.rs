@@ -98,9 +98,18 @@ pub(super) fn document(s: &Value) -> Result<Value, String> {
     strategy["candlesticks"] = candles.into();
     let sizing = &s["positionSizing"];
     if sizing["enabled"] == true {
-        if sizing["fixedCash"].as_f64().is_some_and(|n| n > 0.0) {
-            strategy["position_sizing"] = json!({"basis": sizing.get("declaredBasis").unwrap_or(&json!("fixed_cash")), "value": sizing.get("declaredValue").unwrap_or(&sizing["fixedCash"]), "fixed_cash": sizing["fixedCash"]});
-        } else if sizing["value"].as_f64().is_some_and(|n| n > 0.0) { strategy["position_sizing"] = fields(sizing, "basis value"); }
+        if sizing["fixedCash"].as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
+            let basis = sizing.get("declaredBasis").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!("fixed_cash"));
+            let value = sizing.get("declaredValue").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| sizing["fixedCash"].clone());
+            strategy["position_sizing"] = json!({"basis": basis, "value": value, "fixed_cash": sizing["fixedCash"]});
+        } else if sizing["value"].as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
+            let mut ps = fields(sizing, "basis value");
+            if sizing["basis"].as_str().and_then(crate::parser::normalization::canonical_sizing_basis) == Some("atr_risk") {
+                if let Some(p) = sizing.get("atrPeriod").filter(|v| !v.is_null()) { ps["atr_period"] = p.clone(); }
+                if let Some(m) = sizing.get("atrMultiplier").filter(|v| !v.is_null()) { ps["atr_multiplier"] = m.clone(); }
+            }
+            strategy["position_sizing"] = ps;
+        }
     }
     // O1: 전략 주문 유형은 실행 의미를 바꾸므로 지문에 들어간다(생략 = 키 없음, 기존 지문 불변).
     if !s["strategyOrder"].is_null() { strategy["order"] = s["strategyOrder"].clone(); }
