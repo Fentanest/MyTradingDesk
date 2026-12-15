@@ -218,17 +218,18 @@ pub(super) fn resolve_job_runtime(
     Err("전략을 고르세요".to_string())
 }
 
-/// 전략 파라미터 오류(오타 키·타입 오류)로 `resolve_job_runtime` 이 실패한 작업의 보호 전용 런타임.
-/// 위험 정책(손절·익절·트레일링·본전·강제청산)만 해석하고 진입·청산 조건은 비운다.
+/// 전략 파라미터·진입 크기 오류로 `resolve_job_runtime` 이 실패한 작업의 보호 전용 런타임.
+/// 위험 정책(손절·익절·트레일링·본전·강제청산)만 해석하고 진입·청산 조건과 `position_sizing` 은 비운다.
 /// 보유 포지션의 보호 청산을 이어 가기 위한 것이며 신규 진입은 만들지 않는다.
 pub(super) fn protection_only_runtime(
     state: &EngineState,
     config: &WatchBotJobConfig,
 ) -> Result<ResolvedJobRuntime, String> {
     let doc = if let Some(builder_state) = &config.builder_state {
-        crate::graph_runtime::model::builder_policy_document(builder_state)?
+        crate::graph_runtime::model::builder_policy_document_protection_only(builder_state)?
     } else if !config.strategy_id.trim().is_empty() {
-        load_job_strategy_doc(state, config)?
+        let raw = load_job_strategy_raw(state, config)?;
+        crate::parser::parse_yaml_str_protection_only(&raw).map_err(|err| err.to_string())?
     } else {
         return Err("전략을 고르세요".to_string());
     };
@@ -238,7 +239,7 @@ pub(super) fn protection_only_runtime(
     risk.policy = policy;
     Ok(ResolvedJobRuntime::Legacy {
         entry: None, trading: None, exit: None, risk,
-        position_sizing: crate::graph_runtime::model::validate_position_sizing(&doc)?,
+        position_sizing: None,
     })
 }
 

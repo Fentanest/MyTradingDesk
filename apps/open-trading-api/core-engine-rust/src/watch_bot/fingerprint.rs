@@ -180,6 +180,7 @@ pub(super) fn halt_buying_for_duplicate(job: &mut WatchBotPersistedJob) {
 pub(super) fn is_strategy_param_validation_error(err: &str) -> bool {
     err.starts_with("UNKNOWN_EXECUTION_KEY:") || err.starts_with("INDICATOR_PARAMETER_INVALID:")
         || err.starts_with("INDICATOR_SOURCE_INVALID:") || err.starts_with("INDICATOR_SOURCE_CYCLE:")
+        || err.starts_with("POSITION_SIZING_INVALID:")
 }
 
 pub(super) fn job_has_open_exposure(job: &WatchBotPersistedJob) -> bool {

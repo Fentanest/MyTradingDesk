@@ -544,6 +544,19 @@ pub fn parse_yaml_str(text: &str) -> Result<KisStrategy, Box<dyn Error>> {
     Ok(strategy)
 }
 
+/// #162: 보유 포지션의 보호 청산 전용 런타임용 파서.
+/// 신규 매수에서만 쓰는 `strategy.position_sizing` 만 제거한 뒤 정규화·파싱하며,
+/// `risk.*`·`watch_bot.*` 등 위험 정책 오류는 그대로 fail-closed 로 거절한다.
+pub(crate) fn parse_yaml_str_protection_only(text: &str) -> Result<KisStrategy, Box<dyn Error>> {
+    let mut value: YamlValue = serde_yaml::from_str(text)?;
+    if let Some(strategy) = value.get_mut("strategy").and_then(YamlValue::as_mapping_mut) {
+        strategy.remove(YamlValue::String("position_sizing".into()));
+    }
+    normalization::normalize_document(&mut value)?;
+    let strategy: KisStrategy = serde_yaml::from_value(value)?;
+    Ok(strategy)
+}
+
 /// Serialize the AST back to YAML — used by the strategy builder export
 /// pipeline. Round-trips with `parse_yaml_str`.
 pub fn to_yaml_str(strategy: &KisStrategy) -> Result<String, Box<dyn Error>> {

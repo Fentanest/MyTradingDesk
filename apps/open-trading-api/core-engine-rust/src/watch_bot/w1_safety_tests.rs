@@ -412,6 +412,41 @@ async fn w1_w8a_dry_run_stale_candles_block_quote_protection_sell() {
     h.server.abort();
 }
 
+/// WTS #162 safety (a)+(c): `POSITION_SIZING_INVALID` protection-only mode still enforces the
+/// stale-candle guard — a STALE bar blocks protective SELL (0 fills, 0 BUYs, no cooldown),
+/// while the FRESH-bar control executes the protective SELL (1 SELL fill, 0 BUYs).
+#[tokio::test]
+async fn issue_162_protection_only_invalid_sizing_blocks_stale_bars_and_fills_on_fresh_bars() {
+    let bad_sizing = || serde_json::json!({
+        "config": {"builder_state": {"positionSizing": {"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": -100}}}
+    });
+    // Fresh-bar control: enters protection-only, fills protective SELL, 0 BUYs.
+    let fresh = harness(Some(90.0)).await;
+    *fresh.quote.lock().unwrap() = Some(90.0); // below the 95 stop
+    let after_fresh = run(&fresh, job("w162-fresh", "buy", bad_sizing())).await;
+    assert_eq!(after_fresh.runtime.buy_halt.as_ref().map(|h| h.reason.as_str()), Some("STRATEGY_PARAM_INVALID_PROTECTION_ONLY"));
+    assert!(after_fresh.runtime.last_error.as_deref().is_some_and(|e| e.contains("POSITION_SIZING_INVALID")), "{:?}", after_fresh.runtime.last_error);
+    assert_eq!(after_fresh.fills.len(), 1, "fresh control must execute protective SELL: {:?}", after_fresh.events);
+    assert_eq!(after_fresh.fills[0].side, "SELL");
+    assert!(after_fresh.fills.iter().all(|f| f.side != "BUY"), "protection-only must emit 0 BUYs");
+    assert_eq!(fresh.non_get.load(Ordering::SeqCst), 0);
+    fresh.server.abort();
+
+    // Stale-bar case: enters protection-only, MUST block even protective SELL.
+    let stale = harness(None).await;
+    *stale.quote.lock().unwrap() = Some(90.0); // below the 95 stop
+    let after_stale = run(&stale, job("w162-stale", "buy", bad_sizing())).await;
+    assert_eq!(after_stale.runtime.buy_halt.as_ref().map(|h| h.reason.as_str()), Some("STRATEGY_PARAM_INVALID_PROTECTION_ONLY"));
+    assert!(after_stale.runtime.last_error.as_deref().is_some_and(|e| e.contains("POSITION_SIZING_INVALID")), "{:?}", after_stale.runtime.last_error);
+    assert!(after_stale.fills.is_empty(), "stale bar must block protective SELL in protection-only: {:?}", after_stale.events);
+    assert_eq!(after_stale.runtime.total_dry_runs, 0);
+    assert!(after_stale.stocks[0].last_attempt_at.is_none(), "blocked attempt must not start cooldown");
+    assert_eq!(after_stale.stocks[0].last_order_status.as_deref(), Some("stale_candles"));
+    assert!(after_stale.events.iter().any(|e| e.dry_run && e.message.contains("봉 신선도 미확인")), "{:?}", after_stale.events);
+    assert_eq!(stale.non_get.load(Ordering::SeqCst), 0);
+    stale.server.abort();
+}
+
 // S2 safety tests reuse this module's mock harness.
 pub(super) fn job_for_s2(id: &str, risk: serde_json::Value, graph_state: serde_json::Value) -> WatchBotPersistedJob {
     let mut v = serde_json::json!({

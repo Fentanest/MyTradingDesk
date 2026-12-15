@@ -18,6 +18,7 @@ enum Equity {
     Stale,
 }
 
+#[derive(Debug)]
 struct Outcome {
     job: WatchBotPersistedJob,
     order_posts: usize,
@@ -31,7 +32,7 @@ async fn cycle(equity: Equity, held_first: bool, protective_sell: bool) -> Outco
     cycle_with(equity, held_first, protective_sell, |_| ()).await
 }
 
-async fn cycle_with(equity: Equity, held_first: bool, protective_sell: bool, mutate: impl FnOnce(&mut Value)) -> Outcome {
+async fn cycle_with_result(equity: Equity, held_first: bool, protective_sell: bool, mutate: impl FnOnce(&mut Value)) -> Result<Outcome, (String, usize)> {
     let _consent = super::super::tests::MockLiveConsent::enable();
     let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let at = instant("2026-11-12T01:05:30Z");
@@ -147,13 +148,20 @@ async fn cycle_with(equity: Equity, held_first: bool, protective_sell: bool, mut
     workspace.kill_switch = false;
     workspace.jobs.push(job);
     super::tests::install_fixture_workspace(&manager, workspace).await;
-    super::super::history::TEST_CANDLE_NOW
+    let eval_res = super::super::history::TEST_CANDLE_NOW
         .scope(at, manager.evaluate_job_once(state.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "eq127"))
-        .await
-        .unwrap();
+        .await;
     let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs[0].clone();
     server.abort();
-    Outcome { job, order_posts: order_posts.load(Ordering::SeqCst), other_posts: other_posts.load(Ordering::SeqCst) }
+    let posts = order_posts.load(Ordering::SeqCst);
+    match eval_res {
+        Ok(()) => Ok(Outcome { job, order_posts: posts, other_posts: other_posts.load(Ordering::SeqCst) }),
+        Err(err) => Err((err, posts)),
+    }
+}
+
+async fn cycle_with(equity: Equity, held_first: bool, protective_sell: bool, mutate: impl FnOnce(&mut Value)) -> Outcome {
+    cycle_with_result(equity, held_first, protective_sell, mutate).await.unwrap()
 }
 
 fn row<'a>(job: &'a WatchBotPersistedJob, code: &str) -> &'a WatchBotStockRuntime {
@@ -257,6 +265,103 @@ async fn revalidate_restart_param_typo_keeps_held_job_in_protection_only_and_sto
     assert!(!flat.config.enabled);
     assert_eq!(flat.runtime.status, "error");
     assert!(flat.runtime.last_error.as_deref().unwrap().contains("UNKNOWN_EXECUTION_KEY"));
+}
+
+/// WTS #162: 보유 포지션이 있는 작업의 `position_sizing` 오류(빌더·YAML 모두)는 보호 전용
+/// 런타임으로 전환해 신규 매수 0건·보호 청산 계속을 유지하고, 위험 규칙 자체 오류
+/// (`RISK_FIELD_INVALID`·`RISK_POLICY_UNRESOLVED`)는 fail-closed 를 유지한다.
+#[tokio::test]
+async fn issue_162_invalid_position_sizing_keeps_protection_only_and_risk_errors_stay_fail_closed() {
+    use sha2::{Digest, Sha256};
+
+    // 1. Builder-state `POSITION_SIZING_INVALID` (negative fixedCash, declaredBasis=atr_risk+fixedCash):
+    //    protective SELL fills on held 005930, 0 new BUYs on unheld 000660, error surfaced.
+    for (label, bad_ps) in [
+        ("builder-neg-fc", json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": -100})),
+        ("builder-atr-fc", json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": 2_000_000, "declaredBasis": "atr_risk", "declaredValue": 1})),
+    ] {
+        let out = cycle_with(Equity::Unknown, true, true, |value| {
+            value["config"]["builder_state"]["positionSizing"] = bad_ps;
+        }).await;
+        assert_eq!(out.order_posts, 1, "{label}: 보호 매도 1건: {:?} {:?}", out.job.runtime.last_error, out.job.events);
+        assert_eq!(out.job.fills.iter().filter(|f| f.side == "SELL" && !f.is_broker_stop_ledger).count(), 1, "{label}");
+        assert!(out.job.fills.iter().all(|f| f.side != "BUY" || f.id == "owned"), "{label}: 신규 매수 0건");
+        assert!(out.job.runtime.last_error.as_deref().is_some_and(|e| e.contains("POSITION_SIZING_INVALID")), "{label}: {:?}", out.job.runtime.last_error);
+        assert_eq!(out.job.runtime.buy_halt.as_ref().map(|h| h.reason.as_str()), Some("STRATEGY_PARAM_INVALID_PROTECTION_ONLY"), "{label}");
+    }
+
+    // 2. YAML strategy snapshot `POSITION_SIZING_INVALID`:
+    //    protective SELL fills on held 005930, 0 new BUYs on unheld 000660, error surfaced.
+    for (label, ps_yaml) in [
+        ("yaml-neg-fc", "  position_sizing:\n    fixed_cash: -100\n"),
+        ("yaml-atr-fc", "  position_sizing:\n    basis: atr_risk\n    value: 1\n    atr_period: 14\n    atr_multiplier: 2\n    fixed_cash: 1000\n"),
+    ] {
+        let raw = format!(
+            "version: \"1.2\"\nmetadata:\n  name: bad-sizing\nstrategy:\n  id: bad-sizing\n{ps_yaml}  entry:\n    logic: AND\n    conditions:\n      - indicator: close\n        operator: greater_than\n        value: 0\nrisk:\n  stop_loss:\n    enabled: true\n    percent: 2\n    basis: equity_pct\n"
+        );
+        let hash = hex::encode(Sha256::digest(raw.as_bytes()));
+        let out = cycle_with(Equity::Unknown, true, true, |value| {
+            value["config"]["strategy_kind"] = json!("yaml");
+            value["config"]["strategy_id"] = json!("bad-sizing");
+            value["config"]["builder_state"] = json!(null);
+            value["config"]["strategy_snapshot_yaml"] = json!(raw);
+            value["config"]["strategy_snapshot_sha256"] = json!(hash);
+        }).await;
+        assert_eq!(out.order_posts, 1, "{label}: YAML 보호 매도 1건: {:?} {:?}", out.job.runtime.last_error, out.job.events);
+        assert_eq!(out.job.fills.iter().filter(|f| f.side == "SELL" && !f.is_broker_stop_ledger).count(), 1, "{label}");
+        assert!(out.job.fills.iter().all(|f| f.side != "BUY" || f.id == "owned"), "{label}: 신규 매수 0건");
+        assert!(out.job.runtime.last_error.as_deref().is_some_and(|e| e.contains("POSITION_SIZING_INVALID")), "{label}: {:?}", out.job.runtime.last_error);
+        assert_eq!(out.job.runtime.buy_halt.as_ref().map(|h| h.reason.as_str()), Some("STRATEGY_PARAM_INVALID_PROTECTION_ONLY"), "{label}");
+    }
+
+    // 3. Safety (b): Risk-rule errors (`RISK_FIELD_INVALID`, `RISK_POLICY_UNRESOLVED`) stay fail-closed
+    //    even with an open holding — never enter protection-only, 0 orders posted.
+    let (err_risk_field, posts_rf) = cycle_with_result(Equity::Unknown, true, true, |value| {
+        value["config"]["builder_state"]["risk"]["stopLoss"] = json!({"enabled": true, "percent": -5});
+    }).await.unwrap_err();
+    assert!(err_risk_field.contains("RISK_FIELD_INVALID"), "{err_risk_field}");
+    assert_eq!(posts_rf, 0, "RISK_FIELD_INVALID must not post any order");
+
+    let (err_risk_policy, posts_rp) = cycle_with_result(Equity::Unknown, true, true, |value| {
+        value["config"]["allow_overnight"] = json!(false);
+        value["config"]["builder_state"]["risk"]["entryWindow"] = json!({"enabled": true, "allowOvernight": false});
+    }).await.unwrap_err();
+    assert!(err_risk_policy.contains("RISK_POLICY_UNRESOLVED"), "{err_risk_policy}");
+    assert_eq!(posts_rp, 0, "RISK_POLICY_UNRESOLVED must not post any order");
+
+    // 4. `revalidate_restart`: `POSITION_SIZING_INVALID` keeps held job in protection-only and
+    //    disables flat job; `RISK_FIELD_INVALID` disables even a held job.
+    let test_temp = root();
+    let state = EngineState { data_root: test_temp.path().to_string_lossy().into_owned(), ..Default::default() };
+    let make_job = |id: &str, qty: u64, bs: Value| -> WatchBotPersistedJob {
+        serde_json::from_value(json!({
+            "config":{"id":id,"name":id,"strategy_name":id,"strategy_kind":"graph","enabled":true,"dry_run":false,
+                "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J","signal_timeframe":"1d",
+                "allow_overnight":true,"auto_sell":true,"created_at":id,"stocks":[{"code":"005930"}],"builder_state":bs},
+            "stocks":[{"code":"005930","strategy_qty":qty}]
+        })).unwrap()
+    };
+    let graph = json!({"graph":{"entryTrigger":"bar_close","nodes":[
+        {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+        {"id":"buy","kind":"action","data":{"action":"buy"}}],
+        "edges":[{"source":"trigger","target":"buy"}]}});
+    let bad_sizing_bs = json!({"risk":{"stopLoss":{"enabled":true,"percent":5}},
+        "positionSizing":{"enabled":true,"basis":"equity_pct","value":10,"fixedCash":-100},"algorithm":graph});
+    let bad_risk_bs = json!({"risk":{"stopLoss":{"enabled":true,"percent":-5}},"algorithm":graph});
+    let mut jobs = vec![
+        make_job("held-sizing", 10, bad_sizing_bs.clone()),
+        make_job("flat-sizing", 0, bad_sizing_bs),
+        make_job("held-risk", 10, bad_risk_bs),
+    ];
+    assert!(super::super::fingerprint::revalidate_restart(&state, &mut jobs));
+    assert!(jobs[0].config.enabled);
+    assert_eq!(jobs[0].runtime.buy_halt.as_ref().unwrap().reason, "STRATEGY_PARAM_INVALID_PROTECTION_ONLY");
+    assert!(jobs[0].runtime.last_error.as_deref().unwrap().contains("POSITION_SIZING_INVALID"));
+    assert!(!jobs[1].config.enabled);
+    assert_eq!(jobs[1].runtime.status, "error");
+    assert!(jobs[1].runtime.last_error.as_deref().unwrap().contains("POSITION_SIZING_INVALID"));
+    assert!(!jobs[2].config.enabled, "held job with RISK_FIELD_INVALID must fail-closed");
+    assert_eq!(jobs[2].runtime.status, "error");
 }
 
 // ---------------------------------------------------------------------------
