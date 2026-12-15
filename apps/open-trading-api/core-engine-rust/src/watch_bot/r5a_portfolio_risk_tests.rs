@@ -454,3 +454,81 @@ fn n9_usd_atr_risk_uses_ledger_scale_and_reserve_never_panics() {
     assert!(cash_reserve_amount(u64::MAX, 99.999999999999999) <= u64::MAX);
     assert_eq!(cash_reserve_amount(u64::MAX, 100.0), u64::MAX);
 }
+
+#[test]
+fn issue_161_builder_policy_document_aligns_fixed_cash_zero_and_declared_basis() {
+    use crate::graph_runtime::model::{builder_policy_document, validate_position_sizing, PositionSizingRule};
+
+    let root = crate::test_temp::TestTempDir::new("issue161-sizing-align");
+    let engine = crate::series_fetch::tests::n7f_test_state(root.path(), "http://127.0.0.1:1");
+    let graph = json!({"graph": {"entryTrigger": "bar_close", "nodes": [
+        {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+        {"id": "buy", "kind": "action", "data": {"action": "buy"}}],
+        "edges": [{"source": "trigger", "target": "buy"}]}});
+    let state_with = |sizing: Value| json!({"algorithm": graph, "positionSizing": sizing});
+
+    // 1. `fixedCash: 0` means no fixed-cash override (matches frontend `serializePositionSizing`):
+    //    `equity_pct` drops default ATR fields and resolves; `atr_risk` forwards ATR fields and resolves.
+    let zero_eq = state_with(json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": 0, "atrPeriod": 14, "atrMultiplier": 2}));
+    let doc_eq = builder_policy_document(&zero_eq).expect("fixedCash:0 + equity_pct must pass");
+    assert_eq!(validate_position_sizing(&doc_eq), Ok(Some(PositionSizingRule::EquityPct(10.0))));
+    let cfg_eq = job(json!({"strategy_kind": "graph", "market_session": "J", "signal_timeframe": "1d", "builder_state": zero_eq}));
+    assert_eq!(workspace::effective_policy_view(&engine, &cfg_eq).error, None);
+    assert!(decision::resolve_job_runtime(&engine, &cfg_eq).is_ok());
+
+    let zero_atr = state_with(json!({"enabled": true, "basis": "atr_risk", "value": 1, "fixedCash": 0, "atrPeriod": 14, "atrMultiplier": 2}));
+    let doc_atr = builder_policy_document(&zero_atr).expect("fixedCash:0 + atr_risk must pass");
+    assert_eq!(
+        validate_position_sizing(&doc_atr),
+        Ok(Some(PositionSizingRule::AtrRisk { value_pct: 1.0, atr_period: 14, atr_multiplier: 2.0 }))
+    );
+    let cfg_atr = job(json!({"strategy_kind": "graph", "market_session": "J", "signal_timeframe": "1d", "builder_state": zero_atr}));
+    assert!(decision::resolve_job_runtime(&engine, &cfg_atr).is_ok());
+
+    // 2. `fixedCash > 0` with stale `basis: "atr_risk"` and no `declaredBasis`: matches frontend
+    //    `{ basis: declaredBasis ?? "fixed_cash", value: declaredValue ?? fixedCash, fixed_cash }`.
+    let switched = state_with(json!({"enabled": true, "basis": "atr_risk", "value": 1, "fixedCash": 2_000_000, "atrPeriod": 14, "atrMultiplier": 2}));
+    let doc_sw = builder_policy_document(&switched).expect("fixedCash>0 without declaredBasis must not leak atr_risk");
+    assert_eq!(validate_position_sizing(&doc_sw), Ok(Some(PositionSizingRule::FixedCash(2_000_000.0))));
+    let ps_sw = doc_sw.strategy.position_sizing.as_ref().unwrap();
+    assert_eq!(ps_sw.basis.as_deref(), Some("fixed_cash"));
+    assert_eq!(ps_sw.value, Some(2_000_000.0));
+    let cfg_sw = job(json!({"strategy_kind": "graph", "market_session": "J", "signal_timeframe": "1d", "builder_state": switched}));
+    assert!(decision::resolve_job_runtime(&engine, &cfg_sw).is_ok());
+
+    // 3. `fixedCash > 0` with explicit `declaredBasis`/`declaredValue`: preserved for both valid
+    //    (`cash_pct`) and invalid (`atr_risk` + `fixed_cash`) shared-contract outcomes.
+    let declared_ok = state_with(json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": 2_000_000, "declaredBasis": "cash_pct", "declaredValue": 30}));
+    let doc_decl = builder_policy_document(&declared_ok).expect("declaredBasis=cash_pct + fixedCash must pass");
+    assert_eq!(validate_position_sizing(&doc_decl), Ok(Some(PositionSizingRule::FixedCash(2_000_000.0))));
+    let ps_decl = doc_decl.strategy.position_sizing.as_ref().unwrap();
+    assert_eq!(ps_decl.basis.as_deref(), Some("cash_pct"));
+    assert_eq!(ps_decl.value, Some(30.0));
+
+    let declared_bad = state_with(json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": 2_000_000, "declaredBasis": "atr_risk", "declaredValue": 1}));
+    let err_decl = builder_policy_document(&declared_bad).unwrap_err();
+    assert!(err_decl.contains("POSITION_SIZING_INVALID: strategy.position_sizing.fixed_cash"), "{err_decl}");
+
+    // 4. Negative `fixedCash` stays fail-closed.
+    let neg_fc = state_with(json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": -100}));
+    let err_neg = builder_policy_document(&neg_fc).unwrap_err();
+    assert!(err_neg.contains("POSITION_SIZING_INVALID: strategy.position_sizing.fixed_cash"), "{err_neg}");
+
+    // 5. Pre-save import validation (`validate_import_builder_state`, called by UI `checkStrategyImport`)
+    //    surfaces the exact same accept/reject reasons before saving.
+    assert!(crate::strategy_import_validate::validate_import_builder_state(&zero_eq).valid);
+    assert!(crate::strategy_import_validate::validate_import_builder_state(&zero_atr).valid);
+    assert!(crate::strategy_import_validate::validate_import_builder_state(&switched).valid);
+    assert!(crate::strategy_import_validate::validate_import_builder_state(&declared_ok).valid);
+    let rep_decl_bad = crate::strategy_import_validate::validate_import_builder_state(&declared_bad);
+    assert!(!rep_decl_bad.valid && rep_decl_bad.errors.iter().any(|e| e.contains("POSITION_SIZING_INVALID: strategy.position_sizing.fixed_cash")), "{:?}", rep_decl_bad.errors);
+    let rep_neg = crate::strategy_import_validate::validate_import_builder_state(&neg_fc);
+    assert!(!rep_neg.valid && rep_neg.errors.iter().any(|e| e.contains("POSITION_SIZING_INVALID: strategy.position_sizing.fixed_cash")), "{:?}", rep_neg.errors);
+
+    // 6. `fingerprint_builder::document` forwards ATR params and handles null `declaredBasis`.
+    let fp_atr = super::fingerprint_builder::document(&zero_atr).unwrap();
+    assert_eq!(fp_atr["strategy"]["position_sizing"], json!({"basis": "atr_risk", "value": 1, "atr_period": 14, "atr_multiplier": 2}));
+    let null_decl = state_with(json!({"enabled": true, "basis": "atr_risk", "value": 1, "fixedCash": 2_000_000, "declaredBasis": null, "declaredValue": null}));
+    let fp_null = super::fingerprint_builder::document(&null_decl).unwrap();
+    assert_eq!(fp_null["strategy"]["position_sizing"], json!({"basis": "fixed_cash", "value": 2_000_000, "fixed_cash": 2_000_000}));
+}

@@ -1233,3 +1233,148 @@ async fn stock_forming_v0_to_first_trade_same_ts_and_index_closed_v0() {
     }).await;
     assert_eq!([closed, forming], unchanged);
 }
+
+/// #161 (R5a R2-N2): in the real `evaluate_job_once` mixed-candle cycle (`primary_forming = true`,
+/// so `signal_candles` carries today's forming bar), both `atr_risk` and `volatility_target`
+/// sizing MUST read only confirmed bars (`closed_signal_candles`). An extreme forming bar must
+/// leave the filled BUY quantity identical to the confirmed-bar formula.
+#[tokio::test]
+async fn issue_161_mixed_cycle_atr_risk_and_volatility_target_exclude_forming_bar() {
+    use super::super::portfolio_risk::{atr_risk_quantity, volatility_target_quantity, MinuteSessionSpan};
+    use super::super::*;
+    use axum::{Json, Router};
+    use crate::c1_preparation::observation::{source_key, Anchor, Anchors, SourceIdentity};
+    use serde_json::json;
+
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
+    let at = instant("2026-11-12T01:05:30Z"); // 10:05:30 KST — 20261112 is today's forming bar.
+
+    // 8 confirmed daily bars (all strictly prior to 20261112) with deterministic range and returns.
+    let closed_bars: [(&str, f64, f64, f64, f64); 8] = [
+        ("20261102", 1000.0, 1020.0, 980.0, 1000.0),
+        ("20261103", 1000.0, 1040.0, 990.0, 1020.0),
+        ("20261104", 1020.0, 1050.0, 980.0, 995.0),
+        ("20261105", 995.0, 1060.0, 990.0, 1040.0),
+        ("20261106", 1040.0, 1065.0, 985.0, 1005.0),
+        ("20261109", 1005.0, 1055.0, 975.0, 1035.0),
+        ("20261110", 1035.0, 1070.0, 985.0, 1010.0),
+        ("20261111", 1010.0, 1060.0, 980.0, 1045.0),
+    ];
+    let closed_candles: Vec<Candle> = closed_bars.iter().enumerate()
+        .map(|(i, (_, o, h, l, c))| Candle::new(i as i64 * 86_400, *o, *h, *l, *c, 100.0))
+        .collect();
+    let expected_atr = atr_risk_quantity(&closed_candles, 10_000_000, 1.0, 3, 2.0, WatchBotMoney::KRW).unwrap();
+    let expected_vol = volatility_target_quantity(&closed_candles, expected_atr, "1d", 15.0, 3, 1.0, MinuteSessionSpan::Regular).unwrap().quantity;
+    assert!(expected_vol > 0 && expected_vol < expected_atr, "volatility scaling must be active: {expected_atr} -> {expected_vol}");
+
+    // Verify that leaking the extreme forming bar WOULD change both formulas.
+    let extreme_forming = ("20261112", 1045.0, 5000.0, 100.0, 3000.0);
+    let normal_forming = ("20261112", 1045.0, 1060.0, 1030.0, 1050.0);
+    let mut polluted = closed_candles.clone();
+    polluted.push(Candle::new(8 * 86_400, extreme_forming.1, extreme_forming.2, extreme_forming.3, extreme_forming.4, 100.0));
+    let leaked_atr = atr_risk_quantity(&polluted, 10_000_000, 1.0, 3, 2.0, WatchBotMoney::KRW).unwrap();
+    let leaked_vol = volatility_target_quantity(&polluted, expected_atr, "1d", 15.0, 3, 1.0, MinuteSessionSpan::Regular).unwrap().quantity;
+    assert_ne!(leaked_atr, expected_atr, "extreme forming bar must perturb ATR if leaked");
+    assert_ne!(leaked_vol, expected_vol, "extreme forming bar must perturb volatility_target if leaked");
+
+    // 005930 gets normal forming bar; 000660 gets extreme forming bar (live quote stays 1000 for both).
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
+        let closed_bars = closed_bars;
+        async move {
+            Json(match request.uri().path() {
+                "/api/markets/realtime/prices" => json!({"quotes": (["005930", "000660"].map(|code|
+                    json!({"code": code, "price": 1000, "recv_ts": Utc::now().timestamp_millis()})))}),
+                path if path.starts_with("/internal/candle-ingestion/history-cache/") => {
+                    let code = path.rsplit('/').next().unwrap();
+                    let url = reqwest::Url::parse(&format!("http://fixture{}", request.uri())).unwrap();
+                    let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+                    let forming = if code == "000660" { extreme_forming } else { normal_forming };
+                    let mut rows = vec![forming];
+                    rows.extend(closed_bars.iter().rev().copied());
+                    let rows = rows.into_iter()
+                        .filter(|(date, ..)| (query["from"].as_str()..=query["to"].as_str()).contains(date))
+                        .map(|(date, o, h, l, c)| json!({"stck_bsop_date": date, "stck_oprc": o, "stck_hgpr": h,
+                            "stck_lwpr": l, "stck_clpr": c, "acml_vol": 100}))
+                        .collect::<Vec<_>>();
+                    json!({"rt_cd": "0", "output2": rows})
+                }
+                _ => json!({}),
+            })
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+    let kind = WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
+    let mut workspace = empty_workspace("fixture", "prod", kind);
+    workspace.kill_switch = false;
+
+    let cases = [
+        ("atr-normal", "005930", false, expected_atr),
+        ("atr-extreme", "000660", false, expected_atr),
+        ("vol-normal", "005930", true, expected_vol),
+        ("vol-extreme", "000660", true, expected_vol),
+    ];
+    for (id, code, with_vol, _) in cases {
+        let mut risk = json!({});
+        if with_vol {
+            risk["volatilityTarget"] = json!({"enabled": true, "targetAnnualPct": 15, "lookbackBars": 3, "maxScale": 1});
+        }
+        // Mixed graph: references BOTH `last_closed` AND `forming` so `primary_forming == true`
+        // and `signal_candles` keeps today's forming bar (20261112) alongside closed bars.
+        let builder_state = json!({
+            "positionSizing": {"enabled": true, "basis": "atr_risk", "value": 1, "atrPeriod": 3, "atrMultiplier": 2},
+            "risk": risk,
+            "algorithm": {"graph": {"entryTrigger": "bar_close", "nodes": [
+                {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                {"id": "closed", "kind": "condition", "data": {"left_type": "price", "left_price_field": "close",
+                    "operator": "greater_than", "right_type": "value", "right_value": 900, "candle_reference": "last_closed"}},
+                {"id": "forming", "kind": "condition", "data": {"left_type": "price", "left_price_field": "close",
+                    "operator": "greater_than", "right_type": "value", "right_value": 900, "candle_reference": "forming"}},
+                {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+            ], "edges": [
+                {"source": "trigger", "target": "closed"},
+                {"source": "closed", "target": "forming", "branch": "true"},
+                {"source": "forming", "target": "buy", "branch": "true"}
+            ]}}
+        });
+        let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+            "config": {"id": id, "name": id, "strategy_name": id, "strategy_kind": "graph", "enabled": true,
+                "dry_run": true, "execution_provider": "kiwoom", "execution_profile": "prod", "approval_policy_version": 1,
+                "approval_mode": "auto", "market_session": "J", "signal_timeframe": "1d", "allow_overnight": true,
+                "auto_sell": true, "cooldown_seconds": 0, "commission_rate_pct": 0.0, "tax_rate_pct": 0.0,
+                "quantity_per_trade": null, "stocks": [{"code": code}], "builder_state": builder_state},
+            "stocks": [{"code": code}],
+            "performance": {"cash_balance": 10_000_000u64, "initial_capital": 10_000_000u64, "current_equity": 10_000_000u64}
+        })).unwrap();
+        let identity = SourceIdentity { market: "kospi".into(), listing_exchange: "KOSPI".into(), symbol: code.into(),
+            venue: "J".into(), tr: "S3_".into(), source_period: "1m".into(), label: "interval_start.v1".into(), price: "trade".into() };
+        let source = source_key(&identity);
+        let start = instant("2026-11-11T00:00:00Z").timestamp_millis();
+        super::super::observation_inputs::fixture_activated(&mut job);
+        job.runtime.observation_sources = Some([(source.clone(), identity)].into());
+        job.runtime.observation_anchors = Some(Anchors([(source, Anchor {
+            first_valid_received_at_ms: start, effective_start_ms: start, source_generation: "fixture".into(),
+        })].into()));
+        workspace.jobs.push(job);
+    }
+    install_fixture_workspace(&state.watch_bot, workspace).await;
+    super::super::history::TEST_CANDLE_NOW.scope(at, async {
+        for (id, code, _, want_qty) in cases {
+            state.watch_bot.evaluate_job_once(state.clone(), "fixture", "prod", kind, id).await.unwrap();
+            let snapshot = state.watch_bot.workspace_snapshot("fixture", "prod", kind).await;
+            let job = snapshot.jobs.iter().find(|j| j.config.id == id).unwrap();
+            let row = &job.stocks[0];
+            assert_eq!(row.last_signal_action.as_deref(), Some("BUY"), "{id}: {:?}", row.last_signal_reason);
+            let filled: u64 = job.fills.iter().filter(|f| f.stock_code == code && f.side == "BUY").map(|f| f.quantity).sum();
+            assert_eq!(
+                filled, want_qty,
+                "{id} must size from confirmed bars only (got {filled}, want {want_qty}; status={:?}, msg={:?}, err={:?})",
+                row.last_order_status, row.last_order_message, job.runtime.last_error
+            );
+        }
+    }).await;
+    server.abort();
+}
