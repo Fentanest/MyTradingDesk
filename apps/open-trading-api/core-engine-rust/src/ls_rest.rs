@@ -1113,8 +1113,20 @@ impl LsAuth {
 
     /// SPLIT-P3D: bounded UI t3518 walk. Keep the existing kind=S parser,
     /// provider cursor and coordinator priority; never submit a store miss.
+    #[cfg(test)]
     pub(crate) async fn fetch_overseas_index_series(
         &self,
+        symbol: &str,
+        timeframe: &str,
+        count: usize,
+    ) -> Result<Value> {
+        self.fetch_overseas_index_series_in(None, symbol, timeframe, count)
+            .await
+    }
+
+    pub(crate) async fn fetch_overseas_index_series_in(
+        &self,
+        data_root: Option<&str>,
         symbol: &str,
         timeframe: &str,
         count: usize,
@@ -1122,6 +1134,14 @@ impl LsAuth {
         let (jgbn, nmin) = ls_overseas_index_query(timeframe)
             .ok_or_else(|| anyhow!("unsupported overseas index timeframe"))?;
         let count = count.clamp(2, 500);
+        // Intraday t3518 prepends up to 16 post-close rows (16:01~16:16 ET) at the
+        // head of page 1; add headroom so small UI count requests still retrieve
+        // regular-session bars without exhausting the page bound.
+        let wire_cnt = if jgbn == "3" {
+            count.saturating_add(20).min(500)
+        } else {
+            count
+        };
         let mut rows = std::collections::BTreeMap::new();
         // Official first-page cursor is a space, not an empty string.
         let (mut date, mut time, mut key) = (" ".to_owned(), " ".to_owned(), String::new());
@@ -1132,13 +1152,25 @@ impl LsAuth {
         // preserving subsecond precision so concurrent responses in the same second stay ordered.
         let mut row_received: std::collections::BTreeMap<i64, chrono::DateTime<chrono::Utc>> =
             std::collections::BTreeMap::new();
+        let mut index_windows = if jgbn == "3" {
+            match data_root.map(str::to_owned) {
+                Some(root) => tokio::task::spawn_blocking(move || {
+                    crate::wts_calendar::IndexRegularWindowLookup::load(Some(&root))
+                })
+                .await
+                .unwrap_or_default(),
+                None => crate::wts_calendar::IndexRegularWindowLookup::default(),
+            }
+        } else {
+            crate::wts_calendar::IndexRegularWindowLookup::default()
+        };
         // Same UI bound as the equity chart: finite pages plus handler timeout.
         for _ in 0..3 {
             let page = self
                 .call_tr_page_lane(TrPageRequest {
                     tr_cd: "t3518",
                     body: serde_json::json!({"t3518InBlock": {
-                        "kind": "S", "symbol": symbol, "cnt": count,
+                        "kind": "S", "symbol": symbol, "cnt": wire_cnt,
                         "jgbn": jgbn, "nmin": nmin, "cts_date": date, "cts_time": time,
                     }}),
                     continuation_key: &key,
@@ -1150,8 +1182,13 @@ impl LsAuth {
                 .await?;
             let page_at = chrono::Utc::now();
             pages += 1;
-            let candles = parse_t3518_candles(&page.payload, timeframe);
-            let empty = candles.is_empty();
+            let raw_empty = page
+                .payload
+                .get("t3518OutBlock1")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty);
+            let candles =
+                parse_t3518_candles_with_lookup(&page.payload, timeframe, &mut index_windows);
             for candle in candles {
                 // Pages run newest first: retain the first observation and its page time at an overlap.
                 rows.entry(candle.ts).or_insert_with(|| {
@@ -1162,7 +1199,7 @@ impl LsAuth {
             let block = page.payload.get("t3518OutBlock").unwrap_or(&Value::Null);
             let next_date = block_text(Some(block), "cts_date");
             let next_time = block_text(Some(block), "cts_time");
-            if rows.len() >= count || empty || page.tr_cont == "N" || next_date.is_empty() {
+            if rows.len() >= count || raw_empty || page.tr_cont == "N" || next_date.is_empty() {
                 complete = true;
                 break;
             }
@@ -1349,21 +1386,49 @@ fn num(row: &Value, key: &str) -> f64 {
 }
 
 /// Parse LS `t3518` overseas-index rows. Daily+ timestamps are the represented
-/// market date at UTC midnight; intraday timestamps are ET wall-clock values
-/// converted to true UTC epochs through the shared US-session converter.
+/// market date at UTC midnight. Intraday wire timestamps are ET interval-end
+/// labels (e.g. 1m `09:31..16:00`, 5m `09:35..16:00`, 60m `10:00..16:00`); they
+/// are shifted to `interval_start` (matching `g3203` and `us_session.rs`) and
+/// filtered to US regular-session bars so post-close rows (`16:01` and
+/// `16:02~16:16` flat carry-forward `O=H=L=C, V=0`) never enter charts or cache.
 pub(crate) fn parse_t3518_candles(payload: &Value, timeframe: &str) -> Vec<Candle> {
+    let mut lookup = crate::wts_calendar::IndexRegularWindowLookup::default();
+    parse_t3518_candles_with_lookup(payload, timeframe, &mut lookup)
+}
+
+pub(crate) fn parse_t3518_candles_with_lookup(
+    payload: &Value,
+    timeframe: &str,
+    index_windows: &mut crate::wts_calendar::IndexRegularWindowLookup,
+) -> Vec<Candle> {
     let Some(rows) = payload.get("t3518OutBlock1").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let intraday = ls_overseas_index_query(timeframe).is_some_and(|query| query.0 == "3");
+    let intraday_minutes = ls_overseas_index_query(timeframe)
+        .filter(|query| query.0 == "3")
+        .map(|query| query.1);
     let mut out = rows
         .iter()
         .filter_map(|row| {
             let date = row.get("date").and_then(Value::as_str).unwrap_or_default();
             let raw_time = row.get("time").and_then(Value::as_str).unwrap_or_default();
             let time = raw_time.get(..6).unwrap_or(raw_time);
-            let ts = if intraday {
-                crate::us_session::local_yyyymmdd_hhmmss_to_epoch(date, time)
+            let ts = if let Some(minutes) = intraday_minutes {
+                let end_ts = crate::us_session::local_yyyymmdd_hhmmss_to_epoch(date, time);
+                if end_ts <= 0 {
+                    return None;
+                }
+                let start_ts = end_ts - i64::from(minutes) * 60;
+                if start_ts <= 0
+                    || !crate::us_minute::is_us_regular_index_minute_bar_with_lookup(
+                        index_windows,
+                        start_ts,
+                        minutes,
+                    )
+                {
+                    return None;
+                }
+                start_ts
             } else {
                 parse_yyyymmdd(date)
             };
@@ -2551,15 +2616,26 @@ mod tests {
     #[test]
     fn parses_t3518_daily_and_intraday_with_explicit_et_conversion() {
         let payload = json!({
-            "t3518OutBlock": { "cts_date": "20260306", "cts_time": "093000" },
+            "t3518OutBlock": { "cts_date": "20260306", "cts_time": "093100" },
             "t3518OutBlock1": [
-                { "date": "20260309", "time": "09300000", "open": "100.0000",
-                  "high": "102.0000", "low": "99.0000", "price": "101.5000", "volume": "7" }
+                { "date": "20260309", "time": "09300000", "open": "99.0000",
+                  "high": "99.5000", "low": "98.5000", "price": "99.2000", "volume": "0" },
+                { "date": "20260309", "time": "09310000", "open": "100.0000",
+                  "high": "102.0000", "low": "99.0000", "price": "101.5000", "volume": "7" },
+                { "date": "20260309", "time": "16000000", "open": "101.5000",
+                  "high": "103.0000", "low": "101.0000", "price": "102.2500", "volume": "0" },
+                { "date": "20260309", "time": "16010000", "open": "102.2500",
+                  "high": "102.3000", "low": "102.2000", "price": "102.3000", "volume": "0" },
+                { "date": "20260309", "time": "16020000", "open": "102.3000",
+                  "high": "102.3000", "low": "102.3000", "price": "102.3000", "volume": "0" },
+                { "date": "20260309", "time": "16160000", "open": "102.3000",
+                  "high": "102.3000", "low": "102.3000", "price": "102.3000", "volume": "0" }
             ]
         });
         let daily = parse_t3518_candles(&payload, "1d");
         assert_eq!(daily[0].ts, parse_yyyymmdd("20260309"));
         let minute = parse_t3518_candles(&payload, "1m");
+        assert_eq!(minute.len(), 2, "premarket 09:30 and post-close 16:01~16:16 must be excluded");
         assert_eq!(
             minute[0].ts,
             crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20260309", "093000")
@@ -2567,6 +2643,81 @@ mod tests {
         assert_eq!(minute[0].close, 10_150.0);
         assert_eq!(minute[0].open, 10_000.0);
         assert_eq!(minute[0].volume, 7.0);
+        assert_eq!(
+            minute[1].ts,
+            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20260309", "155900"),
+            "16:00 closing bar maps to interval_start 15:59 ET"
+        );
+        assert_eq!(minute[1].close, 10_225.0);
+    }
+
+    #[tokio::test]
+    async fn fetch_overseas_index_series_drops_post_close_flat_rows_and_continues_walk() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = calls.clone();
+        let app = axum::Router::new().route("/v2/execute", axum::routing::post(
+            move |axum::Json(request): axum::Json<Value>| {
+                let seen = seen.clone();
+                async move {
+                    let page_idx = {
+                        let mut guard = seen.lock().unwrap();
+                        guard.push(request);
+                        guard.len() - 1
+                    };
+                    let payload = if page_idx == 0 {
+                        // Page 1 carries only post-close 16:01~16:16 flat carry-forward rows.
+                        json!({
+                            "rsp_cd": "00000",
+                            "t3518OutBlock": { "cts_date": "20261214", "cts_time": "160000" },
+                            "t3518OutBlock1": [
+                                {"date":"20261214","time":"16160000","open":"233.0875","high":"233.0875","low":"233.0875","price":"233.0875","volume":"0"},
+                                {"date":"20261214","time":"16020000","open":"233.0875","high":"233.0875","low":"233.0875","price":"233.0875","volume":"0"},
+                                {"date":"20261214","time":"16010000","open":"233.0550","high":"233.0875","low":"233.0550","price":"233.0875","volume":"0"}
+                            ]
+                        })
+                    } else {
+                        json!({
+                            "rsp_cd": "00000",
+                            "t3518OutBlock": { "cts_date": "", "cts_time": "" },
+                            "t3518OutBlock1": [
+                                {"date":"20261214","time":"16000000","open":"233.3751","high":"233.5058","low":"233.0748","price":"233.0748","volume":"0"},
+                                {"date":"20261214","time":"15590000","open":"233.4210","high":"233.4396","low":"233.3240","price":"233.3905","volume":"0"}
+                            ]
+                        })
+                    };
+                    axum::Json(json!({
+                        "status": 200,
+                        "headers": {
+                            "tr_cont": if page_idx == 0 { "Y" } else { "N" },
+                            "tr_cont_key": "ixic-p2"
+                        },
+                        "payload": payload,
+                        "sent_at": "2026-12-14T21:31:00Z",
+                        "attempts": 1, "result": "success", "outcome_unknown": false, "error": null
+                    }))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ls = LsAuth::test_fixture_at(&format!("http://{addr}"));
+        let series = ls
+            .fetch_overseas_index_series("NAS@IXIC", "1m", 2)
+            .await
+            .unwrap();
+        assert_eq!(series["pages"], 2);
+        assert_eq!(series["count"], 2);
+        let candles = series["candles"].as_array().unwrap();
+        assert_eq!(
+            candles.iter().map(|c| c["ts"].as_i64().unwrap()).collect::<Vec<_>>(),
+            vec![
+                crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "155800"),
+                crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "155900"),
+            ]
+        );
+        assert_eq!(series["latest_received"]["ts"], candles[1]["ts"]);
+        assert_eq!(calls.lock().unwrap()[0]["body"]["t3518InBlock"]["cnt"], 22);
+        server.abort();
     }
 
     #[test]

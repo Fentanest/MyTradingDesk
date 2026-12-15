@@ -308,8 +308,9 @@ impl Lease {
         anyhow::ensure!(stored.missing.is_empty(), STORAGE_CHANGED);
         let mut interleaved = self.interleaved.lock().unwrap();
         let protected = interleaved.get_or_insert_with(BTreeSet::new);
+        let mut filter = provider::MinuteWindowFilter::new(Some(root), r);
         for (&ts, row) in &batch.bars {
-            if !provider::in_minute_window(r, ts) { continue; }
+            if !filter.admits(ts) { continue; }
             let i = stored.saved.bars.binary_search_by_key(&ts, |c| c.ts)
                 .map_err(|_| anyhow::anyhow!(STORAGE_CHANGED))?;
             if stored.saved.bars[i] != *row || stored.saved.received_at.get(&ts) > batch.row_received.get(&ts) {

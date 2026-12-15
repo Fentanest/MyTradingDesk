@@ -2149,7 +2149,8 @@ pub(crate) async fn overseas_index_series(
     }
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        ls_or_unavailable(&state)?.fetch_overseas_index_series(
+        ls_or_unavailable(&state)?.fetch_overseas_index_series_in(
+            Some(&state.data_root),
             symbol,
             timeframe,
             query.count.unwrap_or(500),

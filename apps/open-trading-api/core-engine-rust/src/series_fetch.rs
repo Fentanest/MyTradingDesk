@@ -1318,27 +1318,39 @@ pub(crate) fn validate_benchmark_session(
     timeframe: &str,
     market_session: Option<&str>,
 ) -> Result<(), String> {
+    validate_regular_intraday_session(market, timeframe, market_session, "장중 beta/alpha는")
+}
+
+pub(crate) fn validate_index_series_session(
+    market: RuntimeBenchmarkMarket,
+    timeframe: &str,
+    market_session: Option<&str>,
+) -> Result<(), String> {
+    validate_regular_intraday_session(market, timeframe, market_session, "지수 분봉은")
+}
+
+fn validate_regular_intraday_session(
+    market: RuntimeBenchmarkMarket,
+    timeframe: &str,
+    market_session: Option<&str>,
+    subject: &str,
+) -> Result<(), String> {
     if signal_timeframe_intraday_minutes(timeframe).is_none() {
         return Ok(());
     }
     let actual = market_session.map(str::trim).unwrap_or_default();
+    let display = if actual.is_empty() { "미지정" } else { actual };
     match market {
         RuntimeBenchmarkMarket::Kospi | RuntimeBenchmarkMarket::Kosdaq if actual == "J" => Ok(()),
         RuntimeBenchmarkMarket::Kospi | RuntimeBenchmarkMarket::Kosdaq => Err(format!(
-            "국장 장중 beta/alpha는 KRX 정규장(J)에서만 사용할 수 있습니다 (현재 session: {})",
-            if actual.is_empty() {
-                "미지정"
-            } else {
-                actual
-            }
+            "국장 {subject} KRX 정규장(J)에서만 사용할 수 있습니다 (현재 session: {display})",
         )),
-        RuntimeBenchmarkMarket::Us if actual.eq_ignore_ascii_case("regular") => Ok(()),
-        RuntimeBenchmarkMarket::Us => {
-            Err(format!(
-            "미장 장중 beta/alpha는 정규장(regular)에서만 사용할 수 있습니다 (현재 session: {})",
-            if actual.is_empty() { "미지정" } else { actual }
-        ))
+        RuntimeBenchmarkMarket::Us if actual.eq_ignore_ascii_case(crate::us_session::REGULAR) => {
+            Ok(())
         }
+        RuntimeBenchmarkMarket::Us => Err(format!(
+            "미장 {subject} 정규장(regular)에서만 사용할 수 있습니다 (현재 session: {display})",
+        )),
     }
 }
 

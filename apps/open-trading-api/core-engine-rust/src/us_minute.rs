@@ -63,6 +63,112 @@ pub(crate) fn is_us_chronological_minute_bar(start: i64, minutes: u32) -> bool {
     chronological(first.code) && chronological(last.code) && first.trading_date == last.trading_date
 }
 
+/// US 지수 분봉(`t3518`)이 정규장(`[regular_open, regular_close) ET`) 구간과 겹치는지 판정한다.
+/// (D545·D546, BT·WTS 공통 계약: `start < regular_close && end > regular_open`, 같은 ET 평일)
+/// - `start`는 `interval_start` 규약(`wire_end - minutes * 60`)이며 `end = start + minutes * 60`이다.
+/// - 끝 시각 `09:30` 이하(프리마켓)와 마감 이후 순수 장외 버킷(`1m 16:01`, `5m 16:05`,
+///   `60m 17:00`, `240m 20:00`, 조기 폐장일 `1m..60m > 13:00`·`120m 16:00` 등)을 제외한다.
+/// - 반대로 `60/120/240m` 개장 첫 봉과 조기 폐장일 `120m 14:00`(`[12:00, 14:00)`)·
+///   `240m 16:00`(`[12:00, 16:00)`)처럼 실제 정규장 시간을 포함하는 봉은 보존한다.
+pub(crate) fn is_us_regular_index_minute_bar_in_window(
+    start: i64,
+    minutes: u32,
+    regular_open_secs: i64,
+    regular_close_secs: i64,
+) -> bool {
+    use chrono::Datelike;
+    if minutes == 0 || regular_open_secs >= regular_close_secs {
+        return false;
+    }
+    let Some(end) = start.checked_add(i64::from(minutes) * 60) else {
+        return false;
+    };
+    let start_local = us_session::local_naive_from_epoch(start);
+    let end_minus_1 = us_session::local_naive_from_epoch(end - 1);
+    if start_local.date() != end_minus_1.date()
+        || matches!(start_local.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun)
+    {
+        return false;
+    }
+    let start_secs = i64::from(start_local.num_seconds_from_midnight());
+    let end_secs = i64::from(end_minus_1.num_seconds_from_midnight()) + 1;
+    start_secs < regular_close_secs && end_secs > regular_open_secs
+}
+
+#[cfg(test)]
+pub(crate) fn is_us_regular_index_minute_bar(start: i64, minutes: u32) -> bool {
+    is_us_regular_index_minute_bar_in_window(start, minutes, 9 * 3600 + 30 * 60, 16 * 3600)
+}
+
+pub(crate) fn is_us_regular_index_minute_bar_with_lookup(
+    lookup: &mut crate::wts_calendar::IndexRegularWindowLookup,
+    start: i64,
+    minutes: u32,
+) -> bool {
+    let yyyymmdd = us_session::local_naive_from_epoch(start)
+        .date()
+        .format("%Y%m%d")
+        .to_string();
+    let (open, close) = lookup
+        .window("us", &yyyymmdd)
+        .unwrap_or((9 * 3600 + 30 * 60, 16 * 3600));
+    is_us_regular_index_minute_bar_in_window(start, minutes, open, close)
+}
+
+#[cfg(test)]
+pub(crate) fn is_us_regular_index_minute_bar_with_calendar(
+    root: Option<&str>,
+    start: i64,
+    minutes: u32,
+) -> bool {
+    let mut lookup = crate::wts_calendar::IndexRegularWindowLookup::load(root);
+    is_us_regular_index_minute_bar_with_lookup(&mut lookup, start, minutes)
+}
+
+/// 국장 지수 분봉(`kis:FHKUP03500200`) 정규장 판정 (D545·D546, BT·WTS 공통 계약).
+/// 원문 라벨은 KST 시작 시각(`interval_start`)이며 `15:30:00` 종가 동시호가 봉을 포함한다.
+/// KST 평일 `regular_open <= start <= regular_close` (기본 `09:00:00..=15:30:00`).
+pub(crate) fn is_kr_regular_index_minute_bar_in_window(
+    start: i64,
+    regular_open_secs: i64,
+    regular_close_secs: i64,
+) -> bool {
+    use chrono::Datelike;
+    if regular_open_secs > regular_close_secs {
+        return false;
+    }
+    let Some(utc) = chrono::DateTime::from_timestamp(start, 0) else {
+        return false;
+    };
+    let local = utc.with_timezone(&chrono_tz::Asia::Seoul);
+    if matches!(local.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+        return false;
+    }
+    let start_secs = i64::from(local.num_seconds_from_midnight());
+    start_secs >= regular_open_secs && start_secs <= regular_close_secs
+}
+
+pub(crate) fn is_kr_regular_index_minute_bar_with_lookup(
+    lookup: &mut crate::wts_calendar::IndexRegularWindowLookup,
+    start: i64,
+) -> bool {
+    let Some(utc) = chrono::DateTime::from_timestamp(start, 0) else {
+        return false;
+    };
+    let local = utc.with_timezone(&chrono_tz::Asia::Seoul);
+    let yyyymmdd = local.date_naive().format("%Y%m%d").to_string();
+    let (open, close) = lookup
+        .window("kr", &yyyymmdd)
+        .unwrap_or((9 * 3600, 15 * 3600 + 30 * 60));
+    is_kr_regular_index_minute_bar_in_window(start, open, close)
+}
+
+#[cfg(test)]
+pub(crate) fn is_kr_regular_index_minute_bar_with_calendar(root: Option<&str>, start: i64) -> bool {
+    let mut lookup = crate::wts_calendar::IndexRegularWindowLookup::load(root);
+    is_kr_regular_index_minute_bar_with_lookup(&mut lookup, start)
+}
+
 /// D528 (#125 piece 3): the chronological line of a strategy that selected `daytime`. Same shape
 /// as [`is_us_chronological_minute_bar`] with the weekly-daytime session admitted; `closed`
 /// (Friday 20:00 ET to Sunday 19:59 ET) and bars that straddle a trading-date boundary stay out.
@@ -403,5 +509,117 @@ mod tests {
                 "{window}",
             );
         }
+    }
+
+    #[test]
+    fn us_regular_index_minute_bar_matches_us_session_across_all_timeframes() {
+        let from_wire = |date: &str, end_hhmmss: &str, minutes: u32| -> i64 {
+            us_session::local_yyyymmdd_hhmmss_to_epoch(date, end_hhmmss) - i64::from(minutes) * 60
+        };
+        // EST(2026-12-14 Mon) and EDT(2026-07-01 Wed): verify all 9 native timeframes.
+        for date in ["20261214", "20260701"] {
+            for (minutes, wire_end, want) in [
+                // 1m: 09:30 wire = [09:29,09:30) premarket; 09:31..16:00 regular; 16:01..16:16 after
+                (1, "093000", false),
+                (1, "093100", true),
+                (1, "155900", true),
+                (1, "160000", true),
+                (1, "160100", false),
+                (1, "160200", false),
+                (1, "161600", false),
+                // 3m..30m grid-exact intervals
+                (3, "093000", false),
+                (3, "093300", true),
+                (3, "160000", true),
+                (3, "160300", false),
+                (5, "093000", false),
+                (5, "093500", true),
+                (5, "160000", true),
+                (5, "160500", false),
+                (5, "162000", false),
+                (10, "093000", false),
+                (10, "094000", true),
+                (10, "160000", true),
+                (10, "161000", false),
+                (15, "093000", false),
+                (15, "094500", true),
+                (15, "160000", true),
+                (15, "161500", false),
+                (30, "093000", false),
+                (30, "100000", true),
+                (30, "160000", true),
+                (30, "163000", false),
+                // 60m, 120m, 240m midnight-aligned buckets
+                (60, "090000", false),
+                (60, "100000", true),
+                (60, "160000", true),
+                (60, "170000", false),
+                (120, "080000", false),
+                (120, "100000", true),
+                (120, "160000", true),
+                (120, "180000", false),
+                (240, "080000", false),
+                (240, "120000", true),
+                (240, "160000", true),
+                (240, "200000", false),
+            ] {
+                let start = from_wire(date, wire_end, minutes);
+                assert_eq!(
+                    is_us_regular_index_minute_bar(start, minutes),
+                    want,
+                    "{date} {minutes}m wire_end={wire_end}"
+                );
+            }
+        }
+        // Weekend is closed even inside 09:30~16:00 wall clock.
+        assert!(!is_us_regular_index_minute_bar(from_wire("20261212", "120000", 1), 1));
+
+        // D546 early close (2026-11-27 13:00 ET): 1m..60m stop at 13:00, while 120m 14:00
+        // ([12:00, 14:00)) and 240m 16:00 ([12:00, 16:00)) overlap [09:30, 13:00) and stay kept.
+        let open = 9 * 3600 + 30 * 60;
+        let early_close = 13 * 3600;
+        for (minutes, wire_end, want) in [
+            (1, "130000", true),
+            (1, "130100", false),
+            (5, "130000", true),
+            (5, "130500", false),
+            (5, "142000", false),
+            (60, "130000", true),
+            (60, "140000", false),
+            (60, "150000", false),
+            (120, "120000", true),
+            (120, "140000", true),
+            (120, "160000", false),
+            (240, "120000", true),
+            (240, "160000", true),
+            (240, "200000", false),
+        ] {
+            let start = from_wire("20261127", wire_end, minutes);
+            assert_eq!(
+                is_us_regular_index_minute_bar_in_window(start, minutes, open, early_close),
+                want,
+                "early-close {minutes}m wire_end={wire_end}"
+            );
+        }
+
+        // KR index minute bar: KST weekday [09:00:00, 15:30:00] inclusive (15:30 kept, 15:31 dropped).
+        let kst_epoch = |date: &str, hhmmss: &str| -> i64 {
+            use chrono::TimeZone;
+            let naive = chrono::NaiveDateTime::parse_from_str(
+                &format!("{date}{hhmmss}"),
+                "%Y%m%d%H%M%S",
+            )
+            .unwrap();
+            chrono_tz::Asia::Seoul
+                .from_local_datetime(&naive)
+                .single()
+                .unwrap()
+                .timestamp()
+        };
+        assert!(!is_kr_regular_index_minute_bar_with_calendar(None, kst_epoch("20261214", "085900")));
+        assert!(is_kr_regular_index_minute_bar_with_calendar(None, kst_epoch("20261214", "090000")));
+        assert!(is_kr_regular_index_minute_bar_with_calendar(None, kst_epoch("20261214", "153000")));
+        assert!(!is_kr_regular_index_minute_bar_with_calendar(None, kst_epoch("20261214", "153100")));
+        assert!(!is_kr_regular_index_minute_bar_with_calendar(None, kst_epoch("20261212", "100000")));
     }
 }

@@ -563,8 +563,22 @@ mod wb_base_tests {
         let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
         crate::wts_calendar::write_fixture(&root, vec![
             crate::candle_expectations::tests::ordinary("us", "regular", date),
+            crate::candle_expectations::tests::ordinary("us", "regular", date.succ_opt().unwrap()),
         ]);
         let data = root.to_str().unwrap();
+        let master = crate::us_master::catalog_path(data);
+        std::fs::create_dir_all(master.parent().unwrap()).unwrap();
+        std::fs::write(
+            master,
+            serde_json::to_vec(&serde_json::json!({
+                "synced_at":"2026-12-01T00:00:00Z", "sources":[],
+                "counts":{"total":1,"eligible":1,"excluded":0,"by_exchange":{},"by_security_type":{},"by_exclude_reason":{},"eligible_by_exchcd":{}},
+                "symbols":[{"symbol":"AAPL","raw_symbol":"AAPL","exchange":"NAS","exchange_id":"22",
+                    "exchange_name":"NASDAQ","name_ko":"fixture","name_en":"fixture","security_type":"2",
+                    "currency":"USD","industry_code":"","tick_size_type":"","classification":"",
+                    "exchcd":"82","eligible":true}]
+            })).unwrap(),
+        ).unwrap();
         let engine = crate::history_cache::expectation_engine(data).unwrap();
         let time = |hour| crate::us_session::local_naive_to_epoch(date.and_hms_opt(hour, 0, 0).unwrap());
         for (timeframe, minutes, session, hours) in [
@@ -588,14 +602,22 @@ mod wb_base_tests {
             let (ts, end) = *expected.last().unwrap();
             let direct = Candle::new(ts, 150., 151., 149., 150., 500.);
             let at = DateTime::from_timestamp(end, 0).unwrap();
-            // An index target resolves its US coordinate without a stock catalog.
-            let input = |row| {
+            let input = |target: &str, row| {
                 let mut inputs = Inputs::default();
-                inputs.add_series("spx", timeframe, &[row], RowClocks::new());
+                inputs.add_series(target, timeframe, &[row], RowClocks::new());
                 inputs
             };
-            input(direct).check(data, "AAPL", session, at).unwrap();
-            assert!(input(Candle { ts: ts - 3600, ..direct }).check(data, "AAPL", session, at).is_err());
+            // At 20:00 ET (`after` 240m close), the non-daytime `"all"` line blocks in daytime
+            // while `"daytime"` (`all_with_daytime`) authorizes the closed `[16:00, 20:00)` bar.
+            let check_session = if session == "after" { "daytime" } else { session };
+            input("self", direct).check(data, "AAPL", check_session, at).unwrap();
+            assert!(input("self", Candle { ts: ts - 3600, ..direct }).check(data, "AAPL", check_session, at).is_err());
+            if session == "regular" {
+                input("spx", direct).check(data, "AAPL", session, at).unwrap();
+                assert!(input("spx", Candle { ts: ts - 3600, ..direct }).check(data, "AAPL", session, at).is_err());
+            } else {
+                assert!(input("spx", direct).check(data, "AAPL", session, at).is_err());
+            }
         }
         std::fs::remove_dir_all(root).unwrap();
     }

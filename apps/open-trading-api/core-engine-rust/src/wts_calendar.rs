@@ -262,6 +262,115 @@ pub(crate) fn validate_live_entry(contract: &Contract, entry: &MarketCalendarEnt
 pub(crate) fn load(root: &str) -> Result<Arc<LiveSnapshot>> {
     load_at(root, chrono::Utc::now())
 }
+
+fn parse_local_clock_secs(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if let Ok(secs) = calendar_contract::clock_seconds(trimmed) {
+        return (0..=86_400).contains(&secs).then_some(secs);
+    }
+    let digits = trimmed.replace(':', "");
+    if digits.len() == 4 || digits.len() == 6 {
+        let h: i64 = digits[0..2].parse().ok()?;
+        let m: i64 = digits[2..4].parse().ok()?;
+        let s: i64 = if digits.len() == 6 {
+            digits[4..6].parse().ok()?
+        } else {
+            0
+        };
+        if (0..=24).contains(&h) && (0..60).contains(&m) && (0..60).contains(&s) {
+            let total = h * 3600 + m * 60 + s;
+            return (0..=86_400).contains(&total).then_some(total);
+        }
+    }
+    None
+}
+
+/// D546: 지수 분봉 정규장 경계에 공식 달력의 확정 조기 폐장/특수 세션 시각만 반영한다.
+/// 달력이 없거나 미확정·불확실하면 `None`을 반환해 호출부가 기본값(US 09:30..16:00 ET,
+/// KR 09:00..15:30 KST)을 유지하게 하며, 달력 부재로 데이터를 차단하지 않는다.
+#[derive(Default)]
+pub(crate) struct IndexRegularWindowLookup {
+    snapshot: Option<Arc<LiveSnapshot>>,
+    cache: BTreeMap<(&'static str, String), Option<(i64, i64)>>,
+}
+
+impl IndexRegularWindowLookup {
+    /// Load the calendar snapshot at most once per request/batch so per-bar filtering
+    /// never repeats `Contract::load()`, file stats, global locks, or `validate_live_entry`.
+    pub(crate) fn load(root: Option<&str>) -> Self {
+        let snapshot = root.and_then(|r| load(r).ok());
+        Self {
+            snapshot,
+            cache: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn window(&mut self, market: &'static str, yyyymmdd: &str) -> Option<(i64, i64)> {
+        let snapshot = self.snapshot.as_ref()?;
+        let key = (market, yyyymmdd.to_owned());
+        if let Some(&cached) = self.cache.get(&key) {
+            return cached;
+        }
+        let computed = confirmed_index_regular_window_in_snapshot(snapshot, market, yyyymmdd);
+        self.cache.insert(key, computed);
+        computed
+    }
+}
+
+fn confirmed_index_regular_window_in_snapshot(
+    snapshot: &LiveSnapshot,
+    market: &str,
+    yyyymmdd: &str,
+) -> Option<(i64, i64)> {
+    let (venue, default_open, default_close) = match market {
+        "us" => ("regular", 9 * 3600 + 30 * 60, 16 * 3600),
+        "kr" => ("krx", 9 * 3600, 15 * 3600 + 30 * 60),
+        _ => return None,
+    };
+    let entry = snapshot.entry(market, venue, yyyymmdd).ok()?;
+    validate_live_entry(&snapshot.contract, &entry).ok()?;
+    if entry.state != CalendarState::ConfirmedOpen {
+        return None;
+    }
+    let obs_close = entry
+        .holiday_observation
+        .as_ref()
+        .filter(|obs| obs.kind == "early_close")
+        .and_then(|obs| obs.regular_close_local.as_deref())
+        .and_then(parse_local_clock_secs);
+    let (ov_open, ov_close) = entry
+        .boundary_overrides
+        .as_ref()
+        .map(|overrides| {
+            let reg = overrides
+                .windows
+                .iter()
+                .find(|w| w.window_code == "regular");
+            let open = reg.and_then(|w| parse_local_clock_secs(&w.start));
+            let close = if market == "kr" {
+                overrides
+                    .windows
+                    .iter()
+                    .find(|w| w.window_code == "closing_auction")
+                    .and_then(|w| {
+                        let s = parse_local_clock_secs(&w.start)?;
+                        let e = parse_local_clock_secs(&w.end)?;
+                        Some(if e - s == 1 { s } else { e })
+                    })
+                    .or_else(|| reg.and_then(|w| parse_local_clock_secs(&w.end)))
+            } else {
+                reg.and_then(|w| parse_local_clock_secs(&w.end))
+            };
+            (open, close)
+        })
+        .unwrap_or((None, None));
+    if obs_close.is_none() && ov_open.is_none() && ov_close.is_none() {
+        return None;
+    }
+    let open = ov_open.unwrap_or(default_open);
+    let close = obs_close.or(ov_close).unwrap_or(default_close);
+    (0 <= open && open < close && close <= 86_400).then_some((open, close))
+}
 fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSnapshot>> {
     let path = PathBuf::from(root).join("shared/wts-calendar.json");
     let state = file_state(&path)?;

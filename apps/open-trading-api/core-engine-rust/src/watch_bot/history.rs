@@ -59,30 +59,57 @@ pub(crate) fn order_coordinate(
     session: &str,
 ) -> Result<Key, String> {
     let target = model::normalize_series_target(target);
+    let normalized = normalize_signal_timeframe(timeframe);
+    let timeframe = match normalized.as_str() {
+        "1d" => "D",
+        "1w" => "W",
+        "1mo" => "M",
+        "1y" => "Y",
+        other => other,
+    }
+    .to_string();
     let (market, axis, symbol, selected) = match target.as_str() {
-        "kospi" => ("kr", "J".into(), "0001".into(), "J"),
-        "kosdaq" => ("kr", "J".into(), "1001".into(), "J"),
-        "kospi200" => ("kr", "J".into(), "2001".into(), "J"),
-        "spx" | "comp" | "dji" => (
-            "us",
-            match target.as_str() {
-                "comp" => "NAS",
-                "dji" => "DJI",
-                _ => "SPI",
-            }
-            .into(),
-            match target.as_str() {
-                "comp" => "NAS@IXIC",
-                "dji" => "DJI@DJI",
-                _ => "SPI@SPX",
-            }
-            .into(),
-            if matches!(session, "daytime" | "premarket" | "regular" | "after") {
-                session
-            } else {
-                "regular"
-            },
-        ),
+        "kospi" | "kosdaq" | "kospi200" => {
+            series::validate_index_series_session(
+                model::RuntimeBenchmarkMarket::Kospi,
+                &timeframe,
+                Some(session),
+            )?;
+            (
+                "kr",
+                "J".into(),
+                match target.as_str() {
+                    "kospi" => "0001",
+                    "kosdaq" => "1001",
+                    _ => "2001",
+                }
+                .into(),
+                "J",
+            )
+        }
+        "spx" | "comp" | "dji" => {
+            series::validate_index_series_session(
+                model::RuntimeBenchmarkMarket::Us,
+                &timeframe,
+                Some(session),
+            )?;
+            (
+                "us",
+                match target.as_str() {
+                    "comp" => "NAS",
+                    "dji" => "DJI",
+                    _ => "SPI",
+                }
+                .into(),
+                match target.as_str() {
+                    "comp" => "NAS@IXIC",
+                    "dji" => "DJI@DJI",
+                    _ => "SPI@SPX",
+                }
+                .into(),
+                crate::us_session::REGULAR,
+            )
+        }
         "self" => {
             let code = symbol.trim().to_ascii_uppercase();
             let domestic = code.strip_prefix('A').unwrap_or(&code);
@@ -106,15 +133,6 @@ pub(crate) fn order_coordinate(
             return Err("지원하지 않는 비교 대상입니다".to_string());
         }
     };
-    let normalized = normalize_signal_timeframe(timeframe);
-    let timeframe = match normalized.as_str() {
-        "1d" => "D",
-        "1w" => "W",
-        "1mo" => "M",
-        "1y" => "Y",
-        other => other,
-    }
-    .to_string();
     Ok(Key {
         market: market.into(),
         axis,
@@ -876,7 +894,7 @@ fn watch_request_for(
         } else {
             model::RuntimeBenchmarkMarket::Kospi
         };
-        series::validate_benchmark_session(market, timeframe, Some(session))?;
+        series::validate_index_series_session(market, timeframe, Some(session))?;
     }
     // The chronological line is keyed by the US trading date of `now`, not by a session
     // name (`trading_date("all")` does not exist).
@@ -1805,10 +1823,14 @@ mod coordinate_split_tests {
             }
         }
         for target in ["spx", "comp", "dji"] {
-            for timeframe in ["5m", "1d"] {
-                for session in ["premarket", "regular", "after", "daytime"] {
-                    assert_all_equal(root, "AAPL", target, timeframe, session);
-                }
+            assert_all_equal(root, "AAPL", target, "5m", "regular");
+            for session in ["premarket", "regular", "after", "daytime"] {
+                assert_all_equal(root, "AAPL", target, "1d", session);
+            }
+            for session in ["premarket", "after", "daytime"] {
+                assert!(order_coordinate(root, "AAPL", target, "5m", session).is_err());
+                assert!(input_coordinate(root, "AAPL", target, "5m", session).is_err());
+                assert!(coordinate(root, "AAPL", target, "5m", session).is_err());
             }
         }
     }

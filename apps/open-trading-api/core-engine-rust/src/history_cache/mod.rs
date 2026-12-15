@@ -151,6 +151,9 @@ impl Key {
                     bail!("invalid US session");
                 }
                 if self.index() {
+                    if self.session != crate::us_session::REGULAR {
+                        bail!("US index requires regular session");
+                    }
                     if self.symbol.split_once('@').map(|(axis, _)| axis) != Some(&self.axis)
                         || (!self.consumed_index_year()
                             && crate::ls_rest::ls_overseas_index_query(&self.timeframe).is_none())
@@ -921,6 +924,12 @@ fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
     Ok(saved)
 }
 fn load_legacy_locked(path: &Path, key: &Key) -> Result<Option<Saved>> {
+    // WTS #158: pre-fix flat legacy files for US index minute keys stored raw
+    // LS t3518 end-labels without a format version; treat them as invalidated
+    // so they are never merged into interval_start segments.
+    if key.market == "us" && key.index() && key.timeframe.ends_with('m') {
+        return Ok(None);
+    }
     if !path.exists() {
         return Ok(None);
     }
@@ -1119,7 +1128,8 @@ async fn read_owned<P: provider::Provider>(
                 Ok((bars, clocks))
             }).await?
         };
-        response.bars = bars.into_iter().filter(|c| provider::in_minute_window(request, c.ts))
+        let mut filter = provider::MinuteWindowFilter::new(Some(root), request);
+        response.bars = bars.into_iter().filter(|c| filter.admits(c.ts))
             .map(|c| {
                 let clock = clocks.get(&c.ts);
                 let mut bar = observed_bar_received(request, c, clock.copied())?;
@@ -1182,10 +1192,18 @@ async fn read_owned<P: provider::Provider>(
     let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
     // Read I/O is never evidence that received prices are corrupt. In
     // particular a failed LRU update must not invalidate either store.
-    let (mut saved, missing_ranges) = {
-        let (path, key) = (path.clone(), request.key.clone());
+    let (mut saved, missing_ranges, mut index_windows) = {
+        let (path, key, cal_root) = (path.clone(), request.key.clone(), root.to_owned());
         let range = (!watch_bot).then_some((request.from, request.to));
-        blocking(move || load_report(&path, &key, storage_limit, range, false, !watch_bot)).await?
+        blocking(move || {
+            let (saved, missing) = load_report(&path, &key, storage_limit, range, false, !watch_bot)?;
+            let index_windows = if key.index() && key.timeframe.ends_with('m') {
+                crate::wts_calendar::IndexRegularWindowLookup::load(Some(&cal_root))
+            } else {
+                crate::wts_calendar::IndexRegularWindowLookup::default()
+            };
+            Ok((saved, missing, index_windows))
+        }).await?
     };
     // Storage now retains the requested source window. Trading still uses
     // its existing bounded input and must freshly validate its tail below.
@@ -1288,7 +1306,7 @@ async fn read_owned<P: provider::Provider>(
         });
     let received_source_bars = batch.bars.clone();
     let received_source_times = batch.row_received.clone();
-    if provider::normalize(root, &query, &mut batch).is_err() {
+    if provider::normalize_with_lookup(root, &query, &mut batch, &mut index_windows).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
     if !anchors.is_empty() && batch.failure.is_none() {
@@ -1329,7 +1347,7 @@ async fn read_owned<P: provider::Provider>(
                 fresh.bars = received;
                 fresh.received_at=fresh.received_at.into_iter().chain(first_received_at).min();
                 batch = fresh;
-                if provider::normalize(root, request, &mut batch).is_err() {
+                if provider::normalize_with_lookup(root, request, &mut batch, &mut index_windows).is_err() {
                     return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
                 }
             }
@@ -1364,7 +1382,7 @@ async fn read_owned<P: provider::Provider>(
     let mut native_write = if request.key.timeframe == "1m" || period || direct_v2 {
         let mut write = batch.pending_write();
         if batch.pending_page.is_some() {
-            provider::normalize(root, &query, &mut write)?;
+            provider::normalize_with_lookup(root, &query, &mut write, &mut index_windows)?;
         }
         Some(write)
     } else {
@@ -1390,7 +1408,7 @@ async fn read_owned<P: provider::Provider>(
                 Err(e) => provider::Batch { failure: Some(e), pending_before: Some(before), ..Default::default() },
             };
             ownership::check_publication(false)?;
-            if provider::normalize(root, &older, &mut backfill).is_err() {
+            if provider::normalize_with_lookup(root, &older, &mut backfill, &mut index_windows).is_err() {
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
             }
             if backfill.rights_changed {

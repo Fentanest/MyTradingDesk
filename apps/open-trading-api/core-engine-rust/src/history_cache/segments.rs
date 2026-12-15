@@ -4,6 +4,18 @@ use super::*;
 use std::{collections::BTreeSet, path::PathBuf, time::SystemTime};
 
 const FORMAT: u8 = 1;
+// WTS #158: US index minute bars switched from raw LS t3518 end-labels to
+// interval_start regular-session bars. Bumping only US index minute coordinates
+// invalidates stale end-labeled segments cleanly without disturbing other keys.
+const US_INDEX_MINUTE_FORMAT: u8 = 2;
+
+fn expected_format(key: &Key) -> u8 {
+    if key.market == "us" && key.index() && key.timeframe.ends_with('m') {
+        US_INDEX_MINUTE_FORMAT
+    } else {
+        FORMAT
+    }
+}
 const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
 const INDEX_BYTES: usize = 1024 * 1024;
 const COVERAGE_RANGES: usize = 4096;
@@ -490,7 +502,7 @@ fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
         return Ok(None);
     };
     let index: Index = serde_json::from_slice(&raw).map_err(corrupt)?;
-    if index.format != FORMAT || index.key != *key {
+    if index.format != expected_format(key) || index.key != *key {
         return Err(corrupt("invalid native cache index"));
     }
     validate_buckets(&index)?;
@@ -547,7 +559,7 @@ fn read_part(dir: &Path, key: &Key, info: &PartInfo) -> Result<Part> {
         return Err(corrupt("native segment generation mismatch"));
     }
     let part: Part = serde_json::from_slice(&raw).map_err(corrupt)?;
-    if part.format != FORMAT
+    if part.format != expected_format(key)
         || part.key != *key
         || !part.bars.iter().all(valid_bar)
         || !part.bars.windows(2).all(|w| w[0].ts < w[1].ts)
@@ -1158,7 +1170,7 @@ fn scan_coordinate(root: &str, path: &Path) -> Result<Candidate> {
             return Ok(None);
         };
         let index: Index = serde_json::from_slice(&raw).map_err(corrupt)?;
-        if index.key.file_id()? != id || index.format != FORMAT {
+        if index.key.file_id()? != id || index.format != expected_format(&index.key) {
             return Err(corrupt("invalid cache coordinate"));
         }
         validate_buckets(&index)?;
@@ -1438,7 +1450,7 @@ fn write_locked(
     inherit_legacy: bool,
 ) -> Result<()> {
     let mut index = recoverable_index(root, &dir, &r.key)?.unwrap_or(Index {
-        format: FORMAT,
+        format: expected_format(&r.key),
         key: r.key.clone(),
         observation_id: None,
         parts: BTreeMap::new(),
@@ -1573,7 +1585,7 @@ fn write_locked(
             obs = Some(h);
         }
         let part = Part {
-            format: FORMAT,
+            format: expected_format(&r.key),
             key: r.key.clone(),
             bars: bars.into_values().collect(),
             received_at,

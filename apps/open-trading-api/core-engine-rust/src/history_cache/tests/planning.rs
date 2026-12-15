@@ -414,7 +414,8 @@ async fn t3518_index_15m_uses_native_period_and_distinguishes_page_endings() {
                 .exists());
             Candle::new(epoch("2026-01-01T00:00:00Z"), 100., 200., 50., 150., 17.)
         } else {
-            Candle::new(epoch("2026-10-02T13:45:00Z"), 100., 200., 50., 150., 0.)
+            // Wire end-label 09:45 EDT for a 15m bar maps to interval_start 09:30 EDT (13:30Z).
+            Candle::new(epoch("2026-10-02T13:30:00Z"), 100., 200., 50., 150., 0.)
         };
         assert_eq!(
             response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
@@ -424,6 +425,361 @@ async fn t3518_index_15m_uses_native_period_and_distinguishes_page_endings() {
         server.abort();
         let _ = server.await;
     }
+}
+
+#[tokio::test]
+async fn t3518_index_1m_filters_post_close_flat_rows_and_rejects_non_regular_session() {
+    use axum::{routing::post, Json, Router};
+    use serde_json::{json, Value};
+
+    // Non-regular US index keys must be rejected explicitly (matching KR index requiring J).
+    for session in ["premarket", "after", "daytime", "all", "all_with_daytime"] {
+        let mut bad = request();
+        bad.key = Key {
+            market: "us".into(),
+            axis: "NAS".into(),
+            symbol: "NAS@IXIC".into(),
+            timeframe: "1m".into(),
+            adjusted: true,
+            session: session.into(),
+        };
+        let err = bad.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("US index requires regular session") || err.contains("invalid US session"),
+            "session={session} err={err}"
+        );
+    }
+
+    // Regular US index 1m keeps 16:00 closing bar (as interval_start 15:59) and drops 16:01~16:16.
+    let root = Root::new();
+    let mut r = request();
+    r.key = Key {
+        market: "us".into(),
+        axis: "NAS".into(),
+        symbol: "NAS@IXIC".into(),
+        timeframe: "1m".into(),
+        adjusted: true,
+        session: "regular".into(),
+    };
+    r.from = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    r.to = r.from;
+    r.as_of = "2026-12-14T21:31:00Z".parse().unwrap(); // 16:31 EST
+    let app = Router::new().route(
+        "/v2/execute",
+        post(|Json(_input): Json<Value>| async move {
+            Json(json!({
+                "status": 200,
+                "headers": {"tr_cont": "N"},
+                "payload": {
+                    "rsp_cd": "00000",
+                    "t3518OutBlock": {"cts_date": "", "cts_time": ""},
+                    "t3518OutBlock1": [
+                        {"date":"20261214","time":"16160000","open":"233.0875","high":"233.0875","low":"233.0875","price":"233.0875","volume":"0"},
+                        {"date":"20261214","time":"16020000","open":"233.0875","high":"233.0875","low":"233.0875","price":"233.0875","volume":"0"},
+                        {"date":"20261214","time":"16010000","open":"233.0550","high":"233.0875","low":"233.0550","price":"233.0875","volume":"0"},
+                        {"date":"20261214","time":"16000000","open":"233.3751","high":"233.5058","low":"233.0748","price":"233.0748","volume":"0"},
+                        {"date":"20261214","time":"09310000","open":"236.2320","high":"236.4151","low":"236.1454","price":"236.3993","volume":"0"},
+                        {"date":"20261214","time":"09300000","open":"236.0000","high":"236.0000","low":"236.0000","price":"236.0000","volume":"0"}
+                    ]
+                },
+                "attempts": 1, "result": "success", "outcome_unknown": false, "error": null
+            }))
+        }),
+    );
+    let (mut p, server) = loopback(app).await;
+    let response = read(root.path(), &r, &mut p).await.unwrap();
+    assert_eq!(response.health, Health::Healthy);
+    assert_eq!(
+        response.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>(),
+        vec![
+            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "093000"),
+            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "155900"),
+        ]
+    );
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn t3518_index_60m_keeps_opening_bucket_and_invalidates_legacy_format1_cache() {
+    use axum::{routing::post, Json, Router};
+    use serde_json::{json, Value};
+
+    let root = Root::new();
+    let mut r = request();
+    r.key = Key {
+        market: "us".into(),
+        axis: "NAS".into(),
+        symbol: "NAS@IXIC".into(),
+        timeframe: "60m".into(),
+        adjusted: true,
+        session: "regular".into(),
+    };
+    r.from = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    r.to = r.from;
+    r.as_of = "2026-12-14T21:31:00Z".parse().unwrap(); // 16:31 EST
+
+    // Seed a stale pre-WTS-#158 FORMAT=1 segments-v2 coordinate with old end-labels (10:00..15:00)
+    // AND a stale legacy flat JSON file; both must be invalidated and replaced with interval_start.
+    let stale_1000 = crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "100000");
+    let stale_bar = Candle::new(stale_1000, 999., 999., 999., 999., 0.);
+    let id = r.key.file_id().unwrap();
+    let v2_dir = root.0.join("history-cache").join("segments-v2").join(&id);
+    std::fs::create_dir_all(&v2_dir).unwrap();
+    let stale_part = serde_json::to_vec(&json!({
+        "format": 1,
+        "key": r.key,
+        "bars": [stale_bar],
+        "observation": null
+    }))
+    .unwrap();
+    let part_file = format!("20261214-{}.json", crate::calendar_contract::hash(&stale_part));
+    std::fs::write(v2_dir.join(&part_file), &stale_part).unwrap();
+    let stale_index = serde_json::to_vec(&json!({
+        "format": 1,
+        "key": r.key,
+        "parts": {
+            "20261214": {
+                "file": part_file,
+                "first": stale_1000,
+                "last": stale_1000,
+                "rows": 1,
+                "bytes": stale_part.len()
+            }
+        },
+        "coverage": [{
+            "from": "2026-12-14",
+            "to": "2026-12-14",
+            "as_of": "2026-12-14T22:00:00Z",
+            "complete": true
+        }],
+        "observed_at": "2026-12-14T22:00:00Z",
+        "last_used_at": "2026-12-14T22:00:00Z",
+        "latest_ts": stale_1000,
+        "first_supplied_ts": stale_1000,
+        "pending_before": null,
+        "covered_from": null,
+        "krx_finality_version": 0,
+        "header": null
+    }))
+    .unwrap();
+    std::fs::write(v2_dir.join("index.json"), &stale_index).unwrap();
+    let legacy_path = root.0.join("history-cache").join(format!("{id}.json"));
+    std::fs::write(
+        &legacy_path,
+        serde_json::to_vec(&json!({ "key": r.key, "bars": [stale_bar] })).unwrap(),
+    )
+    .unwrap();
+
+    let app = Router::new().route(
+        "/v2/execute",
+        post(|Json(_input): Json<Value>| async move {
+            Json(json!({
+                "status": 200,
+                "headers": {"tr_cont": "N"},
+                "payload": {
+                    "rsp_cd": "00000",
+                    "t3518OutBlock": {"cts_date": "", "cts_time": ""},
+                    "t3518OutBlock1": [
+                        {"date":"20261214","time":"17000000","open":"233.0550","high":"233.0875","low":"233.0550","price":"233.0875","volume":"0"},
+                        {"date":"20261214","time":"16000000","open":"236.0190","high":"236.1797","low":"235.2433","price":"235.8428","volume":"0"},
+                        {"date":"20261214","time":"10000000","open":"236.2320","high":"239.1422","low":"236.1454","price":"238.0198","volume":"0"},
+                        {"date":"20261214","time":"09000000","open":"230.0000","high":"230.0000","low":"230.0000","price":"230.0000","volume":"0"}
+                    ]
+                },
+                "attempts": 1, "result": "success", "outcome_unknown": false, "error": null
+            }))
+        }),
+    );
+    let (mut p, server) = loopback(app).await;
+    let response = read(root.path(), &r, &mut p).await.unwrap();
+    assert_eq!(response.health, Health::Healthy);
+    assert_eq!(response.provider_calls, 1, "stale FORMAT=1 cache must be treated as cold");
+    // 10:00 wire -> 09:00 interval_start (kept via in_minute_window us+index branch),
+    // 16:00 wire -> 15:00 interval_start (kept), 09:00 & 17:00 wire -> dropped, stale 10:00 -> gone.
+    assert_eq!(
+        response.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>(),
+        vec![
+            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "090000"),
+            crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261214", "150000"),
+        ]
+    );
+    let rewritten: Value = serde_json::from_slice(&std::fs::read(v2_dir.join("index.json")).unwrap()).unwrap();
+    assert_eq!(rewritten["format"], 2);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn d546_early_close_filters_post_1300_flat_rows_preserves_120m_overlap_and_never_locks_without_calendar() {
+    use axum::{routing::post, Json, Router};
+    use serde_json::{json, Value};
+
+    let day = NaiveDate::from_ymd_opt(2026, 11, 27).unwrap();
+
+    // Helper: build a confirmed 2026-11-27 US early-close (13:00 ET) wts-calendar fixture.
+    let seed_early_close_calendar = |dir: &std::path::Path| {
+        let mut us = crate::candle_expectations::tests::ordinary("us", "regular", day);
+        let mut boundary = us.boundary_overrides.take().unwrap();
+        boundary
+            .windows
+            .iter_mut()
+            .find(|w| w.window_code == "regular")
+            .unwrap()
+            .end = "13:00:00".into();
+        let after = boundary
+            .windows
+            .iter_mut()
+            .find(|w| w.window_code == "after")
+            .unwrap();
+        after.start = "13:00:00".into();
+        after.end = "17:00:00".into();
+        let sources: Vec<(String, String)> = us
+            .proof
+            .source_refs
+            .iter()
+            .cloned()
+            .zip(us.proof.source_row_hashes.iter().cloned())
+            .collect();
+        boundary.boundary_proof_id = crate::calendar_contract::boundary_proof_id(
+            &us.market,
+            &us.venue,
+            &us.date,
+            &boundary,
+            &sources,
+        );
+        us.boundary_overrides = Some(boundary);
+        crate::wts_calendar::write_fixture(dir, vec![us]);
+    };
+
+    // Case 1: With confirmed 13:00 ET early-close calendar, 5m drops 13:05~14:20 flat rows,
+    // and 120m keeps 14:00 ([12:00, 14:00)) while dropping 16:00 ([14:00, 16:00)).
+    for (tf, rows, expected_starts) in [
+        (
+            "5m",
+            json!([
+                {"date":"20261127","time":"14200000","open":"241.2950","high":"241.2950","low":"241.2950","price":"241.2950","volume":"0"},
+                {"date":"20261127","time":"13050000","open":"241.4241","high":"241.4241","low":"241.2950","price":"241.2950","volume":"0"},
+                {"date":"20261127","time":"13000000","open":"241.1000","high":"241.4909","low":"241.0500","price":"241.4909","volume":"0"},
+                {"date":"20261127","time":"09350000","open":"239.5432","high":"239.6128","low":"238.2010","price":"238.3365","volume":"0"}
+            ]),
+            vec!["093000", "125500"],
+        ),
+        (
+            "120m",
+            json!([
+                {"date":"20261127","time":"16000000","open":"241.2950","high":"241.2950","low":"241.2950","price":"241.2950","volume":"0"},
+                {"date":"20261127","time":"14000000","open":"240.0904","high":"241.4909","low":"239.8284","price":"241.2950","volume":"0"},
+                {"date":"20261127","time":"10000000","open":"239.5432","high":"239.6128","low":"237.1590","price":"237.1680","volume":"0"}
+            ]),
+            vec!["080000", "120000"],
+        ),
+    ] {
+        let root = Root::new();
+        seed_early_close_calendar(&root.0);
+        let mut r = request();
+        r.key = Key {
+            market: "us".into(),
+            axis: "NAS".into(),
+            symbol: "NAS@IXIC".into(),
+            timeframe: tf.into(),
+            adjusted: true,
+            session: "regular".into(),
+        };
+        r.from = day;
+        r.to = day;
+        r.as_of = "2026-11-27T22:00:00Z".parse().unwrap();
+        let body_rows = rows.clone();
+        let app = Router::new().route(
+            "/v2/execute",
+            post(move |Json(_input): Json<Value>| {
+                let body_rows = body_rows.clone();
+                async move {
+                    Json(json!({
+                        "status": 200,
+                        "headers": {"tr_cont": "N"},
+                        "payload": {
+                            "rsp_cd": "00000",
+                            "t3518OutBlock": {"cts_date": "", "cts_time": ""},
+                            "t3518OutBlock1": body_rows
+                        },
+                        "attempts": 1, "result": "success", "outcome_unknown": false, "error": null
+                    }))
+                }
+            }),
+        );
+        let (mut p, server) = loopback(app).await;
+        let response = read(root.path(), &r, &mut p).await.unwrap();
+        assert_eq!(response.health, Health::Healthy, "{tf}");
+        let want: Vec<i64> = expected_starts
+            .iter()
+            .map(|t| crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261127", t))
+            .collect();
+        assert_eq!(
+            response.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>(),
+            want,
+            "early-close {tf}"
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    // Case 2: IndexRegularWindowLookup loads snapshot once and caches per trading date in memory
+    // (removing wts-calendar.json after load must still serve cached/in-memory windows with 0 disk I/O).
+    let cached_root = Root::new();
+    seed_early_close_calendar(&cached_root.0);
+    let mut lookup = crate::wts_calendar::IndexRegularWindowLookup::load(Some(cached_root.path()));
+    assert_eq!(lookup.window("us", "20261127"), Some((9 * 3600 + 30 * 60, 13 * 3600)));
+    std::fs::remove_file(cached_root.0.join("shared/wts-calendar.json")).unwrap();
+    assert_eq!(lookup.window("us", "20261127"), Some((9 * 3600 + 30 * 60, 13 * 3600)));
+    let bar_1300_start = crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261127", "130000");
+    assert!(
+        !crate::us_minute::is_us_regular_index_minute_bar_with_lookup(&mut lookup, bar_1300_start, 5),
+        "cached early-close window must continue filtering 13:00..13:05 without re-reading disk"
+    );
+
+    // Case 3: Without calendar file, never lock — default 16:00 ET applies cleanly.
+    let no_cal = crate::test_temp::TestTempDir::new("d546-no-cal");
+    let no_cal_root = no_cal.path().to_str().unwrap();
+    assert!(
+        crate::us_minute::is_us_regular_index_minute_bar_with_calendar(
+            Some(no_cal_root),
+            bar_1300_start,
+            5,
+        ),
+        "missing calendar must fall back to 16:00 ET without locking"
+    );
+
+    // Case 4: KR index 1m keeps 15:30 closing auction bar and excludes 15:31+ post-close flat row.
+    let kr_root = Root::new();
+    let mut kr = request();
+    kr.key = Key {
+        market: "kr".into(),
+        axis: "J".into(),
+        symbol: "0001".into(),
+        timeframe: "1m".into(),
+        adjusted: true,
+        session: "J".into(),
+    };
+    kr.from = NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
+    kr.to = kr.from;
+    let kst_epoch = |hhmmss: &str| {
+        use chrono::TimeZone;
+        let naive = chrono::NaiveDateTime::parse_from_str(
+            &format!("20261002{hhmmss}"),
+            "%Y%m%d%H%M%S",
+        )
+        .unwrap();
+        chrono_tz::Asia::Seoul
+            .from_local_datetime(&naive)
+            .single()
+            .unwrap()
+            .timestamp()
+    };
+    assert!(provider::in_minute_window_with_root(Some(kr_root.path()), &kr, kst_epoch("090000")));
+    assert!(provider::in_minute_window_with_root(Some(kr_root.path()), &kr, kst_epoch("153000")));
+    assert!(!provider::in_minute_window_with_root(Some(kr_root.path()), &kr, kst_epoch("153100")));
+    assert!(!provider::in_minute_window_with_root(Some(kr_root.path()), &kr, kst_epoch("085900")));
 }
 
 #[test]

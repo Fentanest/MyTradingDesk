@@ -388,6 +388,26 @@ fn split_p3b_benchmark_coordinates_and_session() {
         Some("NX")
     )
     .is_err());
+
+    // KR·US shared index session rule (WTS #158):
+    // - Intraday index series are rejected explicitly outside regular session.
+    // - Daily/period index series map to the official regular coordinate ("J" / "regular").
+    for session in ["premarket", "after", "daytime"] {
+        let err = coordinate("/unused", "AAPL", "comp", "1m", session).unwrap_err();
+        assert!(err.contains("정규장(regular)"), "session={session} err={err}");
+        let daily = coordinate("/unused", "AAPL", "spx", "1d", session).unwrap();
+        assert_eq!(daily.session, "regular");
+        assert_eq!(daily.timeframe, "D");
+    }
+    let regular_us = coordinate("/unused", "AAPL", "comp", "1m", "regular").unwrap();
+    assert_eq!((regular_us.symbol.as_str(), regular_us.session.as_str()), ("NAS@IXIC", "regular"));
+    for session in ["NX", "UN"] {
+        let err = coordinate("/unused", "005930", "kospi", "1m", session).unwrap_err();
+        assert!(err.contains("정규장(J)"), "session={session} err={err}");
+        let daily = coordinate("/unused", "005930", "kospi", "1d", session).unwrap();
+        assert_eq!(daily.session, "J");
+        assert_eq!(daily.timeframe, "D");
+    }
 }
 
 #[tokio::test]
