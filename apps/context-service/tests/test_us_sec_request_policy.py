@@ -305,6 +305,79 @@ def test_sec_persistent_rate_lock_creates_new_lock_with_0660(
     assert lock_path.stat().st_mode & 0o777 == 0o660
 
 
+def test_sec_persistent_rate_lock_defaults_shared_group_only_for_root_without_env(
+    monkeypatch, tmp_path: Path
+):
+    diagnostics = tmp_path / "diagnostics"
+    lock_path = diagnostics / ".sec-egress-rate.lock"
+    monkeypatch.delenv("SEC_RECOVERY_FILE_GID", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    chown_calls: list[tuple[Path, int, int]] = []
+    simulated_gid = 0
+
+    def recording_chown(path, uid, gid, *args, **kwargs):
+        nonlocal simulated_gid
+        chown_calls.append((Path(path), uid, gid))
+        if Path(path) == lock_path:
+            simulated_gid = gid
+
+    monkeypatch.setattr(os, "chown", recording_chown)
+    real_stat = Path.stat
+
+    def stat_as_root_group(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == lock_path:
+            return SimpleNamespace(
+                st_uid=result.st_uid, st_gid=simulated_gid, st_mode=result.st_mode
+            )
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_as_root_group)
+    with us_sec._sec_persistent_rate_lock():
+        pass
+    monkeypatch.setattr(Path, "stat", real_stat)
+
+    assert chown_calls == [(lock_path, -1, 1000)]
+    assert simulated_gid == 1000
+    lock_stat = lock_path.stat()
+    assert lock_stat.st_mode & 0o777 == 0o660
+
+    descriptor = os.open(lock_path, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
+
+
+def test_sec_persistent_rate_lock_skips_group_change_for_non_root_without_env(
+    monkeypatch, tmp_path: Path
+):
+    diagnostics = tmp_path / "diagnostics"
+    lock_path = diagnostics / ".sec-egress-rate.lock"
+    monkeypatch.delenv("SEC_RECOVERY_FILE_GID", raising=False)
+    monkeypatch.setattr(os, "geteuid", lambda: 1234)
+    chown_calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        os, "chown", lambda *args, **kwargs: chown_calls.append(args)
+    )
+    real_stat = Path.stat
+
+    def stat_as_non_root_owner(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == lock_path:
+            return SimpleNamespace(st_uid=1234, st_gid=1234, st_mode=result.st_mode)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_as_non_root_owner)
+    with us_sec._sec_persistent_rate_lock():
+        pass
+    monkeypatch.setattr(Path, "stat", real_stat)
+
+    assert chown_calls == []
+    assert lock_path.stat().st_mode & 0o777 == 0o660
+
+
 def test_secure_sec_artifact_skips_chmod_for_foreign_owner(
     monkeypatch, tmp_path: Path
 ):

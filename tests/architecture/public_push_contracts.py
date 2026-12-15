@@ -118,6 +118,7 @@ WTS_NON_SECRET_KEYS = (
     "REDIS_PORT",
     "RUST_LOG",
     "SEC_RECOVERY_DIAGNOSTIC_ANCHOR",
+    "SEC_RECOVERY_FILE_GID",
     "SEC_REQUEST_MIN_INTERVAL_SECONDS",
     "SHARED_DATA_DIR",
     "STRATEGY_BUILDER_DATA_DIR",
@@ -192,7 +193,7 @@ def classify_file(path: Path) -> dict[str, str]:
 def test_env_example_classification_table_matches_exactly():
     expected = {k: "secret" for k in WTS_SECRET_KEYS}
     expected.update({k: "non-secret" for k in WTS_NON_SECRET_KEYS})
-    assert len(expected) == 134
+    assert len(expected) == 135
     assert classify_file(EXAMPLE) == expected
 
 
