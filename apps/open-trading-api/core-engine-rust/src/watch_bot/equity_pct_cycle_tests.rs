@@ -364,6 +364,70 @@ async fn issue_162_invalid_position_sizing_keeps_protection_only_and_risk_errors
     assert_eq!(jobs[2].runtime.status, "error");
 }
 
+/// WTS #162 후속: `position_sizing`과 `risk` 오류가 동시에 있을 때(`position_sizing`이 파서에서 먼저
+/// 검출되어 보호 전용 재시도로 진입하는 경우) 실제 위험 오류(`RISK_FIELD_INVALID`·`RISK_POLICY_UNRESOLVED`)가
+/// 함께 노출되고, 재시작(`revalidate_restart`)에서도 보호 전용으로 남기지 않고 즉시 정지·노출한다.
+#[tokio::test]
+async fn issue_162_dual_sizing_or_param_plus_risk_error_surfaces_real_risk_error() {
+    use sha2::{Digest, Sha256};
+
+    // 1. YAML with BOTH `POSITION_SIZING_INVALID` (checked at parser_normalization:743) AND
+    //    `RISK_FIELD_INVALID: risk.stop_loss.basis` (checked after sizing at :781):
+    //    `resolve_job_runtime` returns `POSITION_SIZING_INVALID`, `protection_only_runtime` fails on
+    //    `RISK_FIELD_INVALID`, and the cycle surfaces BOTH reasons with 0 orders.
+    let raw = "version: \"1.2\"\nmetadata:\n  name: dual-err\nstrategy:\n  id: dual-err\n  position_sizing:\n    fixed_cash: -100\n  entry:\n    logic: AND\n    conditions:\n      - indicator: close\n        operator: greater_than\n        value: 0\nrisk:\n  stop_loss:\n    enabled: true\n    percent: 2\n    basis: moon_phase\n";
+    let hash = hex::encode(Sha256::digest(raw.as_bytes()));
+    let (err_yaml, posts_yaml) = cycle_with_result(Equity::Unknown, true, true, |value| {
+        value["config"]["strategy_kind"] = json!("yaml");
+        value["config"]["strategy_id"] = json!("dual-err");
+        value["config"]["builder_state"] = json!(null);
+        value["config"]["strategy_snapshot_yaml"] = json!(raw);
+        value["config"]["strategy_snapshot_sha256"] = json!(hash);
+    }).await.unwrap_err();
+    assert_eq!(posts_yaml, 0, "dual sizing+risk error must post 0 orders");
+    assert!(err_yaml.contains("RISK_FIELD_INVALID"), "must expose real risk error: {err_yaml}");
+    assert!(err_yaml.contains("POSITION_SIZING_INVALID"), "must retain initial sizing error: {err_yaml}");
+
+    // 2. Builder with BOTH `POSITION_SIZING_INVALID` AND `RISK_FIELD_INVALID` (`basis: moon_phase`):
+    let (err_builder, posts_builder) = cycle_with_result(Equity::Unknown, true, true, |value| {
+        value["config"]["builder_state"]["positionSizing"] = json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": -100});
+        value["config"]["builder_state"]["risk"]["stopLoss"] = json!({"enabled": true, "percent": 2, "basis": "moon_phase"});
+    }).await.unwrap_err();
+    assert_eq!(posts_builder, 0);
+    assert!(err_builder.contains("RISK_FIELD_INVALID"), "must expose real risk error: {err_builder}");
+    assert!(err_builder.contains("POSITION_SIZING_INVALID"), "must retain initial sizing error: {err_builder}");
+
+    // 3. Builder with BOTH `POSITION_SIZING_INVALID` AND `RISK_POLICY_UNRESOLVED` (`allow_overnight: false`
+    //    without `force_exit_at_hhmm`, checked inside `effective_policy::resolve_risk` after parsing):
+    let (err_policy, posts_policy) = cycle_with_result(Equity::Unknown, true, true, |value| {
+        value["config"]["allow_overnight"] = json!(false);
+        value["config"]["builder_state"]["positionSizing"] = json!({"enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": -100});
+        value["config"]["builder_state"]["risk"]["entryWindow"] = json!({"enabled": true, "allowOvernight": false});
+    }).await.unwrap_err();
+    assert_eq!(posts_policy, 0);
+    assert!(err_policy.contains("RISK_POLICY_UNRESOLVED"), "must expose real risk policy error: {err_policy}");
+    assert!(err_policy.contains("POSITION_SIZING_INVALID"), "must retain initial sizing error: {err_policy}");
+
+    // 4. `revalidate_restart` on held job with BOTH `POSITION_SIZING_INVALID` + `RISK_FIELD_INVALID` (YAML):
+    //    fails closed immediately (enabled=false, status=error) and surfaces `RISK_FIELD_INVALID`.
+    let test_temp = root();
+    let state = EngineState { data_root: test_temp.path().to_string_lossy().into_owned(), ..Default::default() };
+    let mut jobs = vec![serde_json::from_value::<WatchBotPersistedJob>(json!({
+        "config":{"id":"dual-held","name":"dual-held","strategy_id":"dual-err","strategy_name":"dual-err",
+            "strategy_kind":"yaml","strategy_snapshot_yaml":raw,"strategy_snapshot_sha256":hash,
+            "enabled":true,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod",
+            "market_session":"J","signal_timeframe":"1d","allow_overnight":true,"auto_sell":true,
+            "created_at":"dual-held","stocks":[{"code":"005930"}]},
+        "stocks":[{"code":"005930","strategy_qty":10}]
+    })).unwrap()];
+    assert!(super::super::fingerprint::revalidate_restart(&state, &mut jobs));
+    assert!(!jobs[0].config.enabled, "dual sizing+risk held job must not stay in protection-only");
+    assert_eq!(jobs[0].runtime.status, "error");
+    let restart_err = jobs[0].runtime.last_error.as_deref().unwrap_or("");
+    assert!(restart_err.contains("RISK_FIELD_INVALID"), "restart must expose real risk error: {restart_err}");
+    assert!(restart_err.contains("POSITION_SIZING_INVALID"), "restart must retain sizing error: {restart_err}");
+}
+
 // ---------------------------------------------------------------------------
 // WTS #145: 미국 실계좌 — 게이트웨이 `inquire-balance` output2 의 총자산·관측 시각이
 // 같은 `evaluate_job_once` 사이클을 지나 equity_pct 손절·신규 매수 차단에 반영된다.

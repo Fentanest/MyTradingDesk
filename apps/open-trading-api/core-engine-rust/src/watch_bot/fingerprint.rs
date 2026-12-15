@@ -134,13 +134,23 @@ pub(super) fn revalidate_restart(state: &EngineState, jobs: &mut [WatchBotPersis
         if let Err(err) = &runtime {
             if is_strategy_param_validation_error(err) {
                 if job_has_open_exposure(job) {
-                    // 보유·미해결 주문이 있으면 신규 진입만 막고 보호 청산은 계속한다.
-                    if job.runtime.buy_halt.is_none() {
-                        job.runtime.buy_halt = Some(super::model::WatchBotBuyHalt { reason: "STRATEGY_PARAM_INVALID_PROTECTION_ONLY".into(), since: now_rfc3339() });
+                    match super::decision::protection_only_runtime(state, &job.config) {
+                        Ok(_) => {
+                            // 보유·미해결 주문이 있으면 신규 진입만 막고 보호 청산은 계속한다.
+                            if job.runtime.buy_halt.is_none() {
+                                job.runtime.buy_halt = Some(super::model::WatchBotBuyHalt { reason: "STRATEGY_PARAM_INVALID_PROTECTION_ONLY".into(), since: now_rfc3339() });
+                            }
+                            job.runtime.last_error = Some(err.clone());
+                            changed = true;
+                            accepted.push(job.clone());
+                        }
+                        Err(protect_err) => {
+                            job.config.enabled = false;
+                            job.runtime.status = "error".into();
+                            job.runtime.last_error = Some(format_protection_fallback_error(err, &protect_err));
+                            changed = true;
+                        }
                     }
-                    job.runtime.last_error = Some(err.clone());
-                    changed = true;
-                    accepted.push(job.clone());
                 } else {
                     job.config.enabled = false;
                     job.runtime.status = "error".into();
@@ -181,6 +191,16 @@ pub(super) fn is_strategy_param_validation_error(err: &str) -> bool {
     err.starts_with("UNKNOWN_EXECUTION_KEY:") || err.starts_with("INDICATOR_PARAMETER_INVALID:")
         || err.starts_with("INDICATOR_SOURCE_INVALID:") || err.starts_with("INDICATOR_SOURCE_CYCLE:")
         || err.starts_with("POSITION_SIZING_INVALID:")
+}
+
+/// 보호 전용 런타임 재시도가 위험 규칙 오류 등으로 실패했을 때 실제 차단 사유(위험 오류)와
+/// 원래 전략 오류를 함께 노출해 사용자가 원인을 오판하지 않게 한다.
+pub(super) fn format_protection_fallback_error(initial_err: &str, protect_err: &str) -> String {
+    if protect_err == initial_err {
+        initial_err.to_string()
+    } else {
+        format!("{protect_err} (전략 오류: {initial_err})")
+    }
 }
 
 pub(super) fn job_has_open_exposure(job: &WatchBotPersistedJob) -> bool {
