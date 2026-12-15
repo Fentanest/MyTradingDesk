@@ -703,7 +703,6 @@ def _sec_persistent_rate_lock() -> Iterator[Path]:
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(lock_path, os.O_RDONLY | nofollow)
-        created = False
     except FileNotFoundError:
         try:
             descriptor = os.open(
@@ -711,15 +710,10 @@ def _sec_persistent_rate_lock() -> Iterator[Path]:
                 os.O_CREAT | os.O_EXCL | os.O_RDWR | nofollow,
                 _SEC_LOCK_FILE_MODE,
             )
-            created = True
         except FileExistsError:
             descriptor = os.open(lock_path, os.O_RDONLY | nofollow)
-            created = False
     try:
-        if created or (
-            os.geteuid() == 0 or lock_path.stat().st_uid == os.geteuid()
-        ):
-            _secure_sec_artifact(lock_path, mode=_SEC_LOCK_FILE_MODE)
+        _secure_sec_artifact(lock_path, mode=_SEC_LOCK_FILE_MODE)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield state_path
     finally:
@@ -1762,8 +1756,10 @@ def harden_sec_recovery_file_permissions(
     ``0640`` (``0660`` for the shared rate lock).  A recovery probe must not be
     the first operation that closes those permissions, so startup reconciles
     modes without rewriting content, timestamps, or the outbound anchor.
-    Permission failures are deliberately propagated: starting with a
-    world-readable recovery ledger is not safe.
+    Permission failures for files owned by this process (or when running as
+    root) are deliberately propagated: starting with a world-readable recovery
+    ledger is not safe.  When running non-root, files owned by another UID are
+    left untouched so their owner can reconcile them.
     """
     root = Path(data_root) if data_root is not None else Path(get_settings().data_root)
     diagnostics = root / "diagnostics"

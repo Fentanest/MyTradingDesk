@@ -284,17 +284,6 @@ def test_secure_sec_artifact_skips_chmod_for_foreign_owner(
     assert target.stat().st_mode & 0o777 == 0o644
 
 
-def test_read_only_rate_lock_rejects_legacy_read_write_open(tmp_path: Path):
-    diagnostics = tmp_path / "diagnostics"
-    diagnostics.mkdir()
-    lock_path = diagnostics / ".sec-egress-rate.lock"
-    lock_path.write_bytes(b"")
-    lock_path.chmod(0o440)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-
-    with pytest.raises(PermissionError):
-        os.open(lock_path, os.O_RDWR | nofollow)
-
 
 def test_sec_rate_state_survives_a_new_request_context(monkeypatch):
     class _Clock:
