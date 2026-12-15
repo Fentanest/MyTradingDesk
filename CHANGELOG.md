@@ -1,3 +1,7 @@
+## 미출고 — WTS #164 SEC 락 GID 기본값 (2026-12-15)
+
+- 2026-12-15 DeepSeek: **WTS #164 SEC 락 GID 기본값.** `SEC_RECOVERY_FILE_GID` 가 비어 있으면 context-service 가 만든 공용 SEC 속도 락의 그룹이 root 가 되어 비루트 BT core-engine(기본 APP_GID 1000)이 열지 못하던 결함을 고쳤다. 기본값 1000을 적용하고 `.env.example` 에 BT `APP_GID` 와 같은 값이어야 한다는 설명을 추가했다.
+
 ## 미출고
 
 - 2026-12-13 Claude·Gemini: **WTS `#137`(BT `#76` 연계) 지표 공식·실행 의미 통일.** 같은 전략 YAML 이 BT(Rust·LEAN)·WTS 워치봇·WTS 데스크 차트에서 같은 지표값과 신호를 내도록 공식을 통일했다(데스크 차트 EMA/MACD SMA 시드·ATR Wilder RMA·`WMA30`→`LWMA30` 표기 정리, `sma`/`vwma` NaN 창 이탈 복구, `wma` 명칭을 Wilder 이동평균으로 명확화). **이에 따라 이전 백테스트·차트 지표값과 수치가 달라질 수 있다.**

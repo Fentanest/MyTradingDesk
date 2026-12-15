@@ -53,6 +53,8 @@ _SEC_SUBMISSIONS_CACHE_TTL_SECONDS = 24 * 60 * 60
 _SEC_AUDIT_MAX_BYTES = 2 * 1024 * 1024
 _SEC_AUDIT_ROTATIONS = 5
 _SEC_RECOVERY_FILE_GID_ENV = "SEC_RECOVERY_FILE_GID"
+# Shared SEC diagnostics group: matches WTS Compose and BT core-engine APP_GID defaults.
+_SEC_DEFAULT_RECOVERY_FILE_GID = 1000
 _SEC_LOCK_FILE_MODE = 0o660
 _SEC_DIAGNOSTIC_OVERRIDE_ANCHOR_ENV = "SEC_RECOVERY_DIAGNOSTIC_ANCHOR"
 _SEC_DIAGNOSTIC_BODY_EXCERPT_LIMIT = 4_096
@@ -170,10 +172,10 @@ def _sec_state_path(data_root: str | Path | None = None) -> Path:
     return root / "diagnostics" / "sec-outbound-state.json"
 
 
-def _configured_sec_recovery_gid() -> int | None:
+def _configured_sec_recovery_gid() -> int:
     raw = os.getenv(_SEC_RECOVERY_FILE_GID_ENV, "").strip()
     if not raw:
-        return None
+        return _SEC_DEFAULT_RECOVERY_FILE_GID
     try:
         gid = int(raw)
     except ValueError as exc:
@@ -197,7 +199,7 @@ def _secure_sec_artifact(path: Path, *, mode: int = 0o640) -> None:
     if euid != 0 and stat.st_uid != euid:
         return
     gid = _configured_sec_recovery_gid()
-    if gid is not None and stat.st_gid != gid:
+    if stat.st_gid != gid:
         os.chown(path, -1, gid)
     if (stat.st_mode & 0o777) != mode:
         os.chmod(path, mode)
