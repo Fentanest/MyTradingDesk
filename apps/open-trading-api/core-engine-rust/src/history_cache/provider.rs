@@ -157,19 +157,21 @@ impl BrokerProvider {
         if progress.batch.pending_page.is_some() {
             // The cursor may outlive the request pin. Reacquire if the durable
             // prefix was evicted or damaged since the intervening checkpoint.
-            let present = super::ownership::CACHE_ROOT.with(|(root, _)| {
+            let (cache_root, present) = super::ownership::CACHE_ROOT.with(|(root, _)| {
                 // Direct-source keys (US 3m..240m) are written to the v2 directory only.
-                if super::planning::uses_direct_v2(&r.key) {
+                let loaded = if super::planning::uses_direct_v2(&r.key) {
                     super::segments::load_v2_window(root, &r.key, r.from, r.to, false)
                 } else {
                     super::segments::load_window(root, &r.key, r.from, r.to, false)
-                }
+                };
+                loaded.map(|s| (root.to_owned(), s))
             }).map_err(|error| {
                 tracing::warn!(%error, "minute continuation storage read failed");
                 Failure::query()
             })?;
+            let mut filter = MinuteWindowFilter::new(Some(&cache_root), r);
             if present.is_none_or(|s| !s.missing.is_empty() || progress.batch.bars.keys().any(|&ts| {
-                in_minute_window(r, ts) && s.saved.bars.binary_search_by_key(&ts, |bar| bar.ts).is_err()
+                filter.admits(ts) && s.saved.bars.binary_search_by_key(&ts, |bar| bar.ts).is_err()
             })) {
                 return Ok(None);
             }
@@ -1108,11 +1110,17 @@ impl BrokerProvider {
                 &["open", "high", "low", "close", if minute { "exevol" } else { "volume" }]
             };
             let valid_rows: Vec<Value> = rows.iter().filter(|row| {
+                let raw_time = text(row, if tr == "t3518" { "time" } else { "loctime" });
+                let time = if tr == "t3518" {
+                    raw_time.get(..6).unwrap_or(raw_time)
+                } else {
+                    raw_time
+                };
                 let valid = fields.iter().all(|field| number(row, field).is_ok())
                     && date(text(row, "date")).is_ok()
-                    && (!minute || local_ts(text(row, "date"), text(row, if tr == "t3518" { "time" } else { "loctime" }), chrono_tz::America::New_York).is_ok());
+                    && (!minute || local_ts(text(row, "date"), time, chrono_tz::America::New_York).is_ok());
                 if !valid {
-                    tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, date = text(row, "date"), time = text(row, if tr == "t3518" { "time" } else { "loctime" }), reason = "invalid_fields", "history provider row quarantined");
+                    tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, date = text(row, "date"), time = raw_time, reason = "invalid_fields", "history provider row quarantined");
                 }
                 valid
             }).cloned().collect();
@@ -1288,11 +1296,51 @@ impl BrokerProvider {
     }
 }
 
+pub(super) struct MinuteWindowFilter<'a> {
+    r: &'a Request,
+    index_windows: crate::wts_calendar::IndexRegularWindowLookup,
+}
+
+impl<'a> MinuteWindowFilter<'a> {
+    pub(super) fn new(root: Option<&str>, r: &'a Request) -> Self {
+        let index_windows = if r.key.index() && r.key.timeframe.ends_with('m') {
+            crate::wts_calendar::IndexRegularWindowLookup::load(root)
+        } else {
+            crate::wts_calendar::IndexRegularWindowLookup::default()
+        };
+        Self { r, index_windows }
+    }
+
+    pub(super) fn admits(&mut self, ts: i64) -> bool {
+        in_minute_window_with_lookup(self.r, ts, &mut self.index_windows)
+    }
+}
+
 pub(super) fn in_minute_window(r: &Request, ts: i64) -> bool {
+    let mut lookup = crate::wts_calendar::IndexRegularWindowLookup::default();
+    in_minute_window_with_lookup(r, ts, &mut lookup)
+}
+
+#[cfg(test)]
+pub(super) fn in_minute_window_with_root(root: Option<&str>, r: &Request, ts: i64) -> bool {
+    MinuteWindowFilter::new(root, r).admits(ts)
+}
+
+pub(super) fn in_minute_window_with_lookup(
+    r: &Request,
+    ts: i64,
+    index_windows: &mut crate::wts_calendar::IndexRegularWindowLookup,
+) -> bool {
     bar_date(&r.key, ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
         && if r.key.chronological_us_minutes() {
             crate::candle_time::minute_ncnt(&r.key.timeframe)
                 .is_some_and(|n| r.key.admits_chronological_minute_bar(ts, n))
+        } else if r.key.market == "us" && r.key.index() {
+            crate::candle_time::minute_ncnt(&r.key.timeframe).is_some_and(|n| {
+                crate::us_minute::is_us_regular_index_minute_bar_with_lookup(index_windows, ts, n)
+            })
+        } else if r.key.market == "kr" && r.key.index() {
+            crate::us_minute::is_kr_regular_index_minute_bar_with_lookup(index_windows, ts)
         } else {
             r.key.market != "us" || crate::us_session::at(ts).code == r.key.session
         }
@@ -1301,6 +1349,20 @@ pub(super) fn in_minute_window(r: &Request, ts: i64) -> bool {
 // Keep provider labels and aggregate only rows actually received, without
 // requiring calendar slots or dropping zero-volume source rows.
 pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()> {
+    let mut index_windows = if r.key.index() && r.key.timeframe.ends_with('m') {
+        crate::wts_calendar::IndexRegularWindowLookup::load(Some(root))
+    } else {
+        crate::wts_calendar::IndexRegularWindowLookup::default()
+    };
+    normalize_with_lookup(root, r, batch, &mut index_windows)
+}
+
+pub(super) fn normalize_with_lookup(
+    root: &str,
+    r: &Request,
+    batch: &mut Batch,
+    index_windows: &mut crate::wts_calendar::IndexRegularWindowLookup,
+) -> Result<()> {
     batch.minute_display = match minute_display::input(root, r, batch) {
         Ok(input) => input,
         Err(error) => {
@@ -1310,7 +1372,9 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
         }
     };
     if r.key.timeframe.ends_with('m') {
-        batch.bars.retain(|ts, _| in_minute_window(r, *ts));
+        batch
+            .bars
+            .retain(|ts, _| in_minute_window_with_lookup(r, *ts, index_windows));
         batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
         if super::planning::resolve_source_spec(&r.key).assemble_in_core {
             let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;

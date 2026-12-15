@@ -140,9 +140,10 @@ pub(super) fn desk_minute(
     let Some(mut snapshot) = snapshot else {
         return Ok(Fetch);
     };
-    snapshot.saved.bars.retain(|c| provider::in_minute_window(request, c.ts));
+    let mut filter = provider::MinuteWindowFilter::new(Some(root), request);
+    snapshot.saved.bars.retain(|c| filter.admits(c.ts));
     if let Some(observation) = &mut snapshot.observation {
-        observation.candles.retain(|c| provider::in_minute_window(request, c.ts));
+        observation.candles.retain(|c| filter.admits(c.ts));
     }
     let Some((observation, before)) = snapshot.desk_minute_evidence(request) else {
         return Ok(Fetch);

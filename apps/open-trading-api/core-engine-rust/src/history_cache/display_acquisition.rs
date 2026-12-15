@@ -275,8 +275,9 @@ impl Acquisition {
                 .collect::<Result<_>>()?;
         }
         let rows = if self.request.key.chronological_us_minutes() || direct_v2 {
+            let mut filter = provider::MinuteWindowFilter::new(Some(&self.root), &self.request);
             batch.bars.into_values().filter(|c| valid_bar(c)
-                && provider::in_minute_window(&self.request, c.ts)
+                && filter.admits(c.ts)
                 && bar_timing(&self.request.key, c.ts).is_ok_and(|(_, end)| end <= before)).collect()
         } else if self.request.key.timeframe == "1m" {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
@@ -339,13 +340,16 @@ impl Acquisition {
                     let path = Path::new(&self.root).join("history-cache")
                         .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
                     match load_request(&path, &self.request) {
-                        Ok(Some(saved)) => for c in saved.bars {
-                            if provider::in_minute_window(&self.request, c.ts) {
-                                if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
-                                    bars.insert(c.ts, bar);
+                        Ok(Some(saved)) => {
+                            let mut filter = provider::MinuteWindowFilter::new(Some(&self.root), &self.request);
+                            for c in saved.bars {
+                                if filter.admits(c.ts) {
+                                    if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
+                                        bars.insert(c.ts, bar);
+                                    }
                                 }
                             }
-                        },
+                        }
                         Err(error) => tracing::warn!(%error, "partial history reload failed"),
                         _ => (),
                     }
@@ -606,8 +610,9 @@ pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Res
     let mut response = Response::new(request).fail(Health::QueryFailed, "history_consumer_expired");
     let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
     if let Some(saved) = load_request(&path, request)? {
+        let mut filter = provider::MinuteWindowFilter::new(Some(root), request);
         response.bars = saved.bars.into_iter().filter(|c|
-            c.ts <= request.as_of.timestamp() && provider::in_minute_window(request, c.ts))
+            c.ts <= request.as_of.timestamp() && filter.admits(c.ts))
             .map(|c| observed_bar_received(request, c, saved.received_at.get(&c.ts).copied()))
             .collect::<Result<_>>()?;
     }
