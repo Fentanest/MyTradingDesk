@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -766,6 +767,71 @@ def test_validate_all_prebuilds_and_exports_core_bin_before_consumers() -> None:
     assert prebuild < export < text.index('"${ROOT}/scripts/tz-matrix-test.sh"')
     assert export < text.index("${ROOT}/scripts/test-wts-startup.py")
     assert export < text.index('go test ./...')
+
+
+SCRIPTS_TEST_EXCLUSIONS = {
+    "scripts/tests/n15-writer-reader-gateway-roundtrip.sh": (
+        "manual cross-process integration gate: starts an isolated Docker Redis container, "
+        "a real Go gateway server process and a cargo test; intentionally excluded from validate-all"
+    ),
+}
+
+
+def _validate_all_scripts_test_entries(array_name: str) -> set[str]:
+    script = (ROOT / "scripts/validate-all.sh").read_text(encoding="utf-8")
+    marker = f"{array_name}=("
+    assert marker in script, f"validate-all.sh 에 {marker} 목록이 없습니다"
+    body = script.split(marker, 1)[1].split("\n)", 1)[0]
+    return set(re.findall(r'"\$\{ROOT\}/(scripts/tests/[^"]+)"', body))
+
+
+def test_scripts_tests_are_registered_in_validate_all_or_explicitly_excluded() -> None:
+    directory = ROOT / "scripts/tests"
+    discovered = {
+        "shell": sorted(f"scripts/tests/{path.name}" for path in directory.glob("*.sh")),
+        "python": sorted(f"scripts/tests/{path.name}" for path in directory.glob("test_*.py")),
+    }
+    registered = {
+        "shell": _validate_all_scripts_test_entries("shell_tests"),
+        "python": _validate_all_scripts_test_entries("python_tests"),
+    }
+    for relative, reason in SCRIPTS_TEST_EXCLUSIONS.items():
+        assert reason.strip(), f"exclusion reason missing: {relative}"
+    problems = []
+    for kind, paths in discovered.items():
+        for relative in paths:
+            if relative in registered[kind] or relative in SCRIPTS_TEST_EXCLUSIONS:
+                continue
+            problems.append(f"{kind} test not registered or excluded: {relative}")
+    assert not problems, "\n".join(problems)
+
+
+def test_scripts_python_tests_collect_in_standard_runner() -> None:
+    directory = ROOT / "scripts/tests"
+    problems = []
+    for test_file in sorted(directory.glob("test_*.py")):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--collect-only",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                os.fspath(test_file),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            problems.append(
+                f"{test_file.relative_to(ROOT)} collection exit {result.returncode}:\n"
+                f"{result.stdout[-1200:]}{result.stderr[-1200:]}"
+            )
+    assert not problems, "\n\n".join(problems)
 
 
 def test_tz_matrix_timeout_names_go_tests_in_zone_and_control_summary(

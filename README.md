@@ -226,7 +226,7 @@ docker run --rm -v "$PWD":/src:ro -v "$PWD":/out alpine \
 
 ## 검사 환경 준비 (개발자)
 
-스택 실행과 별도입니다. [scripts/verify-repository-contracts.sh](scripts/verify-repository-contracts.sh)와 [scripts/validate-all.sh](scripts/validate-all.sh)는 기본적으로 [scripts/container-python.sh](scripts/container-python.sh)로 Python 검사를 **제품 Dockerfile과 같은 Python 이미지**(현재 `python:3.14-slim`)에서 돌립니다. 이 스크립트가 그 이미지 위에 검사 의존(pytest·PyYAML·httpx·requests·Ruff 0.16.0·git·jq)을 얹은 검사용 이미지를 처음 한 번 만들고, 저장소와 호스트의 node·gofmt·rustfmt·rg·docker CLI를 읽기 전용으로 붙입니다. 호스트 Python 가상환경은 필요 없습니다. 다른 Python을 쓰려면 `MTD_TEST_PYTHON`에 그 경로를 지정하세요.
+스택 실행과 별도입니다. [scripts/verify-repository-contracts.sh](scripts/verify-repository-contracts.sh)와 [scripts/validate-all.sh](scripts/validate-all.sh)는 기본적으로 [scripts/container-python.sh](scripts/container-python.sh)로 Python 검사를 **제품 Dockerfile과 같은 Python 이미지**(현재 `python:3.14-slim`)에서 돌립니다. 이 스크립트가 그 이미지 위에 검사 의존(pytest·PyYAML·httpx·requests·redis·Ruff 0.16.0·git·jq)을 얹은 검사용 이미지를 처음 한 번 만들고, 저장소와 호스트의 node·gofmt·rustfmt·rg·docker CLI를 읽기 전용으로 붙입니다. 호스트 Python 가상환경은 필요 없습니다. 다른 Python을 쓰려면 `MTD_TEST_PYTHON`에 그 경로를 지정하세요.
 
 사전 요구사항의 Bash·Git·jq·Docker Engine/Compose와 기본 셸 도구에 더해 **ripgrep(`rg`)**을 먼저 설치하고 PATH에서 실행 가능하게 준비하세요. `tests/architecture`는 `rg`·`git`·`node`·`bash`·Python을 호출하고 Compose 설정 검사에는 `docker compose`도 호출합니다. 증권사 직접 호출 경계는 `tests/architecture/broker_direct_call_contracts.py`가 검사합니다.
 
