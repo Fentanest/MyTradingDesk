@@ -27,7 +27,7 @@
 
 ## 검증용 Python — 제품 이미지에서 실행 (2026-10-21, SW-INT2 5번)
 
-`scripts/validate-all.sh` 의 Python 단계는 호스트 파이썬이나 `.venv-tests` 가 아니라 `scripts/container-python.sh` 로 돈다(`MTD_TEST_PYTHON` 미지정 시 기본값). 이 스크립트는 제품 Dockerfile(`apps/tradingagents/Dockerfile` 의 마지막 `FROM`, 현재 `python:3.14-slim`)을 그대로 읽어 그 위에 검증 의존(pytest·PyYAML·httpx·requests·Ruff 0.16·git·jq)만 얹은 이미지를 만들어 쓰고, 저장소와 git 공통 디렉터리를 같은 절대 경로로 마운트한다. 따라서 호스트 파이썬 버전이 바뀌어도 결과가 달라지지 않는다. `MTD_TEST_PYTHON` 을 지정하면 그 파이썬이 우선하며, `--full` 은 Docker CLI 가 없으면 시작하지 않는다. 단건 실행 예: `scripts/container-python.sh -m pytest <파일>`.
+`scripts/validate-all.sh` 의 Python 단계는 호스트 파이썬이나 `.venv-tests` 가 아니라 `scripts/container-python.sh` 로 돈다(`MTD_TEST_PYTHON` 미지정 시 기본값). 이 스크립트는 제품 Dockerfile(`apps/tradingagents/Dockerfile` 의 마지막 `FROM`, 현재 `python:3.14-slim`)을 그대로 읽어 그 위에 검증 의존(pytest·PyYAML·httpx·requests·redis·Ruff 0.16·git·jq)만 얹은 이미지를 만들어 쓰고, 저장소와 git 공통 디렉터리를 같은 절대 경로로 마운트한다. 따라서 호스트 파이썬 버전이 바뀌어도 결과가 달라지지 않는다. `MTD_TEST_PYTHON` 을 지정하면 그 파이썬이 우선하며, `--full` 은 Docker CLI 가 없으면 시작하지 않는다. 단건 실행 예: `scripts/container-python.sh -m pytest <파일>`.
 
 ## 최종 통합 후보 검증·통합 대상 반영 전
 

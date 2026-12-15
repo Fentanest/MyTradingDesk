@@ -1,3 +1,7 @@
+## 미출고 — WTS #163 scripts 시험 사각 해소 (2026-12-15)
+
+- 2026-12-15 DeepSeek: **WTS #163 scripts 시험 사각 해소.** 표준 검증 Python(`scripts/container-python.sh`)에 `redis` 클라이언트를 추가하고 `scripts/tests/test_n14_r13_replay.py`·`test_check_public_push.py`를 `validate-all.sh`의 Python 시험 정본 목록에 등록했다. 구조 계약 시험은 `scripts/tests`의 셸·Python 시험이 정본 목록에서 빠지거나 표준 실행기에서 수집 실패하면 실패하며, 수동 통합 게이트 `n15-writer-reader-gateway-roundtrip.sh`는 사유와 함께 명시적 제외로 둔다.
+
 ## 미출고 — WTS #164 SEC 락 GID 기본값 (2026-12-15)
 
 - 2026-12-15 DeepSeek: **WTS #164 SEC 락 GID 기본값.** `SEC_RECOVERY_FILE_GID` 가 비어 있으면 context-service 가 만든 공용 SEC 속도 락의 그룹이 root 가 되어 비루트 BT core-engine(기본 APP_GID 1000)이 열지 못하던 결함을 고쳤다. root 로 실행될 때 기본값 1000을 적용하고 비루트에서는 env 가 비면 그룹을 바꾸지 않으며, `.env.example` 에 BT `APP_GID` 와 같은 값이어야 한다는 설명을 추가했다.

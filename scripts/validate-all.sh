@@ -214,6 +214,15 @@ for shell_test in "${shell_tests[@]}"; do
   run_step "shell test: ${shell_test##*/}" bash "${shell_test}"
 done
 
+python_tests=(
+  "${ROOT}/scripts/tests/test_check_public_push.py"
+  "${ROOT}/scripts/tests/test_n14_r13_replay.py"
+)
+for python_test in "${python_tests[@]}"; do
+  run_step "python test: ${python_test##*/}" \
+    "${TEST_PYTHON}" -m pytest -q -o cache_dir=/tmp/pytest-cache "${python_test}"
+done
+
 run_in_dir "Rust tests" apps/open-trading-api/core-engine-rust cargo test --locked -j 4 -- --test-threads=4
 run_step "WTS startup policy and state ownership (actual processes)" \
   python3 "${ROOT}/scripts/test-wts-startup.py"

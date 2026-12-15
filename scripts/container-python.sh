@@ -2,7 +2,7 @@
 # Python 실행 파일 대용(MTD_TEST_PYTHON 기본값). 검증용 Python 을 호스트 venv 가
 # 아니라 제품과 같은 Python 이미지에서 돌린다 — 기반 이미지는 제품 Dockerfile
 # (apps/tradingagents/Dockerfile)의 마지막 FROM 을 그대로 읽는다. 그 위에 검증 의존
-# (pytest·PyYAML·httpx·requests·Ruff 0.16·git·jq)만 얹고, 저장소·git 공통 디렉터리는
+# (pytest·PyYAML·httpx·requests·redis·Ruff 0.16·git·jq)만 얹고, 저장소·git 공통 디렉터리는
 # 같은 절대 경로로 마운트한다. 검사가 부르는 생성·형식 도구(node·gofmt·rustfmt·rg·
 # docker CLI)는 커밋된 생성물과 같은 판을 쓰도록 호스트 설치본을 읽기 전용으로 붙인다.
 # 호스트 node 가 시스템 디렉터리(/usr/bin 등)에 있으면 이미지의 nodejs 를 쓴다.
@@ -19,7 +19,7 @@ if [[ -z "${base}" ]]; then
 fi
 recipe="FROM ${base}
 RUN apt-get update && apt-get install -y --no-install-recommends git jq nodejs && rm -rf /var/lib/apt/lists/* \\
- && pip install --no-cache-dir 'pytest>=8.0' 'PyYAML>=6.0.2' httpx requests 'ruff==0.16.0'"
+ && pip install --no-cache-dir 'pytest>=8.0' 'PyYAML>=6.0.2' httpx requests 'redis>=5.0' 'ruff==0.16.0'"
 tag="mytradingdesk-test-python:$(printf '%s' "${recipe}" | sha256sum | cut -c1-12)"
 if ! docker image inspect "${tag}" >/dev/null 2>&1; then
   printf '%s\n' "${recipe}" | docker build --quiet -t "${tag}" - >&2
