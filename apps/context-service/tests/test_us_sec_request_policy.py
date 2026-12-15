@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -211,13 +212,88 @@ def test_sec_rate_slot_is_durable_and_host_auditable(monkeypatch, tmp_path):
     assert payload["last_result"] == "http_ok"
     assert payload["inflight_until_utc"] is None
     assert rate_state.stat().st_mode & 0o777 == 0o640
-    assert rate_lock.stat().st_mode & 0o777 == 0o640
+    assert rate_lock.stat().st_mode & 0o777 == 0o660
     evidence = us_sec.sec_recovery_file_evidence(tmp_path)
     assert evidence["rate_state_sha256"] == hashlib.sha256(
         rate_state.read_bytes()
     ).hexdigest()
     assert evidence["rate_state_mode"] == "0o640"
-    assert evidence["rate_lock_mode"] == "0o640"
+    assert evidence["rate_lock_mode"] == "0o660"
+
+
+def test_sec_persistent_rate_lock_opens_existing_read_only_lock(
+    monkeypatch, tmp_path: Path
+):
+    diagnostics = tmp_path / "diagnostics"
+    diagnostics.mkdir()
+    lock_path = diagnostics / ".sec-egress-rate.lock"
+    lock_path.write_bytes(b"")
+    lock_path.chmod(0o440)
+    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    chmod_calls: list[Path] = []
+    real_chmod = os.chmod
+
+    def recording_chmod(path, mode, *args, **kwargs):
+        chmod_calls.append(Path(path))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", recording_chmod)
+    real_open = os.open
+    lock_open_flags: list[int] = []
+
+    def recording_open(path, flags, *args, **kwargs):
+        if Path(path) == lock_path:
+            lock_open_flags.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+
+    with us_sec._sec_persistent_rate_lock() as state_path:
+        assert state_path == diagnostics / "sec-egress-rate-state.json"
+        assert lock_open_flags
+        assert (lock_open_flags[-1] & os.O_ACCMODE) == os.O_RDONLY
+        assert not (lock_open_flags[-1] & os.O_CREAT)
+        assert lock_open_flags[-1] & nofollow == nofollow
+        second = real_open(lock_path, os.O_RDONLY | nofollow)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(second, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(second)
+
+    assert chmod_calls == []
+    assert lock_path.stat().st_mode & 0o777 == 0o440
+
+
+def test_secure_sec_artifact_skips_chmod_for_foreign_owner(
+    monkeypatch, tmp_path: Path
+):
+    target = tmp_path / "sec-outbound-state.json"
+    target.write_text("{}", encoding="utf-8")
+    target.chmod(0o644)
+    monkeypatch.setenv("SEC_RECOVERY_FILE_GID", str(os.getgid() + 1))
+    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    calls: list[str] = []
+    monkeypatch.setattr(os, "chmod", lambda *args, **kwargs: calls.append("chmod"))
+    monkeypatch.setattr(os, "chown", lambda *args, **kwargs: calls.append("chown"))
+
+    us_sec._secure_sec_artifact(target)
+
+    assert calls == []
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_read_only_rate_lock_rejects_legacy_read_write_open(tmp_path: Path):
+    diagnostics = tmp_path / "diagnostics"
+    diagnostics.mkdir()
+    lock_path = diagnostics / ".sec-egress-rate.lock"
+    lock_path.write_bytes(b"")
+    lock_path.chmod(0o440)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+
+    with pytest.raises(PermissionError):
+        os.open(lock_path, os.O_RDWR | nofollow)
 
 
 def test_sec_rate_state_survives_a_new_request_context(monkeypatch):
@@ -889,7 +965,8 @@ def test_startup_hardens_existing_sec_recovery_files_without_rewriting(tmp_path:
     assert set(result["hardened"]) == set(artifacts)
     for name, (payload, modified_at_ns) in before.items():
         path = diagnostics / name
-        assert path.stat().st_mode & 0o777 == 0o640
+        expected_mode = 0o660 if name == ".sec-egress-rate.lock" else 0o640
+        assert path.stat().st_mode & 0o777 == expected_mode
         assert path.read_bytes() == payload
         assert path.stat().st_mtime_ns == modified_at_ns
 

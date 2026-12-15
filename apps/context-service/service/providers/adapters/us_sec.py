@@ -53,6 +53,7 @@ _SEC_SUBMISSIONS_CACHE_TTL_SECONDS = 24 * 60 * 60
 _SEC_AUDIT_MAX_BYTES = 2 * 1024 * 1024
 _SEC_AUDIT_ROTATIONS = 5
 _SEC_RECOVERY_FILE_GID_ENV = "SEC_RECOVERY_FILE_GID"
+_SEC_LOCK_FILE_MODE = 0o660
 _SEC_DIAGNOSTIC_OVERRIDE_ANCHOR_ENV = "SEC_RECOVERY_DIAGNOSTIC_ANCHOR"
 _SEC_DIAGNOSTIC_BODY_EXCERPT_LIMIT = 4_096
 _SEC_DIAGNOSTIC_RESPONSE_HEADERS = {
@@ -182,14 +183,24 @@ def _configured_sec_recovery_gid() -> int | None:
     return gid
 
 
-def _secure_sec_artifact(path: Path) -> None:
-    """Keep SEC artifacts non-world-readable but host-auditable by one group."""
+def _secure_sec_artifact(path: Path, *, mode: int = 0o640) -> None:
+    """Keep SEC artifacts non-world-readable but host-auditable by one group.
+
+    A non-root process must not attempt to chown/chmod a shared artifact owned
+    by another UID (for example a foreign-UID lock or audit file in a shared
+    mount); ownership reconciliation belongs to that file's owner.
+    """
     if path.is_symlink():
         raise OSError(f"SEC artifact must not be a symlink: {path}")
+    stat = path.stat()
+    euid = os.geteuid()
+    if euid != 0 and stat.st_uid != euid:
+        return
     gid = _configured_sec_recovery_gid()
-    if gid is not None and path.stat().st_gid != gid:
+    if gid is not None and stat.st_gid != gid:
         os.chown(path, -1, gid)
-    os.chmod(path, 0o640)
+    if (stat.st_mode & 0o777) != mode:
+        os.chmod(path, mode)
 
 
 def sec_cooldown_anchor(data_root: str | Path | None = None) -> Dict[str, Any]:
@@ -689,12 +700,26 @@ def _load_sec_rate_state(path: Path) -> Dict[str, Any]:
 def _sec_persistent_rate_lock() -> Iterator[Path]:
     state_path, lock_path = _sec_rate_paths()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_CREAT | os.O_RDWR
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    descriptor = os.open(lock_path, flags, 0o640)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
-        _secure_sec_artifact(lock_path)
+        descriptor = os.open(lock_path, os.O_RDONLY | nofollow)
+        created = False
+    except FileNotFoundError:
+        try:
+            descriptor = os.open(
+                lock_path,
+                os.O_CREAT | os.O_EXCL | os.O_RDWR | nofollow,
+                _SEC_LOCK_FILE_MODE,
+            )
+            created = True
+        except FileExistsError:
+            descriptor = os.open(lock_path, os.O_RDONLY | nofollow)
+            created = False
+    try:
+        if created or (
+            os.geteuid() == 0 or lock_path.stat().st_uid == os.geteuid()
+        ):
+            _secure_sec_artifact(lock_path, mode=_SEC_LOCK_FILE_MODE)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield state_path
     finally:
@@ -1734,10 +1759,11 @@ def harden_sec_recovery_file_permissions(
     """Enforce the durable SEC control-plane file contract at startup.
 
     Legacy files can predate the atomic writer that creates new artifacts with
-    ``0640``.  A recovery probe must not be the first operation that closes
-    those permissions, so startup reconciles modes without rewriting content,
-    timestamps, or the outbound anchor.  Permission failures are deliberately
-    propagated: starting with a world-readable recovery ledger is not safe.
+    ``0640`` (``0660`` for the shared rate lock).  A recovery probe must not be
+    the first operation that closes those permissions, so startup reconciles
+    modes without rewriting content, timestamps, or the outbound anchor.
+    Permission failures are deliberately propagated: starting with a
+    world-readable recovery ledger is not safe.
     """
     root = Path(data_root) if data_root is not None else Path(get_settings().data_root)
     diagnostics = root / "diagnostics"
@@ -1756,8 +1782,13 @@ def harden_sec_recovery_file_permissions(
     for path in candidates:
         if not path.exists():
             continue
+        mode = (
+            _SEC_LOCK_FILE_MODE
+            if path.name == ".sec-egress-rate.lock"
+            else 0o640
+        )
         before = (path.stat().st_mode & 0o777, path.stat().st_gid)
-        _secure_sec_artifact(path)
+        _secure_sec_artifact(path, mode=mode)
         after = (path.stat().st_mode & 0o777, path.stat().st_gid)
         if before != after:
             hardened.append(path.name)
