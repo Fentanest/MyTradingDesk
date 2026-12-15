@@ -231,13 +231,20 @@ def test_sec_persistent_rate_lock_opens_existing_read_only_lock(
     lock_path.chmod(0o440)
     monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
     chmod_calls: list[Path] = []
+    chown_calls: list[Path] = []
     real_chmod = os.chmod
+    real_chown = os.chown
 
     def recording_chmod(path, mode, *args, **kwargs):
         chmod_calls.append(Path(path))
         return real_chmod(path, mode, *args, **kwargs)
 
+    def recording_chown(path, uid, gid, *args, **kwargs):
+        chown_calls.append(Path(path))
+        return real_chown(path, uid, gid, *args, **kwargs)
+
     monkeypatch.setattr(os, "chmod", recording_chmod)
+    monkeypatch.setattr(os, "chown", recording_chown)
     real_open = os.open
     lock_open_flags: list[int] = []
 
@@ -252,9 +259,11 @@ def test_sec_persistent_rate_lock_opens_existing_read_only_lock(
     with us_sec._sec_persistent_rate_lock() as state_path:
         assert state_path == diagnostics / "sec-egress-rate-state.json"
         assert lock_open_flags
-        assert (lock_open_flags[-1] & os.O_ACCMODE) == os.O_RDONLY
-        assert not (lock_open_flags[-1] & os.O_CREAT)
-        assert lock_open_flags[-1] & nofollow == nofollow
+        opened_flags = lock_open_flags[-1]
+        assert (opened_flags & os.O_ACCMODE) == os.O_RDONLY
+        assert not (opened_flags & (os.O_WRONLY | os.O_RDWR))
+        assert not (opened_flags & os.O_CREAT)
+        assert (opened_flags & nofollow) == nofollow
         second = real_open(lock_path, os.O_RDONLY | nofollow)
         try:
             with pytest.raises(BlockingIOError):
@@ -263,7 +272,37 @@ def test_sec_persistent_rate_lock_opens_existing_read_only_lock(
             os.close(second)
 
     assert chmod_calls == []
+    assert chown_calls == []
     assert lock_path.stat().st_mode & 0o777 == 0o440
+
+
+def test_sec_persistent_rate_lock_creates_new_lock_with_0660(
+    monkeypatch, tmp_path: Path
+):
+    diagnostics = tmp_path / "diagnostics"
+    lock_path = diagnostics / ".sec-egress-rate.lock"
+    real_open = os.open
+    lock_open_flags: list[int] = []
+
+    def recording_open(path, flags, *args, **kwargs):
+        if Path(path) == lock_path:
+            lock_open_flags.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+
+    with us_sec._sec_persistent_rate_lock() as state_path:
+        assert state_path == diagnostics / "sec-egress-rate-state.json"
+        assert lock_open_flags
+        create_flags = lock_open_flags[-1]
+        assert create_flags & os.O_CREAT
+        assert create_flags & os.O_EXCL
+        assert (create_flags & os.O_ACCMODE) == os.O_RDWR
+        assert (create_flags & nofollow) == nofollow
+        assert lock_path.stat().st_mode & 0o777 == 0o660
+
+    assert lock_path.stat().st_mode & 0o777 == 0o660
 
 
 def test_secure_sec_artifact_skips_chmod_for_foreign_owner(
