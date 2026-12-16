@@ -1480,6 +1480,9 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 		if viWait, viPending := s.nextKISVIWake(time.Now()); viPending && (!retryPending || viWait < wait) {
 			wait, retryPending = viWait, true
 		}
+		if probeWait, probePending := s.nextVIProbeWake(); probePending && (!retryPending || probeWait < wait) {
+			wait, retryPending = probeWait, true
+		}
 		if retryPending {
 			retryWake = time.After(wait)
 		}

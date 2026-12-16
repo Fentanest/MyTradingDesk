@@ -830,6 +830,14 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		if accepted {
 			s.vicks.Add(1)
 		}
+		if axis == "krx" && s.kis.viProbe != nil {
+			if active {
+				s.kis.viProbe.trigger(code, now)
+			} else if released {
+				s.kis.viProbe.noteKRXRelease(code, now)
+			}
+			s.wakeRegistrations()
+		}
 		return nil
 	}
 	market := ""

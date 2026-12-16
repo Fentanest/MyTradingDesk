@@ -1019,6 +1019,7 @@ func main() {
 	log.SetPrefix("ls-market-feed ")
 	cfg := LoadConfig()
 	logVIProbeStart(cfg.VIProbeSymbols)
+	logVIProbeReactiveStart(cfg.VIProbeReactive)
 	if cfg.FillBudgetMode != "legacy" && cfg.FillBudgetMode != "f2" {
 		log.Fatalf("FEED_FILL_BUDGET_MODE must be legacy or f2")
 	}

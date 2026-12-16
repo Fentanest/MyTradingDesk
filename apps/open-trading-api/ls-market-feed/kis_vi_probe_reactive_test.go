@@ -1,0 +1,848 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/gorilla/websocket"
+	"github.com/redis/go-redis/v9"
+)
+
+func reactiveRedisClient(t *testing.T) *redis.Client {
+	t.Helper()
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mr.Close)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	return rdb
+}
+
+func reactiveAllConfig() VIProbeReactiveConfig {
+	return normalizeVIProbeReactive(VIProbeReactiveConfig{Mode: "all"})
+}
+
+func reactiveTestShard(t *testing.T, reactive VIProbeReactiveConfig, normal int, clock func() time.Time) *Shard {
+	t.Helper()
+	cfg := Config{
+		FeedMode: "unified", VIProbeReactive: reactive,
+		SocketJournalDir:  filepath.Join(t.TempDir(), "journal"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20,
+	}
+	s := NewKISShard(0, cfg, kisKey{ID: kisOrderKeyID}, nil, nil, nil, &RedisBus{rdb: reactiveRedisClient(t)}, nil)
+	s.regInterval = time.Millisecond
+	var rows []plannedRegistration
+	for i := 0; i < normal; i++ {
+		code := fmt.Sprintf("%06d", 100+i)
+		rows = append(rows, plannedRegistration{Sub: Sub{kisKRXTradeTR, code}, Symbol: Symbol{Market: "kospi", Shcode: code}})
+	}
+	s.setPlannedRegistrations(sessionPlan{Rows: rows})
+	s.kis.entry = newKISEntryState(nil)
+	if s.kis.viProbe != nil && clock != nil {
+		s.kis.viProbe.clock = clock
+	}
+	return s
+}
+
+func setEntryDate(s *Shard, date string) {
+	e := s.kis.entry
+	e.mu.Lock()
+	e.date = date
+	e.mu.Unlock()
+}
+
+func deliverKRXFrame(t *testing.T, s *Shard, date, code string, active bool, at time.Time) {
+	t.Helper()
+	cls, cancel, trigger := "N", "090500", "000000"
+	if active {
+		cls, cancel, trigger = "Y", "000000", "090001"
+	}
+	values := []string{date, code, "fixture", "1", cls, cancel, trigger, "1", "100", "90", "10", "95", "5", "1", "N"}
+	frames, _, err := s.decodeKIS([]byte("0|H0STVIC0|1|" + strings.Join(values, "^")))
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("decode KRX VI: %v %v", frames, err)
+	}
+	if err := s.handleFrame(context.Background(), 1, nil, "H0STVIC0", frames[0].header, frames[0].body, at); err != nil {
+		t.Fatalf("handle KRX VI: %v", err)
+	}
+}
+
+func deliverProbeN(t *testing.T, s *Shard, tr, date, code, exchange string, at time.Time) {
+	t.Helper()
+	values := []string{date, code, "fixture", "1", "N", "090500", "000000", "1", "100", "90", "10", "95", "5", "1"}
+	if tr == "H0UNVIC0" {
+		values = append(values, exchange)
+	}
+	values = append(values, "N")
+	frames, _, err := s.decodeKIS([]byte("0|" + tr + "|1|" + strings.Join(values, "^")))
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("decode probe frame: %v %v", frames, err)
+	}
+	if err := s.handleFrame(context.Background(), 1, nil, tr, frames[0].header, frames[0].body, at); err != nil {
+		t.Fatalf("handle probe frame: %v", err)
+	}
+}
+
+func hasProbePair(subs []Sub, code string) (bool, bool) {
+	nx, un := false, false
+	for _, sub := range probeSubs(subs) {
+		if sub.TrKey == code {
+			if sub.TrCd == "H0NXVIC0" {
+				nx = true
+			} else if sub.TrCd == "H0UNVIC0" {
+				un = true
+			}
+		}
+	}
+	return nx, un
+}
+
+func readJournalEventsDir(t *testing.T, dir string) ([]map[string]any, []byte) {
+	t.Helper()
+	paths, _ := filepath.Glob(filepath.Join(dir, "socket-events-*.jsonl"))
+	var raw []byte
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b...)
+	}
+	var events []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal(line, &ev); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, ev)
+	}
+	return events, raw
+}
+
+func startReactiveJournal(t *testing.T, s *Shard) (string, func() ([]map[string]any, []byte)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cfg := Config{SocketJournalDir: filepath.Join(t.TempDir(), "journal"), SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}
+	s.socketJournal = startSocketJournal(ctx, cfg, "boot", time.Now())
+	dir := s.socketJournal.dir
+	stop := func() ([]map[string]any, []byte) {
+		s.socketJournal.emit(time.Now(), socketJournalEvent{Event: "process_stop", Intentional: true})
+		stopSocketJournalTest(t, s.socketJournal, cancel)
+		s.socketJournal = nil
+		return readJournalEventsDir(t, dir)
+	}
+	return dir, stop
+}
+
+func reactiveEvents(events []map[string]any, event string) []map[string]any {
+	var out []map[string]any
+	for _, ev := range events {
+		if ev["event"] == event {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+type reactiveWSRequest struct {
+	Header map[string]string `json:"header"`
+	Body   struct {
+		Input map[string]string `json:"input"`
+	} `json:"body"`
+}
+
+func readReactiveWSRequest(t *testing.T, peer *websocket.Conn) reactiveWSRequest {
+	t.Helper()
+	if err := peer.SetReadDeadline(time.Now().Add(testWaitLimit(t))); err != nil {
+		t.Fatal(err)
+	}
+	var msg reactiveWSRequest
+	if err := peer.ReadJSON(&msg); err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+func TestReactiveVIProbeCycleCapturesReleaseFramesAndUnsubscribes(t *testing.T) {
+	const date, code = "20261216", "005930"
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	_, stopJournal := startReactiveJournal(t, s)
+
+	deliverKRXFrame(t, s, date, code, true, now)
+	subs := s.registrations()
+	if nx, un := hasProbePair(subs, code); !nx || !un {
+		t.Fatalf("reactive probe registrations missing: %v", probeSubs(subs))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() { done <- s.register(ctx, client, 1) }()
+	stopped := false
+	stopWriter := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		_ = client.Close()
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("registration writer: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("registration writer did not stop")
+		}
+	}
+	defer stopWriter()
+
+	initial := len(subs)
+	seenReactive := map[Sub]bool{}
+	for i := 0; i < initial; i++ {
+		req := readReactiveWSRequest(t, peer)
+		if req.Header["tr_type"] != "1" {
+			t.Fatalf("initial request tr_type=%q", req.Header["tr_type"])
+		}
+		sub := Sub{req.Body.Input["tr_id"], req.Body.Input["tr_key"]}
+		if sub == (Sub{"H0NXVIC0", code}) || sub == (Sub{"H0UNVIC0", code}) {
+			seenReactive[sub] = true
+		}
+	}
+	if len(seenReactive) != 2 {
+		t.Fatalf("reactive SUB requests=%v", seenReactive)
+	}
+
+	deliverProbeN(t, s, "H0NXVIC0", date, code, "", now.Add(time.Second))
+	deliverProbeN(t, s, "H0UNVIC0", date, code, "2", now.Add(2*time.Second))
+
+	unsubs := make([]Sub, 0, 2)
+	for i := 0; i < 2; i++ {
+		req := readReactiveWSRequest(t, peer)
+		if req.Header["tr_type"] != "2" {
+			t.Fatalf("release request tr_type=%q, want 2", req.Header["tr_type"])
+		}
+		unsubs = append(unsubs, Sub{req.Body.Input["tr_id"], req.Body.Input["tr_key"]})
+	}
+	if len(unsubs) != 2 {
+		t.Fatalf("UNSUB requests=%v", unsubs)
+	}
+	for _, want := range []Sub{{"H0NXVIC0", code}, {"H0UNVIC0", code}} {
+		found := false
+		for _, got := range unsubs {
+			if got == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing UNSUB %v in %v", want, unsubs)
+		}
+	}
+	if nx, un := hasProbePair(s.registrations(), code); nx || un {
+		t.Fatalf("released probe still in registrations: %v", probeSubs(s.registrations()))
+	}
+
+	stopWriter()
+	events, _ := stopJournal()
+
+	frames := reactiveEvents(events, "vi_probe_frame")
+	if len(frames) != 2 {
+		t.Fatalf("vi_probe_frame count=%d: %v", len(frames), frames)
+	}
+	nxt, unified := frames[0], frames[1]
+	if nxt["tr_id"] != "H0NXVIC0" || nxt["field_count"] != float64(15) || nxt["vi_cls_code"] != "N" || nxt["tr_key"] != code || nxt["exch_cls_code"] != nil {
+		t.Fatalf("NXT N frame journal=%v", nxt)
+	}
+	if unified["tr_id"] != "H0UNVIC0" || unified["field_count"] != float64(16) || unified["vi_cls_code"] != "N" || unified["tr_key"] != code || unified["exch_cls_code"] != "2" {
+		t.Fatalf("unified N frame journal=%v", unified)
+	}
+	releases := reactiveEvents(events, "vi_probe_reactive")
+	var addFound, releaseFound bool
+	for _, ev := range releases {
+		if ev["action"] == "add" && ev["tr_key"] == code {
+			addFound = true
+		}
+		if ev["action"] == "release" && ev["tr_key"] == code && ev["reason"] == "n_captured" {
+			releaseFound = true
+			if _, ok := ev["held_ms"].(float64); !ok {
+				t.Fatalf("release missing held_ms: %v", ev)
+			}
+		}
+	}
+	if !addFound || !releaseFound {
+		t.Fatalf("reactive events=%v", releases)
+	}
+}
+
+func TestReactiveVIProbeBudgetHeadroomYieldAndCaps(t *testing.T) {
+	const date = "20261216"
+	base := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+	fixedClock := func() time.Time { return base }
+
+	t.Run("headroom_yield_and_demand_increase", func(t *testing.T) {
+		// e.date adds one KRX date-key safety registration.
+		s := reactiveTestShard(t, reactiveAllConfig(), 37, fixedClock)
+		setEntryDate(s, date)
+		if got := len(s.registrationSet(true)); got != 38 {
+			t.Fatalf("normal registrations=%d, want 38", got)
+		}
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, date, "005930", true, base)
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatalf("headroom violated: probes added with 2 free slots")
+		}
+		events, _ := stop()
+		reason := ""
+		for _, ev := range reactiveEvents(events, "vi_probe_reactive") {
+			if ev["action"] == "release" && ev["tr_key"] == "005930" {
+				reason, _ = ev["reason"].(string)
+			}
+		}
+		if reason != "budget" {
+			t.Fatalf("release reason=%q want budget", reason)
+		}
+
+		// room 3 (37 normal): a two-TR symbol would leave only 1 free slot, so yield.
+		room3 := reactiveTestShard(t, reactiveAllConfig(), 36, fixedClock)
+		setEntryDate(room3, date)
+		deliverKRXFrame(t, room3, date, "005930", true, base)
+		if nx, un := hasProbePair(room3.registrations(), "005930"); nx || un {
+			t.Fatalf("room3 added probes with <2 free slots: %v", probeSubs(room3.registrations()))
+		}
+		// room 4 (35 normal): one symbol fits and leaves exactly two free slots.
+		ok := reactiveTestShard(t, reactiveAllConfig(), 35, fixedClock)
+		setEntryDate(ok, date)
+		deliverKRXFrame(t, ok, date, "005930", true, base)
+		subs := ok.registrations()
+		if nx, un := hasProbePair(subs, "005930"); !nx || !un {
+			t.Fatalf("first symbol did not fit with 2-slot headroom: %v", probeSubs(subs))
+		}
+		if len(subs) != 38 {
+			t.Fatalf("total registrations=%d want 38 (budget 40 - 2 headroom)", len(subs))
+		}
+
+		// Real demand increases while attached: the probe yields.
+		yield := reactiveTestShard(t, reactiveAllConfig(), 3, fixedClock)
+		setEntryDate(yield, date)
+		_, stopYield := startReactiveJournal(t, yield)
+		deliverKRXFrame(t, yield, date, "005930", true, base)
+		if nx, un := hasProbePair(yield.registrations(), "005930"); !nx || !un {
+			t.Fatal("probe did not attach")
+		}
+		var rows []plannedRegistration
+		for i := 0; i < 37; i++ {
+			code := fmt.Sprintf("%06d", 100+i)
+			rows = append(rows, plannedRegistration{Sub: Sub{kisKRXQuoteTR, code}, Symbol: Symbol{Market: "kospi", Shcode: code}})
+		}
+		yield.setPlannedRegistrations(sessionPlan{Rows: rows})
+		if nx, un := hasProbePair(yield.registrations(), "005930"); nx || un {
+			t.Fatalf("probe did not yield to increased demand")
+		}
+		yieldEvents, _ := stopYield()
+		found := false
+		for _, ev := range reactiveEvents(yieldEvents, "vi_probe_reactive") {
+			if ev["action"] == "release" && ev["tr_key"] == "005930" && ev["reason"] == "budget" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("yield journal missing: %v", yieldEvents)
+		}
+	})
+
+	t.Run("concurrency_cap", func(t *testing.T) {
+		s := reactiveTestShard(t, reactiveAllConfig(), 3, fixedClock)
+		setEntryDate(s, date)
+		deliverKRXFrame(t, s, date, "005930", true, base)
+		deliverKRXFrame(t, s, date, "000660", true, base.Add(time.Second))
+		deliverKRXFrame(t, s, date, "035900", true, base.Add(2*time.Second))
+		subs := s.registrations()
+		if nx, un := hasProbePair(subs, "005930"); !nx || !un {
+			t.Fatalf("first symbol missing: %v", probeSubs(subs))
+		}
+		if nx, un := hasProbePair(subs, "000660"); !nx || !un {
+			t.Fatalf("second symbol missing: %v", probeSubs(subs))
+		}
+		if nx, un := hasProbePair(subs, "035900"); nx || un {
+			t.Fatalf("concurrency cap exceeded: %v", probeSubs(subs))
+		}
+	})
+
+	t.Run("daily_cap_and_single_choice", func(t *testing.T) {
+		cfg := reactiveAllConfig()
+		cfg.DailyMax = 1
+		s := reactiveTestShard(t, cfg, 3, fixedClock)
+		setEntryDate(s, date)
+		deliverKRXFrame(t, s, date, "005930", true, base)
+		if nx, un := hasProbePair(s.registrations(), "005930"); !nx || !un {
+			t.Fatal("first symbol missing")
+		}
+		deliverProbeN(t, s, "H0NXVIC0", date, "005930", "", base.Add(time.Second))
+		deliverProbeN(t, s, "H0UNVIC0", date, "005930", "2", base.Add(2*time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatal("released symbol still registered")
+		}
+		deliverKRXFrame(t, s, date, "000660", true, base.Add(3*time.Second))
+		if nx, un := hasProbePair(s.registrations(), "000660"); nx || un {
+			t.Fatal("daily cap allowed another symbol")
+		}
+		deliverKRXFrame(t, s, date, "005930", true, base.Add(4*time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatal("same symbol chosen again on the same day")
+		}
+	})
+}
+
+func TestReactiveVIProbeReleaseDeadlinesAndWake(t *testing.T) {
+	const date = "20261216"
+	clockNow := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+	var clockMu sync.Mutex
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clockNow
+	}
+	setClock := func(at time.Time) {
+		clockMu.Lock()
+		clockNow = at
+		clockMu.Unlock()
+	}
+
+	releaseReason := func(t *testing.T, events []map[string]any, code string) string {
+		t.Helper()
+		for _, ev := range reactiveEvents(events, "vi_probe_reactive") {
+			if ev["action"] == "release" && ev["tr_key"] == code {
+				reason, _ := ev["reason"].(string)
+				return reason
+			}
+		}
+		return ""
+	}
+
+	t.Run("hold_cap", func(t *testing.T) {
+		setClock(time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone))
+		s := reactiveTestShard(t, reactiveAllConfig(), 3, clock)
+		setEntryDate(s, date)
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, date, "005930", true, clockNow)
+		if wait, ok := s.nextVIProbeWake(); !ok || wait != 300*time.Second {
+			t.Fatalf("initial wake=%v ok=%v, want 300s", wait, ok)
+		}
+		setClock(clockNow.Add(299 * time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); !nx || !un {
+			t.Fatal("released before hold cap")
+		}
+		setClock(clockNow.Add(time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatal("not released at hold cap")
+		}
+		events, _ := stop()
+		if got := releaseReason(t, events, "005930"); got != "hold_cap" {
+			t.Fatalf("release reason=%q want hold_cap", got)
+		}
+	})
+
+	t.Run("krx_release_grace", func(t *testing.T) {
+		setClock(time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone))
+		s := reactiveTestShard(t, reactiveAllConfig(), 3, clock)
+		setEntryDate(s, date)
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, date, "005930", true, clockNow)
+		releaseAt := clockNow.Add(30 * time.Second)
+		setClock(releaseAt)
+		deliverKRXFrame(t, s, date, "005930", false, releaseAt)
+		if wait, ok := s.nextVIProbeWake(); !ok || wait != 90*time.Second {
+			t.Fatalf("grace wake=%v ok=%v, want 90s", wait, ok)
+		}
+		setClock(releaseAt.Add(89 * time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); !nx || !un {
+			t.Fatal("released before grace")
+		}
+		setClock(releaseAt.Add(90 * time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatal("not released after grace")
+		}
+		events, _ := stop()
+		if got := releaseReason(t, events, "005930"); got != "krx_release_grace" {
+			t.Fatalf("release reason=%q want krx_release_grace", got)
+		}
+	})
+
+	t.Run("hardstop", func(t *testing.T) {
+		cfg := reactiveAllConfig()
+		cfg.UntilHHMM = 905
+		setClock(time.Date(2026, 12, 16, 9, 3, 0, 0, kstZone))
+		s := reactiveTestShard(t, cfg, 3, clock)
+		setEntryDate(s, date)
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, date, "005930", true, clockNow)
+		if wait, ok := s.nextVIProbeWake(); !ok || wait != 2*time.Minute {
+			t.Fatalf("hardstop wake=%v ok=%v, want 2m", wait, ok)
+		}
+		setClock(time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone))
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatal("not released at hardstop")
+		}
+		deliverKRXFrame(t, s, date, "000660", true, clockNow)
+		if nx, un := hasProbePair(s.registrations(), "000660"); nx || un {
+			t.Fatal("new symbol accepted after hardstop")
+		}
+		events, _ := stop()
+		if got := releaseReason(t, events, "005930"); got != "hardstop" {
+			t.Fatalf("release reason=%q want hardstop", got)
+		}
+	})
+
+	t.Run("day_roll_and_different_day", func(t *testing.T) {
+		cfg := reactiveAllConfig()
+		cfg.DailyMax = 1
+		day1 := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+		setClock(day1)
+		s := reactiveTestShard(t, cfg, 3, clock)
+		setEntryDate(s, "20261216")
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, "20261216", "005930", true, day1)
+		day2 := time.Date(2026, 12, 17, 9, 5, 0, 0, kstZone)
+		setClock(day2)
+		setEntryDate(s, "20261217")
+		// The next day rolls the active entry and resets the daily ledger.
+		deliverKRXFrame(t, s, "20261217", "005930", true, day2)
+		subs := s.registrations()
+		if nx, un := hasProbePair(subs, "005930"); !nx || !un {
+			t.Fatalf("new-day choice not added after roll: %v", probeSubs(subs))
+		}
+		// A stale frame from an earlier day is ignored and leaves today's active
+		// entry untouched.
+		deliverKRXFrame(t, s, "20261217", "000660", true, day1.Add(2*time.Second))
+		if nx, un := hasProbePair(s.registrations(), "000660"); nx || un {
+			t.Fatal("stale different-day frame was accepted")
+		}
+		events, _ := stop()
+		if got := releaseReason(t, events, "005930"); got != "day_roll" {
+			t.Fatalf("release reason=%q want day_roll", got)
+		}
+	})
+}
+
+func TestReactiveVIProbeLeavesEntrySafetyAndRedisUntouched(t *testing.T) {
+	ctx := context.Background()
+	const date, code = "20261216", "005930"
+	now := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+	rdb := reactiveRedisClient(t)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	s.bus = &RedisBus{rdb: rdb}
+	setEntryDate(s, date)
+	_, stop := startReactiveJournal(t, s)
+	deliverKRXFrame(t, s, date, code, true, now)
+	subs := s.registrations()
+	if nx, un := hasProbePair(subs, code); !nx || !un {
+		t.Fatal("probe did not attach")
+	}
+	e := s.kis.entry
+	snapshot := func() string {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return fmt.Sprintf("%v|%v|%v|%v|%v|%v", e.vi, e.registrations, e.pending, e.ackPending, e.reRegisterAxes, kisMeasuredVIAxes)
+	}
+	redisSnapshot := func() string {
+		active, _ := rdb.HGetAll(ctx, viActiveKey).Result()
+		events, _ := rdb.HGetAll(ctx, "md:vi:events:"+date).Result()
+		rawKeys, _ := rdb.Keys(ctx, "md:vi:raw*").Result()
+		raw := map[string]string{}
+		for _, key := range rawKeys {
+			val, _ := rdb.Get(ctx, key).Result()
+			raw[key] = val
+		}
+		return fmt.Sprintf("%v|%v|%v", active, events, raw)
+	}
+	before, beforeRedis, beforeVicks := snapshot(), redisSnapshot(), s.vicks.Load()
+
+	deliverProbeN(t, s, "H0NXVIC0", date, code, "", now.Add(time.Second))
+	deliverProbeN(t, s, "H0UNVIC0", date, code, "2", now.Add(2*time.Second))
+	if nx, un := hasProbePair(s.registrations(), code); nx || un {
+		t.Fatal("probe not released after both N frames")
+	}
+	// Late frames after UNSUB still belong to the diagnostic path (owned kept).
+	deliverProbeN(t, s, "H0NXVIC0", date, code, "", now.Add(3*time.Second))
+	deliverProbeN(t, s, "H0UNVIC0", date, code, "2", now.Add(4*time.Second))
+
+	if after := snapshot(); after != before {
+		t.Fatalf("entry_safety changed:\nbefore %s\nafter  %s", before, after)
+	}
+	if after := redisSnapshot(); after != beforeRedis {
+		t.Fatalf("md:vi changed:\nbefore %s\nafter  %s", beforeRedis, after)
+	}
+	if s.vicks.Load() != beforeVicks {
+		t.Fatalf("vicks changed: %d -> %d", beforeVicks, s.vicks.Load())
+	}
+	events, _ := stop()
+	frames := reactiveEvents(events, "vi_probe_frame")
+	if len(frames) != 4 {
+		t.Fatalf("probe frames journaled=%d want 4 (2 cycle + 2 late)", len(frames))
+	}
+	foundRelease := false
+	for _, ev := range reactiveEvents(events, "vi_probe_reactive") {
+		if ev["action"] == "release" && ev["tr_key"] == code && ev["reason"] == "n_captured" {
+			foundRelease = true
+		}
+	}
+	if !foundRelease {
+		t.Fatalf("release n_captured missing: %v", events)
+	}
+}
+
+func setReactiveConfigEnv(t *testing.T, mode, file string) {
+	t.Helper()
+	t.Setenv("LS_FEED_VI_PROBE_REACTIVE", mode)
+	t.Setenv("LS_FEED_VI_PROBE_REACTIVE_CODES_FILE", file)
+	t.Setenv("LS_FEED_VI_PROBE_REACTIVE_MAX_SYMBOLS", "")
+	t.Setenv("LS_FEED_VI_PROBE_REACTIVE_HOLD_SECONDS", "")
+	t.Setenv("LS_FEED_VI_PROBE_REACTIVE_UNTIL", "")
+	t.Setenv("LS_FEED_VI_PROBE_REACTIVE_DAILY_MAX", "")
+	t.Setenv("LS_FEED_VI_PROBE_SYMBOLS", "")
+}
+
+func TestReactiveVIProbeConfigDefaultsAndFailClosed(t *testing.T) {
+	t.Run("default_off", func(t *testing.T) {
+		for _, mode := range []string{"", "0", " "} {
+			setReactiveConfigEnv(t, mode, "")
+			cfg := LoadConfig()
+			if cfg.VIProbeReactive.Enabled() {
+				t.Fatalf("mode %q enabled: %+v", mode, cfg.VIProbeReactive)
+			}
+			s := reactiveTestShard(t, cfg.VIProbeReactive, 3, nil)
+			setEntryDate(s, "20261216")
+			deliverKRXFrame(t, s, "20261216", "005930", true, time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone))
+			subs := s.registrations()
+			if nx, un := hasProbePair(subs, "005930"); nx || un {
+				t.Fatalf("default config triggered probes: %v", probeSubs(subs))
+			}
+		}
+	})
+
+	t.Run("invalid_mode_off", func(t *testing.T) {
+		for _, mode := range []string{"1", "yes", "on"} {
+			setReactiveConfigEnv(t, mode, "")
+			if cfg := LoadConfig().VIProbeReactive; cfg.Enabled() {
+				t.Fatalf("invalid mode %q enabled: %+v", mode, cfg)
+			}
+		}
+	})
+
+	t.Run("file_missing_is_off_not_all", func(t *testing.T) {
+		setReactiveConfigEnv(t, "file", filepath.Join(t.TempDir(), "missing.txt"))
+		cfg := LoadConfig().VIProbeReactive
+		if cfg.Enabled() || cfg.Mode != "" {
+			t.Fatalf("missing file cfg=%+v", cfg)
+		}
+		s := reactiveTestShard(t, cfg, 3, nil)
+		setEntryDate(s, "20261216")
+		deliverKRXFrame(t, s, "20261216", "005930", true, time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone))
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatalf("file failure fell back to all: %v", probeSubs(s.registrations()))
+		}
+	})
+
+	t.Run("file_format_errors", func(t *testing.T) {
+		dir := t.TempDir()
+		write := func(name, body string) string {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
+		cases := map[string]string{
+			"invalid_line": "005930\nBAD\n",
+			"seven_digits": "0059300\n",
+			"lowercase":    "00593a\n",
+			"empty_list":   "# comment only\n\n",
+			"too_many": func() string {
+				var b strings.Builder
+				for i := 0; i <= viProbeReactiveFileMaxCodes; i++ {
+					fmt.Fprintf(&b, "%06d\n", i)
+				}
+				return b.String()
+			}(),
+			"oversize": "# " + strings.Repeat("x", viProbeReactiveFileMaxBytes) + "\n005930\n",
+		}
+		for name, body := range cases {
+			path := write(name+".txt", body)
+			setReactiveConfigEnv(t, "file", path)
+			if cfg := LoadConfig().VIProbeReactive; cfg.Enabled() {
+				t.Fatalf("%s enabled: %+v", name, cfg)
+			}
+		}
+		validPath := write("valid.txt", "# NXT codes\n\n 005930 \n000660\n005930\n")
+		setReactiveConfigEnv(t, "file", validPath)
+		cfg := LoadConfig().VIProbeReactive
+		if !cfg.Enabled() || cfg.Mode != "file" || len(cfg.Codes) != 2 || !cfg.Codes["005930"] || !cfg.Codes["000660"] {
+			t.Fatalf("valid file cfg=%+v", cfg)
+		}
+		now := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+		s := reactiveTestShard(t, cfg, 3, func() time.Time { return now })
+		setEntryDate(s, "20261216")
+		deliverKRXFrame(t, s, "20261216", "035900", true, now)
+		if nx, un := hasProbePair(s.registrations(), "035900"); nx || un {
+			t.Fatal("code outside file list was probed")
+		}
+		deliverKRXFrame(t, s, "20261216", "005930", true, now.Add(time.Second))
+		if nx, un := hasProbePair(s.registrations(), "005930"); !nx || !un {
+			t.Fatal("allowed code was not probed")
+		}
+	})
+
+	t.Run("numeric_range_fail_closed", func(t *testing.T) {
+		cases := []struct {
+			key, value string
+		}{
+			{"LS_FEED_VI_PROBE_REACTIVE_MAX_SYMBOLS", "0"},
+			{"LS_FEED_VI_PROBE_REACTIVE_MAX_SYMBOLS", "4"},
+			{"LS_FEED_VI_PROBE_REACTIVE_MAX_SYMBOLS", "abc"},
+			{"LS_FEED_VI_PROBE_REACTIVE_HOLD_SECONDS", "29"},
+			{"LS_FEED_VI_PROBE_REACTIVE_HOLD_SECONDS", "601"},
+			{"LS_FEED_VI_PROBE_REACTIVE_UNTIL", "0900"},
+			{"LS_FEED_VI_PROBE_REACTIVE_UNTIL", "1531"},
+			{"LS_FEED_VI_PROBE_REACTIVE_UNTIL", "0960"},
+			{"LS_FEED_VI_PROBE_REACTIVE_UNTIL", "930"},
+			{"LS_FEED_VI_PROBE_REACTIVE_DAILY_MAX", "0"},
+			{"LS_FEED_VI_PROBE_REACTIVE_DAILY_MAX", "41"},
+			{"LS_FEED_VI_PROBE_REACTIVE_DAILY_MAX", "x"},
+		}
+		for _, tc := range cases {
+			setReactiveConfigEnv(t, "all", "")
+			t.Setenv(tc.key, tc.value)
+			if cfg := LoadConfig().VIProbeReactive; cfg.Enabled() {
+				t.Fatalf("%s=%s enabled: %+v", tc.key, tc.value, cfg)
+			}
+		}
+		setReactiveConfigEnv(t, "all", "")
+		cfg := LoadConfig().VIProbeReactive
+		if !cfg.Enabled() || cfg.Mode != "all" || cfg.MaxSymbols != 2 || cfg.HoldSeconds != 300 || cfg.UntilHHMM != 1030 || cfg.DailyMax != 20 {
+			t.Fatalf("all-mode defaults=%+v", cfg)
+		}
+	})
+
+	t.Run("journal_has_no_hts_id", func(t *testing.T) {
+		const htsID = "fixture-hts-id-998877"
+		cfg := Config{FeedMode: "unified", KISHTSID: htsID, VIProbeReactive: reactiveAllConfig(),
+			SocketJournalDir: filepath.Join(t.TempDir(), "journal"), SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}
+		s := NewKISShard(0, cfg, kisKey{ID: kisOrderKeyID, SharedWithOrder: true}, nil, nil, nil, &RedisBus{rdb: reactiveRedisClient(t)}, nil)
+		s.regInterval = time.Millisecond
+		s.setPlannedRegistrations(sessionPlan{})
+		s.kis.entry = newKISEntryState(nil)
+		now := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+		setEntryDate(s, "20261216")
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, "20261216", "005930", true, now)
+		deliverProbeN(t, s, "H0NXVIC0", "20261216", "005930", "", now.Add(time.Second))
+		deliverProbeN(t, s, "H0UNVIC0", "20261216", "005930", "2", now.Add(2*time.Second))
+		events, raw := stop()
+		if len(events) == 0 || strings.Contains(string(raw), htsID) {
+			t.Fatalf("journal leaked HTS ID or was empty: len=%d", len(events))
+		}
+		if len(reactiveEvents(events, "vi_probe_reactive")) == 0 || len(reactiveEvents(events, "vi_probe_frame")) != 2 {
+			t.Fatalf("journal events=%v", events)
+		}
+	})
+}
+
+func TestReactiveVIProbeConcurrentTriggerAndRegistrations(t *testing.T) {
+	const date = "20261216"
+	now := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 5, func() time.Time { return now })
+	setEntryDate(s, date)
+	s.bus = &RedisBus{rdb: reactiveRedisClient(t)}
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	var frames atomic.Int64
+	codes := []string{"005930", "000660", "035900"}
+	for i := 0; i < 3; i++ {
+		code := codes[i]
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				s.kis.viProbe.trigger(code, now.Add(time.Duration(j)*time.Millisecond))
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				_ = s.registrations()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				body := map[string]any{
+					"BSOP_DATE": date, "MKSC_SHRN_ISCD": code, "HTS_KOR_ISNM": "fixture",
+					"MRKT_DIV_CLS_CODE": "1", "VI_CLS_CODE": "Y", "VI_CNCL_HOUR": "000000",
+					"CNTG_VI_HOUR": "090001", "VI_KIND_CODE": "1", "VI_PRC": "100", "VI_STND_PRC": "90",
+					"VI_DPRT": "10", "VI_DMC_STND_PRC": "95", "VI_DMC_DPRT": "5", "VI_COUNT": "1", "ETP_YN": "N",
+				}
+				if err := s.handleKISEntryFrame(ctx, "H0STVIC0", body, now); err == nil {
+					frames.Add(1)
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = s.nextVIProbeWake()
+				s.kis.viProbe.noteKRXRelease(code, now)
+				s.kis.viProbe.noteProbeFrame("H0NXVIC0", code, "N", now)
+			}
+		}()
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("concurrent reactive probe operations did not finish")
+	}
+	if frames.Load() == 0 {
+		t.Fatal("no KRX VI frames were applied")
+	}
+}
+
+func TestReactiveVIProbeStaticSymbolsUnchanged(t *testing.T) {
+	syms := []string{"005930", "000660"}
+	s := probeShard(t, syms, kisSessionSubscriptionBudget-2)
+	subs := s.registrations()
+	if got := probeSubs(subs); len(got) != 2 || len(subs) != kisSessionSubscriptionBudget {
+		t.Fatalf("static probe changed: %v total=%d", got, len(subs))
+	}
+	cfg := reactiveAllConfig()
+	cfg.Codes = map[string]bool{"005930": true}
+	both := Config{FeedMode: "unified", VIProbeSymbols: syms, VIProbeReactive: cfg,
+		SocketJournalDir: filepath.Join(t.TempDir(), "journal"), SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}
+	sh := NewKISShard(0, both, kisKey{ID: kisOrderKeyID}, nil, nil, nil, &RedisBus{}, nil)
+	sh.setPlannedRegistrations(sessionPlan{})
+	sh.kis.entry = newKISEntryState(nil)
+	if got := len(probeSubs(sh.registrations())); got != 4 {
+		t.Fatalf("static+reactive base registrations=%d want 4", got)
+	}
+}

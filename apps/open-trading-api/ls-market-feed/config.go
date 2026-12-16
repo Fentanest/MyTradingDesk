@@ -1,11 +1,158 @@
 package main
 
 import (
+	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const (
+	viProbeReactiveFileMaxBytes = 64 << 10
+	viProbeReactiveFileMaxCodes = 4000
+	viProbeReactiveGrace        = 90 * time.Second
+)
+
+// VIProbeReactiveConfig is the D543 reactive (KRX VI triggered) read-only VI
+// probe. The zero value is disabled; file/all are only selected explicitly.
+type VIProbeReactiveConfig struct {
+	Mode        string // "" off | "file" | "all"
+	Codes       map[string]bool
+	MaxSymbols  int
+	HoldSeconds int
+	UntilHHMM   int // KST HHMM hardstop
+	DailyMax    int
+}
+
+func (c VIProbeReactiveConfig) Enabled() bool {
+	return c.Mode == "file" || c.Mode == "all"
+}
+
+func defaultVIProbeReactiveConfig(mode string) VIProbeReactiveConfig {
+	return VIProbeReactiveConfig{Mode: mode, MaxSymbols: 2, HoldSeconds: 300, UntilHHMM: 1030, DailyMax: 20}
+}
+
+func viProbeReactiveOff(format string, args ...any) VIProbeReactiveConfig {
+	log.Printf("LS_FEED_VI_PROBE_REACTIVE: "+format+" — reactive VI probe disabled", args...)
+	return VIProbeReactiveConfig{}
+}
+
+func parseVIProbeReactiveIntEnv(key string, def, minValue, maxValue int) (int, string) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def, ""
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < minValue || n > maxValue {
+		return 0, fmt.Sprintf("%s=%q invalid (want %d..%d)", key, raw, minValue, maxValue)
+	}
+	return n, ""
+}
+
+func parseVIProbeReactiveUntilEnv(key string, def int) (int, string) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def, ""
+	}
+	if len(raw) != 4 {
+		return 0, fmt.Sprintf("%s=%q invalid (want HHMM 0901..1530)", key, raw)
+	}
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, fmt.Sprintf("%s=%q invalid (want HHMM 0901..1530)", key, raw)
+		}
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 901 || n > 1530 || n%100 >= 60 {
+		return 0, fmt.Sprintf("%s=%q invalid (want HHMM 0901..1530)", key, raw)
+	}
+	return n, ""
+}
+
+func loadVIProbeReactiveCodes(path string) (map[string]bool, string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, "LS_FEED_VI_PROBE_REACTIVE_CODES_FILE is required in file mode"
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Sprintf("codes file unavailable: %v", err)
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, viProbeReactiveFileMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Sprintf("codes file read failed: %v", err)
+	}
+	if len(data) > viProbeReactiveFileMaxBytes {
+		return nil, fmt.Sprintf("codes file exceeds %d bytes", viProbeReactiveFileMaxBytes)
+	}
+	codes := map[string]bool{}
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !validKRCode(line) {
+			return nil, fmt.Sprintf("codes file line %d is not a 6-character code", i+1)
+		}
+		codes[line] = true
+		if len(codes) > viProbeReactiveFileMaxCodes {
+			return nil, fmt.Sprintf("codes file exceeds %d codes", viProbeReactiveFileMaxCodes)
+		}
+	}
+	if len(codes) == 0 {
+		return nil, "codes file has no codes"
+	}
+	return codes, ""
+}
+
+func loadVIProbeReactiveConfig() VIProbeReactiveConfig {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("LS_FEED_VI_PROBE_REACTIVE")))
+	if raw == "" || raw == "0" {
+		return VIProbeReactiveConfig{}
+	}
+	if raw != "file" && raw != "all" {
+		return viProbeReactiveOff("invalid mode %q (want unset, 0, file or all)", raw)
+	}
+	cfg := defaultVIProbeReactiveConfig(raw)
+	var reason string
+	if cfg.MaxSymbols, reason = parseVIProbeReactiveIntEnv("LS_FEED_VI_PROBE_REACTIVE_MAX_SYMBOLS", cfg.MaxSymbols, 1, 3); reason != "" {
+		return viProbeReactiveOff("%s", reason)
+	}
+	if cfg.HoldSeconds, reason = parseVIProbeReactiveIntEnv("LS_FEED_VI_PROBE_REACTIVE_HOLD_SECONDS", cfg.HoldSeconds, 30, 600); reason != "" {
+		return viProbeReactiveOff("%s", reason)
+	}
+	if cfg.UntilHHMM, reason = parseVIProbeReactiveUntilEnv("LS_FEED_VI_PROBE_REACTIVE_UNTIL", cfg.UntilHHMM); reason != "" {
+		return viProbeReactiveOff("%s", reason)
+	}
+	if cfg.DailyMax, reason = parseVIProbeReactiveIntEnv("LS_FEED_VI_PROBE_REACTIVE_DAILY_MAX", cfg.DailyMax, 1, 40); reason != "" {
+		return viProbeReactiveOff("%s", reason)
+	}
+	if raw == "file" {
+		codes, reason := loadVIProbeReactiveCodes(os.Getenv("LS_FEED_VI_PROBE_REACTIVE_CODES_FILE"))
+		if reason != "" {
+			return viProbeReactiveOff("%s", reason)
+		}
+		cfg.Codes = codes
+	}
+	return cfg
+}
+
+func logVIProbeReactiveStart(cfg VIProbeReactiveConfig) {
+	if !cfg.Enabled() {
+		return
+	}
+	codes := strconv.Itoa(len(cfg.Codes))
+	if cfg.Mode == "all" {
+		codes = "all"
+	}
+	log.Printf("ls-market-feed: DIAGNOSTIC READ-ONLY REACTIVE VI PROBE ACTIVE (D543): mode=%s codes=%s max_symbols=%d hold_seconds=%d until=%04d daily_max=%d — entry_safety/bot-demand/order paths untouched",
+		cfg.Mode, codes, cfg.MaxSymbols, cfg.HoldSeconds, cfg.UntilHHMM, cfg.DailyMax)
+}
 
 // Config is the environment-driven configuration for the feed.
 type Config struct {
@@ -64,7 +211,8 @@ type Config struct {
 	// representative store uses its fixed CTPF1002R bridge (kis_nxt_representatives.go).
 	GatewayInternalURL string
 	// VIProbeSymbols is the D543 diagnostic read-only VI probe (kis_vi_probe.go).
-	VIProbeSymbols []string
+	VIProbeSymbols  []string
+	VIProbeReactive VIProbeReactiveConfig
 }
 
 func csv(v string) []string {
@@ -163,6 +311,7 @@ func LoadConfig() Config {
 	cfg.SocketJournalDays = max(1, envInt("LS_FEED_SOCKET_JOURNAL_DAYS", 60))
 	cfg.SocketJournalMaxBytes = int64(max(1, envInt("LS_FEED_SOCKET_JOURNAL_MAX_BYTES", 64<<20)))
 	cfg.VIProbeSymbols = parseVIProbeSymbols(os.Getenv("LS_FEED_VI_PROBE_SYMBOLS"))
+	cfg.VIProbeReactive = loadVIProbeReactiveConfig()
 	cfg.KISRESTURL, cfg.KISWSURL, cfg.KISKeys = kisConfigFromEnv()
 	cfg.KISHTSID = strings.TrimSpace(os.Getenv("KIS_HTS_ID"))
 	return cfg
