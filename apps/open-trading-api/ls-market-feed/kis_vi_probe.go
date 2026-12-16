@@ -51,6 +51,7 @@ type viProbeReactiveState struct {
 	krxReleaseAt    time.Time
 	capturedNXT     bool
 	capturedUnified bool
+	attached        bool // accounted in chosen/daily ledger and journaled add
 }
 
 type kisVIProbe struct {
@@ -60,6 +61,13 @@ type kisVIProbe struct {
 	mu       sync.Mutex
 	owned    map[Sub]bool // every probe registration ever planned on this shard
 	skipped  int
+
+	// Probe-sent registrations handed over to real demand must be re-sent as
+	// real SUBs (UNSUB then SUB so prepareKISSafetyRegistration issues a fresh
+	// revision). probeAcks counts outstanding probe SUB replies so their late
+	// ACKs are consumed as stale placeholders after the handoff.
+	handoffs  map[Sub]bool
+	probeAcks map[Sub]int
 
 	// Reactive ledger for the current KST day. active is the currently
 	// subscribed set; owned above is separate so late frames after UNSUB stay
@@ -110,8 +118,50 @@ func newKISVIProbe(owner *Shard, symbols []string, reactive VIProbeReactiveConfi
 	}
 	return &kisVIProbe{
 		owner: owner, symbols: symbols, reactive: reactive, owned: map[Sub]bool{},
+		handoffs: map[Sub]bool{}, probeAcks: map[Sub]int{},
 		chosen: map[string]bool{}, active: map[string]*viProbeReactiveState{}, skipLogged: map[string]bool{},
 	}
+}
+
+func (p *kisVIProbe) reactiveEnabled() bool {
+	return p != nil && p.reactive.Enabled()
+}
+
+func (p *kisVIProbe) resetWriterState() {
+	p.mu.Lock()
+	p.handoffs = map[Sub]bool{}
+	p.probeAcks = map[Sub]int{}
+	p.mu.Unlock()
+}
+
+func (p *kisVIProbe) noteProbeSent(sub Sub) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.owned[sub] {
+		if p.probeAcks == nil {
+			p.probeAcks = map[Sub]int{}
+		}
+		p.probeAcks[sub]++
+	}
+	p.mu.Unlock()
+}
+
+func (p *kisVIProbe) noteProbeAck(tr, key string) {
+	if p == nil {
+		return
+	}
+	sub := Sub{tr, key}
+	p.mu.Lock()
+	if n := p.probeAcks[sub]; n > 0 {
+		if n == 1 {
+			delete(p.probeAcks, sub)
+		} else {
+			p.probeAcks[sub] = n - 1
+		}
+	}
+	p.mu.Unlock()
 }
 
 func logVIProbeStart(symbols []string) {
@@ -279,7 +329,7 @@ func (p *kisVIProbe) trigger(code string, now time.Time) {
 		p.skipLocked("not_in_list", code, now)
 		return
 	}
-	if p.chosen[code] {
+	if p.chosen[code] || p.active[code] != nil {
 		p.skipLocked("already_chosen", code, now)
 		return
 	}
@@ -291,14 +341,9 @@ func (p *kisVIProbe) trigger(code string, now time.Time) {
 		p.skipLocked("concurrency_cap", code, now)
 		return
 	}
-	p.chosen[code] = true
-	p.dailyCount++
+	// chosen/daily/add are committed only when withVIProbe actually fits the
+	// subscriptions, so a slot-short symbol does not consume the daily ledger.
 	p.active[code] = &viProbeReactiveState{code: code, addedAt: now}
-	for _, tr := range kisVIProbeTRs {
-		p.owned[Sub{tr, code}] = true
-	}
-	p.emitReactive(now, "add", code, "krx_vi_active", 0)
-	log.Printf("vi-probe reactive add code=%s", code)
 }
 
 // noteKRXRelease starts the release grace for an active reactive symbol.
@@ -408,7 +453,10 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 		for _, tr := range kisVIProbeTRs {
 			sub := Sub{tr, code}
 			if present[sub] {
-				delete(p.owned, sub)
+				if p.owned[sub] {
+					delete(p.owned, sub)
+					p.handoffs[sub] = true
+				}
 				continue // real demand owns it
 			}
 			if room <= 0 {
@@ -429,20 +477,34 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 	}
 	if p.reactive.Enabled() && len(p.active) > 0 {
 		for _, code := range p.activeCodesLocked() {
-			if p.active[code] == nil {
+			state := p.active[code]
+			if state == nil {
+				continue
+			}
+			if !state.attached && p.dailyCount >= p.reactive.DailyMax {
+				delete(p.active, code)
+				p.skipLocked("daily_cap", code, now)
 				continue
 			}
 			var missing []Sub
 			for _, tr := range kisVIProbeTRs {
 				sub := Sub{tr, code}
 				if present[sub] {
-					delete(p.owned, sub)
+					if p.owned[sub] {
+						delete(p.owned, sub)
+						p.handoffs[sub] = true
+					}
 					continue
 				}
 				missing = append(missing, sub)
 			}
 			// Reactive diagnostics keep at least two slots free for real demand.
 			if len(missing) > 0 && room-len(missing) < 2 {
+				if !state.attached {
+					delete(p.active, code)
+					p.skipLocked("budget", code, now)
+					continue
+				}
 				p.releaseLocked(code, "budget", now)
 				continue
 			}
@@ -451,6 +513,13 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 				p.owned[sub] = true
 				present[sub] = true
 				subs = append(subs, sub)
+			}
+			if !state.attached {
+				state.attached = true
+				p.chosen[code] = true
+				p.dailyCount++
+				p.emitReactive(now, "add", code, "krx_vi_active", 0)
+				log.Printf("vi-probe reactive add code=%s", code)
 			}
 		}
 	}
@@ -563,6 +632,7 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 			event.socketJournalVIProbe = &socketJournalVIProbe{VIProbe: true, TRKey: key, RtCd: rt}
 			s.socketJournal.emit(now, event)
 		}
+		s.kis.viProbe.noteProbeAck(trCd, key)
 		return true
 	}
 	code, ok := viProbeSymbolCode(toStr(body["MKSC_SHRN_ISCD"]))

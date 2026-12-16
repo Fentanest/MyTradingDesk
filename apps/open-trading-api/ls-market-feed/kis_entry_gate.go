@@ -408,7 +408,13 @@ func (s *Shard) nextKISVIWake(now time.Time) (time.Duration, bool) {
 func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(sub.TrCd)
-	if e == nil || !ok || s.viProbeOwns(sub.TrCd, sub.TrKey) {
+	if e == nil || !ok {
+		return
+	}
+	if s.viProbeOwns(sub.TrCd, sub.TrKey) {
+		if s.kis.viProbe != nil {
+			s.kis.viProbe.noteProbeSent(sub)
+		}
 		return
 	}
 	e.mu.Lock()
@@ -830,7 +836,7 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		if accepted {
 			s.vicks.Add(1)
 		}
-		if axis == "krx" && s.kis.viProbe != nil {
+		if axis == "krx" && s.kis.viProbe.reactiveEnabled() {
 			if active {
 				s.kis.viProbe.trigger(code, now)
 			} else if released {

@@ -710,6 +710,77 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 	return nil
 }
 
+// releaseVIProbeHandoffs drops probe-sent registrations that real demand took
+// over. UNSUB removes the diagnostic registration on the wire and the add loop
+// sends a fresh real SUB so prepareKISSafetyRegistration issues a new revision
+// and ACK. Late ACKs of the probe SUB are consumed as zero-revision pending
+// placeholders instead of confirming the real registration.
+func (s *Shard) releaseVIProbeHandoffs(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}) error {
+	if !s.isKIS() || s.kis.viProbe == nil {
+		return nil
+	}
+	p := s.kis.viProbe
+	p.mu.Lock()
+	if len(p.handoffs) == 0 {
+		p.mu.Unlock()
+		return nil
+	}
+	subs := make([]Sub, 0, len(p.handoffs))
+	for sub := range p.handoffs {
+		subs = append(subs, sub)
+	}
+	p.handoffs = map[Sub]bool{}
+	p.mu.Unlock()
+	sort.Slice(subs, func(i, j int) bool {
+		if subs[i].TrCd != subs[j].TrCd {
+			return subs[i].TrCd < subs[j].TrCd
+		}
+		return subs[i].TrKey < subs[j].TrKey
+	})
+	e := s.kis.entry
+	for _, sub := range subs {
+		if _, ok := sent[sub]; !ok {
+			if e != nil {
+				e.mu.Lock()
+				p.mu.Lock()
+				delete(p.probeAcks, sub)
+				p.mu.Unlock()
+				e.mu.Unlock()
+			}
+			continue
+		}
+		if err := s.waitRegistrationTurn(ctx); err != nil {
+			return nil
+		}
+		raw, _ := json.Marshal(s.kisMessage(sub, "2"))
+		if err := s.writeText(conn, raw); err != nil {
+			return err
+		}
+		if e != nil {
+			e.mu.Lock()
+			// The probe registration never carried a real revision. Drop any
+			// stale safety state; the add loop's fresh SUB recreates it.
+			delete(e.registrations, sub)
+			delete(e.ackPending, sub)
+			p.mu.Lock()
+			probeAcks := p.probeAcks[sub]
+			delete(p.probeAcks, sub)
+			p.mu.Unlock()
+			for i := 0; i < probeAcks; i++ {
+				e.pending[sub] = append(e.pending[sub], 0)
+			}
+			e.mu.Unlock()
+		}
+		delete(sent, sub)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(s.regInterval):
+		}
+	}
+	return nil
+}
+
 // reRegisterKISVI releases and re-subscribes the VI registrations of axes whose
 // last VI record could not be routed. It keeps the same socket: the writer sends
 // UNSUB and the add loop sends SUB again, so prepareKISSafetyRegistration issues
@@ -1352,6 +1423,9 @@ func (s *Shard) register(ctx context.Context, conn *websocket.Conn, generation u
 }
 
 func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, journal *socketJournalConnection) (registerErr error) {
+	if s.isKIS() && s.kis.viProbe != nil {
+		s.kis.viProbe.resetWriterState()
+	}
 	sent := map[Sub]struct{}{}
 	var reportPending bool
 	var total int
@@ -1384,6 +1458,9 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 		}
 		if s.afterRegistrationRelease != nil {
 			s.afterRegistrationRelease()
+		}
+		if err := s.releaseVIProbeHandoffs(ctx, conn, sent); err != nil {
+			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
 		}
 		_, _, err := s.reRegisterKISVI(ctx, conn, sent)
 		if err != nil {

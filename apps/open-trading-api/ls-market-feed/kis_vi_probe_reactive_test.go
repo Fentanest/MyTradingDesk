@@ -169,7 +169,11 @@ type reactiveWSRequest struct {
 
 func readReactiveWSRequest(t *testing.T, peer *websocket.Conn) reactiveWSRequest {
 	t.Helper()
-	if err := peer.SetReadDeadline(time.Now().Add(testWaitLimit(t))); err != nil {
+	deadline := time.Now().Add(5 * time.Second)
+	if limit := testWaitLimit(t); limit < 5*time.Second {
+		deadline = time.Now().Add(limit)
+	}
+	if err := peer.SetReadDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
 	var msg reactiveWSRequest
@@ -310,14 +314,18 @@ func TestReactiveVIProbeBudgetHeadroomYieldAndCaps(t *testing.T) {
 			t.Fatalf("headroom violated: probes added with 2 free slots")
 		}
 		events, _ := stop()
-		reason := ""
+		budgetSkips, codeEvents := 0, 0
 		for _, ev := range reactiveEvents(events, "vi_probe_reactive") {
-			if ev["action"] == "release" && ev["tr_key"] == "005930" {
-				reason, _ = ev["reason"].(string)
+			if ev["tr_key"] != "005930" {
+				continue
+			}
+			codeEvents++
+			if ev["action"] == "skip" && ev["reason"] == "budget" {
+				budgetSkips++
 			}
 		}
-		if reason != "budget" {
-			t.Fatalf("release reason=%q want budget", reason)
+		if budgetSkips != 1 || codeEvents != 1 {
+			t.Fatalf("budget skip event=%d total=%d want 1 skip only: %v", budgetSkips, codeEvents, events)
 		}
 
 		// room 3 (37 normal): a two-TR symbol would leave only 1 free slot, so yield.
@@ -365,6 +373,43 @@ func TestReactiveVIProbeBudgetHeadroomYieldAndCaps(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("yield journal missing: %v", yieldEvents)
+		}
+	})
+
+	t.Run("budget_skip_does_not_consume_daily_ledger", func(t *testing.T) {
+		cfg := reactiveAllConfig()
+		cfg.DailyMax = 1
+		s := reactiveTestShard(t, cfg, 37, fixedClock)
+		setEntryDate(s, date)
+		_, stop := startReactiveJournal(t, s)
+		deliverKRXFrame(t, s, date, "005930", true, base)
+		if nx, un := hasProbePair(s.registrations(), "005930"); nx || un {
+			t.Fatal("budget-skipped symbol attached")
+		}
+		// Free the slots; the skipped symbol consumed neither chosen nor the
+		// daily cap, so a new symbol can still be selected today.
+		var rows []plannedRegistration
+		for i := 0; i < 3; i++ {
+			code := fmt.Sprintf("%06d", 100+i)
+			rows = append(rows, plannedRegistration{Sub: Sub{kisKRXTradeTR, code}, Symbol: Symbol{Market: "kospi", Shcode: code}})
+		}
+		s.setPlannedRegistrations(sessionPlan{Rows: rows})
+		deliverKRXFrame(t, s, date, "000660", true, base.Add(time.Second))
+		if nx, un := hasProbePair(s.registrations(), "000660"); !nx || !un {
+			t.Fatalf("daily ledger consumed by budget skip: %v", probeSubs(s.registrations()))
+		}
+		events, _ := stop()
+		budgetSkips := 0
+		for _, ev := range reactiveEvents(events, "vi_probe_reactive") {
+			if ev["action"] == "skip" && ev["reason"] == "budget" && ev["tr_key"] == "005930" {
+				budgetSkips++
+			}
+			if ev["tr_key"] == "005930" && (ev["action"] == "add" || ev["action"] == "release") {
+				t.Fatalf("budget-skipped symbol recorded %v", ev)
+			}
+		}
+		if budgetSkips != 1 {
+			t.Fatalf("budget skip count=%d want 1: %v", budgetSkips, events)
 		}
 	})
 
@@ -750,9 +795,13 @@ func TestReactiveVIProbeConfigDefaultsAndFailClosed(t *testing.T) {
 		s.setPlannedRegistrations(sessionPlan{})
 		s.kis.entry = newKISEntryState(nil)
 		now := time.Date(2026, 12, 16, 9, 10, 0, 0, kstZone)
+		if s.kis.viProbe != nil {
+			s.kis.viProbe.clock = func() time.Time { return now }
+		}
 		setEntryDate(s, "20261216")
 		_, stop := startReactiveJournal(t, s)
 		deliverKRXFrame(t, s, "20261216", "005930", true, now)
+		_ = s.registrations()
 		deliverProbeN(t, s, "H0NXVIC0", "20261216", "005930", "", now.Add(time.Second))
 		deliverProbeN(t, s, "H0UNVIC0", "20261216", "005930", "2", now.Add(2*time.Second))
 		events, raw := stop()
@@ -825,6 +874,263 @@ func TestReactiveVIProbeConcurrentTriggerAndRegistrations(t *testing.T) {
 	}
 	if frames.Load() == 0 {
 		t.Fatal("no KRX VI frames were applied")
+	}
+}
+
+func probeHandoffShard(t *testing.T, reactive VIProbeReactiveConfig, static []string, normal int, clock func() time.Time) *Shard {
+	t.Helper()
+	cfg := Config{
+		FeedMode: "unified", VIProbeSymbols: static, VIProbeReactive: reactive,
+		SocketJournalDir:  filepath.Join(t.TempDir(), "journal"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20,
+	}
+	s := NewKISShard(0, cfg, kisKey{ID: kisOrderKeyID}, nil, nil, nil, &RedisBus{rdb: reactiveRedisClient(t)}, nil)
+	s.regInterval = time.Millisecond
+	var rows []plannedRegistration
+	for i := 0; i < normal; i++ {
+		code := fmt.Sprintf("%06d", 100+i)
+		rows = append(rows, plannedRegistration{Sub: Sub{kisKRXTradeTR, code}, Symbol: Symbol{Market: "kospi", Shcode: code}})
+	}
+	s.setPlannedRegistrations(sessionPlan{Rows: rows})
+	s.kis.entry = newKISEntryState(nil)
+	if s.kis.viProbe != nil && clock != nil {
+		s.kis.viProbe.clock = clock
+	}
+	return s
+}
+
+func normalProbeRows(n int) []plannedRegistration {
+	rows := make([]plannedRegistration, 0, n)
+	for i := 0; i < n; i++ {
+		code := fmt.Sprintf("%06d", 100+i)
+		rows = append(rows, plannedRegistration{Sub: Sub{kisKRXTradeTR, code}, Symbol: Symbol{Market: "kospi", Shcode: code}})
+	}
+	return rows
+}
+
+func startProbeWriter(t *testing.T, s *Shard) (*websocket.Conn, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() { done <- s.register(ctx, client, 1) }()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			_ = client.Close()
+			select {
+			case err := <-done:
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("registration writer: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Errorf("registration writer did not stop")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return peer, stop
+}
+
+func deliverReactiveRealACK(t *testing.T, s *Shard, tr, code string, now time.Time) {
+	t.Helper()
+	header := map[string]any{
+		"tr_cd": tr, "tr_key": code, "rsp_cd": registerOK, "rsp_msg": "SUBSCRIBE SUCCESS",
+		"rt_cd": "0", "msg_cd": "OPSP0000",
+	}
+	if err := s.handleFrame(context.Background(), 1, nil, tr, header, nil, now); err != nil {
+		t.Fatalf("real ACK: %v", err)
+	}
+}
+
+func TestReactiveVIProbeDemandHandoffReRegistersRealPath(t *testing.T) {
+	const date, code = "20261216", "005930"
+	realSub := Sub{"H0NXVIC0", code}
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	fixedClock := func() time.Time { return now }
+	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
+
+	prepared := func(t *testing.T, s *Shard) (uint64, string, string) {
+		t.Helper()
+		e := s.kis.entry
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		rev := e.registrations[realSub]
+		vi := e.vi["nxt:"+code]
+		if _, other := e.registrations[Sub{"H0UNVIC0", code}]; other {
+			t.Fatalf("probe-only unified registration entered real e.registrations")
+		}
+		if rev == 0 {
+			t.Fatalf("real handoff registration revision missing")
+		}
+		if vi.Reason != "waiting_for_registration_ack" || vi.State != "unconfirmed" || vi.RegistrationRevision != rev {
+			t.Fatalf("real handoff VI state not prepared: rev=%d vi=%+v", rev, vi)
+		}
+		return rev, vi.State, vi.Reason
+	}
+	outcome := func(s *Shard) string {
+		e := s.kis.entry
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		rev := e.registrations[realSub]
+		vi := e.vi["nxt:"+code]
+		return fmt.Sprintf("rev>0=%v vi_rev_match=%v state=%s reason=%s measured=%v pending=%d",
+			rev > 0, vi.RegistrationRevision == rev, vi.State, vi.Reason, vi.Measured, len(e.pending[realSub]))
+	}
+
+	// Control: no probe at all, real demand from the start.
+	control := probeHandoffShard(t, VIProbeReactiveConfig{}, nil, 3, fixedClock)
+	setEntryDate(control, date)
+	control.beginKISSafetyGeneration(1)
+	controlRows := append(normalProbeRows(3), realRow)
+	control.setPlannedRegistrations(sessionPlan{Rows: controlRows})
+	controlSubs := control.registrations()
+	controlPeer, stopControl := startProbeWriter(t, control)
+	controlSaw := false
+	for i := 0; i < len(controlSubs); i++ {
+		req := readReactiveWSRequest(t, controlPeer)
+		sub := Sub{req.Body.Input["tr_id"], req.Body.Input["tr_key"]}
+		if sub == realSub && req.Header["tr_type"] == "1" {
+			controlSaw = true
+		}
+	}
+	if !controlSaw {
+		t.Fatal("control real registration was not sent")
+	}
+	prepared(t, control)
+	deliverReactiveRealACK(t, control, realSub.TrCd, code, now)
+	controlOutcome := outcome(control)
+	stopControl()
+	if !strings.Contains(controlOutcome, "state=confirmed reason=registration_ack_on_live_socket") {
+		t.Fatalf("control outcome=%s", controlOutcome)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		reactive VIProbeReactiveConfig
+		static   []string
+	}{
+		{"reactive", reactiveAllConfig(), nil},
+		{"static", VIProbeReactiveConfig{}, []string{code}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := probeHandoffShard(t, tc.reactive, tc.static, 3, fixedClock)
+			setEntryDate(s, date)
+			s.beginKISSafetyGeneration(1)
+			if tc.reactive.Enabled() {
+				deliverKRXFrame(t, s, date, code, true, now)
+			}
+			initialSubs := s.registrations()
+			if nx, un := hasProbePair(initialSubs, code); !nx || !un {
+				t.Fatalf("probe pair missing before handoff: %v", probeSubs(initialSubs))
+			}
+			peer, stop := startProbeWriter(t, s)
+			probeSaw := map[Sub]bool{}
+			for i := 0; i < len(initialSubs); i++ {
+				req := readReactiveWSRequest(t, peer)
+				if req.Header["tr_type"] != "1" {
+					t.Fatalf("initial request tr_type=%q", req.Header["tr_type"])
+				}
+				sub := Sub{req.Body.Input["tr_id"], req.Body.Input["tr_key"]}
+				if sub == (Sub{"H0NXVIC0", code}) || sub == (Sub{"H0UNVIC0", code}) {
+					probeSaw[sub] = true
+				}
+			}
+			if len(probeSaw) != 2 {
+				t.Fatalf("probe SUB not sent before handoff: %v", probeSaw)
+			}
+			// Real demand takes over the already-sent probe registration.
+			s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
+			first := readReactiveWSRequest(t, peer)
+			if first.Header["tr_type"] != "2" || first.Body.Input["tr_id"] != realSub.TrCd || first.Body.Input["tr_key"] != code {
+				t.Fatalf("handoff first request=%+v want UNSUB %v", first, realSub)
+			}
+			second := readReactiveWSRequest(t, peer)
+			if second.Header["tr_type"] != "1" || second.Body.Input["tr_id"] != realSub.TrCd || second.Body.Input["tr_key"] != code {
+				t.Fatalf("handoff second request=%+v want real SUB %v", second, realSub)
+			}
+			prepared(t, s)
+			// A stale probe-era SUB reply must not confirm the new real revision.
+			deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+			e := s.kis.entry
+			e.mu.Lock()
+			staleVI := e.vi["nxt:"+code]
+			e.mu.Unlock()
+			if staleVI.State == "confirmed" || staleVI.Reason != "waiting_for_registration_ack" {
+				t.Fatalf("stale probe ACK polluted real VI state: %+v", staleVI)
+			}
+			deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+			if got := outcome(s); got != controlOutcome {
+				t.Fatalf("handoff outcome=%s want control %s", got, controlOutcome)
+			}
+			stop()
+		})
+	}
+}
+
+func TestReactiveVIProbeAckCounterReturnsToBaseline(t *testing.T) {
+	const date, code = "20261216", "005930"
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	deliverKRXFrame(t, s, date, code, true, now)
+	subs := s.registrations()
+	if nx, un := hasProbePair(subs, code); !nx || !un {
+		t.Fatalf("reactive probe subs missing: %v", probeSubs(subs))
+	}
+	baseline := s.subscribed.Load()
+	for _, tr := range []string{"H0NXVIC0", "H0UNVIC0"} {
+		header := map[string]any{
+			"tr_cd": tr, "tr_key": code, "rsp_cd": registerOK, "rsp_msg": "SUBSCRIBE SUCCESS",
+			"rt_cd": "0", "msg_cd": "OPSP0000",
+		}
+		if err := s.handleFrame(context.Background(), 1, nil, tr, header, nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.subscribed.Load(); got != baseline+2 {
+		t.Fatalf("subscribed after probe SUB ACKs=%d want %d", got, baseline+2)
+	}
+	deliverProbeN(t, s, "H0NXVIC0", date, code, "", now.Add(time.Second))
+	deliverProbeN(t, s, "H0UNVIC0", date, code, "2", now.Add(2*time.Second))
+	if nx, un := hasProbePair(s.registrations(), code); nx || un {
+		t.Fatal("probe not released")
+	}
+	for _, tr := range []string{"H0NXVIC0", "H0UNVIC0"} {
+		raw := fmt.Sprintf(`{"header":{"tr_id":%q,"tr_key":%q},"body":{"rt_cd":"0","msg_cd":"OPSP0003","msg1":"UNSUBSCRIBE SUCCESS"}}`, tr, code)
+		decoded, err := s.decodeKISMessage([]byte(raw))
+		if err != nil || !decoded.released {
+			t.Fatalf("UNSUB reply %s: released=%v err=%v", tr, decoded.released, err)
+		}
+	}
+	if got := s.subscribed.Load(); got != baseline {
+		t.Fatalf("subscribed after UNSUB replies=%d want baseline %d", got, baseline)
+	}
+	statuses := socketStatuses([]*Shard{s})
+	if len(statuses) != 1 || statuses[0].Subscribed != baseline {
+		t.Fatalf("socket status subscribed=%+v want %d", statuses, baseline)
+	}
+}
+
+func TestStaticOnlyVIProbeDoesNotWakeOnKRXFrame(t *testing.T) {
+	const date, code = "20261216", "005930"
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := probeHandoffShard(t, VIProbeReactiveConfig{}, []string{code}, 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	before := len(probeSubs(s.registrations()))
+	select {
+	case <-s.registerWake:
+	default:
+	}
+	deliverKRXFrame(t, s, date, code, true, now)
+	select {
+	case <-s.registerWake:
+		t.Fatal("static-only probe woke registrations on KRX VI frame")
+	default:
+	}
+	if after := len(probeSubs(s.registrations())); after != before {
+		t.Fatalf("static-only probe registrations changed: %d -> %d", before, after)
 	}
 }
 
