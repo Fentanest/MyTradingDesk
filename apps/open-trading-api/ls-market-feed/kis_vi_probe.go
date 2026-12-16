@@ -64,10 +64,12 @@ type kisVIProbe struct {
 
 	// Probe-sent registrations handed over to real demand must be re-sent as
 	// real SUBs (UNSUB then SUB so prepareKISSafetyRegistration issues a fresh
-	// revision). probeAcks counts outstanding probe SUB replies so their late
-	// ACKs are consumed as stale placeholders after the handoff.
-	handoffs  map[Sub]bool
-	probeAcks map[Sub]int
+	// revision). probeAcks counts outstanding probe SUB replies; on handoff
+	// they move to handoffAcks in the same lock section so an ACK arriving
+	// before the writer adds pending placeholders is still consumed once.
+	handoffs    map[Sub]bool
+	probeAcks   map[Sub]int
+	handoffAcks map[Sub]int
 
 	// Reactive ledger for the current KST day. active is the currently
 	// subscribed set; owned above is separate so late frames after UNSUB stay
@@ -118,7 +120,7 @@ func newKISVIProbe(owner *Shard, symbols []string, reactive VIProbeReactiveConfi
 	}
 	return &kisVIProbe{
 		owner: owner, symbols: symbols, reactive: reactive, owned: map[Sub]bool{},
-		handoffs: map[Sub]bool{}, probeAcks: map[Sub]int{},
+		handoffs: map[Sub]bool{}, probeAcks: map[Sub]int{}, handoffAcks: map[Sub]int{},
 		chosen: map[string]bool{}, active: map[string]*viProbeReactiveState{}, skipLogged: map[string]bool{},
 	}
 }
@@ -131,7 +133,67 @@ func (p *kisVIProbe) resetWriterState() {
 	p.mu.Lock()
 	p.handoffs = map[Sub]bool{}
 	p.probeAcks = map[Sub]int{}
+	p.handoffAcks = map[Sub]int{}
 	p.mu.Unlock()
+}
+
+// releaseOwnedForRealDemandLocked drops probe ownership when real demand is
+// present. A live real registration revision already owns the wire
+// subscription, so no handoff/re-registration is needed in that case; only a
+// probe-sent registration becomes a handoff. Caller holds p.mu.
+func (p *kisVIProbe) releaseOwnedForRealDemandLocked(sub Sub, realRegistered bool) {
+	if !p.owned[sub] {
+		return
+	}
+	delete(p.owned, sub)
+	if realRegistered {
+		return
+	}
+	if p.handoffs == nil {
+		p.handoffs = map[Sub]bool{}
+	}
+	p.handoffs[sub] = true
+	if p.handoffAcks == nil {
+		p.handoffAcks = map[Sub]int{}
+	}
+	if n := p.probeAcks[sub]; n > 0 {
+		p.handoffAcks[sub] += n
+		delete(p.probeAcks, sub)
+	}
+}
+
+// claimAck consumes one outstanding probe-era SUB reply for tr/key. It handles
+// both still-owned probe registrations and handoffs awaiting placeholder
+// conversion, atomically with the ownership/handoff bookkeeping.
+func (p *kisVIProbe) claimAck(tr, key string, viProbeOwned bool) bool {
+	if p == nil {
+		return false
+	}
+	sub := Sub{tr, key}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.owned[sub] {
+		if !viProbeOwned {
+			return false // a live real registration owns this subscription
+		}
+		if n := p.probeAcks[sub]; n > 0 {
+			if n == 1 {
+				delete(p.probeAcks, sub)
+			} else {
+				p.probeAcks[sub] = n - 1
+			}
+		}
+		return true
+	}
+	if n := p.handoffAcks[sub]; n > 0 {
+		if n == 1 {
+			delete(p.handoffAcks, sub)
+		} else {
+			p.handoffAcks[sub] = n - 1
+		}
+		return true
+	}
+	return false
 }
 
 func (p *kisVIProbe) noteProbeSent(sub Sub) {
@@ -144,22 +206,6 @@ func (p *kisVIProbe) noteProbeSent(sub Sub) {
 			p.probeAcks = map[Sub]int{}
 		}
 		p.probeAcks[sub]++
-	}
-	p.mu.Unlock()
-}
-
-func (p *kisVIProbe) noteProbeAck(tr, key string) {
-	if p == nil {
-		return
-	}
-	sub := Sub{tr, key}
-	p.mu.Lock()
-	if n := p.probeAcks[sub]; n > 0 {
-		if n == 1 {
-			delete(p.probeAcks, sub)
-		} else {
-			p.probeAcks[sub] = n - 1
-		}
 	}
 	p.mu.Unlock()
 }
@@ -438,8 +484,23 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 	}
 	p := s.kis.viProbe
 	present := make(map[Sub]bool, len(subs))
+	normalPresent := make(map[Sub]bool, len(subs))
 	for _, sub := range subs {
 		present[sub] = true
+		normalPresent[sub] = true
+	}
+	// Snapshot live real revisions before taking p.mu (lock order is e.mu -> p.mu
+	// in trigger). A real-registered subscription is already on the wire and
+	// must not be UNSUB/SUB handover-churned in the real->probe->real path.
+	realRegistered := map[Sub]bool{}
+	if e := s.kis.entry; e != nil {
+		e.mu.Lock()
+		for sub := range normalPresent {
+			if e.registrations[sub] != 0 {
+				realRegistered[sub] = true
+			}
+		}
+		e.mu.Unlock()
 	}
 	room := kisSessionSubscriptionBudget - len(subs)
 	skipped := 0
@@ -449,15 +510,19 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 	if p.reactive.Enabled() {
 		p.evaluateLocked(now)
 	}
+	for sub := range p.owned {
+		if normalPresent[sub] {
+			p.releaseOwnedForRealDemandLocked(sub, realRegistered[sub])
+		}
+	}
 	for _, code := range p.symbols {
 		for _, tr := range kisVIProbeTRs {
 			sub := Sub{tr, code}
-			if present[sub] {
-				if p.owned[sub] {
-					delete(p.owned, sub)
-					p.handoffs[sub] = true
-				}
+			if normalPresent[sub] {
 				continue // real demand owns it
+			}
+			if present[sub] {
+				continue
 			}
 			if room <= 0 {
 				skipped++
@@ -489,11 +554,10 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 			var missing []Sub
 			for _, tr := range kisVIProbeTRs {
 				sub := Sub{tr, code}
+				if normalPresent[sub] {
+					continue
+				}
 				if present[sub] {
-					if p.owned[sub] {
-						delete(p.owned, sub)
-						p.handoffs[sub] = true
-					}
 					continue
 				}
 				missing = append(missing, sub)
@@ -610,7 +674,8 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 	}
 	if len(body) == 0 {
 		key := strings.TrimSpace(toStr(header["tr_key"]))
-		if !s.viProbeOwns(trCd, key) {
+		owned := s.viProbeOwns(trCd, key)
+		if !s.kis.viProbe.claimAck(trCd, key, owned) {
 			return false
 		}
 		msgCD := socketJournalKISCode(strings.TrimSpace(toStr(header["msg_cd"])))
@@ -632,7 +697,6 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 			event.socketJournalVIProbe = &socketJournalVIProbe{VIProbe: true, TRKey: key, RtCd: rt}
 			s.socketJournal.emit(now, event)
 		}
-		s.kis.viProbe.noteProbeAck(trCd, key)
 		return true
 	}
 	code, ok := viProbeSymbolCode(toStr(body["MKSC_SHRN_ISCD"]))

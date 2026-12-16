@@ -710,11 +710,14 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 	return nil
 }
 
-// releaseVIProbeHandoffs drops probe-sent registrations that real demand took
-// over. UNSUB removes the diagnostic registration on the wire and the add loop
-// sends a fresh real SUB so prepareKISSafetyRegistration issues a new revision
-// and ACK. Late ACKs of the probe SUB are consumed as zero-revision pending
-// placeholders instead of confirming the real registration.
+// releaseVIProbeHandoffs applies probe-sent registrations that real demand took
+// over. The remaining probe-era ACK count becomes zero-revision pending
+// placeholders and e.vi closes to unconfirmed before an UNSUB leaves. A
+// registration already in sent is UNSUB'd and removed so the add loop sends a
+// fresh real SUB (new revision and ACK); a handoff absent from sent (already
+// released) still records the placeholders before the new real SUB. A real
+// registration revision already on the wire is filtered out in withVIProbe so
+// its confirmation is never churned.
 func (s *Shard) releaseVIProbeHandoffs(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}) error {
 	if !s.isKIS() || s.kis.viProbe == nil {
 		return nil
@@ -739,14 +742,30 @@ func (s *Shard) releaseVIProbeHandoffs(ctx context.Context, conn *websocket.Conn
 	})
 	e := s.kis.entry
 	for _, sub := range subs {
-		if _, ok := sent[sub]; !ok {
-			if e != nil {
-				e.mu.Lock()
-				p.mu.Lock()
-				delete(p.probeAcks, sub)
-				p.mu.Unlock()
-				e.mu.Unlock()
+		_, inSent := sent[sub]
+		if e != nil {
+			e.mu.Lock()
+			p.mu.Lock()
+			probeAcks := p.handoffAcks[sub]
+			delete(p.handoffAcks, sub)
+			p.mu.Unlock()
+			// The probe registration never carried a real revision. Close the
+			// VI confirmation across the handoff gap and convert remaining
+			// probe-era ACK replies into zero-revision placeholders.
+			delete(e.registrations, sub)
+			delete(e.ackPending, sub)
+			if axis, vi, ok := kisSafetyTR(sub.TrCd); ok && vi && validKRCode(sub.TrKey) {
+				key := axis + ":" + sub.TrKey
+				c := unconfirmed("waiting_for_registration_ack")
+				c.RegistrationRevision = e.vi[key].RegistrationRevision
+				e.vi[key] = c
 			}
+			for i := 0; i < probeAcks; i++ {
+				e.pending[sub] = append(e.pending[sub], 0)
+			}
+			e.mu.Unlock()
+		}
+		if !inSent {
 			continue
 		}
 		if err := s.waitRegistrationTurn(ctx); err != nil {
@@ -755,21 +774,6 @@ func (s *Shard) releaseVIProbeHandoffs(ctx context.Context, conn *websocket.Conn
 		raw, _ := json.Marshal(s.kisMessage(sub, "2"))
 		if err := s.writeText(conn, raw); err != nil {
 			return err
-		}
-		if e != nil {
-			e.mu.Lock()
-			// The probe registration never carried a real revision. Drop any
-			// stale safety state; the add loop's fresh SUB recreates it.
-			delete(e.registrations, sub)
-			delete(e.ackPending, sub)
-			p.mu.Lock()
-			probeAcks := p.probeAcks[sub]
-			delete(p.probeAcks, sub)
-			p.mu.Unlock()
-			for i := 0; i < probeAcks; i++ {
-				e.pending[sub] = append(e.pending[sub], 0)
-			}
-			e.mu.Unlock()
 		}
 		delete(sent, sub)
 		select {

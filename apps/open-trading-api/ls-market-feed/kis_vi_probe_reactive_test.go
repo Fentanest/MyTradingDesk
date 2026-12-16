@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,6 +170,11 @@ type reactiveWSRequest struct {
 
 func readReactiveWSRequest(t *testing.T, peer *websocket.Conn) reactiveWSRequest {
 	t.Helper()
+	return readReactiveWSRequestFor(t, peer, "registration request")
+}
+
+func readReactiveWSRequestFor(t *testing.T, peer *websocket.Conn, what string) reactiveWSRequest {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	if limit := testWaitLimit(t); limit < 5*time.Second {
 		deadline = time.Now().Add(limit)
@@ -178,7 +184,7 @@ func readReactiveWSRequest(t *testing.T, peer *websocket.Conn) reactiveWSRequest
 	}
 	var msg reactiveWSRequest
 	if err := peer.ReadJSON(&msg); err != nil {
-		t.Fatal(err)
+		t.Fatalf("expected %s (missing wire handoff/re-registration): %v", what, err)
 	}
 	return msg
 }
@@ -1042,11 +1048,11 @@ func TestReactiveVIProbeDemandHandoffReRegistersRealPath(t *testing.T) {
 			}
 			// Real demand takes over the already-sent probe registration.
 			s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
-			first := readReactiveWSRequest(t, peer)
+			first := readReactiveWSRequestFor(t, peer, "handoff UNSUB (tr_type 2) for H0NXVIC0/005930 after real demand took over")
 			if first.Header["tr_type"] != "2" || first.Body.Input["tr_id"] != realSub.TrCd || first.Body.Input["tr_key"] != code {
 				t.Fatalf("handoff first request=%+v want UNSUB %v", first, realSub)
 			}
-			second := readReactiveWSRequest(t, peer)
+			second := readReactiveWSRequestFor(t, peer, "handoff fresh real SUB (tr_type 1) for H0NXVIC0/005930 after UNSUB")
 			if second.Header["tr_type"] != "1" || second.Body.Input["tr_id"] != realSub.TrCd || second.Body.Input["tr_key"] != code {
 				t.Fatalf("handoff second request=%+v want real SUB %v", second, realSub)
 			}
@@ -1131,6 +1137,276 @@ func TestStaticOnlyVIProbeDoesNotWakeOnKRXFrame(t *testing.T) {
 	}
 	if after := len(probeSubs(s.registrations())); after != before {
 		t.Fatalf("static-only probe registrations changed: %d -> %d", before, after)
+	}
+}
+
+func probeOwnedLocked(s *Shard, sub Sub) bool {
+	p := s.kis.viProbe
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.owned[sub]
+}
+
+func TestVIProbeHandoffRealRegistrationStaysContinuous(t *testing.T) {
+	const date, code = "20261216", "005930"
+	realSub := Sub{"H0NXVIC0", code}
+	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	s.beginKISSafetyGeneration(1)
+	s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
+	initial := s.registrations()
+	peer, stop := startProbeWriter(t, s)
+	defer stop()
+	sawReal := false
+	for i := 0; i < len(initial); i++ {
+		req := readReactiveWSRequest(t, peer)
+		if (Sub{req.Body.Input["tr_id"], req.Body.Input["tr_key"]}) == realSub && req.Header["tr_type"] == "1" {
+			sawReal = true
+		}
+	}
+	if !sawReal {
+		t.Fatal("initial real SUB not sent")
+	}
+	deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+	readVI := func() (uint64, string, string) {
+		e := s.kis.entry
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		vi := e.vi["nxt:"+code]
+		return e.registrations[realSub], vi.State, vi.Reason
+	}
+	rev, state, reason := readVI()
+	if rev == 0 || state != "confirmed" || reason != "registration_ack_on_live_socket" {
+		t.Fatalf("initial real VI state rev=%d state=%s reason=%s", rev, state, reason)
+	}
+
+	// Reactive probe attaches while real demand already owns H0NXVIC0: only
+	// the missing H0UNVIC0 diagnostic subscription is sent.
+	deliverKRXFrame(t, s, date, code, true, now)
+	req := readReactiveWSRequest(t, peer)
+	if req.Header["tr_type"] != "1" || req.Body.Input["tr_id"] != "H0UNVIC0" || req.Body.Input["tr_key"] != code {
+		t.Fatalf("probe attach request=%+v want H0UNVIC0 SUB", req)
+	}
+
+	// Real demand drops: the probe keeps the wire subscription and a live real
+	// revision still exists, so nothing is released or re-registered.
+	s.setPlannedRegistrations(sessionPlan{Rows: normalProbeRows(3)})
+	deadline := time.Now().Add(3 * time.Second)
+	for !probeOwnedLocked(s, realSub) {
+		if time.Now().After(deadline) {
+			t.Fatal("probe did not take over the subscription after real demand dropped")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	rev, state, reason = readVI()
+	if rev == 0 || state != "confirmed" || reason != "registration_ack_on_live_socket" {
+		t.Fatalf("probe takeover changed live real state rev=%d state=%s reason=%s", rev, state, reason)
+	}
+
+	// Real demand returns: a live real revision already owns this subscription,
+	// so no UNSUB/SUB handoff may happen and the confirmation stays continuous.
+	s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
+	deadline = time.Now().Add(3 * time.Second)
+	for probeOwnedLocked(s, realSub) {
+		if time.Now().After(deadline) {
+			t.Fatal("probe ownership not dropped when real demand returned")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var unexpected reactiveWSRequest
+	err := peer.ReadJSON(&unexpected)
+	if err == nil {
+		t.Fatalf("unexpected handoff request tr_type=%q sub=%s/%s even though real registration exists",
+			unexpected.Header["tr_type"], unexpected.Body.Input["tr_id"], unexpected.Body.Input["tr_key"])
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("read after real return: %v", err)
+	}
+	revAfter, stateAfter, reasonAfter := readVI()
+	if revAfter != rev || stateAfter != "confirmed" || reasonAfter != "registration_ack_on_live_socket" {
+		t.Fatalf("real return disturbed confirmed state rev=%d->%d state=%s reason=%s", rev, revAfter, stateAfter, reasonAfter)
+	}
+}
+
+func TestVIProbeHandoffUnsubClosesVIUntilAck(t *testing.T) {
+	const date, code = "20261216", "005930"
+	realSub := Sub{"H0NXVIC0", code}
+	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	s.beginKISSafetyGeneration(1)
+	deliverKRXFrame(t, s, date, code, true, now)
+	initial := s.registrations()
+	if nx, un := hasProbePair(initial, code); !nx || !un {
+		t.Fatalf("probe pair missing: %v", probeSubs(initial))
+	}
+	peer, stop := startProbeWriter(t, s)
+	defer stop()
+	for i := 0; i < len(initial); i++ {
+		_ = readReactiveWSRequest(t, peer)
+	}
+	// Simulate a confirmed VI state on the probe-era registration to exercise
+	// the defensive close across the UNSUB/SUB handoff gap.
+	confirmed := confirmedAt(now, "registration_ack_on_live_socket")
+	confirmed.RegistrationRevision = 99
+	e := s.kis.entry
+	e.mu.Lock()
+	e.vi["nxt:"+code] = confirmed
+	e.mu.Unlock()
+
+	gate := make(chan struct{})
+	s.beforeRegistrationWrite = func(sub Sub) {
+		if sub == realSub {
+			<-gate
+		}
+	}
+	s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
+	unsub := readReactiveWSRequest(t, peer)
+	if unsub.Header["tr_type"] != "2" || unsub.Body.Input["tr_id"] != "H0NXVIC0" || unsub.Body.Input["tr_key"] != code {
+		t.Fatalf("handoff request=%+v want UNSUB %v", unsub, realSub)
+	}
+	e.mu.Lock()
+	gapVI := e.vi["nxt:"+code]
+	e.mu.Unlock()
+	if gapVI.State != "unconfirmed" || gapVI.Reason != "waiting_for_registration_ack" {
+		t.Fatalf("VI stayed confirmed across handoff UNSUB gap: %+v", gapVI)
+	}
+	close(gate)
+	sub := readReactiveWSRequest(t, peer)
+	if sub.Header["tr_type"] != "1" || sub.Body.Input["tr_id"] != "H0NXVIC0" || sub.Body.Input["tr_key"] != code {
+		t.Fatalf("after handoff request=%+v want real SUB %v", sub, realSub)
+	}
+	e.mu.Lock()
+	afterSub := e.vi["nxt:"+code]
+	e.mu.Unlock()
+	if afterSub.State != "unconfirmed" || afterSub.Reason != "waiting_for_registration_ack" {
+		t.Fatalf("VI confirmed before fresh real SUB ACK: %+v", afterSub)
+	}
+}
+
+func TestVIProbeHandoffStaleAckBeforePlaceholderConsumedOnce(t *testing.T) {
+	const date, code = "20261216", "005930"
+	realSub := Sub{"H0NXVIC0", code}
+	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	s.beginKISSafetyGeneration(1)
+	deliverKRXFrame(t, s, date, code, true, now)
+	initial := s.registrations()
+	peer, stop := startProbeWriter(t, s)
+	defer stop()
+	for i := 0; i < len(initial); i++ {
+		_ = readReactiveWSRequest(t, peer)
+	}
+	unblock := make(chan struct{})
+	hit := make(chan struct{}, 1)
+	var once sync.Once
+	s.afterRegistrationRelease = func() {
+		p := s.kis.viProbe
+		p.mu.Lock()
+		marked := p.handoffs[realSub]
+		p.mu.Unlock()
+		if !marked {
+			return
+		}
+		once.Do(func() {
+			hit <- struct{}{}
+			<-unblock
+		})
+	}
+	s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
+	select {
+	case <-hit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("writer did not reach handoff release barrier")
+	}
+	// Probe-era SUB ACK arrives after ownership moved to handoff but before the
+	// writer converts handoffAcks into pending placeholders.
+	deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+	close(unblock)
+	unsub := readReactiveWSRequest(t, peer)
+	if unsub.Header["tr_type"] != "2" || unsub.Body.Input["tr_id"] != "H0NXVIC0" || unsub.Body.Input["tr_key"] != code {
+		t.Fatalf("handoff request=%+v want UNSUB %v", unsub, realSub)
+	}
+	sub := readReactiveWSRequest(t, peer)
+	if sub.Header["tr_type"] != "1" || sub.Body.Input["tr_id"] != "H0NXVIC0" || sub.Body.Input["tr_key"] != code {
+		t.Fatalf("handoff resubscribe=%+v want real SUB %v", sub, realSub)
+	}
+	deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+	e := s.kis.entry
+	e.mu.Lock()
+	vi := e.vi["nxt:"+code]
+	rev := e.registrations[realSub]
+	pending := len(e.pending[realSub])
+	e.mu.Unlock()
+	if rev == 0 || vi.RegistrationRevision != rev || vi.State != "confirmed" || pending != 0 {
+		t.Fatalf("stale pre-placeholder ACK left real state unconfirmed: rev=%d vi=%+v pending=%d", rev, vi, pending)
+	}
+}
+
+func TestVIProbeHandoffReleasedProbeStillPlacesPendingMarker(t *testing.T) {
+	const date, code = "20261216", "005930"
+	realSub := Sub{"H0NXVIC0", code}
+	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
+	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
+	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
+	setEntryDate(s, date)
+	s.beginKISSafetyGeneration(1)
+	deliverKRXFrame(t, s, date, code, true, now)
+	initial := s.registrations()
+	peer, stop := startProbeWriter(t, s)
+	defer stop()
+	for i := 0; i < len(initial); i++ {
+		_ = readReactiveWSRequest(t, peer)
+	}
+	// Release the probe before any probe SUB ACK arrives: the writer sends
+	// UNSUB for both and removes them from sent while probeAcks stays 1.
+	deliverProbeN(t, s, "H0NXVIC0", date, code, "", now.Add(time.Second))
+	deliverProbeN(t, s, "H0UNVIC0", date, code, "2", now.Add(2*time.Second))
+	for i := 0; i < 2; i++ {
+		req := readReactiveWSRequest(t, peer)
+		if req.Header["tr_type"] != "2" || req.Body.Input["tr_key"] != code {
+			t.Fatalf("probe release request=%+v want UNSUB", req)
+		}
+	}
+	// Real demand later takes over the already-released probe subscription
+	// (not in sent): its pending marker must still absorb the stale probe ACK.
+	s.setPlannedRegistrations(sessionPlan{Rows: append(normalProbeRows(3), realRow)})
+	sub := readReactiveWSRequest(t, peer)
+	if sub.Header["tr_type"] != "1" || sub.Body.Input["tr_id"] != "H0NXVIC0" || sub.Body.Input["tr_key"] != code {
+		t.Fatalf("released probe real SUB=%+v want H0NXVIC0/%s", sub, code)
+	}
+	e := s.kis.entry
+	e.mu.Lock()
+	preparedRev := e.registrations[realSub]
+	preparedVI := e.vi["nxt:"+code]
+	e.mu.Unlock()
+	if preparedRev == 0 || preparedVI.State != "unconfirmed" || preparedVI.Reason != "waiting_for_registration_ack" {
+		t.Fatalf("real path not prepared after released probe: rev=%d vi=%+v", preparedRev, preparedVI)
+	}
+	// The stale probe-era ACK (first in flight) must not confirm the real revision.
+	deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+	e.mu.Lock()
+	staleVI := e.vi["nxt:"+code]
+	e.mu.Unlock()
+	if staleVI.State == "confirmed" || staleVI.Reason != "waiting_for_registration_ack" {
+		t.Fatalf("stale probe ACK confirmed real revision after released handoff: %+v", staleVI)
+	}
+	deliverReactiveRealACK(t, s, realSub.TrCd, code, now)
+	e.mu.Lock()
+	finalVI := e.vi["nxt:"+code]
+	finalRev := e.registrations[realSub]
+	e.mu.Unlock()
+	if finalRev == 0 || finalVI.RegistrationRevision != finalRev || finalVI.State != "confirmed" {
+		t.Fatalf("fresh real ACK did not confirm after placeholder: rev=%d vi=%+v", finalRev, finalVI)
 	}
 }
 
