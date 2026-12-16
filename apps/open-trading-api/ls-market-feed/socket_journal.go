@@ -63,6 +63,10 @@ type socketJournalVIProbe struct {
 	VIKind     string `json:"vi_kind_code,omitempty"`
 	ExchCls    string `json:"exch_cls_code,omitempty"`
 	EtpYN      string `json:"etp_yn,omitempty"`
+	// Reactive probe lifecycle fields (event vi_probe_reactive).
+	ReactiveAction string `json:"action,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	HeldMS         *int64 `json:"held_ms,omitempty"`
 }
 
 type socketJournalDisconnect struct {
