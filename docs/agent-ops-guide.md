@@ -23,7 +23,7 @@ python3 scripts/codex_direct.py doctor
 
 프로그램은 원문·해시·개수·검사 영수증·누적 상태를 기록한다. 정식 검수자가 전체 요구사항·소스·증거를 직접 대조한다. shell 문자열을 eval하지 않는다. 자동 Stop hook·daemon은 설치하지 않는다.
 
-부총괄 Neon이 DeepSeek 주력과 병렬 작업의 Sonnet을 배정하고 결과를 검수한다. Neon 직접 수정분은 별도 Opus가 검수한다. 같은 지적이 구현자의 수정 5회 뒤에도 남으면 Neon이 직접 수정하고 Opus 검수를 받는다. 이후에도 미해결이면 총괄이 계획 검토 Neon에 원인·설계 검토를 요청한다. 계획 검토도 계획 검토 Neon이 맡는다. 배정 정본은 `PROJECT_RULES.md` 「에이전트 배정·검수」다.
+부총괄 Neon이 DeepSeek 주력과 병렬 작업의 Sonnet을 배정하고 결과를 검수한다. Neon 직접 수정분은 별도 Neon(`neon-review-<작업>`)이 검수한다(2026-12-16 사용자 지시로 Opus 검수 대리 금지). 같은 지적이 구현자의 수정 5회 뒤에도 남으면 Neon이 직접 수정하고 별도 Neon 검수를 받는다. 이후에도 미해결이면 총괄이 계획 검토 Neon에 원인·설계 검토를 요청한다. 계획 검토도 계획 검토 Neon이 맡는다. 배정 정본은 `PROJECT_RULES.md` 「에이전트 배정·검수」다.
 
 ## 1. 조사와 입력표
 
@@ -81,17 +81,17 @@ python3 scripts/codex_direct.py result "$JOB"
 python3 scripts/agent_ops.py finish-review --batch "$BATCH" --job "$JOB"
 ```
 
-대체 경로(`dispatch-review`, `check --dispatch`, `codex_direct.py`의 `review` 역할)는 `docs/agent-ops-config.json`의 `review_assignment`에 따라 같은 배정 순서를 적용한다. Neon·Opus 담당 단계는 예약과 companion 호출 전에 이름 있는 오류로 멈춘다.
+대체 경로(`dispatch-review`, `check --dispatch`, `codex_direct.py`의 `review` 역할)는 `docs/agent-ops-config.json`의 `review_assignment`에 따라 같은 배정 순서를 적용한다. Neon 담당 단계는 예약과 companion 호출 전에 이름 있는 오류로 멈춘다(현행 정책은 Opus 검수 대리 금지 — Neon 직접 수정분·5회 규칙 수정분도 별도 Neon 세션 `neon-review-<작업>`이 검수한다).
 
 | 요청 | 대체 경로 |
 |---|---|
 | `--review-kind plan` | Astra(`gpt-6.2-astra`) 계획 검토 발주 |
 | `--review-kind result` (기본), 구현자 결과 검수 | `NEON_REVIEW_BY_ORCHESTRATOR`로 중단. Paseo를 쓸 수 없으면 총괄이 지시한 Neon의 검수를 직접 이어받는다. |
-| `result`, Neon(`gemini-4-neon-high`) 직접 수정분 | `PASEO_OPUS_REVIEWER_REQUIRED`로 중단. 별도 Paseo Opus(`claude-opus-5-5`)가 검수한다. |
-| `result`, 구현자의 동일 지적 수정이 5회째에도 미해결 | `FIVE_FIX_RULE_NEON_DIRECT_FIX`로 중단. Neon 직접 수정과 별도 Opus 검수 단계로 넘긴다. |
-| `--review-kind design`, Neon 직접 수정·Opus 검수 뒤에도 미해결 | 총괄 확인 후 Astra(`gpt-6.2-astra`) 원인·설계 검토 발주 |
+| `result`, Neon(`gemini-4-neon-high`) 직접 수정분 | 옛 선택기 코드 `PASEO_OPUS_REVIEWER_REQUIRED`로 중단. 현행 정책상 Opus 대리 없이 별도 Neon(`neon-review-<작업>`)이 검수한다. |
+| `result`, 구현자의 동일 지적 수정이 5회째에도 미해결 | `FIVE_FIX_RULE_NEON_DIRECT_FIX`로 중단. Neon 직접 수정과 별도 Neon(`neon-review-<작업>`) 검수 단계로 넘긴다. |
+| `--review-kind design`, Neon 직접 수정·별도 Neon 검수 뒤에도 미해결 | 총괄 확인 후 계획 검토 Neon(`neon-plan-<작업>`)에 원인·설계 검토를 맡긴다(옛 선택기 Astra 대응) |
 
-`--same-blocker-fixes`는 동일 지적이 구현자의 수정 뒤에도 남은 회차다(기본 0). 호출자가 기록을 근거로 값을 명시한다. 5회 규칙 끝 단계는 총괄이 Neon과 Opus의 근거를 확인한 뒤 `--review-kind design`으로 직접 지정한다. 직접 companion 요청 JSON에는 `review_kind`(`plan`, `result`, `design`), `same_blocker_fixes`, `implemented_by`(모델 문자열 또는 배열)를 쓴다. `request_mode=plan-only`인 계획 요청은 구현 기록용 `check`를 거치지 않고 승인된 `review_kind=plan`으로 직접 발주한다. 모델 뒤의 설명 접미사는 허용한다. 구현자와 검수자가 같은 모델이면 `IMPLEMENTER_CANNOT_REVIEW_OWN_WORK`, Neon과 다른 구현자의 수정이 섞여 서로 다른 검수자가 필요하면 `MIXED_REVIEW_ASSIGNMENTS`로 중단한다.
+`--same-blocker-fixes`는 동일 지적이 구현자의 수정 뒤에도 남은 회차다(기본 0). 호출자가 기록을 근거로 값을 명시한다. 5회 규칙 끝 단계는 총괄이 직접 수정 Neon과 검수 Neon의 근거를 확인한 뒤 `--review-kind design`으로 직접 지정한다. 직접 companion 요청 JSON에는 `review_kind`(`plan`, `result`, `design`), `same_blocker_fixes`, `implemented_by`(모델 문자열 또는 배열)를 쓴다. `request_mode=plan-only`인 계획 요청은 구현 기록용 `check`를 거치지 않고 승인된 `review_kind=plan`으로 직접 발주한다. 모델 뒤의 설명 접미사는 허용한다. 구현자와 검수자가 같은 모델이면 `IMPLEMENTER_CANNOT_REVIEW_OWN_WORK`, Neon과 다른 구현자의 수정이 섞여 서로 다른 검수자가 필요하면 `MIXED_REVIEW_ASSIGNMENTS`로 중단한다.
 
 선택 모델·배정 입력은 검토 기록·입력 패킷·요청에 남긴다. 결과 JSON을 회수할 때 필수 필드·후보·검토 키·근거·차단·필수 누락과 검토 공간의 소스·HEAD를 확인한다. 계획·원인/설계 검토를 회수해도 구현 결과 검수는 대기 상태로 유지된다. 통합 직전 총괄 감사와 배포 권한은 별도 절차로 다룬다.
 
