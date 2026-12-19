@@ -103,6 +103,10 @@ export function DeskIntradayPanel({
   }).format(new Date(ts * 1000)) + (presentation.id === "us" ? " ET" : " KST");
   const prevClose = data?.prevClose;
   const vwap = data?.vwap;
+  const todayAsOfDay = data?.today && Number.isFinite(Date.parse(data.today.asOf))
+    ? new Intl.DateTimeFormat("en-CA", { timeZone: presentation.id === "us" ? "America/New_York" : "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(Date.parse(data.today.asOf)))
+    : "";
+  const todayIsPriorDay = !!data?.today && todayAsOfDay > data.today.tradingDate;
 
   const head = (
     <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
@@ -113,7 +117,7 @@ export function DeskIntradayPanel({
           {prevClose != null ? presentation.price(prevClose) : "―"}
         </span>
       </div>
-      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm whitespace-nowrap" style={{ whiteSpace: "nowrap" }}>{data.today.status === "last_recorded" ? "마지막 거래일 · " : ""}{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
+      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm whitespace-nowrap" style={{ whiteSpace: "nowrap" }}>{data.today.status === "last_recorded" || todayIsPriorDay ? "마지막 거래일 · " : ""}{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
         {/* 오늘 추세 / 기록 보기 */}
         <button onClick={() => setTab("live")}
