@@ -37,12 +37,23 @@ async fn kis_index_year_preserves_provider_volume_across_saved_overlap() {
     for fresh in [true, true, false] {
         let out = read(root.root(), &r, &mut p).await.unwrap();
         assert_eq!(out.verified, fresh, "{:?}", out.reason);
-        for rows in [&out.bars, &out.display_bars] {
-            assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0].state, PeriodState::Closed);
-            assert_eq!(rows[1].state, PeriodState::Forming);
-            assert_eq!(rows[1].candle, expected);
-            assert_eq!(rows[1].provider_received, fresh);
+        if fresh {
+            for rows in [&out.bars, &out.display_bars] {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].state, PeriodState::Closed);
+                assert_eq!(rows[1].state, PeriodState::Forming);
+                assert_eq!(rows[1].candle, expected);
+                assert_eq!(rows[1].provider_received, true);
+            }
+        } else {
+            // KR index Y forming rows are never stored, so a failed refresh
+            // retains only the confirmed 2025 row with its saved value.
+            for rows in [&out.bars, &out.display_bars] {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].state, PeriodState::Closed);
+                assert_eq!(rows[0].provider_received, false);
+                assert_eq!(rows[0].candle.close, 105.0);
+            }
         }
     }
     assert_eq!(calls.load(Ordering::SeqCst), 3);

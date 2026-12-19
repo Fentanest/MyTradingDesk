@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -58,6 +61,43 @@ func RegisterMarket(g fiber.Router, d *Deps) {
 // (배포 기본 feed_mode=unified). 요청 축이 그 축과 다르면 LS 를 쓰지 않고 KIS 축별
 // 조회로 내려가지 않는다 — 통합값에 J 라벨만 붙여 내보내는 것이 세션 무결성
 // 계약을 어기고, 자동 KIS 폴백은 장애 시 호출 폭주를 만든다.
+var errInvalidDomesticQuoteAxis = errors.New("invalid domestic quote market or venue")
+
+func domesticQuoteVenue(c *fiber.Ctx) (string, error) {
+	parse := func(raw string) (string, bool) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "", "kr":
+			return "", true
+		case "j", "krx":
+			return "krx", true
+		case "nx", "nxt":
+			return "nxt", true
+		case "un", "unified":
+			return "unified", true
+		default:
+			return "", false
+		}
+	}
+	marketVenue, ok := parse(c.Query("market"))
+	if !ok {
+		return "", errInvalidDomesticQuoteAxis
+	}
+	venue, ok := parse(c.Query("venue"))
+	if !ok || marketVenue != "" && venue != "" && marketVenue != venue {
+		return "", errInvalidDomesticQuoteAxis
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Query("market")), "kr") {
+		if venue != "" {
+			return venue, nil
+		}
+		return "", nil
+	}
+	if venue != "" {
+		return venue, nil
+	}
+	return marketVenue, nil
+}
+
 func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		code := normalizeDomesticStockCode(c.Params("code"))
@@ -68,6 +108,9 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS quote is available only through the explicit generated API explorer")
 		}
 		route, routeErr := domesticQuoteRoute(c, d, code)
+		if errors.Is(routeErr, errInvalidDomesticQuoteAxis) {
+			return errJSON(c, fiber.StatusBadRequest, "invalid market or venue")
+		}
 		if c.Query("include_stale") == "true" {
 			c.Set(fiber.HeaderCacheControl, "no-store")
 			axis := route.venue
@@ -77,7 +120,10 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 				quotes, err := route.quotes(c.Context(), d.MarketData)
 				live, failed = quotes[code], err != nil
 			}
-			value := selectLastKnownPrice(c.Context(), d, "kr", axis, code, live, lastKnownNow(d))
+			lookupContext, cancel := context.WithTimeout(c.Context(), 8*time.Second)
+			defer cancel()
+			lookupContext = context.WithValue(lookupContext, lastKnownClosingReadsKey{}, &lastKnownClosingReads{codes: []string{code}, records: map[int64]map[string]map[string]marketdata.LastKnownRecord{}, errors: map[int64]error{}})
+			value := selectLastKnownPrice(lookupContext, d, "kr", axis, code, live, lastKnownNow(d))
 			failed = failed || value.QueryFailed
 			value.QueryFailed = failed
 			if failed && value.Price == nil {
@@ -279,6 +325,9 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS orderbook is available only through the explicit generated API explorer")
 		}
 		route, routeErr := domesticQuoteRoute(c, d, code)
+		if errors.Is(routeErr, errInvalidDomesticQuoteAxis) {
+			return errJSON(c, fiber.StatusBadRequest, "invalid market or venue")
+		}
 		if c.Query("include_stale") == "true" {
 			c.Set(fiber.HeaderCacheControl, "no-store")
 			var live marketdata.Orderbook
@@ -357,9 +406,9 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 }
 
 func domesticQuoteRoute(c *fiber.Ctx, d *Deps, code string) (realtimeRead, error) {
-	venue := ""
-	if requested := c.Query("market"); requested != "" {
-		venue = venueForMarket(requested)
+	venue, err := domesticQuoteVenue(c)
+	if err != nil {
+		return realtimeRead{}, err
 	}
 	if d.MarketData != nil {
 		return realtimeRoute(c.Context(), d, "kr", venue, "", []string{code})

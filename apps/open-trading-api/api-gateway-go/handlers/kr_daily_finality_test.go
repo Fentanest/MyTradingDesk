@@ -176,7 +176,7 @@ func TestClosedKRStaleRegularDailyRefreshPreservesDurableBasisOnFailure(t *testi
 			return
 		}
 		out := chartCacheResponse{Key: in.Key, Source: "KIS", AsOf: in.AsOf, Health: "healthy"}
-		if in.Key.Axis == "J" && in.Key.Timeframe == "D" && !in.Key.Adjusted {
+		if (in.Key.Axis == "J" || in.Key.Axis == "UN") && in.Key.Timeframe == "D" && !in.Key.Adjusted {
 			out.Bars, out.CacheObservedAt = []chartCacheBar{old}, &oldClock
 			if written.Load() {
 				out.Bars, out.CacheObservedAt = []chartCacheBar{old, fresh}, &refreshedClock

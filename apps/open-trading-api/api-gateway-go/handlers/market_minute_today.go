@@ -6,6 +6,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
@@ -758,8 +759,25 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 		return errJSON(c, 400, "today requires a valid KR short code")
 	}
 	now := lastKnownNow(d)
-	date := now.In(kstZone).Format("20060102")
-	r, fetchError := fetchChartCacheContext(minuteContext(c), d, code, venueForMarket(session), "3m", date, date, false, now)
+	todayDate := now.In(kstZone).Format("20060102")
+	queryDate := todayDate
+	priorTradingDate := closedTodayPreviousKRTradingDate(d, session, now)
+	usedPrior := false
+	if priorTradingDate != "" {
+		queryDate = strings.ReplaceAll(priorTradingDate, "-", "")
+		usedPrior = true
+	}
+	fetchContext := minuteContext(c)
+	if usedPrior {
+		fetchContext = context.WithValue(fetchContext, chartAllowedTodayKey{}, now.In(kstZone).Format("2006-01-02"))
+	}
+	r, fetchError := fetchChartCacheContext(fetchContext, d, code, venueForMarket(session), "3m", queryDate, queryDate, false, now)
+	if usedPrior && fetchError != "" {
+		// Preserve the existing today probe contract when the prior-day read
+		// cannot be validated; the normal path may still have actual rows.
+		usedPrior = false
+		r, fetchError = fetchChartCacheContext(minuteContext(c), d, code, venueForMarket(session), "3m", todayDate, todayDate, false, now)
+	}
 	// A split acquisition can finish after KST midnight; its continuation restores
 	// the original request's as_of. Today's date/window labels must follow the
 	// response's own as_of, not the review-time wall clock.
@@ -767,10 +785,22 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	if parsed, err := time.Parse(time.RFC3339Nano, r.AsOf); err == nil && !parsed.IsZero() {
 		displayNow = parsed
 	}
-	windows, status := cacheTodayWindows(d, session, displayNow)
+	labelNow := displayNow
+	if usedPrior {
+		target := priorTradingDate
+		if len(r.Bars) > 0 {
+			if day := time.Unix(r.Bars[len(r.Bars)-1].Candle.Ts, 0).In(kstZone).Format("2006-01-02"); day != "" {
+				target = day
+			}
+		}
+		if day, err := time.ParseInLocation("2006-01-02", target, kstZone); err == nil {
+			labelNow = time.Date(day.Year(), day.Month(), day.Day(), 23, 59, 0, 0, kstZone)
+		}
+	}
+	windows, status := cacheTodayWindows(d, session, labelNow)
 	payload := chartCachePayload(r, fetchError, venueForMarket(session), "3m", chartCacheMinutes(r))
-	payload["trading_date"] = displayNow.In(kstZone).Format("2006-01-02")
-	for key, value := range cacheTodayDisplayWindows(windows, status, displayNow, r, fetchError) {
+	payload["trading_date"] = labelNow.In(kstZone).Format("2006-01-02")
+	for key, value := range cacheTodayDisplayWindows(windows, status, labelNow, r, fetchError) {
 		payload[key] = value
 	}
 	if fetchError == "" && r.BackfillBars != nil {

@@ -5,6 +5,7 @@ package handlers
 // history stays unavailable with its reason; no stored-candle fallback.
 
 import (
+	"context"
 	"math"
 	"net/url"
 	"sort"
@@ -16,6 +17,8 @@ import (
 )
 
 const domesticIndexTimepriceTRID = "FHPUP02110200"
+
+var marketIndexNow = time.Now
 
 const (
 	indexMinuteChartCacheTTL   = 15 * time.Second
@@ -47,13 +50,13 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		cacheKey := marketCacheKey("index-root-live", upcode, strconv.Itoa(ncnt))
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			payload := cloneMarketPayload(entry.payload)
-			if payload["chart_data_as_of"] != time.Now().In(kstZone).Format("20060102") {
+			if payload["chart_data_as_of"] != marketIndexNow().In(kstZone).Format("20060102") {
 				isolateIndexDisplayBars(payload)
 			}
 			return c.JSON(payload)
 		}
 
-		now := time.Now()
+		now := marketIndexNow()
 		quote, quoteErr := fetchCoreLSPayload(d, c, "/api/ls/index-quote/"+url.PathEscape(upcode))
 		liveRow := indexRootQuoteToKISOutput(quote, upcode, now)
 		if quoteErr != nil || liveRow == nil {
@@ -154,9 +157,18 @@ func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time, received ...chart
 	}
 	day := chartObservedDate(now, kstZone, 9*60, timestamps...)
 	boundary := indexCalendarBoundary{Date: day.Format("20060102"), CheckedAt: now}
-	if d != nil {
+	if len(received) == 0 && d != nil {
 		if entry, err := wtsCalendarForDeps(d).MarketLiveEntry("kr", "krx", boundary.Date); err == nil {
 			boundary.Source = entry.Source
+			if entry.State == calendarConfirmedClosed || entry.State == calendarRuleClosed {
+				ctx := context.Background()
+				if c != nil {
+					ctx = c.UserContext()
+				}
+				if confirmed, err := latestConfirmedKRXTradingDay(ctx, d, now); err == nil {
+					return confirmed, nil
+				}
+			}
 		}
 	}
 	return boundary, nil

@@ -30,6 +30,8 @@ type lastKnownPriceDTO struct {
 	CacheObservedAt             *string `json:"cache_observed_at,omitempty"`
 	regularBars                 []chartCacheBar
 	dailyAfterFinality          bool     // Display eligibility only; never an order/receipt certificate.
+	dailyPreviousChecked        bool     // The daily rows already supplied the prior-close candidate set.
+	previousBasisResolved       bool     // A same-axis confirmed prior close was established.
 	Kind                        string   `json:"kind"`
 	BasisStart                  *string  `json:"basis_start,omitempty"`
 	BasisEnd                    *string  `json:"basis_end,omitempty"`
@@ -211,6 +213,10 @@ func lastKnownDailyCloseFromRows(ctx context.Context, d *Deps, market, axis, cod
 	source, stale := "daily_close", "official_daily_close"
 	var quoted, observed *string
 	day, _ := time.Parse("2006-01-02", date)
+	previousDate, previousKnown := lastKnownPreviousConfirmedDate(d, market, axis, date)
+	if !previousKnown {
+		previousDate, previousKnown = lastKnownPreviousBusinessDate(date)
+	}
 	var previousTs int64
 	var previous float64
 	for _, bar := range bars {
@@ -228,14 +234,18 @@ func lastKnownDailyCloseFromRows(ctx context.Context, d *Deps, market, axis, cod
 			}
 		}
 		if bar.State == "Closed" && bar.Settlement > 0 && bar.Settlement <= now.Unix() && bar.Candle.Ts%86400 == 0 && bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
+			if previousKnown && time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") != previousDate {
+				continue
+			}
 			previousTs, previous = bar.Candle.Ts, bar.Candle.Close
 		}
 	}
-	out := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, Source: source, PriceDate: date, QuotedAt: quoted, CacheObservedAt: observed, StaleReason: stale, DisplayOnly: true}
+	out := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, Source: source, PriceDate: date, QuotedAt: quoted, CacheObservedAt: observed, StaleReason: stale, DisplayOnly: true, dailyPreviousChecked: true}
 	if previous > 0 && (d == nil || d.RetainedHistory == nil) {
 		change := price - previous
 		rate := change / previous * 100
 		out.Change, out.ChangePct, out.PreviousClose = &change, &rate, &previous
+		out.PreviousCloseDate = time.Unix(previousTs, 0).UTC().Format("2006-01-02")
 	}
 	if observed != nil {
 		poll, _ := ctx.Value(lastKnownSnapshotPollKey{}).(time.Duration)
@@ -400,12 +410,20 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	// D4: US closed-market display only. Use the same adjusted regular-history
 	// response for both closes; never query again or attach a current/daytime
 	// tick's change when the previous confirmed close is absent.
+	result.dailyPreviousChecked = true
 	if market == "us" || market == "kr" {
 		day, _ := time.Parse("2006-01-02", date)
+		previousDate, previousKnown := lastKnownPreviousConfirmedDate(d, market, axis, date)
+		if !previousKnown {
+			previousDate, previousKnown = lastKnownPreviousBusinessDate(date)
+		}
 		var previousTs int64
 		var previousClose float64
 		for _, bar := range bars {
 			if bar.State == "Closed" && bar.Settlement > 0 && bar.Settlement <= now.Unix() && bar.Candle.Ts%86400 == 0 && bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && bar.Candle.Close > 0 {
+				if previousKnown && time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") != previousDate {
+					continue
+				}
 				previousTs, previousClose = bar.Candle.Ts, bar.Candle.Close
 			}
 		}
@@ -413,6 +431,8 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 			change := price - previousClose
 			rate := change / previousClose * 100
 			result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
+			result.PreviousCloseDate = time.Unix(previousTs, 0).UTC().Format("2006-01-02")
+			result.previousBasisResolved = true
 		}
 	}
 	if providerFailed {
@@ -664,14 +684,19 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	}
 	if view, ok := lastKnownBookView(live, market, axis); ok && live.Code == code && validLastKnownBook(view) {
 		observed := time.UnixMilli(view.RecvTs).UTC().Format(time.RFC3339Nano)
-		if view.RecvTs > 0 && formatLastKnownDate(view.Date) != "" {
-			out.Orderbook, out.Source, out.PriceDate = view, "feed_snapshot", formatLastKnownDate(view.Date)
-			out.QuotedAt = quoteTimestamp(view.Date, view.Hotime, view.TZ, "", "")
-			out.ObservedAt, out.StaleReason = &observed, "last_observation"
-			now := lastKnownNow(d)
-			received := time.UnixMilli(view.RecvTs)
-			if view.FromTradingDay(now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
-				out.Kind, out.Source, out.StaleReason = "live_tick", "ls-redis", ""
+		priceDate := formatLastKnownDate(view.Date)
+		now := lastKnownNow(d)
+		if view.RecvTs > 0 && priceDate != "" {
+			if lastKnownStaleUSOrderbookDate(d, market, priceDate, now) {
+				out.StaleReason = "last_known_stale_orderbook"
+			} else {
+				out.Orderbook, out.Source, out.PriceDate = view, "feed_snapshot", priceDate
+				out.QuotedAt = quoteTimestamp(view.Date, view.Hotime, view.TZ, "", "")
+				out.ObservedAt, out.StaleReason = &observed, "last_observation"
+				received := time.UnixMilli(view.RecvTs)
+				if view.FromTradingDay(now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
+					out.Kind, out.Source, out.StaleReason = "live_tick", "ls-redis", ""
+				}
 			}
 		}
 	}
@@ -690,6 +715,15 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	}
 	view, ok := lastKnownBookView(book, market, axis)
 	if !ok || !validLastKnownBook(view) {
+		return out
+	}
+	if lastKnownStaleUSOrderbook(d, record, lastKnownNow(d)) {
+		if !out.Present {
+			out.StaleReason = "last_known_stale_orderbook"
+			if err != nil {
+				out.QueryFailed = true
+			}
+		}
 		return out
 	}
 	candidate := lastKnownPriceDTO{PriceDate: record.PriceDate, QuotedAt: record.QuotedAt}
@@ -847,6 +881,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	dailyCloseReason := ""
+	dailyLookedUp := false
 	axes := lastKnownPriceAxes(market)
 	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
 	liveAxisKnown := false
@@ -894,6 +929,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			}
 		}
 	} else if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
+		dailyLookedUp = true
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -966,7 +1002,46 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		value.regularBars = selected.regularBars
 		selected = &value
 	}
+	if withDaily && closed && !regularClosed && dailyAxis != "" && d != nil && d.RetainedHistory != nil &&
+		(selected.Price == nil || lastKnownClosedSelectedStale(d, market, dailyAxis, *selected, now)) {
+		dailyLookedUp = true
+		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
+		if ok && (selected.Price == nil || value.PriceDate >= selected.PriceDate) {
+			selected = &value
+			if reason != "" {
+				dailyCloseReason = reason
+			}
+		} else if selected.Price == nil && reason != "" {
+			dailyCloseReason = reason
+		} else if reason != "" && dailyCloseReason == "" && lastKnownDailyLookupFailed(reason) {
+			dailyCloseReason = reason
+		}
+		if !ok && selected.Price == nil && selected.Source == "unavailable" {
+			reason := "last_known_absent"
+			if storeUnavailable {
+				reason = "last_known_store_unavailable"
+			}
+			value := lastKnownUnavailableDTO(market, code, axis, reason)
+			value.QueryFailed = selected.QueryFailed
+			selected = &value
+		}
+	}
 	lastKnownRegularBasis(ctx, d, selected, now, staleRegularThrough)
+	if withDaily && selected.Price != nil && !selected.previousBasisResolved && !selected.dailyPreviousChecked && !dailyLookedUp && dailyCloseReason == "" && !state.retainedFailed && !state.failed && state.dailyFinalityReason == "" &&
+		(selected.Source != "daily_close" || selected.Market == "kr" && selected.QuoteAxis == "krx") && lastKnownPreviousBasisStrict(d, *selected, now) {
+		referenceDate := lastKnownReferenceTradingDate(*selected)
+		previousDate, previousKnown := lastKnownPreviousConfirmedDate(d, selected.Market, selected.QuoteAxis, referenceDate)
+		if !previousKnown {
+			previousDate, previousKnown = lastKnownPreviousBusinessDate(referenceDate)
+		}
+		if base, baseDate, ok := lastKnownDailyPreviousClose(ctx, d, *selected, referenceDate, previousDate, previousKnown, now); ok {
+			change := *selected.Price - base
+			rate := change / base * 100
+			selected.PreviousClose, selected.Change, selected.ChangePct = &base, &change, &rate
+			selected.PreviousCloseDate = baseDate
+			selected.previousBasisResolved = true
+		}
+	}
 	if selected.Price != nil && selected.PreviousCloseDate == "" {
 		if base := brokerBases[lastKnownReferenceTradingDate(*selected)]; base > 0 && finiteQuoteNumber(base) {
 			change := *selected.Price - base
@@ -1021,6 +1096,7 @@ func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt
 		// A D row can contribute the session summary and previous close.
 		// It cannot replace the price established by the auction bar.
 		daily, ok, lookupReason := lastKnownDailyCloseDTOContext(ctx, d, "kr", "krx", code, "", date, now)
+		out.dailyPreviousChecked = true
 		if ok {
 			out.Open, out.High, out.Low, out.Volume = daily.Open, daily.High, daily.Low, daily.Volume
 			if daily.PreviousClose != nil {
@@ -1028,6 +1104,8 @@ func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt
 				change := *price - previous
 				rate := change / previous * 100
 				out.PreviousClose, out.Change, out.ChangePct = &previous, &change, &rate
+				out.PreviousCloseDate = daily.PreviousCloseDate
+				out.previousBasisResolved = true
 			}
 		}
 		if lastKnownDailyLookupFailed(lookupReason) {
@@ -1067,7 +1145,7 @@ func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionClos
 			}
 		}
 		var failure string
-		minutes, failure = fetchChartCacheContext(ctx, d, code, "krx", "30m", date, date, false, now)
+		minutes, failure = fetchRegularCloseWindow(ctx, d, code, date, now)
 		if failure != "" || minutes.Health == "query_failed" {
 			if rememberFailure && ctx.Err() == nil {
 				storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_query_failed"}, 20*time.Second, 20*time.Second)

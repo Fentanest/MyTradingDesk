@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"strings"
 	"time"
 
@@ -139,4 +142,43 @@ func awaitRegularClose(ctx context.Context, d *Deps, code string, closeAt, now t
 		}
 	}
 	return flight.price, flight.quoted, flight.reason
+}
+
+// The 15:30 closing-auction print is a single 30m bar window, not a whole-day
+// 1m backfill. The core bounds this lightweight read to three provider pages
+// and 1.5s, retries one transient KIS 503, and does not publish it as an
+// after-hours window observation.
+func fetchRegularCloseWindow(ctx context.Context, d *Deps, code, date string, now time.Time) (out chartCacheResponse, failure string) {
+	if d == nil || d.RustEngine == "" {
+		return out, "core-engine 미설정"
+	}
+	key := chartCacheKey{"kr", "J", code, "30m", false, "J"}
+	asOf := now.UTC().Format(time.RFC3339)
+	body, err := json.Marshal(chartSeriesRequest{Key: key, From: date, To: date, AsOf: asOf, MinBars: 1})
+	if err != nil {
+		return out, "조회 실패"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
+	if err != nil {
+		return out, "조회 실패"
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-MTD-Window-Purpose", "regular-close")
+	req.Header.Set("X-MTD-Window-Max-Pages", "3")
+	req.Header.Set("X-MTD-Window-Budget-Ms", "1500")
+	resp, err := httpClientFactory(chartCoreTimeout).Do(req)
+	if err != nil {
+		return out, "조회 실패"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out, "조회 실패"
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return out, "조회 실패"
+	}
+	if out.Key != key || out.Source != "KIS" || out.AsOf != asOf || out.Bars == nil || out.Health == "" {
+		return out, "시세 응답 확인 실패"
+	}
+	return out, ""
 }

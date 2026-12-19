@@ -1517,6 +1517,9 @@ fn write_locked(
         anyhow::ensure!(valid_bar(c), "invalid received native row");
         grouped.entry(date_bucket(&r.key, c)?).or_default().push(*c);
     }
+    let grouped_buckets: BTreeSet<String> = grouped.keys().cloned().collect();
+    let kr_index_period = is_kr_index_period(&r.key);
+    let as_of_ts = r.as_of.timestamp();
     let mut pending = vec![];
     for (bucket, rows) in grouped {
         let old = match index.parts.get(&bucket) {
@@ -1536,23 +1539,38 @@ fn write_locked(
             },
             None => None,
         };
-        let mut bars = old
-            .as_ref()
-            .map(|p| {
-                p.bars
-                    .iter()
-                    .map(|c| (c.ts, *c))
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
-        let mut received_at = old.as_ref().map(|p| p.received_at.clone()).unwrap_or_default();
+        let mut bars = BTreeMap::new();
+        let mut received_at = BTreeMap::new();
+        let mut obs = None;
+        if let Some(old) = old {
+            let Part { bars: old_bars, received_at: old_received, observation: old_obs, .. } = old;
+            received_at = old_received;
+            obs = old_obs;
+            for c in old_bars {
+                let keep = !kr_index_period
+                    || kr_index_period_row_retained(
+                        &r.key,
+                        c.ts,
+                        as_of_ts,
+                        received_at.get(&c.ts).copied(),
+                    );
+                if keep {
+                    bars.insert(c.ts, c);
+                }
+            }
+            received_at.retain(|ts, _| bars.contains_key(ts));
+        }
         for row in &rows {
             // Replacing a row without its actual clock must remove older proof.
             received_at.remove(&row.ts);
             if let Some(at) = batch.row_received.get(&row.ts) { received_at.insert(row.ts, *at); }
         }
         bars.extend(rows.into_iter().map(|c| (c.ts, c)));
-        let mut obs = old.and_then(|p| p.observation);
+        if kr_index_period {
+            if let Some(obs) = obs.as_mut() {
+                obs.candles.retain(|c| bars.contains_key(&c.ts));
+            }
+        }
         if let Some(received) = &batch.observation {
             let mut wire = obs
                 .as_ref()
@@ -1605,6 +1623,79 @@ fn write_locked(
             },
         );
         pending.push((dir.join(file), raw));
+    }
+    if kr_index_period {
+        // Buckets that received no new rows this commit can still contain old
+        // forming rows (for example a year bucket holding only a forming month
+        // date). Replace surviving closed rows or remove the empty bucket and
+        // let the unreferenced-file cleanup below delete its generation.
+        let stale: Vec<String> = index
+            .parts
+            .keys()
+            .filter(|bucket| !grouped_buckets.contains(*bucket))
+            .cloned()
+            .collect();
+        for bucket in stale {
+            let Some(info) = index.parts.get(&bucket).cloned() else { continue };
+            let old = match read_part(&dir, &r.key, &info) {
+                Ok(part) => part,
+                Err(e) if unavailable(&e) => {
+                    issue(root, &dir.join(&info.file), "segment_replacement", &e);
+                    index.parts.remove(&bucket);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let before = old.bars.len();
+            let Part { bars: old_bars, received_at: old_received, observation: old_obs, .. } = old;
+            let mut received_at = old_received;
+            let mut bars = Vec::new();
+            for c in old_bars {
+                if kr_index_period_row_retained(
+                    &r.key,
+                    c.ts,
+                    as_of_ts,
+                    received_at.get(&c.ts).copied(),
+                ) {
+                    bars.push(c);
+                }
+            }
+            if bars.len() == before {
+                continue;
+            }
+            if bars.is_empty() {
+                index.parts.remove(&bucket);
+                continue;
+            }
+            let kept: BTreeSet<i64> = bars.iter().map(|c| c.ts).collect();
+            received_at.retain(|ts, _| kept.contains(ts));
+            let observation = old_obs.map(|mut obs| {
+                obs.candles.retain(|c| kept.contains(&c.ts));
+                obs
+            });
+            let part = Part {
+                format: expected_format(&r.key),
+                key: r.key.clone(),
+                bars,
+                received_at,
+                observation,
+            };
+            let raw = serde_json::to_vec(&part)?;
+            anyhow::ensure!(raw.len() <= SEGMENT_BYTES, "native segment byte limit");
+            let file = format!("{bucket}-{}.json", crate::calendar_contract::hash(&raw));
+            index.parts.insert(
+                bucket.clone(),
+                PartInfo {
+                    file: file.clone(),
+                    first: part.bars.first().unwrap().ts,
+                    last: part.bars.last().unwrap().ts,
+                    rows: part.bars.len(),
+                    bytes: raw.len() as u64,
+                },
+            );
+            pending.push((dir.join(file), raw));
+        }
+        index.latest_ts = index.parts.values().map(|part| part.last).max();
     }
     if let Some(mut coverage) = coverage {
         coverage.complete &= batch.failure.is_none()

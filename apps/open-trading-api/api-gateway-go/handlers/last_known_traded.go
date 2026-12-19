@@ -265,7 +265,25 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 			}
 		}
 	}
-	if cache != nil && ctx.Err() == nil && out.staleDailyThrough == 0 {
+	cachePreReference := true
+	if closed && market == "kr" && period == "D" && before != "" && len(out.Bars) > 0 {
+		target, known := lastKnownPreviousConfirmedDate(d, market, axis, before)
+		if !known {
+			target, known = lastKnownPreviousBusinessDate(before)
+		}
+		latest := ""
+		for _, bar := range out.Bars {
+			if date := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02"); date > latest {
+				latest = date
+			}
+		}
+		// A stale pre-reference basis snapshot must not hide a later refreshed
+		// own-axis file (e.g. right after a daily finality refresh).
+		if known && latest != "" && latest < target {
+			cachePreReference = false
+		}
+	}
+	if cache != nil && ctx.Err() == nil && out.staleDailyThrough == 0 && cachePreReference {
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
@@ -422,9 +440,21 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 		quote.PreviousClose, quote.Change, quote.ChangePct = nil, nil, nil
 		quote.PreviousCloseDate = ""
 	}
+	closed := lastKnownEvaluationClosed(d, quote.Market, quote.QuoteAxis, now)
+	strict := d != nil && closed
+	previousDate, dateKnown := "", false
+	if strict {
+		previousDate, dateKnown = lastKnownPreviousConfirmedDate(d, quote.Market, quote.QuoteAxis, referenceDate)
+		if !dateKnown {
+			previousDate, dateKnown = lastKnownPreviousBusinessDate(referenceDate)
+		}
+	}
 	var latest *chartCacheBar
 	consider := func(bars []chartCacheBar) {
 		bar := lastKnownPriorRegularTrade(bars, referenceDate)
+		if dateKnown && bar != nil && time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") != previousDate {
+			bar = nil
+		}
 		if bar == nil || (staleThrough != 0 && bar.Candle.Ts <= staleThrough) {
 			return
 		}
@@ -433,16 +463,38 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 			latest = bar
 		}
 	}
-	consider(quote.regularBars)
-	axis := "regular"
+	axes := []string{"regular"}
+	regularAxis := "regular"
 	if quote.Market == "kr" {
-		axis = "krx"
+		regularAxis = quote.QuoteAxis
+		switch regularAxis {
+		case "krx", "nxt", "unified":
+		default:
+			regularAxis = "krx"
+		}
+		if !strict {
+			// Open-axis legacy basis keeps its existing KRX coordinate.
+			axes = []string{"krx"}
+		} else {
+			// Strict closed-axis basis stays on the quote's own axis. A missing
+			// retained row must leave previousBasisResolved false so the caller
+			// can query the own-axis official daily close.
+			axes = []string{regularAxis}
+		}
+	}
+	// In strict closed-axis mode, regularBars comes from the KRX regular file;
+	// never use it as a unified or NXT basis. Legacy open-axis callers without a
+	// closed calendar keep their existing KRX coordinate behavior.
+	if !(strict && quote.Market == "kr" && regularAxis != "krx") {
+		consider(quote.regularBars)
 	}
 	// Compare the raw and canonical variants even when the raw file had a
 	// candidate. At equal finality and date, the first (raw) result wins.
-	for _, adjusted := range []bool{false, true} {
-		if response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, quote.Market, axis, quote.Symbol, "D", referenceDate, now, adjusted); ok {
-			consider(response.Bars)
+	for _, axis := range axes {
+		for _, adjusted := range []bool{false, true} {
+			if response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, quote.Market, axis, quote.Symbol, "D", referenceDate, now, adjusted); ok {
+				consider(response.Bars)
+			}
 		}
 	}
 	if lastKnownClosedPriorTrade(latest, now) {
@@ -451,6 +503,7 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 		rate := change / previous * 100
 		quote.PreviousClose, quote.Change, quote.ChangePct = &previous, &change, &rate
 		quote.PreviousCloseDate = time.Unix(latest.Candle.Ts, 0).UTC().Format("2006-01-02")
+		quote.previousBasisResolved = true
 	}
 }
 

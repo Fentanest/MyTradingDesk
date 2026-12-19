@@ -489,3 +489,42 @@ async fn window_pages_mark_background_class_only() {
     assert!(!foreground.root().is_empty());
     server.abort();
 }
+
+// Regular-close lookup: one transient KIS 503 is retried once and the single
+// closing-auction minute becomes one 30m bar without publishing an observation.
+#[tokio::test]
+async fn regular_close_window_retries_one_503_and_skips_observation() {
+    let root = FixtureRoot::new();
+    let calls = Arc::new(Mutex::new(0usize));
+    let log = calls.clone();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(move || {
+        let n = {
+            let mut c = log.lock().unwrap();
+            *c += 1;
+            *c
+        };
+        async move {
+            if n == 1 {
+                return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+            }
+            let rows = json!([{"stck_bsop_date":DAY,"stck_cntg_hour":"153000","stck_oprc":200000,
+                "stck_hgpr":200000,"stck_lwpr":200000,"stck_prpr":200000,"cntg_vol":10}]);
+            (axum::http::StatusCode::OK, Json(json!({"rt_cd":"0","output2":rows})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let input = input("153000", "153100");
+    let options = after_window::ReadOptions { max_pages: 3, retry_transient: true, skip_observation: true };
+    let mut broker = provider(&base);
+    broker.deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_millis(1500));
+    let out = after_window::read_with_options(root.root(), &input, &broker, options).await.unwrap();
+    server.abort();
+    assert!(out.verified && out.health == Health::Healthy, "{:?}", out.reason);
+    assert_eq!(*calls.lock().unwrap(), 2);
+    assert_eq!(out.bars.len(), 1);
+    assert_eq!(hms(out.bars[0].candle.ts), "153000");
+    assert_eq!(out.bars[0].candle.close, 200000.0);
+    assert!(out.window_observation.is_none());
+}
