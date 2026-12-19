@@ -229,9 +229,23 @@ func parseBatchStockCodes(raw string) []string {
 // untouched; this branch uses the shared last-known/projection-close reader
 // with explicit axis validation and the same request budget as the realtime
 // last-known route.
+func marketBatchLastKnownAxis(c *fiber.Ctx) (string, string, bool) {
+	raw := strings.ToLower(strings.TrimSpace(c.Query("market")))
+	switch raw {
+	case "", "kr", "j", "krx", "nx", "nxt", "un", "unified":
+		venue, err := domesticQuoteVenue(c)
+		if err != nil || venue == "" {
+			return "", "", false
+		}
+		return "kr", venue, true
+	default:
+		return lastKnownRequestAxis(c)
+	}
+}
+
 func marketBatchLastKnownPrices(c *fiber.Ctx, d *Deps, codes []string, marketRaw string) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	market, axis, ok := lastKnownRequestAxis(c)
+	market, axis, ok := marketBatchLastKnownAxis(c)
 	if !ok {
 		return errJSON(c, fiber.StatusBadRequest, "include_stale requires one explicit supported market axis")
 	}

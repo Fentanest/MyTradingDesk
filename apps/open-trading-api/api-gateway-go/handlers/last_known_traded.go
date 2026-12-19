@@ -265,7 +265,25 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 			}
 		}
 	}
-	if cache != nil && ctx.Err() == nil && out.staleDailyThrough == 0 {
+	cachePreReference := true
+	if closed && market == "kr" && period == "D" && before != "" && len(out.Bars) > 0 {
+		target, known := lastKnownPreviousConfirmedDate(d, market, axis, before)
+		if !known {
+			target, known = lastKnownPreviousBusinessDate(before)
+		}
+		latest := ""
+		for _, bar := range out.Bars {
+			if date := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02"); date > latest {
+				latest = date
+			}
+		}
+		// A stale pre-reference basis snapshot must not hide a later refreshed
+		// own-axis file (e.g. right after a daily finality refresh).
+		if known && latest != "" && latest < target {
+			cachePreReference = false
+		}
+	}
+	if cache != nil && ctx.Err() == nil && out.staleDailyThrough == 0 && cachePreReference {
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
@@ -458,16 +476,16 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 			// Open-axis legacy basis keeps its existing KRX coordinate.
 			axes = []string{"krx"}
 		} else {
+			// Strict closed-axis basis stays on the quote's own axis. A missing
+			// retained row must leave previousBasisResolved false so the caller
+			// can query the own-axis official daily close.
 			axes = []string{regularAxis}
-			if regularAxis != "krx" {
-				axes = append(axes, "krx")
-			}
 		}
 	}
-	// KRX rows stand in for a unified/NXT basis only when the quote's own axis
-	// has no eligible prior close. Prefer the own-axis file when both exist.
-	deferRegularBars := quote.Market == "kr" && regularAxis != "krx"
-	if !deferRegularBars {
+	// In strict closed-axis mode, regularBars comes from the KRX regular file;
+	// never use it as a unified or NXT basis. Legacy open-axis callers without a
+	// closed calendar keep their existing KRX coordinate behavior.
+	if !(strict && quote.Market == "kr" && regularAxis != "krx") {
 		consider(quote.regularBars)
 	}
 	// Compare the raw and canonical variants even when the raw file had a
@@ -478,9 +496,6 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 				consider(response.Bars)
 			}
 		}
-	}
-	if deferRegularBars && latest == nil {
-		consider(quote.regularBars)
 	}
 	if lastKnownClosedPriorTrade(latest, now) {
 		previous := latest.Candle.Close

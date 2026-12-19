@@ -254,9 +254,15 @@ func TestDomesticQuoteRouteValidatesVenueAndUsesIt(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "KIS", AsOf: asOf, Reason: "retained_traded_observations"})
 			return
 		}
+		if key.Timeframe == "30m" && r.Header.Get("X-MTD-Window-Purpose") == "regular-close" && key.Symbol == "005930" {
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "KIS", AsOf: asOf, Health: "healthy", Verified: true, Bars: []chartCacheBar{f1Bar(time.Date(2026, 12, 18, 15, 30, 0, 0, kstZone), 80100)}})
+			return
+		}
 		if key.Timeframe == "D" && key.Symbol == "005930" {
 			price := 0.0
 			switch key.Axis {
+			case "UN":
+				price = 81300
 			case "NX":
 				price = 81200
 			case "J":
@@ -319,6 +325,44 @@ func TestDomesticQuoteRouteValidatesVenueAndUsesIt(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || len(batch.Data.Prices) != 1 || batch.Data.Prices[0]["price"] != float64(81200) || batch.Data.Prices[0]["source"] != "daily_close" || batch.Data.Prices[0]["display_only"] != true {
 		t.Fatalf("batch status=%d body=%+v", resp.StatusCode, batch)
+	}
+	for _, tc := range []struct {
+		query string
+		price float64
+	}{
+		{"venue=nxt", 81200},
+		{"market=J&venue=krx", 80100},
+		{"venue=J", 80100},
+		{"market=NX", 81200},
+		{"market=UN&venue=unified", 81300},
+	} {
+		resp, err := app.Test(httptest.NewRequest("GET", "/prices?codes=005930&include_stale=true&"+tc.query, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Data struct {
+				Prices []map[string]any `json:"prices"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || len(body.Data.Prices) != 1 {
+			t.Fatalf("%s status=%d body=%+v", tc.query, resp.StatusCode, body)
+		}
+		if body.Data.Prices[0]["price"] != tc.price {
+			t.Fatalf("%s price=%v body=%+v", tc.query, body.Data.Prices[0]["price"], body)
+		}
+	}
+	for _, query := range []string{"market=J&venue=nxt", "market=NX&venue=krx", "venue=bad", "market=bad"} {
+		resp, err := app.Test(httptest.NewRequest("GET", "/prices?codes=005930&include_stale=true&"+query, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 400 {
+			t.Fatalf("%s status=%d", query, resp.StatusCode)
+		}
 	}
 }
 
@@ -575,6 +619,205 @@ func TestStaleUSOrderbookIsRejectedByTradingDate(t *testing.T) {
 	fresh := selectLastKnownBook(deps, "us", "regular", "MSFT", marketdata.Orderbook{})
 	if !fresh.Present || fresh.PriceDate != "2026-12-18" {
 		t.Fatalf("fresh=%+v", fresh)
+	}
+}
+
+func TestHolidayTodayMinuteRejectsOutsideAndMixedDates(t *testing.T) {
+	now := time.Date(2026, 12, 19, 22, 15, 0, 0, kstZone)
+	bar := func(at time.Time) chartCacheBar {
+		return f1Bar(at, 70500)
+	}
+	for _, tc := range []struct {
+		name string
+		bars []chartCacheBar
+	}{
+		{"outside", []chartCacheBar{bar(time.Date(2026, 12, 10, 9, 0, 0, 0, kstZone))}},
+		{"mixed", []chartCacheBar{bar(time.Date(2026, 12, 18, 9, 0, 0, 0, kstZone)), bar(time.Date(2026, 12, 19, 9, 0, 0, 0, kstZone))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			core := coreChartTestServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]json.RawMessage) {
+				calls.Add(1)
+				key := keyFromBody(body)
+				_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "KIS", AsOf: asOfFromBody(body), Health: "healthy", Verified: true, Bars: tc.bars})
+			})
+			defer core.Close()
+			deps := &Deps{
+				RustEngine: core.URL,
+				OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: closedFixesCalendar(map[string]string{
+					"20261218": calendarRuleOpen, "20261219": calendarRuleClosed,
+				})},
+			}
+			app := fiber.New()
+			RegisterMarketRedis(app.Group("/api/markets/realtime"), deps)
+			resp, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/minute-candles/000250?market=UN&period=3m&window=today", nil), testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadGateway || calls.Load() != 2 || len(asArray(out["candles"])) != 0 {
+				t.Fatalf("status=%d calls=%d body=%+v", resp.StatusCode, calls.Load(), out)
+			}
+		})
+	}
+}
+
+func TestUnifiedPreviousCloseIgnoresKRXRetainedAndQueriesOwnDaily(t *testing.T) {
+	now := time.Date(2026, 12, 19, 22, 15, 0, 0, kstZone)
+	var unQueries atomic.Int32
+	core := coreChartTestServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]json.RawMessage) {
+		key := keyFromBody(body)
+		asOf := asOfFromBody(body)
+		if isRetainedBody(body) {
+			if key.Timeframe == "D" && key.Symbol == "000660" && key.Axis == "J" {
+				bar := f1Bar(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), 1224000)
+				bar.Settlement = time.Date(2026, 12, 18, 6, 0, 0, 0, kstZone).Unix()
+				_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "KIS", AsOf: asOf, Reason: "retained_traded_observations", Bars: []chartCacheBar{bar}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "KIS", AsOf: asOf, Reason: "retained_traded_observations"})
+			return
+		}
+		if key.Timeframe == "D" && key.Symbol == "000660" && key.Axis == "UN" && key.Adjusted {
+			unQueries.Add(1)
+			prev := f1Bar(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), 1244000)
+			prev.Settlement = time.Date(2026, 12, 18, 6, 0, 0, 0, kstZone).Unix()
+			writeDailyBars(w, key, asOf, []chartCacheBar{prev})
+			return
+		}
+		writeDailyBars(w, key, asOf, []chartCacheBar{})
+	})
+	defer core.Close()
+	record := n14BRecord("kr", "000660", "unified", "2026-12-18", "2026-12-18T06:29:59Z", 1224000)
+	deps := &Deps{
+		RustEngine: core.URL, DataRoot: t.TempDir(),
+		LastKnownQuotes:  n14BWriteRecords(t, record),
+		RetainedHistory:  newRetainedHistoryReader(core.URL, []byte("synthetic-retained-secret-32-bytes")),
+		projectionCloses: &projectionCloseCache{},
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: closedFixesCalendar(map[string]string{
+			"20261217": calendarRuleOpen, "20261218": calendarRuleOpen, "20261219": calendarRuleClosed,
+		})},
+	}
+	app := fiber.New()
+	RegisterMarketRedis(app.Group("/api/markets/realtime"), deps)
+	resp, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=000660&market=kr&venue=unified&include_stale=true", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct{ Quotes []lastKnownPriceDTO }
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if len(out.Quotes) != 1 || unQueries.Load() == 0 {
+		t.Fatalf("queries=%d body=%+v", unQueries.Load(), out)
+	}
+	q := out.Quotes[0]
+	if q.Price == nil || *q.Price != 1224000 || q.PreviousClose == nil || *q.PreviousClose != 1244000 || q.PreviousCloseDate != "2026-12-17" || q.Change == nil || *q.Change != -20000 {
+		t.Fatalf("000660 quote=%+v", q)
+	}
+}
+
+func TestStaleUSRedisOrderbookRejectedAndFreshRecordAdopted(t *testing.T) {
+	now := time.Date(2026, 12, 19, 22, 15, 0, 0, kstZone)
+	deps := &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: closedFixesCalendar(map[string]string{
+		"20261217": calendarRuleOpen, "20261218": calendarRuleOpen, "20261219": calendarRuleClosed,
+	})}}
+	live := marketdata.Orderbook{
+		Code: "AAPL", Market: "us", Axis: "regular", SessionCode: "regular", Present: true,
+		AskPrices: []float64{355.38}, AskVolumes: []int64{3}, BidPrices: []float64{355.32}, BidVolumes: []int64{2},
+		Date: "20261112", Hotime: "100000", TZ: "America/New_York", RecvTs: now.Add(-time.Hour).UnixMilli(),
+	}
+	stale := selectLastKnownBook(deps, "us", "regular", "AAPL", live)
+	if stale.Present || stale.StaleReason != "last_known_stale_orderbook" {
+		t.Fatalf("stale live=%+v", stale)
+	}
+	freshRecord := marketdata.LastKnownRecord{
+		SchemaVersion: marketdata.LastKnownSchema, AssetKind: "equity", Market: "us",
+		Symbol: "AAPL", QuoteAxis: "regular", RecordKind: "orderbook", OriginalMarket: "us",
+		PriceDate: "2026-12-18", QuotedAt: strp("2026-12-18T20:59:59Z"), ObservedAt: "2026-12-18T20:59:59Z", DurableAt: "2026-12-18T21:00:00Z",
+		Payload: map[string]string{
+			"shcode": "AAPL", "kind": "orderbook", "market": "us", "session_code": "regular",
+			"ask_prices": "[355.38]", "ask_volumes": "[3]", "bid_prices": "[355.32]", "bid_volumes": "[2]",
+		},
+	}
+	deps.LastKnownQuotes = n14BWriteRecords(t, freshRecord)
+	fresh := selectLastKnownBook(deps, "us", "regular", "AAPL", live)
+	if !fresh.Present || fresh.PriceDate != "2026-12-18" || fresh.Source != "feed_snapshot" || fresh.StaleReason != "last_known_snapshot" {
+		t.Fatalf("fresh record after stale live=%+v", fresh)
+	}
+}
+
+func TestCachedDailyCloseCarriesPreviousCloseDate(t *testing.T) {
+	now := time.Date(2026, 12, 19, 22, 15, 0, 0, kstZone)
+	core := coreChartTestServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]json.RawMessage) {
+		key := keyFromBody(body)
+		asOf := asOfFromBody(body)
+		if isRetainedBody(body) {
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "LS", AsOf: asOf, Reason: "retained_traded_observations"})
+			return
+		}
+		if key.Symbol == "WMT" && key.Timeframe == "D" && key.Axis == "NAS" {
+			prev := f1Bar(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), 120)
+			cur := f1Bar(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), 121.78)
+			writeDailyBars(w, key, asOf, []chartCacheBar{prev, cur})
+			return
+		}
+		writeDailyBars(w, key, asOf, []chartCacheBar{})
+	})
+	defer core.Close()
+	root := writeUSMaster(t, []map[string]any{{"symbol": "WMT", "exchange": "NAS"}})
+	deps := &Deps{
+		RustEngine: core.URL, DataRoot: root,
+		projectionCloses: &projectionCloseCache{},
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: closedFixesCalendar(map[string]string{
+			"20261217": calendarRuleOpen, "20261218": calendarRuleOpen, "20261219": calendarRuleClosed,
+		})},
+	}
+	quote, ok, reason := cachedLastKnownDailyCloseDTO(context.Background(), deps, deps.projectionCloses, "us", "regular", "WMT", "NAS", "", now)
+	if !ok || reason != "" || quote.Price == nil || *quote.Price != 121.78 || quote.PreviousClose == nil || *quote.PreviousClose != 120 || quote.PreviousCloseDate != "2026-12-17" || quote.Change == nil || *quote.Change < 1.779 || *quote.Change > 1.781 || !quote.previousBasisResolved {
+		t.Fatalf("cached close=%+v ok=%t reason=%q", quote, ok, reason)
+	}
+	again, ok, reason := cachedLastKnownDailyCloseDTO(context.Background(), deps, deps.projectionCloses, "us", "regular", "WMT", "NAS", "", now.Add(time.Second))
+	if !ok || reason != "" || again.PreviousClose == nil || *again.PreviousClose != 120 || again.PreviousCloseDate != "2026-12-17" {
+		t.Fatalf("cached close reuse=%+v ok=%t reason=%q", again, ok, reason)
+	}
+}
+
+func TestKRXRegularCloseDatePreventsBrokerBasisOverride(t *testing.T) {
+	now := time.Date(2026, 12, 19, 22, 15, 0, 0, kstZone)
+	core := coreChartTestServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]json.RawMessage) {
+		key := keyFromBody(body)
+		asOf := asOfFromBody(body)
+		if key.Timeframe == "30m" && r.Header.Get("X-MTD-Window-Purpose") == "regular-close" {
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: key, Source: "KIS", AsOf: asOf, Health: "healthy", Verified: true, Bars: []chartCacheBar{f1Bar(time.Date(2026, 12, 18, 15, 30, 0, 0, kstZone), 200000)}})
+			return
+		}
+		if key.Timeframe == "D" && key.Axis == "J" && key.Adjusted {
+			prev := f1Bar(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), 195000)
+			prev.Settlement = time.Date(2026, 12, 18, 6, 0, 0, 0, kstZone).Unix()
+			cur := f1Bar(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), 201000)
+			cur.Settlement = time.Date(2026, 12, 19, 6, 0, 0, 0, kstZone).Unix()
+			writeDailyBars(w, key, asOf, []chartCacheBar{prev, cur})
+			return
+		}
+		writeDailyBars(w, key, asOf, []chartCacheBar{})
+	})
+	defer core.Close()
+	deps := &Deps{
+		RustEngine: core.URL, DataRoot: t.TempDir(),
+		LastKnownQuotes:  n14BWriteRecords(t),
+		projectionCloses: &projectionCloseCache{},
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: closedFixesCalendar(map[string]string{
+			"20261217": calendarRuleOpen, "20261218": calendarRuleOpen, "20261219": calendarRuleClosed,
+		})},
+	}
+	record := n14BRecord("kr", "000250", "unified", "2026-12-18", "2026-12-18T06:29:59Z", 100)
+	record.Payload["change"], record.Payload["change_pct"] = "10", "11.11"
+	records := map[string]marketdata.LastKnownRecord{"unified": record}
+	q := selectLastKnownPriceFromRecords(context.Background(), deps, "kr", "krx", "000250", marketdata.Quote{}, now, records, nil, true)
+	if q.Price == nil || *q.Price != 200000 || q.Source != "daily_close" || q.PreviousClose == nil || *q.PreviousClose != 195000 || q.PreviousCloseDate != "2026-12-17" || q.Change == nil || *q.Change != 5000 {
+		t.Fatalf("krx close=%+v", q)
 	}
 }
 

@@ -245,6 +245,7 @@ func lastKnownDailyCloseFromRows(ctx context.Context, d *Deps, market, axis, cod
 		change := price - previous
 		rate := change / previous * 100
 		out.Change, out.ChangePct, out.PreviousClose = &change, &rate, &previous
+		out.PreviousCloseDate = time.Unix(previousTs, 0).UTC().Format("2006-01-02")
 	}
 	if observed != nil {
 		poll, _ := ctx.Value(lastKnownSnapshotPollKey{}).(time.Duration)
@@ -430,6 +431,7 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 			change := price - previousClose
 			rate := change / previousClose * 100
 			result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
+			result.PreviousCloseDate = time.Unix(previousTs, 0).UTC().Format("2006-01-02")
 			result.previousBasisResolved = true
 		}
 	}
@@ -682,14 +684,19 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	}
 	if view, ok := lastKnownBookView(live, market, axis); ok && live.Code == code && validLastKnownBook(view) {
 		observed := time.UnixMilli(view.RecvTs).UTC().Format(time.RFC3339Nano)
-		if view.RecvTs > 0 && formatLastKnownDate(view.Date) != "" {
-			out.Orderbook, out.Source, out.PriceDate = view, "feed_snapshot", formatLastKnownDate(view.Date)
-			out.QuotedAt = quoteTimestamp(view.Date, view.Hotime, view.TZ, "", "")
-			out.ObservedAt, out.StaleReason = &observed, "last_observation"
-			now := lastKnownNow(d)
-			received := time.UnixMilli(view.RecvTs)
-			if view.FromTradingDay(now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
-				out.Kind, out.Source, out.StaleReason = "live_tick", "ls-redis", ""
+		priceDate := formatLastKnownDate(view.Date)
+		now := lastKnownNow(d)
+		if view.RecvTs > 0 && priceDate != "" {
+			if lastKnownStaleUSOrderbookDate(d, market, priceDate, now) {
+				out.StaleReason = "last_known_stale_orderbook"
+			} else {
+				out.Orderbook, out.Source, out.PriceDate = view, "feed_snapshot", priceDate
+				out.QuotedAt = quoteTimestamp(view.Date, view.Hotime, view.TZ, "", "")
+				out.ObservedAt, out.StaleReason = &observed, "last_observation"
+				received := time.UnixMilli(view.RecvTs)
+				if view.FromTradingDay(now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
+					out.Kind, out.Source, out.StaleReason = "live_tick", "ls-redis", ""
+				}
 			}
 		}
 	}
@@ -996,15 +1003,15 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		selected = &value
 	}
 	if withDaily && closed && !regularClosed && dailyAxis != "" && d != nil && d.RetainedHistory != nil &&
-		(selected == nil || selected.Price == nil || lastKnownClosedSelectedStale(d, market, dailyAxis, *selected, now)) {
+		(selected.Price == nil || lastKnownClosedSelectedStale(d, market, dailyAxis, *selected, now)) {
 		dailyLookedUp = true
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
-		if ok && (selected == nil || selected.Price == nil || value.PriceDate >= selected.PriceDate) {
+		if ok && (selected.Price == nil || value.PriceDate >= selected.PriceDate) {
 			selected = &value
 			if reason != "" {
 				dailyCloseReason = reason
 			}
-		} else if selected == nil && reason != "" {
+		} else if selected.Price == nil && reason != "" {
 			dailyCloseReason = reason
 		} else if reason != "" && dailyCloseReason == "" && lastKnownDailyLookupFailed(reason) {
 			dailyCloseReason = reason

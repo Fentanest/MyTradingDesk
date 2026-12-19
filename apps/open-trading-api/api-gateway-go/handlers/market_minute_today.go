@@ -769,7 +769,7 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	}
 	fetchContext := minuteContext(c)
 	if usedPrior {
-		fetchContext = context.WithValue(fetchContext, chartAllowOutsideRangeKey{}, true)
+		fetchContext = context.WithValue(fetchContext, chartAllowedTodayKey{}, now.In(kstZone).Format("2006-01-02"))
 	}
 	r, fetchError := fetchChartCacheContext(fetchContext, d, code, venueForMarket(session), "3m", queryDate, queryDate, false, now)
 	if usedPrior && fetchError != "" {

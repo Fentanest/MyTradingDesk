@@ -30,7 +30,7 @@ var chartSeriesPolicies = map[string]chartSeriesPolicy{
 		session: func(at time.Time) string { return string(ussession.At(at).Code) }},
 }
 
-type chartAllowOutsideRangeKey struct{}
+type chartAllowedTodayKey struct{}
 
 type chartSeriesRequest struct {
 	Key                chartCacheKey             `json:"key"`
@@ -275,6 +275,10 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	minute := strings.HasSuffix(in.Key.Timeframe, "m")
 	first, _ := time.Parse("2006-01-02", in.From)
 	last, _ := time.Parse("2006-01-02", in.To)
+	rangeFirst, rangeLast := chartPeriodDate(first, in.Key.Timeframe), chartPeriodDate(last, in.Key.Timeframe)
+	allowedToday, _ := ctx.Value(chartAllowedTodayKey{}).(string)
+	allowedToday = strings.TrimSpace(allowedToday)
+	responseDay := ""
 	for _, bar := range out.Bars {
 		c := bar.Candle
 		at := time.Unix(c.Ts, 0)
@@ -284,7 +288,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 			date, future = policy.minuteDate(at), c.Ts > verifyNow.Unix()
 		}
 		// Desk days/to are resolved by core; the transport from/to are placeholders.
-		if c.Ts <= previous || future || (in.Desk == nil && ctx.Value(chartAllowOutsideRangeKey{}) == nil && (date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe))) ||
+		if c.Ts <= previous || future || (in.Desk == nil && !chartSeriesBarDateAllowed(date, rangeFirst, rangeLast, allowedToday, &responseDay)) ||
 			(policy.session != nil && minute && in.Key.Session != "all" && policy.session(at) != in.Key.Session) ||
 			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
 			c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Volume < 0 ||
@@ -307,6 +311,25 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	}
 
 	return out, ""
+}
+
+// A holiday-today read may also receive the calendar day's own actual trades
+// (normally a W8 closed-day fixture). It must never widen to another date or
+// mix two trading dates in one response.
+func chartSeriesBarDateAllowed(date, first, last, allowedToday string, responseDay *string) bool {
+	if date < first || date > last {
+		if allowedToday == "" || date != allowedToday {
+			return false
+		}
+	}
+	if allowedToday == "" {
+		return true
+	}
+	if *responseDay == "" {
+		*responseDay = date
+		return true
+	}
+	return *responseDay == date
 }
 
 // Both provider adapters own their decoder and status semantics, while one

@@ -186,17 +186,21 @@ func lastKnownUSLatestTradingDate(d *Deps, now time.Time) (string, bool) {
 	return "", false
 }
 
-func lastKnownStaleUSOrderbook(d *Deps, record marketdata.LastKnownRecord, now time.Time) bool {
-	if record.Market != "us" || strings.TrimSpace(record.PriceDate) == "" {
+func lastKnownStaleUSOrderbookDate(d *Deps, market, priceDate string, now time.Time) bool {
+	if market != "us" || strings.TrimSpace(priceDate) == "" {
 		return false
 	}
 	latest, ok := lastKnownUSLatestTradingDate(d, now)
 	if !ok {
 		return false
 	}
-	date, err := time.Parse("2006-01-02", record.PriceDate)
+	date, err := time.Parse("2006-01-02", priceDate)
 	if err != nil {
 		return false
 	}
 	return date.Format("2006-01-02") < latest
+}
+
+func lastKnownStaleUSOrderbook(d *Deps, record marketdata.LastKnownRecord, now time.Time) bool {
+	return lastKnownStaleUSOrderbookDate(d, record.Market, record.PriceDate, now)
 }
