@@ -1172,18 +1172,23 @@ async fn read_owned<P: provider::Provider>(
     let mut response = Response::new(request);
     let daily = request.key.timeframe == "D";
     if daily && !watch_bot && !periodic {
-        if let Some(snapshot) = planning::daily_window(root, request)? {
-            response.cache_observed_at = snapshot.observed_at;
-            for candle in snapshot.saved.bars {
-                let receipt = snapshot.saved.received_at.get(&candle.ts).copied();
-                response.bars.push(observed_bar_received(request, candle, receipt)?);
-                response.continuity.push(Continuity { ts: candle.ts, state: Health::Healthy });
+        if let Some(mut snapshot) = planning::daily_window(root, request)? {
+            // A legacy forming KR index row cannot satisfy the shortcut. Drop
+            // it and take the regular read path so the provider re-receives
+            // the tail and the next commit rewrites the clean segment.
+            if !heal_kr_index_period_saved(request, &mut snapshot.saved) {
+                response.cache_observed_at = snapshot.observed_at;
+                for candle in snapshot.saved.bars {
+                    let receipt = snapshot.saved.received_at.get(&candle.ts).copied();
+                    response.bars.push(observed_bar_received(request, candle, receipt)?);
+                    response.continuity.push(Continuity { ts: candle.ts, state: Health::Healthy });
+                }
+                if request.key.index() {
+                    response.display_bars = response.bars.clone();
+                }
+                response.finish_health(request.min_bars, None, None);
+                return Ok(response);
             }
-            if request.key.index() {
-                response.display_bars = response.bars.clone();
-            }
-            response.finish_health(request.min_bars, None, None);
-            return Ok(response);
         }
     }
     let dir = Path::new(root).join("history-cache");
@@ -1207,6 +1212,9 @@ async fn read_owned<P: provider::Provider>(
     };
     // Storage now retains the requested source window. Trading still uses
     // its existing bounded input and must freshly validate its tail below.
+    if let Some(saved) = saved.as_mut() {
+        heal_kr_index_period_saved(request, saved);
+    }
     if watch_bot && request.key.timeframe.ends_with('m') {
         if let Some(saved)=saved.as_mut().filter(|saved|saved.bars.len()>=MAX_BARS){
             saved.bars.drain(..saved.bars.len()-MAX_BARS);
@@ -1227,15 +1235,27 @@ async fn read_owned<P: provider::Provider>(
     // request. Select only D rows that are closed by both clocks (#112).
     // Minute overlap keeps its forming-prefix rule (WTS-502-R2) and W/M/Y keep
     // their post-boundary re-receipt contract, so the settlement rule is D-only.
+    // KR index periods (FHKUP03500100) also choose only confirmed rows: the
+    // provider moves the in-progress month/year date forward every day, so a
+    // forming row can never be an overlap anchor.
     let anchors = saved
         .as_ref()
         .map(|s| s.bars.iter().rev()
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
-            .filter(|c| !finality::applies_storage(&request.key) || {
-                let settled_at = finality::storage_settled_at(&request.key, c.ts)
-                    .or_else(|| bar_timing(&request.key, c.ts).ok().map(|(_, end)| end));
-                settled_at.is_some_and(|settled_at| settled_at <= request.as_of.timestamp()
-                    && s.received_at.get(&c.ts).is_some_and(|at| at.timestamp() >= settled_at))
+            .filter(|c| {
+                if is_kr_index_period(&request.key) {
+                    bar_timing(&request.key, c.ts).is_ok_and(|(_, end)| {
+                        end <= request.as_of.timestamp()
+                            && s.received_at.get(&c.ts).is_some_and(|at| at.timestamp() >= end)
+                    })
+                } else if !finality::applies_storage(&request.key) {
+                    true
+                } else {
+                    let settled_at = finality::storage_settled_at(&request.key, c.ts)
+                        .or_else(|| bar_timing(&request.key, c.ts).ok().map(|(_, end)| end));
+                    settled_at.is_some_and(|settled_at| settled_at <= request.as_of.timestamp()
+                        && s.received_at.get(&c.ts).is_some_and(|at| at.timestamp() >= settled_at))
+                }
             })
             .take(PLANNING_ANCHORS).copied().collect::<Vec<_>>())
         .unwrap_or_default();
@@ -1536,7 +1556,7 @@ async fn read_owned<P: provider::Provider>(
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
         let mut coverage = Some(coverage);
         if filter_unsettled_us_stock_storage(request, &mut received, &mut coverage)?
-            || filter_forming_us_index_storage(request, &mut received, &mut coverage)?
+            || filter_forming_index_storage(request, &mut received, &mut coverage)?
         {
             if period {
                 response.period_observation = batch.observation.clone();
@@ -1566,6 +1586,18 @@ async fn read_owned<P: provider::Provider>(
         let kept: std::collections::BTreeSet<i64> = bars.iter().map(|c| c.ts).collect();
         received_at.retain(|ts, _| kept.contains(ts));
     }
+    if is_kr_index_period(&request.key) {
+        bars.retain(|c| {
+            kr_index_period_row_confirmed(
+                &request.key,
+                c.ts,
+                request.as_of.timestamp(),
+                received_at.get(&c.ts).copied(),
+            )
+        });
+        let kept: std::collections::BTreeSet<i64> = bars.iter().map(|c| c.ts).collect();
+        received_at.retain(|ts, _| kept.contains(ts));
+    }
     if !bars.is_empty() && (batch.failure.is_none() || !batch.bars.is_empty()) {
     save_observed(
         &dir,
@@ -1586,6 +1618,66 @@ async fn read_owned<P: provider::Provider>(
         response.period_observation = batch.observation.clone();
     }
     Ok(response)
+}
+
+/// KR 국내 지수(KOSPI/KOSDAQ/KOSPI200)의 기간봉(D/W/M/Y). KIS FHKUP03500100
+/// 기간봉은 진행 중 기간의 날짜 라벨을 매일 옮기며 재전송하므로, 확정되지 않은
+/// 행은 겹침 앵커·디스크 저장·표시 이력에 남지 않아야 한다. 국장 지수 분봉은
+/// 제외해 P0-4 5분봉 캐시를 보존한다.
+pub(super) fn is_kr_index_period(key: &Key) -> bool {
+    key.market == "kr" && key.index() && matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y")
+}
+
+// 구버전 세그먼트/레거시 스냅샷의 Forming 잔여 행 판정: 봉 종료 경계가
+// 요청 시각보다 미래이거나, 기록된 수신 시각이 종료 경계 이전이면 형성 중이다.
+// 수신 시각이 없는 오래된 행은 이 정리 판정으로 지우지 않는다(앵커·저장 확정은
+// 별도로 수신 시각을 요구한다).
+pub(super) fn kr_index_period_row_retained(
+    key: &Key,
+    ts: i64,
+    as_of: i64,
+    received_at: Option<DateTime<Utc>>,
+) -> bool {
+    bar_timing(key, ts).is_ok_and(|(_, end)| {
+        end <= as_of && !received_at.is_some_and(|at| at.timestamp() < end)
+    })
+}
+
+// 저장/앵커용 확정 행: 종료 경계가 요청 시각 이하이고 그 경계 이후 수신됐다.
+fn kr_index_period_row_confirmed(
+    key: &Key,
+    ts: i64,
+    as_of: i64,
+    received_at: Option<DateTime<Utc>>,
+) -> bool {
+    bar_timing(key, ts).is_ok_and(|(_, end)| {
+        end <= as_of && received_at.is_some_and(|at| at.timestamp() >= end)
+    })
+}
+
+// 기존 운영 디스크에 누적된 Forming 행을 읽기 시점에 제외한다. 반환값은
+// 제거된 행이 있었는지를 뜻하며, 호출자는 일일 단축 경로를 타지 않는다.
+fn heal_kr_index_period_saved(request: &Request, saved: &mut Saved) -> bool {
+    if !is_kr_index_period(&request.key) {
+        return false;
+    }
+    let before = saved.bars.len();
+    let kept: std::collections::BTreeSet<i64> = saved
+        .bars
+        .iter()
+        .filter(|c| {
+            kr_index_period_row_retained(
+                &request.key,
+                c.ts,
+                request.as_of.timestamp(),
+                saved.received_at.get(&c.ts).copied(),
+            )
+        })
+        .map(|c| c.ts)
+        .collect();
+    saved.bars.retain(|c| kept.contains(&c.ts));
+    saved.received_at.retain(|ts, _| kept.contains(ts));
+    saved.bars.len() != before
 }
 
 /// US 주식 D/W/M/Y 저장 직전 정산 확정 봉만 남긴다. 필터 후 저장할 봉이
@@ -1628,24 +1720,35 @@ fn filter_unsettled_us_stock_storage(
     Ok(batch.bars.is_empty())
 }
 
-/// 미장 지수의 형성 중 봉(수신 시각이 봉 종료 이전)은 저장하지 않는다. 장중 값이
-/// 바뀌어 다음 요청의 겹침 대조가 실패하고 전체 재조회가 반복되는 것을 막는다.
-/// 응답에는 호출자가 받은 형성 봉이 그대로 남는다. 저장분만 걸러 `coverage.to`를
-/// 마지막 닫힌 봉 날짜로 절단한다(페이지 도중 체크포인트는 coverage 가 없다).
-fn filter_forming_us_index_storage(
+/// 미장 지수와 국장 지수 기간봉의 형성 중 봉(수신 시각이 봉 종료 이전)은
+/// 저장하지 않는다. 장중 값이 바뀌어 다음 요청의 겹침 대조가 실패하고 전체
+/// 재조회가 반복되는 것을 막는다. 응답에는 호출자가 받은 형성 봉이 그대로
+/// 남는다. 저장분만 걸러 `coverage.to`를 마지막 닫힌 봉 날짜로 절단한다
+/// (페이지 도중 체크포인트는 coverage 가 없다). 국장 지수 분봉은 대상이 아니다.
+fn filter_forming_index_storage(
     request: &Request,
     batch: &mut provider::Batch,
     coverage: &mut Option<segments::Coverage>,
 ) -> Result<bool> {
-    if request.key.market != "us" || !request.key.index() {
+    let us_index = request.key.market == "us" && request.key.index();
+    let kr_index_period = is_kr_index_period(&request.key);
+    if !us_index && !kr_index_period {
         return Ok(false);
     }
     let before = batch.bars.len();
     let mut last_closed = None;
     let fallback = if batch.row_received.is_empty() { batch.received_at } else { None };
     batch.bars.retain(|ts, _| {
-        let closed = match (bar_timing(&request.key, *ts), batch.row_received.get(ts).copied().or(fallback)) {
-            (Ok((_, end)), Some(at)) => at.timestamp() >= end,
+        let receipt = if kr_index_period {
+            batch.row_received.get(ts).copied()
+        } else {
+            batch.row_received.get(ts).copied().or(fallback)
+        };
+        let closed = match (bar_timing(&request.key, *ts), receipt) {
+            (Ok((_, end)), Some(at)) => {
+                at.timestamp() >= end
+                    && (!kr_index_period || end <= request.as_of.timestamp())
+            }
             _ => false,
         };
         if closed {
@@ -1697,7 +1800,7 @@ fn write_minute_received(root: &str, request: &Request, batch: &provider::Batch,
     let mut batch = batch.clone();
     let mut coverage = coverage;
     if filter_unsettled_us_stock_storage(request, &mut batch, &mut coverage)?
-        || filter_forming_us_index_storage(request, &mut batch, &mut coverage)?
+        || filter_forming_index_storage(request, &mut batch, &mut coverage)?
     {
         return Ok(());
     }

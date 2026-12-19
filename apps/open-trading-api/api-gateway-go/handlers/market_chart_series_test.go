@@ -307,3 +307,26 @@ func TestChartObservedDateUsesActualRowsThenLocalOpening(t *testing.T) {
 		}
 	}
 }
+
+func TestChartObservedDateWeekendBacktracksToFridayAtAnyHour(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		now     time.Time
+		zone    *time.Location
+		opening int
+	}{
+		{"saturday_afternoon_kst", time.Date(2026, 12, 19, 14, 0, 0, 0, kstZone), kstZone, 9 * 60},
+		{"sunday_evening_kst", time.Date(2026, 12, 20, 22, 0, 0, 0, kstZone), kstZone, 9 * 60},
+		{"saturday_afternoon_et", time.Date(2026, 12, 19, 15, 0, 0, 0, ny), ny, 9*60 + 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := chartObservedDate(tc.now, tc.zone, tc.opening).Format("20060102"); got != "20261218" {
+				t.Fatalf("%s: got %s, want 20261218 (Friday)", tc.now, got)
+			}
+		})
+	}
+}

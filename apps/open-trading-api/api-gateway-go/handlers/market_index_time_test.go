@@ -336,3 +336,173 @@ func TestIndexMinuteBoundaryUsesReceivedDateWithoutCalendar(t *testing.T) {
 		}
 	}
 }
+
+func writeIndexCalendarFixture(t *testing.T, days ...[2]string) *Deps {
+	t.Helper()
+	root := t.TempDir()
+	entries := make([]marketCalendarLedgerEntry, 0, len(days))
+	for _, day := range days {
+		entry := marketCalendarLedgerEntry{
+			Market: "kr", Venue: "krx", Date: day[0], State: day[1],
+			Source: "kis:CTCA0903R/opnd_yn",
+		}
+		entry.Proof.ProofID = "fixture-" + day[0]
+		entries = append(entries, entry)
+	}
+	writeP3GIndexArtifact(t, root, entries)
+	return &Deps{DataRoot: root}
+}
+
+func TestIndexMinuteBoundaryBacktracksOnWeekendAndKRXHoliday(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+		days [][2]string
+		want string
+	}{
+		{
+			name: "saturday_after_open",
+			now:  time.Date(2026, 12, 19, 14, 0, 0, 0, kstZone),
+			days: [][2]string{{"20261218", calendarConfirmedOpen}},
+			want: "20261218",
+		},
+		{
+			name: "weekday_krx_holiday",
+			now:  time.Date(2026, 12, 18, 11, 0, 0, 0, kstZone),
+			days: [][2]string{
+				{"20261217", calendarConfirmedOpen},
+				{"20261218", calendarConfirmedClosed},
+			},
+			want: "20261217",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := writeIndexCalendarFixture(t, tc.days...)
+			boundary, err := indexMinuteBoundary(nil, deps, tc.now)
+			if err != nil || boundary.Date != tc.want {
+				t.Fatalf("boundary=%+v err=%v, want %s", boundary, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMarketIndexTimepriceOnWeekendAndKRXHolidayUsesPreviousConfirmed5mBars(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		now      time.Time
+		days     [][2]string
+		want     string
+		barAtKST time.Time
+	}{
+		{
+			name:     "saturday_after_open",
+			now:      time.Date(2026, 12, 19, 14, 0, 0, 0, kstZone),
+			days:     [][2]string{{"20261218", calendarConfirmedOpen}},
+			want:     "20261218",
+			barAtKST: time.Date(2026, 12, 18, 15, 30, 0, 0, kstZone),
+		},
+		{
+			name: "weekday_krx_holiday",
+			now:  time.Date(2026, 12, 18, 11, 0, 0, 0, kstZone),
+			days: [][2]string{
+				{"20261217", calendarConfirmedOpen},
+				{"20261218", calendarConfirmedClosed},
+			},
+			want:     "20261217",
+			barAtKST: time.Date(2026, 12, 17, 15, 30, 0, 0, kstZone),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			originalNow := marketIndexNow
+			marketIndexNow = func() time.Time { return tc.now }
+			defer func() { marketIndexNow = originalNow }()
+
+			var quoteCalls, cacheCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/ls/index-quote/001":
+					quoteCalls.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"upcode": "001", "index_value": 110, "prev_index": 100,
+						"open": 104, "high": 111, "low": 103, "volume": 30,
+					})
+				case "/api/history-cache":
+					cacheCalls.Add(1)
+					var input struct {
+						Key      chartCacheKey `json:"key"`
+						From, To string
+						AsOf     string `json:"as_of"`
+						MinBars  int    `json:"min_bars"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						t.Fatal(err)
+					}
+					wantKey := chartCacheKey{"kr", "J", "0001", "5m", true, "J"}
+					wantDate, _ := time.Parse("20060102", tc.want)
+					if input.Key != wantKey || input.From != wantDate.Format("2006-01-02") || input.To != wantDate.Format("2006-01-02") || input.AsOf == "" || input.MinBars != 1 {
+						t.Errorf("unexpected history-cache request: %+v", input)
+					}
+					payload := map[string]any{
+						"key": input.Key, "as_of": input.AsOf, "source": "KIS",
+						"health": "healthy", "verified": true,
+						"bars": []any{map[string]any{
+							"candle": map[string]any{
+								"ts": tc.barAtKST.Unix(), "open": 104, "high": 106,
+								"low": 103, "close": 105, "volume": 10,
+							},
+							"state": "Closed", "settlement_at": tc.barAtKST.Add(5 * time.Minute).Unix(),
+						}},
+					}
+					_ = json.NewEncoder(w).Encode(payload)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			deps := writeIndexCalendarFixture(t, tc.days...)
+			deps.RustEngine = server.URL
+			key := marketCacheKey("index-root-live", "001", "5")
+			marketDataCache.mu.Lock()
+			delete(marketDataCache.items, key)
+			marketDataCache.mu.Unlock()
+			defer func() {
+				marketDataCache.mu.Lock()
+				delete(marketDataCache.items, key)
+				marketDataCache.mu.Unlock()
+			}()
+
+			app := fiber.New()
+			app.Get("/index", marketIndexTimeprice(deps))
+			for attempt := 0; attempt < 2; attempt++ {
+				response, err := app.Test(httptest.NewRequest(http.MethodGet,
+					"/index?FID_INPUT_HOUR_1=300&FID_INPUT_ISCD=0001&FID_COND_MRKT_DIV_CODE=U", nil), testWaitLimitMS(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]any
+				err = json.NewDecoder(response.Body).Decode(&body)
+				_ = response.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response.StatusCode != 200 || body["chart_source"] != "history-cache:KIS" ||
+					body["chart_data_as_of"] != tc.want || body["chart_cache_verified"] != true ||
+					parseFloat64Loose(asMap(body["live_quote"])["bstp_nmix_prpr"]) != 110 {
+					t.Fatalf("attempt %d unexpected body: %#v", attempt+1, body)
+				}
+				field, other := "output", "display_bars"
+				if attempt == 1 {
+					field, other = other, field
+				}
+				rows := asArray(body[field])
+				if len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 105 || len(asArray(body[other])) != 0 {
+					t.Fatalf("attempt %d rows=%d other=%d: %#v", attempt+1, len(rows), len(asArray(body[other])), body)
+				}
+			}
+			if quoteCalls.Load() != 1 || cacheCalls.Load() != 1 {
+				t.Fatalf("quote calls=%d cache calls=%d, want 1/1", quoteCalls.Load(), cacheCalls.Load())
+			}
+		})
+	}
+}

@@ -31,26 +31,41 @@ fn forming_us_index_bar_is_dropped_from_storage_and_coverage_cut_to_last_closed(
     // 12-03 closed (received after its 16:00 ET close), 12-04 received during the session.
     let mut batch = batch_with(&r.key, &[(day("2026-12-03"), "2026-12-04T05:00:00Z"), (day("2026-12-04"), "2026-12-04T15:00:00Z")]);
     let mut coverage = Some(segments::Coverage { from: r.from, to: r.to, as_of: r.as_of, complete: true });
-    assert!(!filter_forming_us_index_storage(&r, &mut batch, &mut coverage).unwrap());
+    assert!(!filter_forming_index_storage(&r, &mut batch, &mut coverage).unwrap());
     assert_eq!(batch.bars.keys().copied().collect::<Vec<_>>(), vec![day("2026-12-03")]);
     assert_eq!(batch.row_received.len(), 1);
     assert_eq!(coverage.unwrap().to, "2026-12-03".parse::<NaiveDate>().unwrap());
     // A mid-page checkpoint carries no coverage: only the bars are filtered.
     let mut batch = batch_with(&r.key, &[(day("2026-12-04"), "2026-12-04T15:00:00Z")]);
     let mut none = None;
-    assert!(filter_forming_us_index_storage(&r, &mut batch, &mut none).unwrap(), "all-forming batch must not be written");
+    assert!(filter_forming_index_storage(&r, &mut batch, &mut none).unwrap(), "all-forming batch must not be written");
     // A bar without receipt evidence is not proven closed.
     let mut batch = Batch::default();
     batch.bars.insert(day("2026-12-03"), candle(day("2026-12-03"), 100.0));
-    assert!(filter_forming_us_index_storage(&r, &mut batch, &mut None).unwrap());
-    // Other keys are untouched: US stock and KR index.
-    for key in [Key { axis: "NAS".into(), symbol: "AAPL".into(), ..r.key.clone() },
-                Key { market: "kr".into(), axis: "J".into(), symbol: "0001".into(), ..r.key.clone() }] {
-        let request = Request { key: key.clone(), ..r.clone() };
-        let mut batch = batch_with(&key, &[(day("2026-12-04"), "2026-12-04T15:00:00Z")]);
-        assert!(!filter_forming_us_index_storage(&request, &mut batch, &mut None).unwrap());
-        assert_eq!(batch.bars.len(), 1);
+    assert!(filter_forming_index_storage(&r, &mut batch, &mut None).unwrap());
+    // KR index periods (D/W/M/Y) follow the same forming-storage block: an
+    // intraday received period row ends after 16:00Z and cannot be persisted.
+    for tf in ["D", "W", "M", "Y"] {
+        let kr = Key { market: "kr".into(), axis: "J".into(), symbol: "0001".into(), timeframe: tf.into(), ..r.key.clone() };
+        let request = Request { key: kr.clone(), from: "2026-12-01".parse().unwrap(), to: "2026-12-19".parse().unwrap(),
+            as_of: "2026-12-19T00:00:00Z".parse().unwrap(), min_bars: 1 };
+        let mut batch = batch_with(&kr, &[(day("2026-12-04"), "2026-12-04T15:00:00Z")]);
+        assert!(filter_forming_index_storage(&request, &mut batch, &mut None).unwrap(), "{tf}: forming KR index period must be dropped");
+        assert!(batch.bars.is_empty(), "{tf}");
     }
+    // KR index minutes (P0-4 5m cache) and US stocks are untouched.
+    let kr5m = Key { market: "kr".into(), axis: "J".into(), symbol: "0001".into(), timeframe: "5m".into(), adjusted: false, session: "J".into() };
+    let kr5m_request = Request { key: kr5m.clone(),
+        from: "2026-12-04".parse().unwrap(), to: "2026-12-04".parse().unwrap(),
+        as_of: "2026-12-04T15:10:00Z".parse().unwrap(), min_bars: 1 };
+    let mut batch = batch_with(&kr5m, &[(day("2026-12-04"), "2026-12-04T15:00:00Z")]);
+    assert!(!filter_forming_index_storage(&kr5m_request, &mut batch, &mut None).unwrap());
+    assert_eq!(batch.bars.len(), 1);
+    let us_stock = Key { axis: "NAS".into(), symbol: "AAPL".into(), ..r.key.clone() };
+    let us_stock_request = Request { key: us_stock.clone(), ..r.clone() };
+    let mut batch = batch_with(&us_stock, &[(day("2026-12-04"), "2026-12-04T15:00:00Z")]);
+    assert!(!filter_forming_index_storage(&us_stock_request, &mut batch, &mut None).unwrap());
+    assert_eq!(batch.bars.len(), 1);
 }
 
 async fn t3518_mock(pages: bool) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
@@ -351,4 +366,225 @@ async fn watch_bot_response_keeps_forming_bar_unchanged() {
     assert!(bot.bars.iter().any(|b| b.candle.ts == forming && b.candle.close == 102.0));
     assert_eq!(serde_json::to_value(&bot.bars).unwrap(), serde_json::to_value(&normal.bars).unwrap());
     assert_eq!(bot.health, normal.health);
+}
+
+fn kr_period_request(tf: &str, from: &str, to: &str, as_of: &str) -> Request {
+    Request {
+        key: Key { market: "kr".into(), axis: "J".into(), symbol: "0001".into(),
+            timeframe: tf.into(), adjusted: true, session: "J".into() },
+        from: from.parse().unwrap(), to: to.parse().unwrap(),
+        as_of: as_of.parse().unwrap(), min_bars: 1,
+    }
+}
+fn day_ts(d: &str) -> i64 {
+    format!("{d}T00:00:00Z").parse::<DateTime<Utc>>().unwrap().timestamp()
+}
+fn at(s: &str) -> DateTime<Utc> { s.parse().unwrap() }
+fn kr_batch(rows: &[(&str, &str, f64)]) -> Batch {
+    let mut batch = Batch::default();
+    for (d, received, close) in rows {
+        let ts = day_ts(d);
+        batch.bars.insert(ts, candle(ts, *close));
+        batch.row_received.insert(ts, at(received));
+        batch.received_at = Some(batch.received_at.map_or(at(received), |old| old.min(at(received))));
+    }
+    batch
+}
+fn segment_index(root: &str, key: &Key) -> (std::path::PathBuf, Value) {
+    let dir = std::path::Path::new(root).join("history-cache/segments-v1").join(key.file_id().unwrap());
+    let index: Value = serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
+    (dir, index)
+}
+
+struct KrPeriodFlow {
+    tf: &'static str,
+    from: &'static str,
+    to: &'static str,
+    closed: &'static str,
+    closed_received: &'static str,
+    forming1: &'static str,
+    forming1_received: &'static str,
+    as_of1: &'static str,
+    forming2: &'static str,
+    forming2_received: &'static str,
+    as_of2: &'static str,
+}
+
+/// ① KR index W/M/Y: the provider's forming period row stays in the response
+/// with PeriodState::Forming, is not written to disk, and the next day's moved
+/// forming date still returns Healthy/verified without discard or refetch.
+#[tokio::test]
+async fn forming_kr_index_period_bar_stays_in_response_only_across_forming_date_moves() {
+    for flow in [
+        KrPeriodFlow {
+            tf: "W", from: "2026-12-01", to: "2026-12-31",
+            closed: "2026-12-11", closed_received: "2026-12-15T00:00:00Z",
+            forming1: "2026-12-18", forming1_received: "2026-12-18T06:00:00Z", as_of1: "2026-12-18T10:00:00Z",
+            forming2: "2026-12-21", forming2_received: "2026-12-22T00:00:00Z", as_of2: "2026-12-22T07:00:00Z",
+        },
+        KrPeriodFlow {
+            tf: "M", from: "2026-11-01", to: "2026-12-31",
+            closed: "2026-11-30", closed_received: "2026-12-01T00:00:00Z",
+            forming1: "2026-12-04", forming1_received: "2026-12-05T00:00:00Z", as_of1: "2026-12-05T06:00:00Z",
+            forming2: "2026-12-07", forming2_received: "2026-12-08T00:00:00Z", as_of2: "2026-12-08T06:00:00Z",
+        },
+        KrPeriodFlow {
+            tf: "Y", from: "2025-01-01", to: "2026-12-31",
+            closed: "2025-12-30", closed_received: "2026-01-05T00:00:00Z",
+            forming1: "2026-12-04", forming1_received: "2026-12-05T00:00:00Z", as_of1: "2026-12-05T06:00:00Z",
+            forming2: "2026-12-07", forming2_received: "2026-12-08T00:00:00Z", as_of2: "2026-12-08T06:00:00Z",
+        },
+    ] {
+        let root = FixtureRoot::new();
+        let mut r = kr_period_request(flow.tf, flow.from, flow.to, flow.as_of1);
+        let (closed_ts, forming1_ts, forming2_ts) =
+            (day_ts(flow.closed), day_ts(flow.forming1), day_ts(flow.forming2));
+        let batch1 = kr_batch(&[
+            (flow.closed, flow.closed_received, 100.0),
+            (flow.forming1, flow.forming1_received, 101.0),
+        ]);
+        let batch2 = kr_batch(&[
+            (flow.closed, flow.closed_received, 100.0),
+            (flow.forming2, flow.forming2_received, 102.0),
+        ]);
+        let mut p = Fixture::new(vec![Ok(batch1), Ok(batch2)]);
+        let first = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(first.health, Health::Healthy, "{} first", flow.tf);
+        assert!(first.verified, "{} first", flow.tf);
+        assert_eq!(first.provider_calls, 1, "{} first", flow.tf);
+        assert_eq!(first.bars.len(), 2, "{} first: {:?}", flow.tf, first.bars);
+        assert_eq!((first.bars[0].candle.ts, first.bars[0].state), (closed_ts, PeriodState::Closed), "{}", flow.tf);
+        assert_eq!((first.bars[1].candle.ts, first.bars[1].state), (forming1_ts, PeriodState::Forming), "{}", flow.tf);
+        let stored = segments::load_native(root.root(), &r.key, false).unwrap().unwrap();
+        assert_eq!(stored.saved.bars.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![closed_ts], "{} stored", flow.tf);
+        assert!(!stored.saved.received_at.contains_key(&forming1_ts), "{}", flow.tf);
+
+        r.as_of = at(flow.as_of2);
+        let second = read(root.root(), &r, &mut p).await.unwrap();
+        assert!(!second.discarded, "{} second discard", flow.tf);
+        assert_eq!(second.health, Health::Healthy, "{} second: {:?}", flow.tf, second.reason);
+        assert!(second.verified, "{} second", flow.tf);
+        assert_eq!(second.provider_calls, 1, "{} second", flow.tf);
+        assert_eq!(second.bars.len(), 2, "{} second: {:?}", flow.tf, second.bars);
+        assert_eq!((second.bars[0].candle.ts, second.bars[0].state), (closed_ts, PeriodState::Closed), "{}", flow.tf);
+        assert_eq!((second.bars[1].candle.ts, second.bars[1].state), (forming2_ts, PeriodState::Forming), "{}", flow.tf);
+        let stored = segments::load_native(root.root(), &r.key, false).unwrap().unwrap();
+        assert_eq!(stored.saved.bars.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![closed_ts], "{} second stored", flow.tf);
+        assert!(!stored.saved.received_at.contains_key(&forming2_ts), "{}", flow.tf);
+    }
+}
+
+struct KrHealCase {
+    tf: &'static str,
+    from: &'static str,
+    to: &'static str,
+    as_of: &'static str,
+    ghosts: &'static [(&'static str, &'static str)],
+    closed: &'static str,
+    closed_received: &'static str,
+    obsolete_bucket: bool,
+}
+
+/// ② Existing contaminated segments from the old writer (forming dates
+/// accumulated in one year bucket, plus a year bucket holding only forming
+/// rows) self-heal on the first normal read: Healthy/verified, no ghost rows in
+/// the response or on disk, and the empty year bucket is removed.
+#[tokio::test]
+async fn contaminated_kr_index_period_segments_self_heal_without_ghost_rows() {
+    for case in [
+        KrHealCase {
+            tf: "W", from: "2026-12-07", to: "2026-12-20", as_of: "2026-12-20T00:00:00Z",
+            ghosts: &[("2026-12-15", "2026-12-15T10:00:00Z"), ("2026-12-18", "2026-12-18T10:00:00Z")],
+            closed: "2026-12-11", closed_received: "2026-12-15T00:00:00Z", obsolete_bucket: false,
+        },
+        KrHealCase {
+            tf: "M", from: "2026-11-01", to: "2026-12-20", as_of: "2026-12-20T00:00:00Z",
+            ghosts: &[
+                ("2026-12-04", "2026-12-05T00:00:00Z"),
+                ("2026-12-07", "2026-12-08T00:00:00Z"),
+                ("2026-12-18", "2026-12-19T00:00:00Z"),
+            ],
+            closed: "2026-11-30", closed_received: "2026-12-01T00:00:00Z", obsolete_bucket: false,
+        },
+        KrHealCase {
+            tf: "Y", from: "2025-01-01", to: "2026-12-20", as_of: "2026-12-20T00:00:00Z",
+            ghosts: &[("2026-12-18", "2026-12-19T00:00:00Z")],
+            closed: "2025-12-30", closed_received: "2026-01-05T00:00:00Z", obsolete_bucket: true,
+        },
+    ] {
+        let root = FixtureRoot::new();
+        let req = kr_period_request(case.tf, case.from, case.to, case.as_of);
+        // Seed the legacy disk state through the native segment writer; the
+        // old writer persisted forming rows accumulated in the year bucket.
+        let seed_req = kr_period_request(case.tf, case.from, case.to, case.as_of);
+        let mut seed = Batch::default();
+        for (d, received) in case.ghosts {
+            let ts = day_ts(d);
+            seed.bars.insert(ts, candle(ts, 110.0));
+            seed.row_received.insert(ts, at(received));
+        }
+        seed.received_at = Some(at(case.ghosts[0].1));
+        segments::write_received(root.root(), &seed_req, &seed, None).unwrap();
+        let before = segments::load_native(root.root(), &req.key, false).unwrap().unwrap();
+        assert!(case.ghosts.iter().any(|(d, _)| before.saved.bars.iter().any(|c| c.ts == day_ts(d))),
+            "{} seed did not contain a forming row", case.tf);
+
+        let mut p = Fixture::new(vec![Ok(kr_batch(&[(case.closed, case.closed_received, 100.0)]))]);
+        let healed = read(root.root(), &req, &mut p).await.unwrap();
+        assert_eq!(healed.health, Health::Healthy, "{} heal: {:?}", case.tf, healed.reason);
+        assert!(healed.verified, "{}", case.tf);
+        assert_eq!(healed.provider_calls, 1, "{}", case.tf);
+        let ghost_ts: Vec<i64> = case.ghosts.iter().map(|(d, _)| day_ts(d)).collect();
+        assert!(healed.bars.iter().all(|b| !ghost_ts.contains(&b.candle.ts)), "{} response leaked ghost: {:?}", case.tf, healed.bars);
+        assert!(healed.display_bars.iter().all(|b| !ghost_ts.contains(&b.candle.ts)), "{} display leaked ghost: {:?}", case.tf, healed.display_bars);
+        assert_eq!(healed.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>(), vec![day_ts(case.closed)], "{}", case.tf);
+
+        let after = segments::load_native(root.root(), &req.key, false).unwrap().unwrap();
+        assert_eq!(after.saved.bars.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![day_ts(case.closed)], "{} disk", case.tf);
+        assert!(after.saved.received_at.keys().all(|ts| !ghost_ts.contains(ts)), "{} disk receipt", case.tf);
+        let (dir, index) = segment_index(root.root(), &req.key);
+        let parts = index["parts"].as_object().unwrap();
+        if case.obsolete_bucket {
+            assert!(!parts.contains_key("2026"), "{} empty forming-only 2026 bucket survived: {:?}", case.tf, parts.keys().collect::<Vec<_>>());
+            let leftovers: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name != "index.json" && name.starts_with("2026-")).collect();
+            assert!(leftovers.is_empty(), "{} orphan 2026 segment files: {:?}", case.tf, leftovers);
+        } else {
+            let part = parts.get("2026").expect("2026 bucket");
+            assert_eq!(part["rows"], 1, "{}", case.tf);
+        }
+    }
+}
+
+struct KrMissingCase {
+    tf: &'static str,
+    from: &'static str,
+    to: &'static str,
+    as_of: &'static str,
+    confirmed: &'static str,
+    confirmed_received: &'static str,
+}
+
+/// ③ Genuine confirmed-anchor absence stays fail-closed: overlap verification
+/// remains unavailable and the response is not marked verified.
+#[tokio::test]
+async fn missing_confirmed_kr_index_period_bar_stays_unverified() {
+    for case in [
+        KrMissingCase { tf: "W", from: "2026-11-01", to: "2026-12-20", as_of: "2026-12-20T00:00:00Z",
+            confirmed: "2026-12-11", confirmed_received: "2026-12-15T00:00:00Z" },
+        KrMissingCase { tf: "M", from: "2026-10-01", to: "2026-11-30", as_of: "2026-12-20T00:00:00Z",
+            confirmed: "2026-11-30", confirmed_received: "2026-12-01T00:00:00Z" },
+        KrMissingCase { tf: "Y", from: "2024-01-01", to: "2025-12-31", as_of: "2026-12-20T00:00:00Z",
+            confirmed: "2025-12-30", confirmed_received: "2026-01-05T00:00:00Z" },
+    ] {
+        let root = FixtureRoot::new();
+        let req = kr_period_request(case.tf, case.from, case.to, case.as_of);
+        let seed = kr_batch(&[(case.confirmed, case.confirmed_received, 100.0)]);
+        segments::write_received(root.root(), &req, &seed, None).unwrap();
+        let mut p = Fixture::new(vec![Ok(Batch::default())]);
+        let response = read(root.root(), &req, &mut p).await.unwrap();
+        assert_eq!(response.health, Health::Unverified, "{} health: {:?} reason={:?}", case.tf, response.health, response.reason);
+        assert!(!response.verified, "{}", case.tf);
+        assert_eq!(response.reason.as_deref(), Some("overlap_verification_unavailable"), "{}", case.tf);
+    }
 }

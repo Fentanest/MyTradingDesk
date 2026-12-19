@@ -31,14 +31,16 @@ async fn per_row_clock_across_kr_minute_us_and_krx_0600_finality() {
         check(&response.bars);
         assert_eq!(response.bars[1].state, PeriodState::Forming);
         let stored = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-        if market == "us" && timeframe == "D" {
+        let unstored_forming = timeframe == "D" && (market == "us" || market == "index");
+        if unstored_forming {
             // S4a: US 일봉 미정산 봉은 응답 메모리에는 남지만 저장하지 않는다.
+            // P1-6: 국장 지수 기간봉도 같은 저장 차단 대상이다.
             assert_eq!(stored.received_at.get(&newest), None);
         } else {
             assert_eq!(stored.received_at.get(&newest), Some(&tail_receipt));
         }
         let cached = read(root.root(), &r, &mut Fixture::new(vec![Err(Failure::query())])).await.unwrap();
-        if market == "us" && timeframe == "D" {
+        if unstored_forming {
             assert_eq!(cached.bars.len(), 1);
             assert_eq!(cached.bars[0].bar_observed_at, Some(older_receipt));
         } else {

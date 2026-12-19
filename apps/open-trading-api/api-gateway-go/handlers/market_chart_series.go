@@ -388,9 +388,9 @@ func chartObservedDate(now time.Time, zone *time.Location, openingMinute int, re
 	}
 	if day.Hour()*60+day.Minute() < openingMinute {
 		day = day.AddDate(0, 0, -1)
-		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
-			day = day.AddDate(0, 0, -1)
-		}
+	}
+	for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+		day = day.AddDate(0, 0, -1)
 	}
 	return day
 }
