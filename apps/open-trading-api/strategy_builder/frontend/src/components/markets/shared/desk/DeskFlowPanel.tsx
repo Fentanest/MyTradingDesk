@@ -40,7 +40,7 @@ function missingSection(status: DeskSlotStatus): DeskSlotStatus {
 }
 
 export function DeskFlowPanel({
-  data, theme, presentation, code, session, status = DESK_SLOT_PENDING, storagePrefix, resizable = true,
+  data, theme, presentation, code, session, symbolExchange, defaultMarket, status = DESK_SLOT_PENDING, storagePrefix, resizable = true,
 }: {
   /**
    * **Partial** 이다 — 수급은 섹션별로 소스가 갈리고(일별 이력 / 회원사 /
@@ -50,6 +50,9 @@ export function DeskFlowPanel({
   data: Partial<DeskFlow>;
   code?: string;
   session?: string;
+  /** 현재 종목의 실제 시장/거래소 정보 — 종목수급 REST의 market 선택에 사용한다. */
+  symbolExchange?: string | null;
+  defaultMarket?: string | null;
   theme: ThemeName;
   presentation: MarketPresentation;
   status?: DeskSlotStatus;
@@ -447,7 +450,7 @@ export function DeskFlowPanel({
           badge={marketInvestorStatus.phase === "empty" ? "자료 없음" : undefined} rows={3}
         />
       )}
-      {presentation.id === "kr" && code && session && <DeskInvestorRest code={code} session={session} theme={theme} active={status.phase !== "idle"} />}
+      {presentation.id === "kr" && code && session && <DeskInvestorRest code={code} session={session} symbolExchange={symbolExchange} defaultMarket={defaultMarket} theme={theme} active={status.phase !== "idle"} />}
 
       {/* ③-2 오늘 시장 전체 투자자별 누적 — 종목 단위 장중 세부 기관 분류는
           거래소가 발표하지 않으므로(위 차트가 외국인/기관계뿐인 이유),

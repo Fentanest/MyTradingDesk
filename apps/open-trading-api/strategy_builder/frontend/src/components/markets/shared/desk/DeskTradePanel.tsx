@@ -259,6 +259,30 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
     fallback;
 }
 
+
+/** 주문유형 검증보다 휴장·차단 사유를 먼저 평가한다. 주문 차단 자체는 그대로 유지한다. */
+export function orderSubmissionTypeReason(input: {
+  market: MarketId;
+  priceType: PriceType;
+  supportedOrderTypes: readonly string[];
+  disabledReason: string | null;
+  blockReason?: string | null;
+  venueTypeInvalid?: boolean;
+}): string | null {
+  if (input.disabledReason) return input.disabledReason;
+  if (input.supportedOrderTypes.length === 0) {
+    return input.blockReason
+      ? orderUserReason(input.blockReason, true)
+      : "현재 주문 가능한 시간이 아닙니다";
+  }
+  if (input.blockReason) return input.blockReason;
+  if (!input.supportedOrderTypes.includes(input.priceType)) {
+    return "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요";
+  }
+  if (input.venueTypeInvalid) return "선택 거래소에서 현재 주문유형을 사용할 수 없습니다";
+  return null;
+}
+
 function roundKrPrice(value: number) {
   return Math.round(value);
 }
@@ -365,6 +389,8 @@ export type DeskOrderController = {
   /** Display only: background read failures never dismiss the consent prompt. */
   liveConsentRequired?: boolean;
   maxQuantity: number;
+  /** Whether BUY quantity lookup can run for the current input. */
+  buyableEligible?: boolean;
   /** Display only; never used by submit or ratio shortcuts. */
   displayBuyable?: Buyable | null;
   effectivePrice: number;
@@ -825,7 +851,6 @@ export function useDeskOrderController({
   const sessionPolicy = currentCapability?.value?.policy ?? null;
   const venue = domesticVenueFor(brokerCapabilities?.routing_mode, session, state.lsVenue);
   const supportedOrderTypes = state.orderCapability?.supported_order_types ?? ["limit"];
-  const orderTypeInvalid = !supportedOrderTypes.includes(state.priceType);
   const venueTypeInvalid = !!(venue && state.orderCapability?.venue_order_types?.[venue] && !state.orderCapability.venue_order_types[venue].includes(state.priceType));
   useEffect(() => { if (venueTypeInvalid && !state.dryRun) resetOrderConfirmation(market); }, [market, state.dryRun, venueTypeInvalid]);
   const disabledReason = !enabled
@@ -907,10 +932,11 @@ export function useDeskOrderController({
       return "대사 잠금이 남아 있습니다 · 증권사 확인과 관리자 재개 전에는 주문할 수 없습니다";
     }
     if (!hydrated) return "실행 계좌 설정 복원 중";
-    if (orderTypeInvalid) return "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요";
-    if (venueTypeInvalid) return "선택 거래소에서 현재 주문유형을 사용할 수 없습니다";
-    if (disabledReason) return disabledReason;
-    if (market === "kr" && state.orderCapability?.block_reason) return state.orderCapability.block_reason;
+    const typeReason = orderSubmissionTypeReason({
+      market, priceType: state.priceType, supportedOrderTypes,
+      disabledReason, blockReason: state.orderCapability?.block_reason, venueTypeInvalid,
+    });
+    if (typeReason) return typeReason;
     if (market === "kr" && state.orderCapability?.routing_mode === "explicit_exchange") {
       if (state.venueInvalid) return "선택한 거래소가 현재 허용되지 않습니다. 거래소를 다시 선택해 주세요";
       if (!venue || !state.orderCapability.allowed_venues.includes(venue)) return "현재 주문 가능한 거래소를 확인하거나 선택해 주세요";
@@ -930,7 +956,7 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, reconcile, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, reconcile, supportedOrderTypes, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -1230,6 +1256,7 @@ export function useDeskOrderController({
     accountPending: !sellQuantityKnown || !!account.stale,
     quantityPending,
     maxQuantity,
+    buyableEligible,
     displayBuyable,
     effectivePrice,
     estimatedAmount: effectivePrice > 0 && quantity > 0 ? effectivePrice * quantity : 0,
@@ -1396,7 +1423,7 @@ export function DeskTradePanel({
             </button>
           ))}
         </div>
-        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{displayBuyable ? displayBuyable.quantity === null ? "계산 불가" : displayBuyable.staleReason ? `확인 중 · 마지막 확인 ${presentation.qty(displayBuyable.quantity)}주` : `${displayBuyable.estimated ? "계산값 " : ""}${presentation.qty(displayBuyable.quantity)}주` : state.buyableLoading ? "계산 중" : controller.quantityPending ? "확인 중" : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
+        <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">주문 가능</span><span className="ds-data-sm">{displayBuyable ? displayBuyable.quantity === null ? "계산 불가" : displayBuyable.staleReason ? `확인 중 · 마지막 확인 ${presentation.qty(displayBuyable.quantity)}주` : `${displayBuyable.estimated ? "계산값 " : ""}${presentation.qty(displayBuyable.quantity)}주` : state.buyableLoading ? "계산 중" : (controller.supportedOrderTypes?.length === 0 || state.orderCapability?.block_reason || (controller.disabledReason && (controller.buyableEligible !== undefined || controller.quantityPending || controller.maxQuantity <= 0))) ? "주문 불가" : state.buyableError ? "조회 실패" : (state.side === "BUY" && controller.buyableEligible === false) ? "—" : controller.quantityPending ? "확인 중" : `${presentation.qty(controller.maxQuantity)}주`}</span></div>
         <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">예상 주문금액</span><span className="ds-data-lg" style={{ fontWeight: 700, color: controller.estimatedAmount > 0 ? sideTone : "var(--ds-ink-muted)" }}>{controller.estimatedAmount > 0 ? money(Math.round(controller.estimatedAmount * 100) / 100) : "—"}</span></div>
         {availableCash != null ? <div className="ds-row" style={{ justifyContent: "space-between" }}><span className="ds-stat-label">계좌 현금</span><span className="ds-data-sm">{controller.accountPending ? "확인 중" : money(availableCash)}</span></div> : null}
         <div className="ds-row" style={{ flexWrap: "wrap" }}>

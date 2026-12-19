@@ -684,7 +684,7 @@ export default function DeskPage({
           </div>
         ) : tab === "flow" ? (
           (merged.flow || P.id === "kr")
-            ? <DeskFlowPanel code={selected} session={session} data={merged.flow ?? {}} theme={theme} presentation={P} status={slot("flow")} storagePrefix={storagePrefix} />
+            ? <DeskFlowPanel code={selected} session={session} symbolExchange={active?.exchange} data={merged.flow ?? {}} theme={theme} presentation={P} status={slot("flow")} storagePrefix={storagePrefix} />
             : <DeskEmptyCard title="종목수급" subject="투자자별 수급" status={slot("flow")} rows={6} fill />
         ) : tab === "account" ? (
           merged.account && merged.holdings

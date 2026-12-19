@@ -26,6 +26,7 @@ import {
   directionColors,
   withAlpha,
   type MarketId,
+  type ThemeName,
 } from "@/generated/frontend-shared/design/tokens";
 import { indexMovingAverage as movingAverage } from "./index-display";
 import { formatIndexTime } from "@/lib/boards/index-series";
@@ -71,6 +72,8 @@ interface IndicesWorkbenchChartProps {
   clearDrawingsToken?: number;
   resetViewToken?: number;
   renderHeight?: number;
+  /** 차트 테마 — 미지정 시 light. */
+  theme?: ThemeName;
   onToolChange?: (tool: IndicesChartTool) => void;
   onDrawingsChange?: (count: number) => void;
   /** 왼쪽 끝 근처까지 끌면 과거 봉을 이어서 불러오도록 요청한다(데스크 차트와 같은 방식). */
@@ -79,29 +82,38 @@ interface IndicesWorkbenchChartProps {
 
 type PrimarySeries = ISeriesApi<"Candlestick"> | ISeriesApi<"Line">;
 
-const TV_COLORS = {
-  ...TRADING_VIEW_THEMES.dark,
-  // 방향색은 활성 지수의 market prop으로 계산한다. 국장은 빨강↑/파랑↓,
-  // 미국은 초록↑/빨강↓이며 자체 다크 배경이라 dark 램프를 쓴다.
-  // MA 램프도 공용 팔레트에서 가져온다. 종전 ma200 빨강은
-  // 상승색과 충돌했다 — 공용 램프에는 빨강/파랑이 없어 방향색과 겹치지 않는다.
-  ma20: SERIES_PALETTE.dark.ma20,
-  ma50: SERIES_PALETTE.dark.wma30,
-  ma100: SERIES_PALETTE.dark.ma60,
-  ma200: SERIES_PALETTE.dark.ma120,
+export type IndicesChartColors = {
+  bg: string; panel: string; grid: string; border: string; text: string;
+  strongText: string; muted: string; chipBg: string; blue: string; crosshair: string;
+  ma20: string; ma50: string; ma100: string; ma200: string;
 };
 
-const MA_DEFINITIONS: {
+export function indicesChartColors(theme: ThemeName = "light"): IndicesChartColors {
+  const palette = TRADING_VIEW_THEMES[theme] ?? TRADING_VIEW_THEMES.light;
+  const series = SERIES_PALETTE[theme] ?? SERIES_PALETTE.light;
+  return {
+    ...palette,
+    ma20: series.ma20,
+    ma50: series.wma30,
+    ma100: series.ma60,
+    ma200: series.ma120,
+  };
+}
+
+export function indicesMovingAverageDefinitions(theme: ThemeName = "light"): {
   key: keyof Omit<IndicesIndicatorConfig, "volume">;
   label: string;
   period: number;
   color: string;
-}[] = [
-  { key: "ma20", label: "이동평균 20", period: 20, color: TV_COLORS.ma20 },
-  { key: "ma50", label: "이동평균 50", period: 50, color: TV_COLORS.ma50 },
-  { key: "ma100", label: "이동평균 100", period: 100, color: TV_COLORS.ma100 },
-  { key: "ma200", label: "이동평균 200", period: 200, color: TV_COLORS.ma200 },
-];
+}[] {
+  const colors = indicesChartColors(theme);
+  return [
+    { key: "ma20", label: "이동평균 20", period: 20, color: colors.ma20 },
+    { key: "ma50", label: "이동평균 50", period: 50, color: colors.ma50 },
+    { key: "ma100", label: "이동평균 100", period: 100, color: colors.ma100 },
+    { key: "ma200", label: "이동평균 200", period: 200, color: colors.ma200 },
+  ];
+}
 
 function formatSeriesValue(value: number, normalize: boolean) {
   if (normalize) return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
@@ -154,6 +166,7 @@ export function IndicesWorkbenchChart({
   clearDrawingsToken = 0,
   resetViewToken = 0,
   renderHeight,
+  theme = "light",
   onToolChange,
   onDrawingsChange,
   onNeedOlder,
@@ -175,7 +188,9 @@ export function IndicesWorkbenchChart({
     new Map(),
   );
   const normalizeRef = useRef(normalize);
-  const directionRef = useRef(directionColors("dark", market));
+  const colors = useMemo(() => indicesChartColors(theme), [theme]);
+  const colorsRef = useRef(colors);
+  const directionRef = useRef(directionColors(theme, market));
   const toolRef = useRef(tool);
   const latestRowCountRef = useRef(0);
   const latestTimesRef = useRef<number[]>([]);
@@ -213,8 +228,9 @@ export function IndicesWorkbenchChart({
   }, [normalize]);
 
   useEffect(() => {
-    directionRef.current = directionColors("dark", market);
-  }, [market]);
+    colorsRef.current = colors;
+    directionRef.current = directionColors(theme, market);
+  }, [colors, theme, market]);
 
   useEffect(() => {
     renderHeightRef.current = renderHeight;
@@ -232,6 +248,7 @@ export function IndicesWorkbenchChart({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const initialColors = colorsRef.current;
     const initialRect = el.getBoundingClientRect();
     const chart = createChart(el, {
       width: Math.max(1, Math.floor(initialRect.width || el.clientWidth || 1)),
@@ -245,15 +262,15 @@ export function IndicesWorkbenchChart({
         ),
       ),
       layout: {
-        background: { color: TV_COLORS.bg },
+        background: { color: initialColors.bg },
         fontFamily:
           "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
-        textColor: TV_COLORS.text,
+        textColor: initialColors.text,
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: TV_COLORS.grid },
-        horzLines: { color: TV_COLORS.grid },
+        vertLines: { color: initialColors.grid },
+        horzLines: { color: initialColors.grid },
       },
       trackingMode: { exitMode: 1 },
       handleScroll: {
@@ -291,14 +308,14 @@ export function IndicesWorkbenchChart({
       crosshair: {
         mode: 0,
         vertLine: {
-          color: TV_COLORS.crosshair,
-          labelBackgroundColor: TV_COLORS.blue,
+          color: initialColors.crosshair,
+          labelBackgroundColor: initialColors.blue,
           style: 3,
           width: 1,
         },
         horzLine: {
-          color: TV_COLORS.crosshair,
-          labelBackgroundColor: TV_COLORS.blue,
+          color: initialColors.crosshair,
+          labelBackgroundColor: initialColors.blue,
           style: 3,
           width: 1,
         },
@@ -330,7 +347,7 @@ export function IndicesWorkbenchChart({
       drawingLevelsRef.current = [...drawingLevelsRef.current, price];
       const line = primarySeriesRef.current.createPriceLine({
         price,
-        color: TV_COLORS.blue,
+        color: colorsRef.current.blue,
         lineWidth: 2,
         lineStyle: 2,
         axisLabelVisible: true,
@@ -346,6 +363,7 @@ export function IndicesWorkbenchChart({
     chart.subscribeCrosshairMove((param) => {
       const legend = legendRef.current;
       if (!legend) return;
+      const C = colorsRef.current;
       if (param.time == null) {
         legend.style.display = "none";
         return;
@@ -371,14 +389,14 @@ export function IndicesWorkbenchChart({
           ) {
             const up = primaryData.close >= primaryData.open;
             if (formingTimesRef.current.has(Number(param.time))) {
-              rows.push(`<div style="color:${TV_COLORS.muted};white-space:nowrap">형성 중 · 확정 전 값</div>`);
+              rows.push(`<div style="color:${C.muted};white-space:nowrap">형성 중 · 확정 전 값</div>`);
             }
             rows.push(
               `<div style="display:grid;grid-template-columns:auto 1fr;gap:0 12px;color:${up ? directionRef.current.up : directionRef.current.down}">${[["시가", primaryData.open], ["고가", primaryData.high], ["저가", primaryData.low], ["종가", primaryData.close]].map(([label, value]) => `<span>${label}</span><b style="text-align:right">${formatSeriesValue(Number(value), normalizeRef.current)}</b>`).join("")}</div>`,
             );
           } else if (primaryData.value != null) {
             rows.push(
-              `<div style="color:${TV_COLORS.strongText};white-space:nowrap">${formatSeriesValue(primaryData.value, normalizeRef.current)}</div>`,
+              `<div style="color:${C.strongText};white-space:nowrap">${formatSeriesValue(primaryData.value, normalizeRef.current)}</div>`,
             );
           }
         }
@@ -391,7 +409,7 @@ export function IndicesWorkbenchChart({
         const meta = metaRef.current.get(key);
         const text = formatSeriesValue(data.value, normalizeRef.current);
         rows.push(
-          `<div style="display:flex;align-items:center;gap:8px;white-space:nowrap"><span style="color:${meta?.color ?? TV_COLORS.muted}">●</span><span>${meta?.label ?? key}</span><b style="margin-left:auto;color:${TV_COLORS.strongText}">${text}</b></div>`,
+          `<div style="display:flex;align-items:center;gap:8px;white-space:nowrap"><span style="color:${meta?.color ?? C.muted}">●</span><span>${meta?.label ?? key}</span><b style="margin-left:auto;color:${C.strongText}">${text}</b></div>`,
         );
       }
       legend.innerHTML = rows.join("");
@@ -437,6 +455,22 @@ export function IndicesWorkbenchChart({
       });
     }
   }, [showDate, market]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const next = indicesChartColors(theme);
+    colorsRef.current = next;
+    chart.applyOptions({
+      layout: { background: { color: next.bg }, textColor: next.text },
+      grid: { vertLines: { color: next.grid }, horzLines: { color: next.grid } },
+      crosshair: {
+        vertLine: { color: next.crosshair, labelBackgroundColor: next.blue },
+        horzLine: { color: next.crosshair, labelBackgroundColor: next.blue },
+      },
+    });
+    for (const line of priceLinesRef.current) line.applyOptions({ color: next.blue });
+  }, [theme]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -500,13 +534,15 @@ export function IndicesWorkbenchChart({
     const leftAxisSeries = series.find(
       (item) => priceScales.get(item.key) === "left",
     );
+    const C = indicesChartColors(theme);
+    const maDefinitions = indicesMovingAverageDefinitions(theme);
     const activeMas =
       primaryRows.length > 0
-        ? MA_DEFINITIONS.filter((ma) => indicators[ma.key])
+        ? maDefinitions.filter((ma) => indicators[ma.key])
         : [];
     const volumeActive =
       indicators.volume && !normalize && primaryRows.length > 0;
-    const direction = directionColors("dark", market);
+    const direction = directionColors(theme, market);
 
     // 시리즈 생성 시점 옵션에 구워지는 값 전부의 시그니처. 이 값이 그대로면
     // 시리즈 구성(종류·색·라벨·축·지표 구성)이 완전히 동일하다는 뜻이므로
@@ -527,6 +563,7 @@ export function IndicesWorkbenchChart({
       mas: activeMas.map((ma) => ma.key),
       volume: volumeActive,
       market,
+      theme,
     });
 
     const canReuse =
@@ -611,7 +648,7 @@ export function IndicesWorkbenchChart({
           pointMarkersVisible: true,
           pointMarkersRadius: 2,
           color: primary.color,
-          crosshairMarkerBorderColor: TV_COLORS.bg,
+          crosshairMarkerBorderColor: C.bg,
           crosshairMarkerBorderWidth: 2,
           crosshairMarkerRadius: 4,
           crosshairMarkerVisible: true,
@@ -632,7 +669,7 @@ export function IndicesWorkbenchChart({
           priceLinesRef.current.push(
             primarySeriesRef.current.createPriceLine({
               price: level,
-              color: TV_COLORS.blue,
+              color: C.blue,
               lineWidth: 2,
               lineStyle: 2,
               axisLabelVisible: true,
@@ -648,7 +685,7 @@ export function IndicesWorkbenchChart({
           pointMarkersVisible: true,
           pointMarkersRadius: 2,
           color: item.color,
-          crosshairMarkerBorderColor: TV_COLORS.bg,
+          crosshairMarkerBorderColor: C.bg,
           crosshairMarkerBorderWidth: 2,
           crosshairMarkerRadius: 4,
           crosshairMarkerVisible: true,
@@ -713,11 +750,11 @@ export function IndicesWorkbenchChart({
 
     chart.priceScale("right").applyOptions({
       visible: true,
-      textColor: normalize ? TV_COLORS.text : (primary?.color ?? TV_COLORS.text),
+      textColor: normalize ? C.text : (primary?.color ?? C.text),
     });
     chart.priceScale("left").applyOptions({
       visible: usesLeft && !normalize,
-      textColor: leftAxisSeries?.color ?? TV_COLORS.text,
+      textColor: leftAxisSeries?.color ?? C.text,
     });
     const fitKey = [
       primary?.key ?? "",
@@ -758,6 +795,7 @@ export function IndicesWorkbenchChart({
     normalize,
     rangePreset,
     market,
+    theme,
     priceScales,
   ]);
 
@@ -798,18 +836,18 @@ export function IndicesWorkbenchChart({
       }
       data-price-scales={priceScaleDebug}
       data-right-axis-color={
-        normalize ? TV_COLORS.text : (primary?.color ?? TV_COLORS.text)
+        normalize ? colors.text : (primary?.color ?? colors.text)
       }
-      style={{ height: renderHeight ?? 540, background: TV_COLORS.bg }}
+      style={{ height: renderHeight ?? 540, background: colors.bg }}
     >
       <div ref={containerRef} className="h-full w-full" />
       <div
         ref={legendRef}
         className="pointer-events-none absolute left-3 top-12 z-20 rounded-sm border px-3 py-2 text-[11px] leading-5 shadow-xl"
-        style={{ display: "none", width: 260, maxWidth: "calc(100% - 24px)", borderColor: TV_COLORS.border, background: TV_COLORS.bg, color: TV_COLORS.text }}
+        style={{ display: "none", width: 260, maxWidth: "calc(100% - 24px)", borderColor: colors.border, background: colors.bg, color: colors.text }}
       />
       {latestRows.length > 0 ? (
-        <div className="pointer-events-none absolute top-3 z-10 flex max-w-[calc(100%-152px)] flex-wrap gap-x-4 gap-y-1 text-[11px] font-medium" style={{ color: TV_COLORS.text, left: !normalize && [...priceScales.values()].includes("left") ? 76 : 12 }}>
+        <div className="pointer-events-none absolute top-3 z-10 flex max-w-[calc(100%-152px)] flex-wrap gap-x-4 gap-y-1 text-[11px] font-medium" style={{ color: colors.text, left: !normalize && [...priceScales.values()].includes("left") ? 76 : 12 }}>
           {latestRows.slice(0, 10).map((item) => (
             <span
               key={item.key}
@@ -826,7 +864,7 @@ export function IndicesWorkbenchChart({
                 style={{ background: item.color }}
               />
               <span>{item.label}</span>
-              <span style={{ color: TV_COLORS.strongText }}>
+              <span style={{ color: colors.strongText }}>
                 {formatSeriesValue(item.value, normalize)}
               </span>
             </span>
@@ -834,12 +872,12 @@ export function IndicesWorkbenchChart({
         </div>
       ) : null}
       {tool === "horizontal-line" ? (
-        <div className="pointer-events-none absolute left-3 top-12 z-10 rounded-sm border px-3 py-1.5 text-xs" style={{ borderColor: TV_COLORS.blue, background: TV_COLORS.panel, color: TV_COLORS.text }}>
+        <div className="pointer-events-none absolute left-3 top-12 z-10 rounded-sm border px-3 py-1.5 text-xs" style={{ borderColor: colors.blue, background: colors.panel, color: colors.text }}>
           수평선 모드
         </div>
       ) : null}
       {series.length === 0 ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm" style={{ color: TV_COLORS.muted }}>
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm" style={{ color: colors.muted }}>
           선택한 조건의 차트 데이터가 없습니다.
         </div>
       ) : null}

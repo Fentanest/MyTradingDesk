@@ -230,6 +230,13 @@ export function buildEmptyDeskLiveStatus(): DeskLiveStatus {
  * 섹션만 라이브로 얹고(예: 3분봉 points 는 라이브, 저장 기록은 목업),
  * 나머지 섹션은 목업이 남는다. 어떤 섹션이 폴백인지는 status.error 에 적는다.
  */
+export type DeskDisplayFallbackPrice = {
+  code: string;
+  price: number;
+  /** Display-only source; never an order or live quote authority. */
+  source: "ls-detail";
+};
+
 export type DeskLiveOverlay = {
   auction?: AuctionIndication | null;
   /** H authority for the exact chart response currently rendered. */
@@ -239,6 +246,8 @@ export type DeskLiveOverlay = {
   deskChart?: OverseasDeskChart | null;
   /** N15-F display-only D object. This type is not accepted by any writer API. */
   sessionFormingBar?: DeskSessionFormingBar | null;
+  /** Detail-only display price for header/KPI when live quotes are not yet received. */
+  displayFallbackPrice?: DeskDisplayFallbackPrice | null;
   watchlist?: DeskWatchlistInstrument[];
   /** U7 list success/empty/stale/error is independent of quote availability. */
   watchlistStatus?: import("./us-watchlist").DeskListState;
@@ -610,6 +619,8 @@ export type DeskLiveSnapshot = {
    * (소비자가 직접 `Date.now() - quoteFrameAt` 을 계산하면 렌더가 불순해진다.)
    */
   quoteStreamAlive: boolean;
+  /** Initial quote bootstrap (stored-only + canonical) is still in flight. */
+  quoteBootstrapping?: boolean;
   /**
    * 시세 SSE **파이프**가 붙어 있나 — 3초 체결 신선도(`quoteStreamAlive`)와 다른
    * 질문이다. 프리마켓처럼 종목 합산 체결 공백이 잦은 구간에도 게이트웨이

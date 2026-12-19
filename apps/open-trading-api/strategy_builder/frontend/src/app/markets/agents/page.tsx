@@ -56,6 +56,9 @@ import {
   statusCountText,
   alphaQuotaNotice,
   contextBundleText,
+  effectiveAgentStatus,
+  formatRunModels,
+  mergeSelectedRun,
   defaultProvider,
   formatAgentTicker,
   formatRunTime,
@@ -299,13 +302,7 @@ export default function AgentsBoardPage() {
     : null;
   const effectiveSelectedId = selectedSummary?.run_id ?? null;
   const selected = useMemo(
-    () =>
-      selectedSummary
-        ? ({
-            ...(selectedDetail?.run_id === selectedSummary.run_id ? selectedDetail : {}),
-            ...selectedSummary,
-          } as TradingAgentsRun)
-        : null,
+    () => mergeSelectedRun(selectedSummary, selectedDetail),
     [selectedDetail, selectedSummary],
   );
   const formProvider = meta?.providers.find((item) => item.provider === form?.provider) ?? null;
@@ -687,7 +684,6 @@ export default function AgentsBoardPage() {
     ? selected.report_sections?.[selected.current_report_section]?.title ?? null
     : null;
   const secRecovery = selected?.context_bundle_recovery?.sec;
-  const selectedProvider = meta?.providers.find((item) => item.provider === selected?.request?.llm_provider) ?? null;
   const runsEmpty =
     source === "loading" ? "실행 내역을 불러오는 중…" : source === "failed" ? "실행 내역을 불러오지 못했습니다." : "실행 내역이 없습니다.";
   const tickerHint = (() => {
@@ -838,7 +834,7 @@ export default function AgentsBoardPage() {
               {canRequeue ? <button className="ds-btn ds-btn--sm ds-btn--secondary" type="button" disabled={source !== "live" || mutation.busy !== null} onClick={() => void requeueSelected()}>재시작</button> : null}
             </div>
             {agentGroups.length ? (
-              <div><table className="ds-table"><thead><tr><th>팀</th><th>담당</th><th className="ds-t-right">상태</th></tr></thead><tbody>{agentGroups.flatMap((group) => group.agents.map((agent, index) => <tr key={`${group.team}-${agent.name}`}><td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{index === 0 ? group.team : ""}</td><td>{agent.name}</td><td className="ds-t-right">{statusBadge(agent.status, true)}</td></tr>))}</tbody></table></div>
+              <div><table className="ds-table"><thead><tr><th>팀</th><th>담당</th><th className="ds-t-right">상태</th></tr></thead><tbody>{agentGroups.flatMap((group) => group.agents.map((agent, index) => { const agentMeta = effectiveAgentStatus(selected.status, agent.status); return <tr key={`${group.team}-${agent.name}`}><td className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{index === 0 ? group.team : ""}</td><td>{agent.name}</td><td className="ds-t-right"><ToneBadge tone={agentMeta.tone}>{agentMeta.label}</ToneBadge></td></tr>; }))}</tbody></table></div>
             ) : <div className="ds-empty">분석 단계 정보가 없습니다.</div>}
             {selectedActive && currentSection ? <p className="ds-hint">작성 중: {currentSection}</p> : null}
             {selected.error ? <p className="ds-hint" style={{ color: "var(--ds-danger)" }}>{runErrorText(selected.error)}</p> : null}
@@ -857,7 +853,7 @@ export default function AgentsBoardPage() {
               <tr><td>자료 조회 호출</td><td className="ds-t-right">{fmtInt(selected.stats?.tool_calls)}</td></tr>
               <tr><td>AI 입력 / 출력량(토큰)</td><td className="ds-t-right">{fmtInt(selected.stats?.tokens_in)} / {fmtInt(selected.stats?.tokens_out)}</td></tr>
               <tr><td>소요 시간</td><td className="ds-t-right">{fmtDuration(selected.started_at, selected.completed_at) ?? "—"}</td></tr>
-              <tr><td>사용 모델</td><td className="ds-t-right ds-data-sm" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{selectedProvider ? providerLabel(selectedProvider) : selected.request?.llm_provider ?? "—"} · {selected.request?.quick_model ?? "—"} / {selected.request?.deep_model ?? "—"}</td></tr>
+              <tr><td>사용 모델</td><td className="ds-t-right ds-data-sm" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{formatRunModels(selected.request, meta?.providers, detailLoaded)}</td></tr>
               <tr><td>분석 자료 수집</td><td className="ds-t-right ds-data-sm" style={{ whiteSpace: "normal" }} title={selected.context_bundle_summary ?? undefined}>{detailLoaded ? contextBundleText(selected.context_bundle_status, selected.context_bundle_source_status) : "—"}</td></tr>
               {secRecovery ? <tr><td>SEC 공식 재무</td><td className="ds-t-right ds-data-sm">{secRecovery.recovery_required ? `복구 대기 · 다음 확인 ${formatRunTime(secRecovery.next_eligible_at)}` : secRecovery.status === "available" ? "수집 가능" : secRecovery.status === "unavailable" ? "수집 불가" : "확인 필요"}</td></tr> : null}
             </tbody></table></div>

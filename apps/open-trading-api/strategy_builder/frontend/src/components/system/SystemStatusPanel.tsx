@@ -20,7 +20,8 @@ import {
   socketReservationSummary,
   credentialOperationLabel,
   credentialResultLabel,
-  credentialSummary,
+  formatCredentialSummaryDisplay,
+  formatSocketLastTick,
   systemHeaderState,
   systemStateLabel,
   systemServiceLabel,
@@ -157,7 +158,7 @@ export function SystemStatusPanel() {
   const cycles = status?.watch_bot_cycles;
   const cycleSeconds = (us: number | null | undefined) => us == null ? "—" : `${(us / 1_000_000).toFixed(3)}초`;
   // 요약과 상세(자격증명 표)가 어긋나지 않게 같은 기준으로 센다.
-  const credentialCard = credentialSummary(status?.credentials);
+  const credentialCard = formatCredentialSummaryDisplay(status?.credentials);
   // SY-01: 소켓 하나라도 오류면 시세 요약·머리줄을 낮춘다(원문 진단과 같은 사실).
   const feedState = feedSummaryState(feed);
   // D47: 머리줄도 자격증명 실패·시세 연결 오류를 같은 사실로 반영한다.
@@ -215,7 +216,7 @@ export function SystemStatusPanel() {
             <table className="ds-table" style={{ width: "100%", minWidth: 620 }}>
               <thead><tr><th>연결</th><th>시장</th><th>상태</th><th>구독</th><th>마지막 시세</th><th>재연결</th><th>전달 오류</th></tr></thead>
               <tbody>{feed.sockets.map((socket) => (
-                <tr key={socket.id}><td>{socket.id}</td><td>{socket.market === "kr" ? "국장" : socket.market === "us" ? "미장" : "국장·미장"}</td><td>{socket.connected ? systemStateLabel(socket.status) : "끊김"}</td><td>{socket.subscribed}/{socket.total}</td><td>{kstOrDash(socket.last_tick_at)}</td><td>{socket.reconnects}회</td><td>{socket.publish_errors}건</td></tr>
+                <tr key={socket.id}><td>{socket.id}</td><td>{socket.market === "kr" ? "국장" : socket.market === "us" ? "미장" : "국장·미장"}</td><td>{socket.connected ? systemStateLabel(socket.status) : "끊김"}</td><td>{socket.subscribed}/{socket.total}</td><td title={!socket.last_tick_at && socket.connected ? "연결 후 체결 수신 없음(휴장·장외 대기)" : undefined}>{formatSocketLastTick(socket.last_tick_at, socket.connected)}</td><td>{socket.reconnects}회</td><td>{socket.publish_errors}건</td></tr>
               ))}</tbody>
             </table>
           </>) : null}

@@ -63,6 +63,8 @@ export type QuoteOnlySnapshot = {
    */
   errorCodes: readonly string[];
   pendingCloseCodes?: readonly string[];
+  /** Initial getLastKnownPrices bootstrap (stored-only + canonical) is in flight. */
+  bootstrapping?: boolean;
   connectionKey: string;
 };
 
@@ -89,6 +91,8 @@ export type QuoteOnlyStore = {
   updateClosePending: (connectionKey: string, codes: readonly string[], pending: readonly string[]) => void;
   /** 정식 조회 실패 — `codes`(그 조회의 요청 대상, 생략 시 연결의 전 종목)를 실패로 등록한다. */
   fail: (error: string, codes?: readonly string[]) => void;
+  /** 초기 부트스트랩 진행 상태 표시. */
+  setBootstrapping: (connectionKey: string, bootstrapping: boolean) => void;
 };
 
 const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
@@ -97,10 +101,14 @@ const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
   lastFrameAt: 0,
   error: null,
   errorCodes: [],
+  bootstrapping: false,
   connectionKey: "",
 };
 
 export const QUOTE_SNAPSHOT_POLL_MS=30_000;
+/** regular_close_pending 종목은 정식 폴을 기다리지 않고 짧게 유한 재확인한다. */
+export const QUOTE_PENDING_CLOSE_RETRY_MS = 2_500;
+export const QUOTE_PENDING_CLOSE_MAX_RETRIES = 3;
 
 const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden";
 
@@ -494,6 +502,12 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
       snapshot = { ...snapshot, error, errorCodes, pendingCloseCodes };
       emit();
     },
+    setBootstrapping(connectionKey, bootstrapping) {
+      if (snapshot.connectionKey !== connectionKey) return;
+      if (Boolean(snapshot.bootstrapping) === bootstrapping) return;
+      snapshot = { ...snapshot, bootstrapping };
+      emit();
+    },
   };
 }
 
@@ -607,13 +621,18 @@ export function useQuoteOnlyStream({
     getServerPageVisibleSnapshot,
   );
 
+  const streamOptionRef = useRef({ selectedCode, timeframe, deskDemand });
+  useLayoutEffect(() => {
+    streamOptionRef.current = { selectedCode, timeframe, deskDemand };
+  }, [selectedCode, timeframe, deskDemand]);
   const scopeGen = useRef(0);
   useLayoutEffect(() => {
     if (store.getSnapshot().connectionKey !== connectionKey) store.reset(connectionKey,pollIntervalMs);
     if (!enabled || !pageVisible || !openStream || !codesKey) return;
     const streamCodes = codesKey.split(",");
+    const streamOptions = streamOptionRef.current;
     const primary =
-      selectedCode && streamCodes.includes(selectedCode) ? selectedCode : streamCodes[0];
+      streamOptions.selectedCode && streamCodes.includes(streamOptions.selectedCode) ? streamOptions.selectedCode : streamCodes[0];
     const bootstrapAxis = quoteContext.axis;
     if (!bootstrapAxis) return;
     // Live data is authorized only by the server's open session for US. KR has
@@ -625,13 +644,41 @@ export function useQuoteOnlyStream({
     const abort = new AbortController();
     const generation = ++scopeGen.current;
     const stopped = () => abort.signal.aborted || scopeGen.current !== generation;
-    let bootstrapPending = false;
+    let bootstrapTask: Promise<void> | null = null;
+    let initialBootstrapSettled = false;
+    let pendingRetryTimer: number | null = null;
+    let pendingRetryCount = 0;
+    const clearPendingRetry = () => {
+      if (pendingRetryTimer != null) {
+        window.clearTimeout(pendingRetryTimer);
+        pendingRetryTimer = null;
+      }
+    };
+    const schedulePendingRetry = () => {
+      if (stopped()) return;
+      const current = store.getSnapshot();
+      if (!current.pendingCloseCodes?.length) {
+        pendingRetryCount = 0;
+        clearPendingRetry();
+        return;
+      }
+      if (pendingRetryCount >= QUOTE_PENDING_CLOSE_MAX_RETRIES || pendingRetryTimer != null) return;
+      pendingRetryTimer = window.setTimeout(() => {
+        pendingRetryTimer = null;
+        if (stopped()) return;
+        const latest = store.getSnapshot();
+        if (!latest.pendingCloseCodes?.length) {
+          pendingRetryCount = 0;
+          return;
+        }
+        pendingRetryCount += 1;
+        void bootstrap();
+      }, QUOTE_PENDING_CLOSE_RETRY_MS);
+    };
     // 국장은 별도 프런트 권위 DTO가 없다. include_stale 응답의 daily_close는
     // 닫힘의 충분한 증거이고, 그 외에는 실제 시각 순서를 유지한다.
     let inferredAxisState: QuoteAxisState = quoteContext.state ?? "open";
-    const bootstrap = async () => {
-      if (stopped() || bootstrapPending) return;
-      bootstrapPending = true;
+    const runBootstrap = async () => {
       try {
         // Restore durable observations before optional live/history reads can stall.
         try {
@@ -651,16 +698,29 @@ export function useQuoteOnlyStream({
           store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
             : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"), streamCodes);
         }
-      } finally {
-        bootstrapPending = false;
       }
     };
+    const bootstrap = () => {
+      if (stopped()) return Promise.resolve();
+      if (bootstrapTask) return bootstrapTask;
+      bootstrapTask = runBootstrap().finally(() => {
+        bootstrapTask = null;
+        if (stopped()) return;
+        schedulePendingRetry();
+        if (!initialBootstrapSettled) {
+          initialBootstrapSettled = true;
+          store.setBootstrapping(connectionKey, false);
+        }
+      });
+      return bootstrapTask;
+    };
+    store.setBootstrapping(connectionKey, true);
     void bootstrap();
     let closeStream: (() => void) | null = null;
     if (liveAxis) {
       const approvedAxis = liveAxis;
       closeStream = openStream(
-        { code: primary, session: approvedAxis, timeframe, codes: streamCodes, deskDemand, signal: abort.signal },
+        { code: primary, session: approvedAxis, timeframe: streamOptions.timeframe, codes: streamCodes, deskDemand: streamOptions.deskDemand, signal: abort.signal },
         (frames, syncedAt) => {
           if (stopped()) return;
           onRawFrames?.(framesForApprovedAxis(frames, approvedAxis), syncedAt);
@@ -713,6 +773,7 @@ export function useQuoteOnlyStream({
       if (closed || quoteBootstrapDue(snapshot, Date.now())) void bootstrap();
     }, QUOTE_SNAPSHOT_POLL_MS);
     return () => {
+      clearPendingRetry();
       window.clearInterval(refresh);
       scopeGen.current += 1;
       abort.abort();
@@ -721,7 +782,6 @@ export function useQuoteOnlyStream({
   }, [
     codesKey,
     connectionKey,
-    deskDemand,
     enabled,
     market,
     onDown,
@@ -731,10 +791,8 @@ export function useQuoteOnlyStream({
     onDisconnect,
     openStream,
     pageVisible,
-    selectedCode,
     session,
     store,
-    timeframe,
     pollIntervalMs,
     currentContext.axis,
     currentContext.state,

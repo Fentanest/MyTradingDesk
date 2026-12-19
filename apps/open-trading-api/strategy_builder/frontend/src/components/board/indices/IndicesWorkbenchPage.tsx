@@ -954,6 +954,7 @@ export function IndicesWorkbenchPage() {
               series={overlaySeries}
               primaryKey={activeKey}
               market={activeMarket}
+              theme={theme}
               chartType={chartType}
               indicators={effectiveIndicators}
               tool={tool}

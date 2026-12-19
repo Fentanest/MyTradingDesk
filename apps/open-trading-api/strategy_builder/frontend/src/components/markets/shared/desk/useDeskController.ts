@@ -53,7 +53,7 @@ import { chooseDisplayedQuote,polledQuoteObservation,chartQuoteObservation,displ
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
-import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
+import type { DeskLiveQuoteSnapshot, DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
 import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
@@ -425,7 +425,20 @@ export function useDeskController(
   // 파이프 생존과 호가 신선도는 별개다. 배지는 신선도/수신 멎음/단절을 구분한다.
   const bookPipeAlive = live.bookPipeAlive;
   const polledWatchlist = overlay.watchlist;
+  const quoteBootstrapping = live.quoteBootstrapping === true;
   const displayAxis=rules.quoteAxisContext(session,authority).axis;
+  const displayFallbackCandidate = overlay.displayFallbackPrice;
+  const displayFallback = displayFallbackCandidate &&
+    Number.isFinite(displayFallbackCandidate.price) && displayFallbackCandidate.price > 0 &&
+    displayFallbackCandidate.code.trim().toUpperCase() === selected.trim().toUpperCase()
+    ? displayFallbackCandidate : null;
+  const fallbackQuote = useMemo<DeskLiveQuoteSnapshot | null>(() => displayFallback ? {
+    kind: "snapshot", code: selected, price: displayFallback.price, change: null, changeRate: null,
+    open: null, high: null, low: null, volume: null, strength: null, tradeTime: "", ts: 0,
+    axis: displayAxis ?? (presentation.id === "us" ? "regular" : "UN"),
+    tradingDate: null, source: "detail_fallback", priceDate: "", quotedAt: null,
+    observedAt: null, staleReason: "detail_fallback", durableAt: null,
+  } : null, [displayFallback, displayAxis, presentation.id, selected]);
   const displayQuotes=useMemo(()=>{
     const axis=rules.quoteAxisContext(session,authority).axis;
     return Object.fromEntries((polledWatchlist??[]).filter(item => !item.symbolUnconfirmed).map(item=>{
@@ -443,14 +456,14 @@ export function useDeskController(
     if (!polledWatchlist) return polledWatchlist;
     return polledWatchlist.map(row => {
       const item = { ...row, realtimeState: live.quoteStates?.[row.code] };
+      const quote = displayQuotes[item.code];
+      const quotePending = quoteBootstrapping && !quote;
       if (item.symbolUnconfirmed) return { ...item, price: null, rate: null, spark: undefined, quoteLabel: undefined, sparkLabel: undefined };
       if (live.pendingCloseCodes?.includes(item.code)) return { ...item, price: null, rate: null, quoteLabel: REGULAR_CLOSE_PENDING_LABEL };
-      if (!feedEnabled) return { ...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined };
+      if (!feedEnabled) return { ...item, ...(quotePending ? { quotePending: true } : {}), quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined };
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
-      const sample = displayQuotes[item.code];
-      const quote = sample;
-      if (!quote && !values) return {...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined};
+      if (!quote && !values) return {...item, ...(quotePending ? { quotePending: true } : {}), quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined};
       const spark =
         values && times && times.length === values.length
           ? values.map((value, index) => ({ ts: times[index], v: value }))
@@ -466,7 +479,7 @@ export function useDeskController(
         ? ["추이", otherSession ? `${sourceName ?? "세션 미구분"} 기록` : undefined, basis.date, basis.sourceNote].filter(Boolean).join(" · ")
         : undefined;
       return {
-        ...item, sparkLabel: basisLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
+        ...item, ...(quotePending ? { quotePending: true } : {}), sparkLabel: basisLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
         // 보조 관측(애프터 마지막 값)은 시장 분기 없이 공용 포맷터가 만든다.
         // 관측이 없거나 낡으면 포맷터가 `-` 로 끝나는 문구를 돌려준다.
         secondaryQuoteLabel: formatSecondaryQuoteLabel(quote?.secondaryObservation, presentation.id, presentation.price) ?? undefined,
@@ -485,6 +498,8 @@ export function useDeskController(
     live.sparkByCode,
     live.sparkTimesByCode,
     live.sparkBasisByCode,
+    live.quoteBootstrapping,
+    quoteBootstrapping,
     rules, session, authority, presentation.id,
   ]);
 
@@ -533,10 +548,12 @@ export function useDeskController(
     ],
   );
 
+  const summaryQuote = displayedSelected ?? fallbackQuote;
+  const closedSummary = authority?.state === "closed" && !(quoteBootstrapping && !summaryQuote);
   const merged = useMemo(
     () => ({
       ...deskSummary(overlay, timeframe, presentation.price, rules.fmt.qty,
-        displayedSelected, authority?.state === "closed"),
+        summaryQuote, closedSummary),
       intraday: intradayQuoteBasis(overlay.intraday, live.selected),
       technical: overlay.technical,
       flow: overlay.flow,
@@ -553,7 +570,7 @@ export function useDeskController(
       orderMeta: overlay.orderMeta,
       stockInfo: overlay.stockInfo,
     }),
-    [overlay, livePortfolio, presentation.id, authority?.state, live.selected, displayedSelected, timeframe],
+    [overlay, livePortfolio, presentation.id, live.selected, summaryQuote, closedSummary, timeframe],
   );
 
   const matched = watchlist?.find((item) => item.code === selected && (!selectedExchange || item.exchange === selectedExchange));
@@ -566,14 +583,18 @@ export function useDeskController(
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
   const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? overlay.stockInfo?.productInfo?.name ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
   const selectedQuote = live.selected;
-  const livePrice = closePending ? null : displayedSelected?.price ?? matched?.price ?? null;
+  // ls-detail (displayFallbackQuote) is a header/KPI display fallback only. It is
+  // never inserted into live.byCode and never becomes the order event price.
+  const livePrice = closePending ? null : displayedSelected?.price ?? displayFallback?.price ?? matched?.price ?? null;
   const liveRate = closePending ? null : displayedSelected
     ? displayedSelected.changeRate
-    : matched?.rate ?? null;
+    : displayFallback ? null : matched?.rate ?? null;
   // 정식 조회 실패 문구는 선택 종목이 지금 표시하는 값의 종류로 뒷부분을 정한다.
   const quoteNotice = quoteLookupNotice(live.quoteLookupError, displayedSelected);
   const livePriceLabel = closePending ? REGULAR_CLOSE_PENDING_LABEL : quoteLabelWithLookupError(
-    displayedQuoteSourceLabel(displayedSelected, matched, presentation.id, rules.quoteAxisContext(session, authority).axis),
+    displayFallback && !displayedSelected
+      ? "종목 상세 기준 · 표시 전용"
+      : displayedQuoteSourceLabel(displayedSelected, matched, presentation.id, rules.quoteAxisContext(session, authority).axis),
     quoteNotice,
   );
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
@@ -628,12 +649,13 @@ export function useDeskController(
 
   const quoteSlot = useMemo(() => {
     if (closePending) return { phase: "pending", reason: REGULAR_CLOSE_PENDING_LABEL } satisfies DeskSlotStatus;
+    if (quoteBootstrapping) return { phase: "pending", reason: "시세 확인 중" } satisfies DeskSlotStatus;
     const base = slot("quote");
     const notes = [base.reason, quoteNotice, live.sparkNote]
       .filter((note, i, all): note is string => Boolean(note) && all.indexOf(note) === i);
     if (notes.length === 0 || (notes.length === 1 && notes[0] === base.reason)) return base;
     return { ...base, reason: notes.join(" · ") };
-  }, [slot, closePending, quoteNotice, live.sparkNote]);
+  }, [slot, closePending, quoteNotice, live.sparkNote, quoteBootstrapping, livePrice]);
 
   // Fresh live orderbook/tape gating stays US-only; KR keeps its existing
   // received-row/partial-receipt behavior when authority is temporarily down.
@@ -758,6 +780,7 @@ export function useDeskController(
     livePrice,
     liveRate,
     livePriceLabel,
+    displayFallbackPrice: displayFallback,
     entry,
     reportEntryDisplay,
     setEntryVisible,
@@ -765,6 +788,8 @@ export function useDeskController(
     priceEvidence: selectedQuote ? {
       code: selectedQuote.code, axis: selectedQuote.axis, source: selectedQuote.source,
       value: selectedQuote.price, observedAt: selectedQuote.observedAt, receivedAt: selectedQuote.ts,
+    } : displayFallback && livePrice === displayFallback.price ? {
+      code: selected, axis: displayAxis, source: "detail_fallback", value: displayFallback.price,
     } : { code: matched?.code ?? null,
       axis: entry.quote === "display" && livePrice === entry.quoteValue ? session : null,
       source: entry.quote === "display" && livePrice === entry.quoteValue ? "quote" : "watchlist", value: livePrice },

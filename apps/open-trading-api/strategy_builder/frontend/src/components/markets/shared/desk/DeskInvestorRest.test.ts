@@ -1,9 +1,10 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DeskInvestorRest, INVESTOR_REST_CARDS, programInvestorCurves, InvestorRestResult, formatInvestorRestCell } from "./DeskInvestorRest";
+import { DeskInvestorRest, INVESTOR_REST_CARDS, buildInvestorRestQuery, investorRestMarketFor, programInvestorCurves, resolveDeskInvestorRestMarket, InvestorRestResult, formatInvestorRestCell } from "./DeskInvestorRest";
 import { DeskFlowPanel } from "./DeskFlowPanel";
 import { krDeskLiveAdapter } from "./live/kr";
 import { KR_PRESENTATION } from "./presentation";
@@ -113,4 +114,33 @@ test("W#42: 0403 summary만 있거나 빈 성공 응답이면 자료 없음으�
     assert.match(failed.html, /시장 투자자 조회 실패/);
     assert.doesNotMatch(failed.html, /시장 투자자(?: 시간대별)? 자료 없음|\+125억/);
   }
+});
+
+
+test("P2-3 investor REST maps exchange codes and Kosdaq symbol resolves to market=kosdaq", async (t) => {
+  assert.equal(investorRestMarketFor("kosdaq"), "kosdaq");
+  assert.equal(investorRestMarketFor("KQ"), "kosdaq");
+  assert.equal(investorRestMarketFor("kospi"), "kospi");
+  assert.equal(investorRestMarketFor("KS"), "kospi");
+  assert.equal(investorRestMarketFor(""), null);
+  const query = buildInvestorRestQuery({ code: "000250", exchange: "J", market: "kosdaq", member: "", from: "", to: "20261219" });
+  assert.match(query, /market=kosdaq/);
+  assert.match(query, /code=000250/);
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/symbols/000250") {
+      return Response.json({ status: "success", data: { code: "000250", name: "삼천당제약", exchange: "kosdaq" } });
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+  assert.equal(await resolveDeskInvestorRestMarket("000250"), "kosdaq");
+  const html = renderToStaticMarkup(createElement(DeskInvestorRest, {
+    code: "000250", session: "J", theme: "light", defaultMarket: "kosdaq",
+  }));
+  assert.match(html, /<option value="kosdaq" selected="">코스닥<\/option>/);
+  const source = readFileSync(new URL("./DeskInvestorRest.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /useState\("kospi"\)/);
+  assert.match(source, /resolveDeskInvestorRestMarket/);
 });

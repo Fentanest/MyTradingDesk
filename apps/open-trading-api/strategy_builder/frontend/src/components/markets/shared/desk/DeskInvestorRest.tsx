@@ -3,6 +3,7 @@
 // Read-only REST cards. Undocumented quantities and amounts stay unscaled (D1).
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api/client";
+import { getSymbolByCode } from "@/lib/api/symbols";
 import { formatKstTimestamp, formatNumber, formatPrice, normalizeIntradayTimeLabelWithSeconds } from "@/lib/markets/shared/desk-format";
 import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
 import { DeskEmptyCard } from "./DeskEmptyState";
@@ -162,8 +163,67 @@ function kstDay(offsetDays = 0): string {
   const t = new Date(Date.now() + 9 * 3600_000 + offsetDays * 86_400_000);
   return t.toISOString().slice(0, 10);
 }
-export function DeskInvestorRest({ code, session, theme, active = true }: { code: string; session: string; theme: ThemeName; active?: boolean }) {
-  const [market, setMarket] = useState("kospi");
+export type InvestorRestMarket = "kospi" | "kosdaq";
+
+export function investorRestMarketFor(value?: string | null): InvestorRestMarket | null {
+  const normalized = (value ?? "").trim().toLowerCase();
+  if (normalized === "kosdaq" || normalized === "kq") return "kosdaq";
+  if (normalized === "kospi" || normalized === "ks") return "kospi";
+  return null;
+}
+
+export async function resolveDeskInvestorRestMarket(code: string, signal?: AbortSignal): Promise<InvestorRestMarket | null> {
+  if (!code.trim()) return null;
+  const symbol = await getSymbolByCode(code, signal ? { signal } : undefined);
+  return investorRestMarketFor(symbol?.exchange);
+}
+
+export function buildInvestorRestQuery(input: {
+  code: string; exchange: string; market: string; member: string; from: string; to: string;
+}): string {
+  return new URLSearchParams({
+    code: input.code, exchange: input.exchange, market: input.market,
+    member: input.member, from: input.from, to: input.to,
+  }).toString();
+}
+
+export function DeskInvestorRest({
+  code, session, theme, active = true, symbolExchange, defaultMarket, market: marketProp,
+}: {
+  code: string; session: string; theme: ThemeName; active?: boolean;
+  /** 현재 종목의 실제 거래소/시장 정보(kosdaq/KQ, kospi/KS). */
+  symbolExchange?: string | null;
+  defaultMarket?: string | null;
+  market?: string | null;
+}) {
+  const propMarket = investorRestMarketFor(symbolExchange)
+    ?? investorRestMarketFor(defaultMarket)
+    ?? investorRestMarketFor(marketProp);
+  const [marketState, setMarketState] = useState<{
+    code: string; propMarket: InvestorRestMarket | null; market: InvestorRestMarket | null; resolved: boolean;
+  }>(() => ({ code, propMarket, market: propMarket, resolved: propMarket != null }));
+  if (marketState.code !== code || marketState.propMarket !== propMarket) {
+    setMarketState({ code, propMarket, market: propMarket, resolved: propMarket != null });
+  }
+  useEffect(() => {
+    if (marketState.resolved) return;
+    const abort = new AbortController();
+    void resolveDeskInvestorRestMarket(marketState.code, abort.signal)
+      .then((resolved) => {
+        if (abort.signal.aborted) return;
+        setMarketState((prev) => prev.code === marketState.code && prev.propMarket === propMarket && !prev.resolved
+          ? { ...prev, market: resolved, resolved: true }
+          : prev);
+      })
+      .catch(() => {
+        if (abort.signal.aborted) return;
+        setMarketState((prev) => prev.code === marketState.code && prev.propMarket === propMarket && !prev.resolved
+          ? { ...prev, market: null, resolved: true }
+          : prev);
+      });
+    return () => abort.abort();
+  }, [marketState.code, marketState.propMarket, marketState.resolved, propMarket]);
+  const market = marketState.market;
   const [members, setMembers] = useState<MemberOption[]>([]);
   const [member, setMember] = useState("");
   const [memberFailed, setMemberFailed] = useState(false);
@@ -172,7 +232,10 @@ export function DeskInvestorRest({ code, session, theme, active = true }: { code
   const [to, setTo] = useState(() => kstDay());
   const exchange = session === "NX" ? "NX" : session === "UN" ? "UN" : "J";
   const range = from && to && from <= to;
-  const query = new URLSearchParams({ code, exchange, market, member, from: range ? from.replaceAll("-", "") : "", to: range ? to.replaceAll("-", "") : "" }).toString();
+  const query = buildInvestorRestQuery({
+    code, exchange, market: market ?? "", member,
+    from: range ? from.replaceAll("-", "") : "", to: range ? to.replaceAll("-", "") : "",
+  });
   useEffect(() => {
     if (!active || members.length > 0) return;
     const abort = new AbortController();
@@ -187,7 +250,14 @@ export function DeskInvestorRest({ code, session, theme, active = true }: { code
   }, [active, members.length, memberRetry]);
   return <div className="ds-stack">
     <div className="ds-card ds-row" style={{ flexWrap: "wrap" }}>
-      <label>시장 <select value={market} onChange={(e) => setMarket(e.target.value)}><option value="kospi">코스피</option><option value="kosdaq">코스닥</option></select></label>
+      <label>시장 <select value={market ?? ""} onChange={(e) => {
+        const next = investorRestMarketFor(e.target.value);
+        if (next) setMarketState((prev) => ({ ...prev, market: next, resolved: true }));
+      }}>
+        {market == null ? <option value="" disabled>{marketState.resolved ? "시장 미확인" : "시장 확인 중"}</option> : null}
+        <option value="kospi">코스피</option>
+        <option value="kosdaq">코스닥</option>
+      </select></label>
       <span className="ds-caption">{code} · {exchange === "J" ? "KRX" : exchange === "NX" ? "NXT" : "통합"}</span>
       <label>회원사 <select value={member} onChange={(e) => setMember(e.target.value)}>
         <option value="">{members.length ? "회원사 선택" : memberFailed ? "회원사 목록 조회 실패" : "회원사 목록 불러오는 중"}</option>
@@ -199,6 +269,6 @@ export function DeskInvestorRest({ code, session, theme, active = true }: { code
       <details><summary className="ds-caption">조회 안내</summary>
         <p className="ds-caption">회원사와 기간을 고르면 바로 조회합니다. 일별 조회의 기준일은 시작일입니다.</p></details>
     </div>
-    {investorRestCardsFor(exchange).map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} enabled={active} />)}
+    {investorRestCardsFor(exchange).map(([surface, title]) => <InvestorRestCard key={`${surface}|${query}`} surface={surface} title={title} query={query} theme={theme} enabled={active && market != null} />)}
   </div>;
 }

@@ -506,6 +506,29 @@ export function mergeDeskWatchlist(
   return [...rows.values()];
 }
 
+/** Preserve an already displayed valid watchlist quote when a poll returns no price. */
+export function preserveValidWatchlistQuotes(
+  incoming: DeskLiveOverlay["watchlist"],
+  previous: DeskLiveOverlay["watchlist"],
+): DeskLiveOverlay["watchlist"] {
+  if (!incoming || !previous?.length) return incoming;
+  const previousByCode = new Map(previous.map((row) => [row.code, row]));
+  return incoming.map((row) => {
+    if (row.price != null && Number.isFinite(row.price) && row.price > 0) return row;
+    const kept = previousByCode.get(row.code);
+    if (!kept || kept.price == null || !Number.isFinite(kept.price) || kept.price <= 0) return row;
+    return {
+      ...row,
+      price: kept.price,
+      rate: kept.rate,
+      quoteFrame: kept.quoteFrame,
+      quoteDisplayOnly: kept.quoteDisplayOnly,
+      quoteValidatedAt: kept.quoteValidatedAt,
+      ...(kept.quoteLabel ? { quoteLabel: kept.quoteLabel } : {}),
+    };
+  });
+}
+
 export function useDeskLiveData({
   market,
   code,
@@ -822,6 +845,7 @@ export function useDeskLiveData({
     bookPipeAt: 0,
     quotePollAt: 0,
   });
+  const quoteWatchlistSessionRef = useRef(session);
   const orderbookPollRef = useRef<(() => void) | null>(null);
   const receivedBookRef = useRef<DeskLiveBookSnapshot | null>(null);
   useEffect(() => {
@@ -877,9 +901,18 @@ export function useDeskLiveData({
     // late snapshots are rejected by server as_of, other symbols/periods drop.
     const formingContext = { symbol: code, timeframe: timeframeRef.current };
     const replacesForming = domain === "candles" && "sessionFormingBar" in overlayPatch;
+    const quoteWatchlistPatch = domain === "quote" && "watchlist" in overlayPatch;
+    // Only preserve an earlier valid watchlist quote for the same axis/session.
+    const preserveWatchlistQuotes = quoteWatchlistPatch && quoteWatchlistSessionRef.current === sessionRef.current;
+    if (quoteWatchlistPatch) quoteWatchlistSessionRef.current = sessionRef.current;
     setOverlay((prev) => ({
       ...prev,
       ...overlayPatch,
+      ...(quoteWatchlistPatch ? {
+        watchlist: preserveWatchlistQuotes
+          ? preserveValidWatchlistQuotes(overlayPatch.watchlist, prev.watchlist)
+          : overlayPatch.watchlist,
+      } : {}),
       ...(domain === "candles" && overlayPatch.candleAuthority?.acquisition?.state === "finished" &&
           prev.candleAuthority?.acquisition?.acquisition_id === overlayPatch.candleAuthority.acquisition.acquisition_id
         ? {candleAuthority:{...overlayPatch.candleAuthority, timeSlots:prev.candleAuthority.timeSlots}} : {}),
@@ -2508,6 +2541,7 @@ export function useDeskLiveData({
       bookPipeNote: orderbookStreamReady ? bookPipeNote : null,
       quoteLookupError: quoteLookupErrorFor(quoteStream, selectedCode),
       pendingCloseCodes: quoteStream.pendingCloseCodes,
+      quoteBootstrapping: quoteStream.bootstrapping === true,
       ticks,
     };
   }, [
@@ -2519,6 +2553,7 @@ export function useDeskLiveData({
     quoteStream.error,
     quoteStream.errorCodes,
     quoteStream.pendingCloseCodes,
+    quoteStream.bootstrapping,
     selectedCode,
     streamAlive,
     ticks,

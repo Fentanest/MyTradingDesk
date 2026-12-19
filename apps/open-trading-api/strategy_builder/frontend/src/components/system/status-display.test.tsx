@@ -82,3 +82,25 @@ test("socket reservations keep unknown distinct and use the fixed fact observati
   assert.equal(socketReservationSummary(structuredClone(value)), socketReservationSummary(value));
   assert.equal(socketReservationSummary({ state: "registered", last_observed: { ...value.last_observed, complete: false, occupied: 0 } }), "LS 연결 예약 수 미확인 · 기동 확인 대기 · 마지막 관측 2026-11-13 12:00:00 KST");
 });
+
+
+test("P3-3 credential summary display explains unobserved/stale dashes without promoting to 정상", async () => {
+  const { credentialSummary, formatCredentialSummaryDisplay } = await import("./status-display");
+  const unobserved = [{ configured: true, last_result_class: "" }, { configured: true, last_result_class: "success" }];
+  assert.equal(credentialSummary(unobserved).text, "—");
+  assert.deepEqual(formatCredentialSummaryDisplay(unobserved), { text: "최근 실패 없음 · 미확인 1건", tone: "muted" });
+  const now = Date.parse("2026-11-03T14:00:00Z");
+  const stale = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-09-24T03:16:01+09:00" }];
+  assert.equal(credentialSummary(stale, now).text, "—");
+  assert.deepEqual(formatCredentialSummaryDisplay(stale, now), { text: "7일 경과 실패 1건", tone: "muted" });
+  const ok = [{ configured: true, last_result_class: "success" }];
+  assert.deepEqual(formatCredentialSummaryDisplay(ok), { text: "정상", tone: "positive" });
+});
+
+test("P3-3 socket last tick shows 수신 대기 only for a connected socket with no tick", async () => {
+  const { formatSocketLastTick } = await import("./status-display");
+  assert.equal(formatSocketLastTick(null, true), "수신 대기");
+  assert.equal(formatSocketLastTick(undefined, true), "수신 대기");
+  assert.equal(formatSocketLastTick(null, false), "—");
+  assert.equal(formatSocketLastTick("2026-11-13T03:00:00Z", true), "2026-11-13 12:00:00 KST");
+});
