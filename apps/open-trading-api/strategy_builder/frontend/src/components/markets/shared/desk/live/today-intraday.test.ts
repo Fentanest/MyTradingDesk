@@ -382,3 +382,57 @@ test("WTS103 empty today finalize stays inside the request budget and times out 
     assert.equal(h.applied.length,0);
   }finally{globalThis.fetch=original;}
 });
+
+test("P0-3/P2-4 holiday prior-trading-day response is accepted and applied",async()=>{
+  const fence=new TodayResponseFence();
+  assert.equal(fence.accept("2026-12-19T19:10:40Z","2026-12-18",500,100),true);
+  const remaining=fence.delay(500);
+  assert.equal(remaining,100+Date.parse("2026-12-21T00:00:00+09:00")-Date.parse("2026-12-19T19:10:40Z")-500);
+  assert.ok(remaining>0&&remaining<20*3600000,"holiday response waits for the next KST midnight instead of expiring on arrival");
+  const presentation={id:"kr",price:(n:number)=>String(n),qty:(n:number)=>String(n)} as MarketPresentation;
+  const html=renderToStaticMarkup(createElement(DeskIntradayPanel,{presentation,data:{points:[],today:{startTs:null,endTs:null,asOf:"2026-12-19T19:10:40Z",tradingDate:"2026-12-18",coverage:"complete",status:"available"}}}));
+  assert.match(html,/data-testid="today-coverage-info"[^>]*>마지막 거래일 · 2026-12-18/);
+  const source=readFileSync(new URL("./useDeskLiveData.ts",import.meta.url),"utf8");
+  const start=source.indexOf("  const runDomain = useCallback(");
+  const end=source.indexOf("\n  // 정식 경로",start);
+  const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  let mono=100;const context={code:"005930",session:"UN",timeframe:"3m"};
+  const applied:any[]=[];let failed=0;
+  const pending:{resolve:(v:unknown)=>void;reject:(e:Error)=>void}[]=[];
+  const timers=new Map<number,()=>void>();let timer=0;
+  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
+  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
+  const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","createMinuteAcquisition","DESK_HTTP_TIMEOUT_MS","lastRecordedIntradayPatch","retainLastIntraday","setOverlay",js+";return runDomain;");
+  const runner=create(domainScopeSession,(f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},(domain:string,patch:any)=>{applied.push({domain,patch});},()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
+    {get current(){return {identity:context.code,session:context.session,chartIdentity:context.timeframe,executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,createMinuteAcquisition,DESK_HTTP_TIMEOUT_MS,lastRecordedIntradayPatch,retainLastIntraday,()=>{});
+  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
+  const points=Array.from({length:232},(_,i)=>({t:`${String(9+Math.floor(i/20)).padStart(2,"0")}:${String((i%20)*3).padStart(2,"0")}`,value:70000+i,volume:10,ts:1797540000+i*180,tradingDate:"2026-12-18"}));
+  const cleanup=runner("intraday",fetcher);
+  mono=500;
+  pending.shift()!.resolve({overlay:{intraday:{points,today:{startTs:points[0].ts,endTs:points[231].ts+180,asOf:"2026-12-19T19:10:40Z",tradingDate:"2026-12-18",coverage:"complete",status:"available"}}}});
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(failed,0);
+  assert.equal(applied.length,1,"holiday response is applied instead of being expired on arrival");
+  assert.equal(applied[0].domain,"intraday");
+  assert.equal(applied[0].patch.overlay.intraday.today.asOf,"2026-12-19T19:10:40Z");
+  assert.equal(applied[0].patch.overlay.intraday.today.tradingDate,"2026-12-18");
+  assert.equal(applied[0].patch.overlay.intraday.points.length,232);
+  cleanup();
+});
+
+test("P0-3/P2-4 midnight fence rejects Friday late reply and accepts Saturday fallback",()=>{
+  const fence=new TodayResponseFence();
+  assert.equal(fence.accept("2026-12-18T14:59:50Z","2026-12-18",100),true);
+  assert.equal(fence.expire(10100),true);
+  assert.equal(fence.accept("2026-12-18T14:59:59Z","2026-12-18",10200),false);
+  assert.equal(fence.accept("2026-12-18T15:00:01Z","2026-12-18",10300),true);
+  assert.ok(fence.delay(10300)>86000000,"Saturday fallback waits for the next KST midnight");
+});
+
+test("P0-3/P2-4 open-day monotonic as_of and trading_date invariants still reject stale races",()=>{
+  const fence=new TodayResponseFence();
+  assert.equal(fence.accept("2026-12-21T00:05:00Z","2026-12-21",100),true);
+  assert.equal(fence.accept("2026-12-20T23:55:00Z","2026-12-18",200),false);
+  assert.equal(fence.accept("2026-12-21T00:06:00Z","2026-12-18",300),false);
+  assert.equal(fence.accept("2026-12-21T00:04:00Z","2026-12-21",400),false);
+});

@@ -74,18 +74,24 @@ export function todayIntradayPatch(response: TodayMinuteResponse): DeskDomainPat
 }
 export class TodayResponseFence {
   private acceptedAsOf=-Infinity;
-  private minimumDate="";
+  private acceptedDate="";
+  private minimumAsOfDate="";
   private boundaryAt=Infinity;
   private boundaryDate="";
   accept(asOf:string,date:string,monotonicMs:number,requestedAt=monotonicMs):boolean {
     this.expire(monotonicMs);
     const stamp=Date.parse(asOf);
-    if(!Number.isFinite(stamp)||stamp<this.acceptedAsOf||date<this.minimumDate||!Number.isFinite(requestedAt)||requestedAt>monotonicMs)return false;
-    if(this.boundaryDate!==""&&date>=this.boundaryDate) {
-      this.minimumDate=date;
+    if(!Number.isFinite(stamp)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(requestedAt)||requestedAt>monotonicMs)return false;
+    // Server as_of and trading_date are separate axes: on a holiday or before
+    // the open the previous trading day is served with today's as_of.
+    const asOfDate=new Date(stamp+9*3600000).toISOString().slice(0,10);
+    if(stamp<this.acceptedAsOf||date<this.acceptedDate||asOfDate<this.minimumAsOfDate)return false;
+    const fenceDay=asOfDate>date?asOfDate:date;
+    if(this.boundaryDate!==""&&asOfDate>=this.boundaryDate) {
+      this.minimumAsOfDate=asOfDate;
       this.boundaryAt=Infinity; // A server-confirmed next day replaces the old fence.
     }
-    const nextMidnight=Date.parse(`${date}T00:00:00+09:00`)+86400000;
+    const nextMidnight=Date.parse(`${fenceDay}T00:00:00+09:00`)+86400000;
     // The server fixed as_of somewhere inside this request interval. Using
     // its beginning is conservative under latency and catches first-load
     // requests spanning midnight, without trusting the browser wall clock.
@@ -93,11 +99,12 @@ export class TodayResponseFence {
     this.boundaryDate=new Date(nextMidnight+9*3600000).toISOString().slice(0,10);
     if(this.expire(monotonicMs))return false;
     this.acceptedAsOf=stamp;
+    if(date>this.acceptedDate)this.acceptedDate=date;
     return true;
   }
   expire(monotonicMs:number):boolean {
     if(monotonicMs<this.boundaryAt)return false;
-    this.minimumDate=this.boundaryDate;
+    this.minimumAsOfDate=this.boundaryDate;
     this.boundaryAt=Infinity;
     return true;
   }
