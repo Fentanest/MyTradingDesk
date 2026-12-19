@@ -30,7 +30,7 @@ test("P3-1 indices chart colors follow light/dark theme tokens instead of fixed 
 
 test("P3-1 header and toolbar CSS carry the desktop single-line and mobile compact rules", () => {
   const css = readFileSync("src/app/globals.css", "utf8");
-  assert.match(css, /@media \(min-width: 1400px\) and \(max-width: 1680px\)[\s\S]*?\.ds-topbar\.ds-desk-topbar[\s\S]*?flex-wrap: nowrap;/);
+  assert.match(css, /@media \(min-width: 1400px\) and \(max-width: 1680px\)[\s\S]*?\.ds-desk-page-scope\[data-market="kr"\] \.ds-topbar\.ds-desk-topbar[\s\S]*?flex-wrap: nowrap;/);
   assert.match(css, /\.ds-desk-chart-toolbar/);
   assert.match(css, /@media \(max-width: 900px\)[\s\S]*?\.ds-desk-chart-timeframes[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
   assert.match(css, /\.ds-desk-chart-timeframes > \* \{ flex-shrink: 0; \}/);

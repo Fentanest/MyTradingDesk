@@ -264,27 +264,27 @@ body {
   padding-top: var(--ds-space-xs);
   padding-bottom: var(--ds-space-xs);
 }
-/* 1440px desktop: keep the national-desk header controls on one line. */
+/* 1440px desktop: keep the KR desk header controls on one line without clipping US long names. */
 @media (min-width: 1400px) and (max-width: 1680px) {
-  .ds-topbar.ds-desk-topbar {
+  .ds-desk-page-scope[data-market="kr"] .ds-topbar.ds-desk-topbar {
     flex-wrap: nowrap;
     gap: 6px;
     padding-left: var(--ds-space-sm);
     padding-right: var(--ds-space-sm);
     overflow: visible;
   }
-  .ds-desk-topbar .ds-desk-symbol-title,
-  .ds-desk-topbar .ds-desk-symbol-meta {
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title,
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta {
     flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .ds-desk-topbar .ds-desk-symbol-title { max-width: 132px; }
-  .ds-desk-topbar .ds-desk-symbol-meta { max-width: 190px; }
-  .ds-desk-topbar .ds-btn { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
-  .ds-desk-topbar .ds-badge { padding-left: 8px; padding-right: 8px; }
-  .ds-desk-topbar .ds-topbar-spacer { min-width: 0; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title { max-width: 132px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { max-width: 190px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-badge { padding-left: 8px; padding-right: 8px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-topbar-spacer { min-width: 0; }
 }
 /* Desk chart interval toolbar — shared desktop single-line layout. */
 .ds-desk-chart-toolbar {

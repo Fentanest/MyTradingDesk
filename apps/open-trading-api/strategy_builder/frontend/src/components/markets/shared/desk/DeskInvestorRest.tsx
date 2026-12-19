@@ -208,12 +208,19 @@ export function DeskInvestorRest({
   useEffect(() => {
     if (marketState.resolved) return;
     const abort = new AbortController();
-    void resolveDeskInvestorRestMarket(marketState.code, abort.signal).then((resolved) => {
-      if (abort.signal.aborted) return;
-      setMarketState((prev) => prev.code === marketState.code && prev.propMarket === propMarket && !prev.resolved
-        ? { ...prev, market: resolved, resolved: true }
-        : prev);
-    });
+    void resolveDeskInvestorRestMarket(marketState.code, abort.signal)
+      .then((resolved) => {
+        if (abort.signal.aborted) return;
+        setMarketState((prev) => prev.code === marketState.code && prev.propMarket === propMarket && !prev.resolved
+          ? { ...prev, market: resolved, resolved: true }
+          : prev);
+      })
+      .catch(() => {
+        if (abort.signal.aborted) return;
+        setMarketState((prev) => prev.code === marketState.code && prev.propMarket === propMarket && !prev.resolved
+          ? { ...prev, market: null, resolved: true }
+          : prev);
+      });
     return () => abort.abort();
   }, [marketState.code, marketState.propMarket, marketState.resolved, propMarket]);
   const market = marketState.market;
