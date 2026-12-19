@@ -113,6 +113,29 @@ export function credentialSummary(credentials: readonly CredentialLike[] | null 
   return { text: "정상", tone: "positive" };
 }
 
+/** 요약 카드 표시용 — — 인 경우에도 미확인/오래된 실패 사유를 밝힌다(정상으로 승격 금지). */
+export function formatCredentialSummaryDisplay(
+  credentials: readonly CredentialLike[] | null | undefined,
+  now: number = Date.now(),
+): { text: string; tone: "negative" | "muted" | "positive" } {
+  const summary = credentialSummary(credentials, now);
+  if (summary.text !== "—") return summary;
+  const unobserved = credentialUnobservedCount(credentials);
+  const stale = credentialStaleFailureCount(credentials, now);
+  if (unobserved > 0 && stale > 0) {
+    return { text: `최근 실패 없음 · 미확인 ${unobserved}건 · 7일 경과 실패 ${stale}건`, tone: "muted" };
+  }
+  if (unobserved > 0) return { text: `최근 실패 없음 · 미확인 ${unobserved}건`, tone: "muted" };
+  if (stale > 0) return { text: `7일 경과 실패 ${stale}건`, tone: "muted" };
+  return summary;
+}
+
+/** 소켓 마지막 시세 셀 — 연결됐지만 체결 수신이 아직 없으면 휴장·장외 대기로 표시한다. */
+export function formatSocketLastTick(lastTickAt: string | null | undefined, connected: boolean): string {
+  if (lastTickAt) return formatKstTimestamp(lastTickAt, { date: true, seconds: true });
+  return connected ? "수신 대기" : "—";
+}
+
 /**
  * 머리줄 종합 상태 — 서비스가 healthy 여도 시세 연결 일부 오류는 「일부 연결 불안정」,
  * 자격증명 최근 실패는 「점검 필요」로 낮춘다. 요약 카드와 같은 사실을 쓴다(SW-P16-F3 D47).

@@ -264,6 +264,55 @@ body {
   padding-top: var(--ds-space-xs);
   padding-bottom: var(--ds-space-xs);
 }
+/* 1440px desktop: keep the national-desk header controls on one line. */
+@media (min-width: 1400px) and (max-width: 1680px) {
+  .ds-topbar.ds-desk-topbar {
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding-left: var(--ds-space-sm);
+    padding-right: var(--ds-space-sm);
+    overflow: visible;
+  }
+  .ds-desk-topbar .ds-desk-symbol-title,
+  .ds-desk-topbar .ds-desk-symbol-meta {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ds-desk-topbar .ds-desk-symbol-title { max-width: 132px; }
+  .ds-desk-topbar .ds-desk-symbol-meta { max-width: 190px; }
+  .ds-desk-topbar .ds-btn { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
+  .ds-desk-topbar .ds-badge { padding-left: 8px; padding-right: 8px; }
+  .ds-desk-topbar .ds-topbar-spacer { min-width: 0; }
+}
+/* Desk chart interval toolbar — shared desktop single-line layout. */
+.ds-desk-chart-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  row-gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 12px;
+}
+.ds-desk-chart-toolbar .ds-desk-chart-axis {
+  min-width: 0;
+  white-space: nowrap;
+}
+.ds-desk-chart-timeframes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ds-desk-chart-timeframes > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 /* 미장 종목명과 거래소·세션 정보는 줄을 넘겨도 끝까지 읽을 수 있게 한다. */
 .ds-desk-page-scope[data-market="us"] .ds-desk-topbar { overflow: visible; }
 .ds-desk-page-scope[data-market="us"] :is(.ds-desk-symbol-title, .ds-desk-symbol-meta) {
@@ -395,6 +444,39 @@ body {
     min-height: auto;
     overflow: visible;
   }
+
+  .ds-desk-chart-toolbar {
+    gap: 6px;
+    row-gap: 4px;
+    padding: 6px 8px;
+    flex-wrap: wrap;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .ds-desk-chart-toolbar .ds-desk-chart-axis {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ds-desk-chart-timeframes {
+    order: 2;
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ds-desk-chart-timeframes::-webkit-scrollbar { display: none; }
+
+  .ds-desk-chart-timeframes > * { flex-shrink: 0; }
 
   [data-desk-chart-viewport] {
     min-height: max(40dvh, 320px);

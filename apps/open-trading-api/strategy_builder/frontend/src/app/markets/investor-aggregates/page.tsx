@@ -19,6 +19,7 @@
  */
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { RefreshCw } from "@/generated/frontend-shared/ui/icons";
 import { useAuth } from "@/hooks/useAuth";
 import { useDsTheme } from "@/components/board/use-ds-theme";
@@ -39,7 +40,7 @@ import {
 } from "@/lib/boards/mock-boards";
 import { fetchMarketNetBuy, type MarketNetBuyData } from "./market-net-buy";
 import { MarketNetBuyCard } from "./market-net-buy-card";
-import { aggregate0441Metric, aggregate0441Net, aggregate0441TableRows, otherInvestorValue } from "./investor-aggregate-display";
+import { aggregate0441Metric, aggregate0441Net, aggregate0441TableRows, investorAggregateDeskHref, otherInvestorValue } from "./investor-aggregate-display";
 import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
 
 /** UI 라벨 → API 파라미터. 버튼이 라벨만 바꾸던 버그를 없애는 단일 매핑점. */
@@ -79,6 +80,8 @@ function fmtAggValue(value: number | null, metric: string): string {
 }
 
 export default function InvestorAggregatesPage() {
+  const router = useRouter();
+  const openDesk = (code: string) => router.push(investorAggregateDeskHref(code));
   const [theme, toggleTheme] = useDsTheme();
   const viewportMode = useViewportMode();
   // 모의/실전 mode — mode 없이 조회하면 실계좌 모드에서 다른 모드 집계를 보게 된다.
@@ -240,6 +243,7 @@ export default function InvestorAggregatesPage() {
                     key={`${r.rank}-${r.code}`}
                     title={r.name}
                     subtitle={r.code}
+                    onOpen={() => openDesk(r.code)}
                     highlights={[
                       { label: "현재가", value: fmtNum(r.current_price) },
                       { label: "등락률", value: <span className={deskDirClass(r.change_pct)}>{fmtPct(r.change_pct)}</span> },
@@ -275,7 +279,19 @@ export default function InvestorAggregatesPage() {
                     /* 실응답 매핑: current_price→현재가, change→전일대비, change_pct→등락률,
                        foreign_value→외국인, institution_value→기관계, net_value→순매수(수량/금액),
                        volume→거래량(acml_vol, 주 — 10/20 005930 16,561,224 가 같은 날 KRX 일봉 거래량과 일치). */
-                    <tr key={`${r.rank}-${r.code}`}>
+                    <tr
+                      key={`${r.rank}-${r.code}`}
+                      tabIndex={0}
+                      onClick={() => openDesk(r.code)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          openDesk(r.code);
+                        }
+                      }}
+                      title="누르면 데스크에서 열립니다"
+                      style={{ cursor: "pointer" }}
+                    >
                       <td>
                         <span style={{ fontWeight: 600 }}>{r.name}</span>
                         <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", marginLeft: 6 }}>{r.code}</span>
@@ -342,6 +358,7 @@ export default function InvestorAggregatesPage() {
                           key={`${r.rank}-${r.code}`}
                           title={r.name}
                           subtitle={r.code}
+                          onOpen={() => openDesk(r.code)}
                           highlights={[
                             { label: net0441Label, value: <span className={deskDirClass(net0441(r) ?? 0)}>{net0441Text(r)}</span> },
                             { label: "현재가", value: fmtNum(r.current_price) },
@@ -371,7 +388,19 @@ export default function InvestorAggregatesPage() {
                       ? liveRows.map((r) => (
                           /* 실응답 매핑: net_qty→기관계 순수량, current_price→현재가,
                              change→전일대비, change_pct→등락률, volume→환산하지 않은 거래량. */
-                          <tr key={`${r.rank}-${r.code}`}>
+                          <tr
+                            key={`${r.rank}-${r.code}`}
+                            tabIndex={0}
+                            onClick={() => openDesk(r.code)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                openDesk(r.code);
+                              }
+                            }}
+                            title="누르면 데스크에서 열립니다"
+                            style={{ cursor: "pointer" }}
+                          >
                             <td>
                               <span style={{ fontWeight: 600 }}>{r.name}</span>
                               <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", marginLeft: 6 }}>{r.code}</span>

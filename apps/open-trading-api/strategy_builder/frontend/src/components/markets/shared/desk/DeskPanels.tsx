@@ -435,7 +435,7 @@ function DeskWatchlistSidebarImpl({
               }}
             >
               {w.code}{w.exchange && items?.some(item => item.code === w.code && item.exchange !== w.exchange)
-                ? ` · ${usExchangeLabel(w.exchange) ?? w.exchange}` : ""} · {w.price == null ? "시세 없음" : presentation.price(w.price)}
+                ? ` · ${usExchangeLabel(w.exchange) ?? w.exchange}` : ""} · {w.price == null ? (w.quotePending ? "확인 중" : "시세 없음") : presentation.price(w.price)}
             </span>
             <DeskSparkline rate={w.rate} points={w.spark} domain={sparkDomain} />
             <span

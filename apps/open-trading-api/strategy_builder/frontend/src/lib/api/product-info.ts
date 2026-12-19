@@ -1,4 +1,5 @@
 import { apiGet } from "./client";
+import { registerWebSessionCache } from "./web-session";
 
 /**
  * 데스크 상품 정보 공용 클라이언트 — 국장·미장이 같은 응답을 쓴다.
@@ -139,21 +140,146 @@ export function toDeskProductInfo(raw: RawDeskProductInfo): DeskProductInfo {
   };
 }
 
-/** `GET /api/markets/product-info` — 국장·미장 공용 단일 상품 정보 조회. */
-export async function getDeskProductInfo(
+type ProductInfoOptions = {
+  productType?: DeskProductType;
+  refresh?: boolean;
+  signal?: AbortSignal;
+};
+
+type ProductInfoCacheEntry = { at: number; product: DeskProductInfo };
+type ProductInfoSharedRequest = {
+  controller: AbortController;
+  consumers: number;
+  finished: boolean;
+  promise: Promise<DeskProductInfo>;
+};
+
+const PRODUCT_INFO_CACHE_TTL_MS = 30_000;
+const productInfoCache = new Map<string, ProductInfoCacheEntry>();
+const productInfoInflight = new Map<string, ProductInfoSharedRequest>();
+
+registerWebSessionCache(() => {
+  productInfoCache.clear();
+  for (const request of productInfoInflight.values()) request.controller.abort();
+  productInfoInflight.clear();
+});
+
+function productInfoKey(market: "kr" | "us", symbol: string, options: ProductInfoOptions): string {
+  return `${market}:${symbol}:${options.productType ?? ""}`;
+}
+
+function abortError(): Error {
+  return typeof DOMException !== "undefined"
+    ? new DOMException("요청이 취소되었습니다", "AbortError")
+    : Object.assign(new Error("요청이 취소되었습니다"), { name: "AbortError" });
+}
+
+function requestDeskProductInfo(
   market: "kr" | "us",
   symbol: string,
-  options: {
-    productType?: DeskProductType;
-    refresh?: boolean;
-    signal?: AbortSignal;
-  } = {},
+  options: ProductInfoOptions,
+  signal?: AbortSignal,
 ): Promise<DeskProductInfo> {
   const params = new URLSearchParams({ market, symbol });
   if (options.productType) params.set("product_type", options.productType);
   if (options.refresh) params.set("refresh", "1");
-  const raw = await apiGet<RawDeskProductInfo>(`/api/markets/product-info?${params}`, {
-    ...(options.signal ? { signal: options.signal } : {}),
+  return apiGet<RawDeskProductInfo>(`/api/markets/product-info?${params}`, {
+    ...(signal ? { signal } : {}),
+  }).then(toDeskProductInfo);
+}
+
+function startSharedProductInfo(
+  key: string,
+  market: "kr" | "us",
+  symbol: string,
+  options: ProductInfoOptions,
+): ProductInfoSharedRequest {
+  const controller = new AbortController();
+  let entry!: ProductInfoSharedRequest;
+  const request = requestDeskProductInfo(market, symbol, options, controller.signal);
+  const promise = request.then((product) => {
+    if (!controller.signal.aborted) {
+      productInfoCache.set(key, { at: Date.now(), product });
+    }
+    return product;
+  }).finally(() => {
+    entry.finished = true;
+    if (productInfoInflight.get(key) === entry) productInfoInflight.delete(key);
   });
-  return toDeskProductInfo(raw);
+  entry = { controller, consumers: 0, finished: false, promise };
+  productInfoInflight.set(key, entry);
+  return entry;
+}
+
+function consumeSharedProductInfo(
+  key: string,
+  entry: ProductInfoSharedRequest,
+  signal?: AbortSignal,
+): Promise<DeskProductInfo> {
+  entry.consumers += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    entry.consumers -= 1;
+    if (entry.consumers <= 0 && !entry.finished) {
+      if (productInfoInflight.get(key) === entry) productInfoInflight.delete(key);
+      entry.controller.abort();
+    }
+  };
+  if (!signal) {
+    return entry.promise.then(
+      (product) => { release(); return product; },
+      (error) => { release(); throw error; },
+    );
+  }
+  if (signal.aborted) {
+    release();
+    return Promise.reject(abortError());
+  }
+  return new Promise<DeskProductInfo>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      release();
+      reject(abortError());
+    };
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (product) => {
+        if (released) return;
+        cleanup();
+        release();
+        resolve(product);
+      },
+      (error) => {
+        if (released) return;
+        cleanup();
+        release();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** `GET /api/markets/product-info` — 국장·미장 공용 단일 상품 정보 조회.
+ * 같은 키의 동시 호출은 하나의 in-flight GET을 공유하고 짧게 캐시한다.
+ * refresh=true는 항상 새로 조회해 캐시를 갱신한다. */
+export async function getDeskProductInfo(
+  market: "kr" | "us",
+  symbol: string,
+  options: ProductInfoOptions = {},
+): Promise<DeskProductInfo> {
+  if (options.signal?.aborted) throw abortError();
+  const key = productInfoKey(market, symbol, options);
+  if (options.refresh) {
+    const product = await requestDeskProductInfo(market, symbol, options, options.signal);
+    if (!options.signal?.aborted) productInfoCache.set(key, { at: Date.now(), product });
+    return product;
+  }
+  const cached = productInfoCache.get(key);
+  if (cached && Date.now() - cached.at < PRODUCT_INFO_CACHE_TTL_MS) return cached.product;
+  let shared = productInfoInflight.get(key);
+  if (!shared || shared.finished) shared = startSharedProductInfo(key, market, symbol, options);
+  return consumeSharedProductInfo(key, shared, options.signal);
 }

@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   domesticVenueFor,
+  orderSubmissionTypeReason,
   overseasOrderExchangeForRoute,
   usRouteAt,
 } from "./DeskTradePanel";
@@ -230,4 +231,67 @@ test("미장도 상품군 판정 전에는 같은 공용 확인 중 카드만 �
   assert.match(html, /data-testid="order-ticket-product-pending"/);
   assert.match(html, /상품군 확인 중입니다/);
   assert.doesNotMatch(html, /<button|주문 전송|주문 점검/);
+});
+
+
+test("P2-1 holiday supported_order_types=[] reports holiday/block reason before order-type error and still blocks submit", () => {
+  const disabled = orderSubmissionTypeReason({
+    market: "us", priceType: "limit", supportedOrderTypes: [], disabledReason: "미국 거래일 기준 주말 휴장",
+    blockReason: null, venueTypeInvalid: false,
+  });
+  assert.equal(disabled, "미국 거래일 기준 주말 휴장");
+  assert.doesNotMatch(disabled ?? "", /주문유형/);
+  const blocked = orderSubmissionTypeReason({
+    market: "kr", priceType: "limit", supportedOrderTypes: [], disabledReason: null,
+    blockReason: "session_unavailable", venueTypeInvalid: false,
+  });
+  assert.equal(blocked, "현재 거래 시간에는 주문할 수 없습니다.");
+  const defaultBlocked = orderSubmissionTypeReason({
+    market: "us", priceType: "limit", supportedOrderTypes: [], disabledReason: null,
+    blockReason: null, venueTypeInvalid: false,
+  });
+  assert.equal(defaultBlocked, "현재 주문 가능한 시간이 아닙니다");
+  // Real order-type mismatch (when order types are available) still keeps its message.
+  assert.equal(orderSubmissionTypeReason({
+    market: "kr", priceType: "market", supportedOrderTypes: ["limit"], disabledReason: null,
+    blockReason: null, venueTypeInvalid: false,
+  }), "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요");
+});
+
+test("P2-1 order panel renders holiday reason without order-type error and never freezes 주문 가능 on 확인 중", () => {
+  const base = {
+    orderProductPending: false, orderProductError: null, orderUnsupported: false, symbolUnconfirmed: false,
+    market: "us", provider: "kis", providerLabel: "한국투자증권", routeLabel: "미국 주문",
+    estimatedAmount: 0, effectivePrice: 0, displayBuyable: null, maxQuantity: 0,
+    transmissionVenue: "", sessionPolicy: null, liveConsentRequired: false, accountPending: false,
+    resultLocked: false, resultUnlockPending: false, checkingOrders: false,
+    state: {
+      side: "BUY", priceType: "limit", quantity: "1", price: "100", dryRun: true, confirmLive: false,
+      buyableLoading: false, buyableError: null as string | null, orderCapability: null, usReference: null,
+    },
+  };
+  const render = (override: Record<string, unknown>) => renderToStaticMarkup(createElement(DeskTradePanel, {
+    presentation: US_PRESENTATION,
+    controller: { ...base, ...override } as unknown as Parameters<typeof DeskTradePanel>[0]["controller"],
+  }));
+  const weekend = render({
+    supportedOrderTypes: [], disabledReason: "미국 거래일 기준 주말 휴장",
+    submitDisabledReason: "미국 거래일 기준 주말 휴장", quantityPending: true, buyableEligible: false,
+  });
+  assert.doesNotMatch(weekend, /현재 주문유형을 사용할 수 없습니다/);
+  assert.match(weekend, /미국 거래일 기준 주말 휴장/);
+  assert.match(weekend, /주문 가능<\/span><span[^>]*>주문 불가<\/span>/);
+  assert.match(weekend, /disabled=""/);
+  const failed = render({
+    supportedOrderTypes: ["limit"], disabledReason: null, submitDisabledReason: null,
+    quantityPending: true, buyableEligible: true,
+    state: { ...base.state, buyableError: "매수 가능 수량 조회 실패" },
+  });
+  assert.match(failed, /주문 가능<\/span><span[^>]*>조회 실패<\/span>/);
+  const ineligible = render({
+    supportedOrderTypes: ["limit"], disabledReason: null, submitDisabledReason: null,
+    quantityPending: true, buyableEligible: false,
+  });
+  assert.match(ineligible, /주문 가능<\/span><span[^>]*>—<\/span>/);
+  assert.doesNotMatch(ineligible, /주문 가능<\/span><span[^>]*>확인 중/);
 });

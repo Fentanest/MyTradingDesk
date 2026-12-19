@@ -10,6 +10,19 @@
 import type { DeskProductType } from "@/lib/api/product-info";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 
+/** URL ?code=/?symbol= 에서 초기 종목을 읽는다 — code 우선, symbol 호환. */
+export function resolveDeskQueryCode(query: {
+  code?: string | string[];
+  symbol?: string | string[];
+}): string {
+  const pick = (value?: string | string[]): string => {
+    if (typeof value === "string") return value.trim();
+    if (Array.isArray(value)) return value.find((item): item is string => typeof item === "string" && item.trim() !== "")?.trim() ?? "";
+    return "";
+  };
+  return pick(query.code) || pick(query.symbol);
+}
+
 /** `KR` 12자리 채권 표준코드 */
 const KR_BOND_CODE = /^KR[0-9A-Z]{10}$/;
 /** 국내 선물·옵션 6~9자리 영숫자(명시 상품군일 때) */

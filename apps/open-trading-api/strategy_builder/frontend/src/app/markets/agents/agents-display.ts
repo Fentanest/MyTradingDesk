@@ -2,7 +2,10 @@ import type {
   TradingAgentsAlphaQuotaResponse,
   TradingAgentsModelOption,
   TradingAgentsProviderMeta,
+  TradingAgentsRun,
   TradingAgentsRunMessage,
+  TradingAgentsRunRequest,
+  TradingAgentsRunSummary,
 } from "@/lib/api/trading-agents";
 import { formatKstTimestamp, formatNumber } from "@/generated/frontend-shared/utils/desk-format";
 
@@ -50,6 +53,57 @@ export const AGENT_STATUS_META: Record<string, { label: string; tone: StatusTone
   in_progress: { label: "진행 중", tone: "active" },
   completed: { label: "완료", tone: "ok" },
 };
+
+/** 종료된 실행(cancelled/failed)에 남은 in_progress 는 활성 배지가 아니라 중단됨으로 표시한다. */
+export function effectiveAgentStatus(runStatus: string, agentStatus: string): { label: string; tone: StatusTone } {
+  if ((runStatus === "cancelled" || runStatus === "failed") && agentStatus === "in_progress") {
+    return { label: "중단됨", tone: runStatus === "failed" ? "fail" : "idle" };
+  }
+  return AGENT_STATUS_META[agentStatus] ?? { label: agentStatus, tone: "idle" };
+}
+
+const SUMMARY_NULL_CLEARS_FIELDS = new Set(["queue_position", "current_report_section"]);
+
+/** 최신 요약의 상태·큐는 유지하되, 요약의 null/undefined 가 상세의 유효 필드를 지우지 않는다. */
+export function mergeSelectedRun(
+  summary: TradingAgentsRunSummary | null | undefined,
+  detail: TradingAgentsRun | null | undefined,
+): TradingAgentsRun | null {
+  if (!summary) return null;
+  const base = detail && detail.run_id === summary.run_id ? detail : null;
+  if (!base) return summary as TradingAgentsRun;
+  const merged: Record<string, unknown> = { ...(base as unknown as Record<string, unknown>), ...(summary as unknown as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(summary as unknown as Record<string, unknown>)) {
+    if (value == null && !SUMMARY_NULL_CLEARS_FIELDS.has(key)) {
+      const previous = (base as unknown as Record<string, unknown>)[key];
+      if (previous !== undefined) merged[key] = previous;
+    }
+  }
+  return merged as unknown as TradingAgentsRun;
+}
+
+type RunRequestWithLegacyModels = TradingAgentsRunRequest & {
+  quick_think_llm?: string | null;
+  deep_think_llm?: string | null;
+};
+
+/** 실행 기록의 사용 모델 표기 — 옛 키(quick_think_llm/deep_think_llm)도 안전하게 읽는다. */
+export function formatRunModels(
+  request: RunRequestWithLegacyModels | null | undefined,
+  providers: readonly TradingAgentsProviderMeta[] | null | undefined,
+  detailLoaded: boolean,
+): string {
+  if (!detailLoaded) return "—";
+  const rec = (request ?? null) as Record<string, unknown> | null;
+  const text = (value: unknown) => typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+  const providerId = text(rec?.llm_provider);
+  const provider = providerId ? (providers ?? []).find((item) => item.provider === providerId) : undefined;
+  const providerText = provider ? providerLabel(provider) : providerId;
+  const quick = text(rec?.quick_model) ?? text(rec?.quick_think_llm);
+  const deep = text(rec?.deep_model) ?? text(rec?.deep_think_llm);
+  if (!providerText && !quick && !deep) return "기록 없음";
+  return `${providerText ?? "—"} · ${quick ?? "—"} / ${deep ?? "—"}`;
+}
 
 /** 자료 수집 원천별 상태. 알 수 없는 값은 실패로 숨기지 않고 「확인 필요」로 둔다. */
 export function sourceStatusMeta(status: string): { label: string; tone: StatusTone } {

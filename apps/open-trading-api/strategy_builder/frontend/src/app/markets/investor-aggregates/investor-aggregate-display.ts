@@ -32,3 +32,9 @@ export function aggregate0441TableRows<T>(
   if (!section.available || !table || table.available === false || !Array.isArray(table.rows)) return "failed";
   return table.rows;
 }
+
+
+/** 투자자 집계 표의 종목 행 → 데스크 직접 진입 경로. */
+export function investorAggregateDeskHref(code: string): string {
+  return `/markets?symbol=${encodeURIComponent(code.trim())}`;
+}

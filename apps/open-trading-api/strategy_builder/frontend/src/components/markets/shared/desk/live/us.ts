@@ -559,9 +559,13 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if ((detail?.fields.w52_low ?? 0) > 0) rows.push({ label: "52주 최저", value: usdPrice(detail?.fields.w52_low ?? 0), tone: "ds-down" });
   if ((detail?.fields.per ?? 0) !== 0) rows.push({ label: "PER", value: (detail?.fields.per ?? 0).toFixed(2) });
   if ((detail?.fields.eps ?? 0) !== 0) rows.push({ label: "EPS", value: usdPrice(detail?.fields.eps ?? 0) });
-  if (rows.length === 0) throw new Error("표시할 요약 항목이 없습니다");
+  const detailPrice = detail?.fields.price;
+  const displayFallbackPrice = typeof detailPrice === "number" && Number.isFinite(detailPrice) && detailPrice > 0
+    ? { code: symbol, price: detailPrice, source: "ls-detail" as const }
+    : null;
+  if (rows.length === 0 && !displayFallbackPrice) throw new Error("표시할 요약 항목이 없습니다");
   return {
-    overlay: { hero: { rows } },
+    overlay: { hero: { rows }, displayFallbackPrice },
     partialNote: detail
       ? undefined
       : "일부 종목 정보를 불러올 수 없습니다.",

@@ -25,6 +25,21 @@ export async function saveChartCachePolicy(policy: ChartCachePolicy) {
 
 const byteFormat = new Intl.NumberFormat("ko-KR");
 
+/** 원시 바이트를 사람이 읽기 쉬운 단위로 표시한다(1024 기준, 1024 미만은 B). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes)) return "—";
+  const value = Math.max(0, bytes);
+  if (value < 1024) return `${Math.round(value)} B`;
+  const units = ["KB", "MB", "GB", "TB", "PB"];
+  let scaled = value / 1024;
+  let unit = 0;
+  while (scaled >= 1024 && unit < units.length - 1) {
+    scaled /= 1024;
+    unit += 1;
+  }
+  return `${scaled.toFixed(1)} ${units[unit]}`;
+}
+
 export function ChartCacheUsage({ status, unavailable }: {
   status: ChartCacheSettings["status"];
   unavailable: boolean;
@@ -37,7 +52,7 @@ export function ChartCacheUsage({ status, unavailable }: {
           .map(([label, value]) => (
             <div key={label}>
               <dt className="ds-caption">{label}</dt>
-              <dd className="ds-data-md" style={{ margin: 0 }}>{byteFormat.format(value)} B</dd>
+              <dd className="ds-data-md" style={{ margin: 0 }} title={`${byteFormat.format(value)} B`}>{formatBytes(value)}</dd>
             </div>
           ))}
       </dl>

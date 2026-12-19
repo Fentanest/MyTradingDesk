@@ -19,11 +19,12 @@ export function deskSummary(
     ];
   } else if (closed) {
     const quote = closedQuote;
+    const detailOnly = quote?.source === 'detail_fallback';
     tiles = [
-      { label: quote?.source === 'daily_close' ? '마지막 정규장 종가' : '마지막 가격', value: quote ? price(quote.price) : '―' },
+      { label: detailOnly ? '상세 조회 가격' : quote?.source === 'daily_close' ? '마지막 정규장 종가' : '마지막 가격', value: quote ? price(quote.price) : '―' },
       { label: '전일 대비', value: quote?.change == null ? '―' : price(quote.change) },
       { label: '등락률', value: quote?.changeRate == null ? '―' : `${quote.changeRate.toFixed(2)}%` },
-      { label: '장 마감', value: quote?.priceDate ?? '종가 미수신' },
+      { label: detailOnly ? '시세 기준' : '장 마감', value: detailOnly ? '종목 상세' : quote?.priceDate ?? '종가 미수신' },
     ];
   } else if (timeframe === 'D' && !tiles?.length && overlay.candles?.length) {
     const bar = overlay.candles.at(-1)!;
@@ -34,6 +35,13 @@ export function deskSummary(
       { label: '저가 · 일봉', value: price(bar.low), tone: 'ds-down' },
       { label: provisional ? '거래량 · 일봉 (잠정)' : '거래량 · 일봉', value: quantity(bar.volume) },
     ] as DeskTile[];
+  } else if (!tiles?.length && closedQuote?.source === 'detail_fallback') {
+    tiles = [
+      { label: '상세 조회 가격', value: price(closedQuote.price) },
+      { label: '전일 대비', value: '―' },
+      { label: '등락률', value: '―' },
+      { label: '시세 기준', value: '종목 상세' },
+    ];
   }
   const facts = overlay.stockInfo?.facts.filter(fact =>
     ['시가총액', 'PER(TTM)', 'EPS(TTM)', '52주 최고', '52주 최저'].includes(fact.label));

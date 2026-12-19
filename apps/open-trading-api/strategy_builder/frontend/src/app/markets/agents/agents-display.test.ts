@@ -8,7 +8,10 @@ import {
   createFlightGate,
   statusCountText,
   defaultProvider,
+  effectiveAgentStatus,
   formatAgentTicker,
+  formatRunModels,
+  mergeSelectedRun,
   formatRunTime,
   messageContentText,
   formatRunTime as formatMessageTime,
@@ -304,4 +307,47 @@ test("report summaries remove Markdown before applying the excerpt limit", () =>
   assert.equal(reportSummary("_Hold_**Buy**"), "HoldBuy");
   assert.equal(reportSummary("지표 rsi_14_value 와 max_drawdown 유지"), "지표 rsi_14_value 와 max_drawdown 유지");
   assert.equal(reportSummary("**" + "가".repeat(241) + "**"), "가".repeat(240) + "…");
+});
+
+
+test("P3-2 cancelled/failed in_progress agents show 중단됨 instead of active 진행 중", () => {
+  assert.deepEqual(effectiveAgentStatus("cancelled", "in_progress"), { label: "중단됨", tone: "idle" });
+  assert.deepEqual(effectiveAgentStatus("failed", "in_progress"), { label: "중단됨", tone: "fail" });
+  assert.deepEqual(effectiveAgentStatus("running", "in_progress"), { label: "진행 중", tone: "active" });
+  assert.deepEqual(effectiveAgentStatus("completed", "completed"), { label: "완료", tone: "ok" });
+});
+
+test("P3-2 selected summary merge keeps detail timestamps/request/context while refreshing status and queue", () => {
+  const detail = {
+    run_id: "r1", status: "running", ticker: "005930", created_at: "2026-12-18T01:00:00Z",
+    started_at: "2026-12-18T01:01:00Z", completed_at: "2026-12-18T01:05:00Z",
+    request: { ticker: "005930", quick_model: "q", deep_model: "d", llm_provider: "qwen" },
+    context_bundle_status: "ok", context_bundle_source_status: { news: "ok" },
+    messages: [{ type: "시스템", content: "restored" }],
+  } as never;
+  const summary = {
+    run_id: "r1", status: "completed", ticker: "005930", created_at: null,
+    started_at: null, completed_at: null, queue_position: null, request: null,
+    context_bundle_status: null, agent_status: { "뉴스 분석가": "completed" },
+  } as never;
+  const merged = mergeSelectedRun(summary, detail)!;
+  assert.equal(merged.status, "completed");
+  assert.equal(merged.queue_position, null);
+  assert.equal(merged.created_at, "2026-12-18T01:00:00Z");
+  assert.equal(merged.started_at, "2026-12-18T01:01:00Z");
+  assert.equal(merged.completed_at, "2026-12-18T01:05:00Z");
+  assert.deepEqual(merged.request, { ticker: "005930", quick_model: "q", deep_model: "d", llm_provider: "qwen" });
+  assert.equal(merged.context_bundle_status, "ok");
+  assert.deepEqual(merged.context_bundle_source_status, { news: "ok" });
+  assert.deepEqual(merged.messages, [{ type: "시스템", content: "restored" }]);
+  assert.equal(mergeSelectedRun(null, detail), null);
+});
+
+test("P3-2 run model formatting reads modern and legacy keys and treats restored-only records as 기록 없음", () => {
+  const providers = [{ provider: "qwen", label: "Qwen", models: { quick: [], deep: [] } }] as never;
+  assert.equal(formatRunModels(null, providers, false), "—");
+  assert.equal(formatRunModels(null, providers, true), "기록 없음");
+  assert.equal(formatRunModels({ ticker: "005930", analysis_date: "2026-12-18", analysts: [] } as never, providers, true), "기록 없음");
+  assert.equal(formatRunModels({ llm_provider: "qwen", quick_model: "q1", deep_model: "d1" } as never, providers, true), "Qwen (해외) · q1 / d1");
+  assert.equal(formatRunModels({ quick_think_llm: "q0", deep_think_llm: "d0" } as never, providers, true), "— · q0 / d0");
 });

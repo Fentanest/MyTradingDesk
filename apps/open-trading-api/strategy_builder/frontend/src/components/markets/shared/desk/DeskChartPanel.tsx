@@ -1402,41 +1402,42 @@ function DeskChartPanelImpl({
       background: TV.bg, border: `1px solid ${TV.border}`,
       borderRadius: "var(--ds-radius-lg)", overflow: "hidden",
     }}>
-      <div style={{
-        display: "flex", alignItems: "center", gap: 8, rowGap: 4, flexWrap: "wrap", flexShrink: 0,
-        padding: "8px 12px", background: TV.panel, borderBottom: `1px solid ${TV.border}`,
+      <div className="ds-desk-chart-toolbar" style={{
+        background: TV.panel, borderBottom: `1px solid ${TV.border}`,
       }}>
-        <span style={{ color: TV.text, fontWeight: 700, fontSize: 13 }}>{instrument.code}</span>
-        <span style={{ color: TV.muted, fontSize: 12 }}>
+        <span className="ds-desk-chart-code" style={{ color: TV.text, fontWeight: 700, fontSize: 13, flex: "none" }}>{instrument.code}</span>
+        <span className="ds-desk-chart-axis" style={{ color: TV.muted, fontSize: 12 }}>
           · {axisText} · {DESK_TIMEFRAMES.find((t) => t.id === timeframe)?.label ?? timeframe}
         </span>
-        <span style={{ width: 1, height: 16, background: TV.border, margin: "0 4px" }} />
-        {/* 분봉 1/3/5/10/15/30/60 */}
-        {DESK_TIMEFRAMES.filter((t) => t.group === "분").map((tf) => (
-          <button
-            key={tf.id}
-            data-desk-timeframe-option={tf.id}
-            onClick={() => onTimeframeChange?.(tf.id)}
-            style={{
-            background: tf.id === timeframe ? TV.chipBg : "transparent",
-            color: tf.id === timeframe ? TV.text : TV.muted,
-            border: "none", borderRadius: 4, padding: "3px 7px", fontSize: 12, cursor: "pointer",
-          }}>{tf.label}</button>
-        ))}
-        <span style={{ color: TV.muted, fontSize: 11, marginLeft: -2 }}>분</span>
-        <span style={{ width: 1, height: 16, background: TV.border, margin: "0 4px" }} />
-        {/* 기간 일/주/월/년 */}
-        {DESK_TIMEFRAMES.filter((t) => t.group === "기간").map((tf) => (
-          <button
-            key={tf.id}
-            data-desk-timeframe-option={tf.id}
-            onClick={() => onTimeframeChange?.(tf.id)}
-            style={{
-            background: tf.id === timeframe ? TV.chipBg : "transparent",
-            color: tf.id === timeframe ? TV.text : TV.muted,
-            border: "none", borderRadius: 4, padding: "3px 9px", fontSize: 12, cursor: "pointer",
-          }}>{tf.label}</button>
-        ))}
+        <div className="ds-desk-chart-timeframes">
+          <span style={{ width: 1, height: 16, background: TV.border, margin: "0 4px" }} />
+          {/* 분봉 1/3/5/10/15/30/60 */}
+          {DESK_TIMEFRAMES.filter((t) => t.group === "분").map((tf) => (
+            <button
+              key={tf.id}
+              data-desk-timeframe-option={tf.id}
+              onClick={() => onTimeframeChange?.(tf.id)}
+              style={{
+              background: tf.id === timeframe ? TV.chipBg : "transparent",
+              color: tf.id === timeframe ? TV.text : TV.muted,
+              border: "none", borderRadius: 4, padding: "3px 7px", fontSize: 12, cursor: "pointer",
+            }}>{tf.label}</button>
+          ))}
+          <span style={{ color: TV.muted, fontSize: 11, marginLeft: -2 }}>분</span>
+          <span style={{ width: 1, height: 16, background: TV.border, margin: "0 4px" }} />
+          {/* 기간 일/주/월/년 */}
+          {DESK_TIMEFRAMES.filter((t) => t.group === "기간").map((tf) => (
+            <button
+              key={tf.id}
+              data-desk-timeframe-option={tf.id}
+              onClick={() => onTimeframeChange?.(tf.id)}
+              style={{
+              background: tf.id === timeframe ? TV.chipBg : "transparent",
+              color: tf.id === timeframe ? TV.text : TV.muted,
+              border: "none", borderRadius: 4, padding: "3px 9px", fontSize: 12, cursor: "pointer",
+            }}>{tf.label}</button>
+          ))}
+        </div>
         <div style={{ flex: 1, minWidth: 0 }} />
         {/* 최근 N봉만 표시 — Enter/blur 로 확정, 빈 값이면 전체 표시.
             차트를 직접 줌하면 이 입력도 현재 보이는 봉 수로 따라온다. */}
