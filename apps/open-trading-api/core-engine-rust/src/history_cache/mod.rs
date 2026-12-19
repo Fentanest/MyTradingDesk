@@ -1718,6 +1718,33 @@ pub async fn api_with_retained(
     if input.retained_snapshot.is_some() {
         return traded_snapshot::authorized(&state.data_root, &headers, &input);
     }
+    let regular_close = headers.get("x-mtd-window-purpose")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("regular-close"));
+    if regular_close {
+        let number = |name: &str| headers.get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let window = after_window::WindowInput {
+            key: input.key, from: input.from, to: input.to, as_of: input.as_of,
+            min_bars: input.min_bars, window_start: "153000".into(), window_end: "153100".into(),
+        };
+        let options = after_window::ReadOptions {
+            max_pages: number("x-mtd-window-max-pages").unwrap_or(3).clamp(1, 3) as usize,
+            retry_transient: true,
+            skip_observation: true,
+        };
+        let budget = std::time::Duration::from_millis(
+            number("x-mtd-window-budget-ms").unwrap_or(1500).clamp(1, 1500));
+        let provider = provider::BrokerProvider {
+            http: provider::PAGE_HTTP.clone(),
+            gateway: state.gateway_internal_url.clone(),
+            coordinator: None,
+            deadline: Some(tokio::time::Instant::now() + budget),
+        };
+        return after_window::read_with_options(&state.data_root, &window, &provider, options).await
+            .map(Json).map_err(|_| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid regular close window request"}))));
+    }
     api(State(state), Json(input)).await
 }
 

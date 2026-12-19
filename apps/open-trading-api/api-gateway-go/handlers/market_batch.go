@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -39,6 +41,9 @@ func marketBatchPrices(d *Deps) fiber.Handler {
 		}
 		if len(codes) > batchPriceMaxCodes {
 			return errJSON(c, fiber.StatusBadRequest, fmt.Sprintf("up to %d codes per request", batchPriceMaxCodes))
+		}
+		if strings.EqualFold(strings.TrimSpace(c.Query("include_stale")), "true") {
+			return marketBatchLastKnownPrices(c, d, codes, market)
 		}
 
 		maxQuoteAge := parseBatchQuoteMaxAge(c.Query("max_age_ms"))
@@ -218,4 +223,145 @@ func parseBatchStockCodes(raw string) []string {
 		codes = append(codes, code)
 	}
 	return codes
+}
+
+// include_stale=true is display-only. The legacy batch path above remains
+// untouched; this branch uses the shared last-known/projection-close reader
+// with explicit axis validation and the same request budget as the realtime
+// last-known route.
+func marketBatchLastKnownPrices(c *fiber.Ctx, d *Deps, codes []string, marketRaw string) error {
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	market, axis, ok := lastKnownRequestAxis(c)
+	if !ok {
+		return errJSON(c, fiber.StatusBadRequest, "include_stale requires one explicit supported market axis")
+	}
+	storedOnly := strings.EqualFold(strings.TrimSpace(c.Query("stored_only")), "true")
+	quotes := map[string]marketdata.Quote{}
+	route := realtimeRead{market: market, venue: axis, session: lastKnownUSSession(market, axis), busVenue: axis}
+	readError := false
+	if !storedOnly && d != nil && d.MarketData != nil {
+		var err error
+		route, err = realtimeRoute(c.UserContext(), d, market, axis, lastKnownUSSession(market, axis), codes)
+		if err == nil {
+			quotes, err = route.quotes(c.UserContext(), d.MarketData)
+		}
+		readError = err != nil
+	}
+	stored, storeErr := lastKnownRequestRecords(d, market, codes, lastKnownPriceAxes(market), "trade")
+	lookupContext, cancel := context.WithTimeout(c.UserContext(), 8*time.Second)
+	defer cancel()
+	lookupContext = context.WithValue(lookupContext, lastKnownClosingReadsKey{}, &lastKnownClosingReads{codes: codes, records: map[int64]map[string]map[string]marketdata.LastKnownRecord{}, errors: map[int64]error{}})
+	now := lastKnownNow(d)
+	out := make([]lastKnownPriceDTO, len(codes))
+	var wg sync.WaitGroup
+	for i, code := range codes {
+		wg.Add(1)
+		go func(i int, code string) {
+			defer wg.Done()
+			out[i] = selectLastKnownPriceFromRecords(lookupContext, d, market, axis, code, quotes[code], now, stored[strings.ToUpper(code)], storeErr, !storedOnly)
+		}(i, code)
+	}
+	wg.Wait()
+	prices := make([]fiber.Map, 0, len(codes))
+	missing := make([]string, 0)
+	available := false
+	failed := false
+	for i := range out {
+		value := &out[i]
+		value.QueryFailed = readError || value.QueryFailed
+		failed = failed || value.QueryFailed
+		if value.Price == nil {
+			missing = append(missing, codes[i])
+		} else {
+			available = true
+		}
+		prices = append(prices, lastKnownBatchPriceRow(value, market))
+	}
+	result := fiber.Map{
+		"market":          marketRaw,
+		"quote_axis":      axis,
+		"requested_count": len(codes),
+		"count":           len(prices),
+		"prices":          prices,
+		"source":          "ls-last-known",
+		"display_only":    true,
+		"query_failed":    failed,
+	}
+	if len(missing) > 0 {
+		result["unavailable"] = !available
+		result["missing_codes"] = missing
+		result["unavailable_reason"] = "requested axis value is unavailable"
+	}
+	if failed && !available {
+		c.Status(fiber.StatusBadGateway)
+	}
+	return c.JSON(successEnvelope(batchPriceTRID, result))
+}
+
+func lastKnownBatchPriceRow(value *lastKnownPriceDTO, market string) fiber.Map {
+	row := fiber.Map{
+		"stock_code":          value.Symbol,
+		"stock_name":          "",
+		"market":              market,
+		"price":               nil,
+		"change":              nil,
+		"change_rate":         nil,
+		"open":                nil,
+		"high":                nil,
+		"low":                 nil,
+		"volume":              nil,
+		"turnover":            nil,
+		"previous_close":      nil,
+		"previous_close_date": value.PreviousCloseDate,
+		"ask_price":           nil,
+		"bid_price":           nil,
+		"w52_high":            nil,
+		"w52_low":             nil,
+		"source":              value.Source,
+		"quote_axis":          value.QuoteAxis,
+		"kind":                value.Kind,
+		"price_date":          value.PriceDate,
+		"quoted_at":           value.QuotedAt,
+		"observed_at":         value.ObservedAt,
+		"durable_at":          value.DurableAt,
+		"stale_reason":        value.StaleReason,
+		"daily_close_reason":  value.DailyCloseReason,
+		"display_only":        true,
+		"unavailable":         value.Price == nil,
+		"query_failed":        value.QueryFailed,
+	}
+	round := func(v *float64) any {
+		if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) {
+			return nil
+		}
+		return int(math.Round(*v))
+	}
+	if value.Price != nil {
+		row["price"] = round(value.Price)
+	}
+	if value.Change != nil {
+		row["change"] = round(value.Change)
+	}
+	if value.ChangePct != nil {
+		row["change_rate"] = *value.ChangePct
+	}
+	if value.Open != nil {
+		row["open"] = round(value.Open)
+	}
+	if value.High != nil {
+		row["high"] = round(value.High)
+	}
+	if value.Low != nil {
+		row["low"] = round(value.Low)
+	}
+	if value.Volume != nil {
+		row["volume"] = round(value.Volume)
+	}
+	if value.PreviousClose != nil {
+		row["previous_close"] = round(value.PreviousClose)
+	}
+	if value.Strength != nil {
+		row["strength"] = *value.Strength
+	}
+	return row
 }

@@ -30,6 +30,8 @@ var chartSeriesPolicies = map[string]chartSeriesPolicy{
 		session: func(at time.Time) string { return string(ussession.At(at).Code) }},
 }
 
+type chartAllowOutsideRangeKey struct{}
+
 type chartSeriesRequest struct {
 	Key                chartCacheKey             `json:"key"`
 	From               string                    `json:"from"`
@@ -282,7 +284,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 			date, future = policy.minuteDate(at), c.Ts > verifyNow.Unix()
 		}
 		// Desk days/to are resolved by core; the transport from/to are placeholders.
-		if c.Ts <= previous || future || (in.Desk == nil && (date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe))) ||
+		if c.Ts <= previous || future || (in.Desk == nil && ctx.Value(chartAllowOutsideRangeKey{}) == nil && (date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe))) ||
 			(policy.session != nil && minute && in.Key.Session != "all" && policy.session(at) != in.Key.Session) ||
 			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
 			c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Volume < 0 ||

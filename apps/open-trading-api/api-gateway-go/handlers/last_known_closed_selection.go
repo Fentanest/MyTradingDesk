@@ -89,6 +89,9 @@ func lastKnownOwnClosedValue(q lastKnownPriceDTO, market, axis string, s lastKno
 	if q.PriceDate != s.end.In(lastKnownMarketLocation(market)).Format("2006-01-02") {
 		return false
 	}
+	if q.Source == "daily_close" {
+		return true
+	}
 	stamp := q.QuotedAt
 	if q.BasisStart != nil {
 		stamp = q.BasisStart

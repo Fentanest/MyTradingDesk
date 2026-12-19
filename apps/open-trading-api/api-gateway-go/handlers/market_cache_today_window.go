@@ -6,8 +6,73 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
+
+// A confirmed Korean holiday must not query the holiday date itself or start a
+// provider continuation for it. Only a positively confirmed closed day with a
+// confirmed open prior day is redirected to that prior trading day's window.
+func closedTodayPreviousKRTradingDate(d *Deps, session string, now time.Time) string {
+	if d == nil {
+		return ""
+	}
+	var reader LiveCalendarReader
+	if d.OrderAuthority != nil && d.OrderAuthority.Calendar != nil {
+		reader = d.OrderAuthority.Calendar
+	} else if d.MarketCalendar != nil {
+		reader = d.MarketCalendar
+	} else if d.WTSCalendar != nil {
+		reader = d.WTSCalendar
+	} else {
+		reader = wtsCalendarForDeps(d)
+	}
+	if reader == nil {
+		return ""
+	}
+	real := now.In(kstZone)
+	today := real.Format("2006-01-02")
+	venues := []string{"krx"}
+	switch session {
+	case "NX":
+		venues = []string{"nxt"}
+	case "UN":
+		venues = []string{"krx", "nxt"}
+	}
+	for _, venue := range venues {
+		entry, err := reader.MarketLiveEntry("kr", venue, strings.ReplaceAll(today, "-", ""))
+		if err != nil {
+			return ""
+		}
+		open, known := projectionEntryOpen(entry)
+		if !known || open {
+			return ""
+		}
+	}
+	for step := 1; step <= 31; step++ {
+		day := real.AddDate(0, 0, -step)
+		date := day.Format("2006-01-02")
+		allOpen := true
+		for _, venue := range venues {
+			entry, err := reader.MarketLiveEntry("kr", venue, day.Format("20060102"))
+			if err != nil {
+				return ""
+			}
+			open, known := projectionEntryOpen(entry)
+			if !known {
+				return ""
+			}
+			if !open {
+				allOpen = false
+				break
+			}
+		}
+		if allOpen {
+			return date
+		}
+	}
+	return ""
+}
 
 func cacheTodayWindows(d *Deps, session string, now time.Time) ([]todayWindow, string) {
 	contract, err := loadSlotContract()

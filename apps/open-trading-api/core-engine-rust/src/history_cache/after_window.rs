@@ -52,7 +52,28 @@ fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64, until: i64) -> Option
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReadOptions {
+    pub max_pages: usize,
+    pub retry_transient: bool,
+    pub skip_observation: bool,
+}
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self { max_pages: provider::MAX_CALLS, retry_transient: false, skip_observation: false }
+    }
+}
+
 pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::BrokerProvider) -> Result<Response> {
+    read_with_options(root, input, provider, ReadOptions::default()).await
+}
+
+pub(super) async fn read_with_options(
+    root: &str,
+    input: &WindowInput,
+    provider: &provider::BrokerProvider,
+    options: ReadOptions,
+) -> Result<Response> {
     let key = &input.key;
     key.validate()?;
     if key.market != "kr" || key.axis != "J" || key.timeframe != "30m" || key.index() || key.adjusted
@@ -80,13 +101,21 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     let _pin = segments::pin(root, &native_key)?;
     let scope = window_observation::Scope { key: native_key.clone(), day, lo, hi,
         until: input.as_of.timestamp().min(hi) };
-    let prior = window_observation::load(root, &native_key).map_err(window_observation::unavailable)?;
+    let prior = if options.skip_observation {
+        None
+    } else {
+        window_observation::load(root, &native_key).map_err(window_observation::unavailable)?
+    };
     let native = stored_minutes(root, key, lo, hi, scope.until);
     // Older builds published partially walked windows. Keep their revision
     // lineage, but require a fresh, covered walk before reusing any rows.
-    let reusable = prior.as_ref().filter(|p| p.frame.covered).zip(native.as_ref())
-        .map(|(p,n)|p.reusable(&scope,n)).transpose()
-        .map_err(window_observation::unavailable)?.unwrap_or(false);
+    let reusable = if options.skip_observation {
+        false
+    } else {
+        prior.as_ref().filter(|p| p.frame.covered).zip(native.as_ref())
+            .map(|(p,n)|p.reusable(&scope,n)).transpose()
+            .map_err(window_observation::unavailable)?.unwrap_or(false)
+    };
     let (rows, covered, unparsed) = if reusable {
         let prior = prior.as_ref().unwrap();
         response.window_observation = Some(prior.revision().map_err(window_observation::unavailable)?);
@@ -95,7 +124,8 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
         let request_1m = Request { key: native_key, ..request.clone() };
         let mut calls = 0;
         let result = provider.kis_window(&request_1m, day,
-            (&input.window_start, &input.window_end), &mut calls).await;
+            (&input.window_start, &input.window_end), &mut calls,
+            options.max_pages.max(1), options.retry_transient).await;
         response.provider_calls = calls;
         match result {
             Ok(rows) => rows,
@@ -118,9 +148,11 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
             response.health = Health::NoTrade;
             response.reason = Some("window_no_trade".into());
             response.verified = true;
-            response.window_observation = Some(window_observation::publish(root,
-                window_observation::Frame { scope, rows, covered },native.as_ref(),prior.as_ref())
-                .map_err(window_observation::unavailable)?);
+            if !options.skip_observation {
+                response.window_observation = Some(window_observation::publish(root,
+                    window_observation::Frame { scope, rows, covered },native.as_ref(),prior.as_ref())
+                    .map_err(window_observation::unavailable)?);
+            }
             return Ok(response);
         }
         if covered {
@@ -139,7 +171,7 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     response.verified = true;
     response.block_new_buy = false;
     response.block_additional_entry = false;
-    if response.window_observation.is_none() {
+    if !options.skip_observation && response.window_observation.is_none() {
         response.window_observation = Some(window_observation::publish(root,
             window_observation::Frame { scope, rows, covered },native.as_ref(),prior.as_ref())
             .map_err(window_observation::unavailable)?);
@@ -149,17 +181,34 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
 
 pub async fn api(
     State(state): State<Arc<crate::state::EngineState>>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<WindowInput>,
 ) -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
+    let number = |name: &str| headers.get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let regular_close = headers.get("x-mtd-window-purpose")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("regular-close"));
+    let mut options = ReadOptions::default();
+    let mut budget = std::time::Duration::from_secs(120);
+    if regular_close {
+        // Lightweight single closing-print lookup: a few provider pages at most
+        // and a short wall-clock bound; never waits for the full original day.
+        options.max_pages = number("x-mtd-window-max-pages").unwrap_or(3).clamp(1, 3) as usize;
+        options.retry_transient = true;
+        options.skip_observation = true;
+        budget = std::time::Duration::from_millis(number("x-mtd-window-budget-ms").unwrap_or(1500).clamp(1, 1500));
+    }
     // Dropping the HTTP request (the gateway cancelled it) drops this future, which
     // ends the provider paging; the deadline only bounds a request nobody cancelled.
     let provider = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
         gateway: state.gateway_internal_url.clone(),
         coordinator: None,
-        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(120)),
+        deadline: Some(tokio::time::Instant::now() + budget),
     };
-    read(&state.data_root, &input, &provider).await.map(Json).map_err(|error| {
+    read_with_options(&state.data_root, &input, &provider, options).await.map(Json).map_err(|error| {
         if error.is::<window_observation::Unavailable>() {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":"window_observation_unavailable"})));
         }
