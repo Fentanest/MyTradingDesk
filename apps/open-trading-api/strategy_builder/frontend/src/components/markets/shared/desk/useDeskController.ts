@@ -86,6 +86,31 @@ function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
     : { phase: "failed", reason: s.error };
 }
 
+export function composeDeskQuoteSlot({
+  closePending,
+  quoteBootstrapping,
+  livePrice,
+  base,
+  quoteNotice,
+  sparkNote,
+}: {
+  closePending?: boolean;
+  quoteBootstrapping: boolean;
+  livePrice: number | null;
+  base: DeskSlotStatus;
+  quoteNotice?: string | null;
+  sparkNote?: string | null;
+}): DeskSlotStatus {
+  if (closePending) return { phase: "pending", reason: REGULAR_CLOSE_PENDING_LABEL };
+  // Bootstrap only holds the slot pending while there is no displayable quote;
+  // once a real/last-known/chart observation exists the slot must leave pending.
+  if (quoteBootstrapping && livePrice == null) return { phase: "pending", reason: "시세 확인 중" };
+  const notes = [base.reason, quoteNotice, sparkNote]
+    .filter((note, index, all): note is string => Boolean(note) && all.indexOf(note) === index);
+  if (notes.length === 0 || (notes.length === 1 && notes[0] === base.reason)) return base;
+  return { ...base, reason: notes.join(" · ") };
+}
+
 /** Compatibility guard: some test doubles replace this module without the new
  * helper. They only feed results without a handoff, where the pre-handoff
  * expiry rule is identical, so the fallback never hides a handoff in product
@@ -449,7 +474,13 @@ export function useDeskController(
   },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles]);
   const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);
   const closePending = live.pendingCloseCodes?.includes(selected);
-  const selectedObservation = displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
+  // 비구독 종목(폴 목록에 없는 선택 종목)도 차트에서 확인된 축의 일봉/분봉 관측을
+  // 표시 전용으로 쓸 수 있다. 실시간 체결이 아니며 출처 라벨이 그 사실을 밝힌다.
+  const selectedChartObservation = useMemo(() => {
+    if (!selected || closePending || listedSelectionUnconfirmed) return null;
+    return chartQuoteObservation(overlay, timeframe, selected, displayAxis, null, presentation.id);
+  }, [selected, closePending, listedSelectionUnconfirmed, overlay, timeframe, displayAxis, presentation.id]);
+  const selectedObservation = displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected ?? selectedChartObservation;
   const displayedSelected = !listedSelectionUnconfirmed && !closePending && selectedObservation &&
     quoteMatchesVenue(displayAxis, selectedObservation) ? selectedObservation : undefined;
   const watchlist = useMemo<DeskWatchlistInstrument[] | undefined>(() => {
@@ -647,15 +678,17 @@ export function useDeskController(
     reconcile,
   });
 
-  const quoteSlot = useMemo(() => {
-    if (closePending) return { phase: "pending", reason: REGULAR_CLOSE_PENDING_LABEL } satisfies DeskSlotStatus;
-    if (quoteBootstrapping) return { phase: "pending", reason: "시세 확인 중" } satisfies DeskSlotStatus;
-    const base = slot("quote");
-    const notes = [base.reason, quoteNotice, live.sparkNote]
-      .filter((note, i, all): note is string => Boolean(note) && all.indexOf(note) === i);
-    if (notes.length === 0 || (notes.length === 1 && notes[0] === base.reason)) return base;
-    return { ...base, reason: notes.join(" · ") };
-  }, [slot, closePending, quoteNotice, live.sparkNote, quoteBootstrapping, livePrice]);
+  const quoteSlot = useMemo(
+    () => composeDeskQuoteSlot({
+      closePending,
+      quoteBootstrapping,
+      livePrice,
+      base: slot("quote"),
+      quoteNotice,
+      sparkNote: live.sparkNote,
+    }),
+    [slot, closePending, quoteNotice, live.sparkNote, quoteBootstrapping, livePrice],
+  );
 
   // Fresh live orderbook/tape gating stays US-only; KR keeps its existing
   // received-row/partial-receipt behavior when authority is temporarily down.

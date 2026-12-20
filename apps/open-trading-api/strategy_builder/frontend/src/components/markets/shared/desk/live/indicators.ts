@@ -39,6 +39,22 @@ export function deskIndicatorPoints(candles: DeskCandle[], arr: (number | null)[
 }
 
 /**
+ * Legend/visibility key for an indicator series. Bollinger upper/lower are a
+ * single legend toggle (`bb`), while the RSI base line and its extra segments
+ * share the `rsi` key.
+ */
+export function deskIndicatorHiddenKey(key: string): string {
+  return key === "bbUpper" || key === "bbLower" ? "bb" : key;
+}
+
+export function deskIndicatorSeriesVisible(
+  hidden: Record<string, boolean | undefined>,
+  key: string,
+): boolean {
+  return !hidden[deskIndicatorHiddenKey(key)];
+}
+
+/**
  * lightweight-charts removes WhitespaceData before drawing a line, so one
  * LineSeries still joins the fulfilled points on both sides of a missing row.
  * Keep every contiguous run in its own render series to make the break real.

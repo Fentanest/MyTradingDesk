@@ -317,3 +317,87 @@ test("P1-1/P1-3 source wiring keeps fallback out of order authority and axis iso
   const krQuotes = readFileSync(new URL("./kr-quotes.ts", import.meta.url), "utf8");
   assert.match(krQuotes, /if \(!quote \|\| !quote\.present \|\| !\(quote\.price > 0\)\) return null;/);
 });
+
+// ── R4-P2-2: 비구독 KR 종목 NX 전환 시 quote bootstrap pending 종료 ──────────
+
+const nxRow = (price = 201_500, axis = "nxt") => ({
+  kind: "snapshot", market: "kr", symbol: "000250", quote_axis: axis,
+  price, source: "daily_close", price_date: "2026-12-18", quoted_at: null,
+  observed_at: null, stale_reason: "", durable_at: null, query_failed: false,
+  requested_axis: axis, requested_axis_open: false, requested_axis_date: "2026-12-21",
+});
+
+function mountNxQuoteHook() {
+  const r = runtime();
+  const requests: Array<{ axis: string; stored: boolean; deferred: ReturnType<typeof deferred> }> = [];
+  const hook = loadQuoteHook(r, {
+    "@/lib/api/market": {
+      getLastKnownPrices: (...args: Value[]) => {
+        const request = deferred();
+        requests.push({ axis: args[2], stored: Boolean(args[3]?.storedOnly), deferred: request });
+        return request.promise;
+      },
+    },
+    "@/lib/api/client": { screenText: (text: string, fallback: string) => text || fallback },
+  }).useQuoteOnlyStream;
+  const props: Value = {
+    market: "kr", session: "UN", codes: ["000250", "000660", "005930"], selectedCode: "000250",
+    timeframe: "D", enabled: true, openStream: () => () => {},
+  };
+  r.mount(() => hook(props));
+  return { r, props, requests };
+}
+
+async function resolveBootstrap(
+  r: ReturnType<typeof runtime>,
+  requests: Array<{ axis: string; stored: boolean; deferred: ReturnType<typeof deferred> }>,
+  count: number,
+  respond: (axis: string) => unknown = axis => ({
+    source: "ls-last-known", market: "kr", quote_axis: axis, query_failed: false,
+    quotes: [nxRow(201_500, axis)],
+  }),
+) {
+  const target = requests[count - 1];
+  target.deferred.resolve(respond(target.axis));
+  await r.settle();
+}
+
+test("R4-P2-2 비구독 KR 종목 NX 전환 후 bootstrap이 완료되면 pending을 벗어나 NXT 일봉 종가를 표시한다", async () => {
+  const { r, props, requests } = mountNxQuoteHook();
+  await r.settle();
+  await resolveBootstrap(r, requests, 1);
+  await resolveBootstrap(r, requests, 2);
+  assert.equal(r.render().bootstrapping, false);
+  assert.equal(r.render().byCode["000250"]?.price, 201_500);
+
+  props.session = "NX";
+  r.render();
+  await r.settle();
+  assert.ok(requests.length >= 3);
+  await resolveBootstrap(r, requests, 3);
+  await resolveBootstrap(r, requests, requests.length);
+  // canonical 조회가 끝나면 pending 고착 없이 NXT 일봉 종가·등락률이 채워진다.
+  const settled = r.render();
+  assert.equal(settled.bootstrapping, false);
+  assert.equal(settled.byCode["000250"]?.price, 201_500);
+  assert.equal(settled.byCode["000250"]?.axis, "NX");
+});
+
+test("R4-P2-2 비구독 KR 종목 NX 전환 bootstrap 조회가 실패해도 pending에서 정상 종료한다", async () => {
+  const { r, props, requests } = mountNxQuoteHook();
+  await r.settle();
+  await resolveBootstrap(r, requests, 1);
+  await resolveBootstrap(r, requests, 2);
+  props.session = "NX";
+  r.render();
+  await r.settle();
+  // 저장값은 실패(다음 조회 진행), 정식 조회도 실패한다.
+  requests[2].deferred.reject(new Error("network down"));
+  await r.settle();
+  const canonical = requests[requests.length - 1];
+  canonical.deferred.reject(new Error("network down"));
+  await r.settle();
+  const settled = r.render();
+  assert.equal(settled.bootstrapping, false);
+  assert.ok(settled.errorCodes.includes("000250"));
+});

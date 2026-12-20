@@ -175,9 +175,14 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   if (!axisMatches && response.quote_axis != null) throw new Error(`호가 축 불일치(요청 ${market}/${axis} · 응답 ${response.market}/${response.quote_axis})`);
   if (!book) {
     if (closeFailure) throw new Error([closeFailure, redisFailure].filter(Boolean).join(" · "));
-    const absent = response.market === market && response.quote_axis === axis && !response.query_failed &&
-      response.orderbooks?.some(row => row.stock_code === ctx.code && row.quote_axis === axis &&
-        !row.present && !row.query_failed && row.stale_reason === "last_known_absent");
+    // Normal closed/off-hours absence is not a lookup failure. The server marks
+    // the row present:false with a known absence reason and no failure flags;
+    // show the same neutral "not observed yet" state as an unsubscribed symbol.
+    const matchingAbsent = matching !== undefined && matching.present === false &&
+      (matching.stale_reason === "last_known_absent" || matching.stale_reason === "last_known_stale_orderbook") &&
+      !matching.query_failed;
+    const absent = axisMatches && response.market === market && response.quote_axis === axis &&
+      !response.query_failed && !response.redis_failed && matchingAbsent;
     if (absent) return { overlay: {}, partialNote: "아직 관측된 호가가 없습니다. 수신하면 표시됩니다." };
     throw new Error("호가 자료 없음");
   }

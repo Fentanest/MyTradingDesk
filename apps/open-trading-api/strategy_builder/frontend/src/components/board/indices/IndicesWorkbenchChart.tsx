@@ -7,7 +7,7 @@
  */
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   CandlestickSeries,
   HistogramSeries,
@@ -31,7 +31,7 @@ import {
 import { indexMovingAverage as movingAverage } from "./index-display";
 import { formatIndexTime } from "@/lib/boards/index-series";
 import { assignPriceScales } from "./price-scale-assignment";
-import { indexRangeCount } from "./index-display";
+import { indexAllLogicalRange, indexRangeCount } from "./index-display";
 
 import { toLineData, toChartRows, type LineRow, type ChartRow, type OverlayPoint } from "./overlay-points";
 export { buildOverlayPoints, type OverlayPoint } from "./overlay-points";
@@ -472,27 +472,35 @@ export function IndicesWorkbenchChart({
     for (const line of priceLinesRef.current) line.applyOptions({ color: next.blue });
   }, [theme]);
 
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart) return;
-    if (rangePreset === "ALL") {
-      chart.timeScale().fitContent();
+  const applyPresetRange = useCallback((chart: IChartApi, preset: IndicesRangePreset) => {
+    const timeScale = chart.timeScale();
+    if (preset === "ALL") {
+      const width = timeScale.width() || containerRef.current?.clientWidth || 0;
+      const range = indexAllLogicalRange(latestRowCountRef.current, width);
+      if (range) timeScale.setVisibleLogicalRange(range);
+      else timeScale.fitContent();
       return;
     }
-    const count = indexRangeCount(latestTimesRef.current, rangePreset);
+    const count = indexRangeCount(latestTimesRef.current, preset);
     if (count > 0) {
-      chart.timeScale().setVisibleLogicalRange({
+      timeScale.setVisibleLogicalRange({
         from: Math.max(0, latestRowCountRef.current - count) - 0.5,
         to: latestRowCountRef.current - 0.5,
       });
     }
-  }, [rangePreset]);
+  }, []);
 
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    chart.timeScale().fitContent();
-  }, [resetViewToken]);
+    applyPresetRange(chart, rangePreset);
+  }, [rangePreset, applyPresetRange]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    applyPresetRange(chart, rangePreset);
+  }, [resetViewToken, rangePreset, applyPresetRange]);
 
   useEffect(() => {
     if (clearDrawingsToken <= 0) return;
@@ -777,15 +785,7 @@ export function IndicesWorkbenchChart({
       chart.timeScale().setVisibleLogicalRange({ from: requested.from + added, to: requested.to + added });
     } else if (primaryData.length > 0 && fitKey !== lastFitKeyRef.current) {
       lastFitKeyRef.current = fitKey;
-      if (rangePreset === "ALL") {
-        chart.timeScale().fitContent();
-      } else {
-        const count = indexRangeCount(latestTimesRef.current, rangePreset);
-        chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, latestRowCountRef.current - count) - 0.5,
-          to: latestRowCountRef.current - 0.5,
-        });
-      }
+      applyPresetRange(chart, rangePreset);
     }
   }, [
     series,
@@ -797,6 +797,7 @@ export function IndicesWorkbenchChart({
     market,
     theme,
     priceScales,
+    applyPresetRange,
   ]);
 
   const latestRows = useMemo(() => {

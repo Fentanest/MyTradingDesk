@@ -116,7 +116,8 @@ import {
 } from "./live/chart-bar";
 import { type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { planFirstChartWindow } from "./live/chart-request";
-import { deskIndicatorSegments } from "./live/indicators";
+import { deskIndicatorSegments, deskIndicatorSeriesVisible } from "./live/indicators";
+import { formatChartIndicatorPrice } from "./live/chart-indicator-format";
 import { deskOhlcHeaderText, isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
@@ -580,15 +581,15 @@ function DeskChartPanelImpl({
     if (!L) return;
     const h = hiddenRef.current;
     (["ma5", "ma20", "ma60", "ma120", "wma30"] as const).forEach((key) =>
-      L[key]?.applyOptions({ visible: !h[key] }),
+      L[key]?.applyOptions({ visible: deskIndicatorSeriesVisible(h, key) }),
     );
-    L.bbUpper?.applyOptions({ visible: !h.bb });
-    L.bbLower?.applyOptions({ visible: !h.bb });
-    L.rsi?.applyOptions({ visible: !h.rsi });
+    L.bbUpper?.applyOptions({ visible: deskIndicatorSeriesVisible(h, "bbUpper") });
+    L.bbLower?.applyOptions({ visible: deskIndicatorSeriesVisible(h, "bbLower") });
+    L.rsi?.applyOptions({ visible: deskIndicatorSeriesVisible(h, "rsi") });
     L.rs?.applyOptions({ visible: !h.rs && !intradayRef.current });
     for (const [key, series] of Object.entries(indicatorSegmentRefs.current)) {
-      const hiddenKey = key === "bbUpper" || key === "bbLower" ? "bb" : key;
-      series.forEach((item) => item.applyOptions({ visible: !h[hiddenKey] }));
+      const visible = deskIndicatorSeriesVisible(h, key);
+      series.forEach((item) => item.applyOptions({ visible }));
     }
   }, []);
 
@@ -794,15 +795,16 @@ function DeskChartPanelImpl({
         : undefined;
       if (typeof vol?.value === "number") parts.push(seg(`량 ${presentation.qty(Math.round(vol.value))}주`));
       if (L) {
+        const indicatorPrice = (value: number) => formatChartIndicatorPrice(value, presentation.id, price);
         (["ma5", "ma20", "ma60", "ma120", "wma30"] as const).forEach((key) => {
           if (h[key]) return;
           const v = indicatorValue(key, L[key]);
-          if (v != null) parts.push(seg(`${key.toUpperCase()} ${price(v)}`, P[key]));
+          if (v != null) parts.push(seg(`${key.toUpperCase()} ${indicatorPrice(v)}`, P[key]));
         });
         if (!h.bb) {
           const up = indicatorValue("bbUpper", L.bbUpper);
           const lo = indicatorValue("bbLower", L.bbLower);
-          if (up != null && lo != null) parts.push(seg(`BB ${price(lo)}~${price(up)}`, P.bb));
+          if (up != null && lo != null) parts.push(seg(`BB ${indicatorPrice(lo)}~${indicatorPrice(up)}`, P.bb));
         }
         if (!h.rsi) {
           const v = indicatorValue("rsi", L.rsi);
@@ -949,7 +951,7 @@ function DeskChartPanelImpl({
       }
       extras.forEach((series, index) => {
         series.setData((segments[index + 1] ?? []) as never);
-        series.applyOptions({ visible: !(hiddenRef.current[key === "bbUpper" || key === "bbLower" ? "bb" : key]) });
+        series.applyOptions({ visible: deskIndicatorSeriesVisible(hiddenRef.current, key) });
       });
       indicatorSegmentRefs.current[key] = extras;
     };

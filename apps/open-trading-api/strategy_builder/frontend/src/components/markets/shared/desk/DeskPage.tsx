@@ -357,7 +357,7 @@ export default function DeskPage({
                 className={`ds-data-lg ${deskDirClass(liveRate)}`}
                 data-desk-current-price=""
                 data-desk-price-evidence={JSON.stringify(controller.priceEvidence)}
-                style={{ fontWeight: 700 }}
+                style={{ fontWeight: 700, whiteSpace: "nowrap", flex: "none" }}
               >
                 {P.price(livePrice)}
               </span>
@@ -375,7 +375,7 @@ export default function DeskPage({
               <span
                 className="ds-data-lg"
                 data-desk-current-price=""
-                style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}
+                style={{ fontWeight: 700, color: "var(--ds-ink-muted)", whiteSpace: "nowrap", flex: "none" }}
               >―</span>
               <span className="ds-badge ds-badge--muted" title={deskUserReason(quoteSlot.reason)}>
                 {quoteSlot.phase === "failed" ? "시세 조회 실패" : "시세 없음"}
