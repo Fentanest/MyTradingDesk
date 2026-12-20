@@ -48,3 +48,27 @@ def test_unconfirmed_benchmark_still_records_watch_bot_fill_result(tmp_path):
     assert entry["holding"] == "1d"
     assert "realized P&L +10 KRW, return +2.0%, source fill" in entry["reflection"]
     mock_graph._fetch_returns.assert_not_called()
+
+
+def test_resolve_benchmark_brazil_and_regional_indexes():
+    """Global exchanges map to their regional benchmark instead of SPY."""
+    from tradingagents.default_config import DEFAULT_CONFIG
+
+    mock_graph = MagicMock(spec=TradingAgentsGraph)
+    mock_graph.config = {"benchmark_ticker": None,
+                         "benchmark_map": DEFAULT_CONFIG["benchmark_map"]}
+    expected = {
+        "PETR4.SA": "^BVSP",
+        "2330.TW": "^TWII",
+        "6488.TWO": "^TWII",
+        "005930.KS": "^KS11",
+        "247540.KQ": "^KQ11",
+        "D05.SI": "^STI",
+        "SAP.DE": "^GDAXI",
+        "MC.PA": "^FCHI",
+        "ASML.AS": "^AEX",
+        "NESN.SW": "^SSMI",
+        "ENI.MI": "FTSEMIB.MI",
+    }
+    for ticker, index in expected.items():
+        assert TradingAgentsGraph._resolve_benchmark(mock_graph, ticker) == index

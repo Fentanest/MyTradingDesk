@@ -36,7 +36,10 @@ def get_stock_data(
     Returns:
         str: A formatted dataframe containing the stock price data for the specified ticker symbol in the specified date range.
     """
-    start_date, end_date = as_of_window(start_date, end_date, trade_date)
+    try:
+        start_date, end_date = as_of_window(start_date, end_date, trade_date)
+    except ValueError as e:
+        return str(e)
     return route_to_vendor("get_stock_data", symbol, start_date, end_date)
 
 

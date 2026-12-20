@@ -20,6 +20,10 @@ _ENV_OVERRIDES = {
     "TRADINGAGENTS_LLM_PROVIDER":         "llm_provider",
     "TRADINGAGENTS_DEEP_THINK_LLM":       "deep_think_llm",
     "TRADINGAGENTS_QUICK_THINK_LLM":      "quick_think_llm",
+    "TRADINGAGENTS_DEEP_THINK_PROVIDER":       "deep_think_provider",
+    "TRADINGAGENTS_QUICK_THINK_PROVIDER":      "quick_think_provider",
+    "TRADINGAGENTS_DEEP_THINK_BACKEND_URL":    "deep_think_backend_url",
+    "TRADINGAGENTS_QUICK_THINK_BACKEND_URL":   "quick_think_backend_url",
     "TRADINGAGENTS_LLM_BACKEND_URL":      "backend_url",
     "TRADINGAGENTS_MARKET_PROFILE":       "market_profile",
     "TRADINGAGENTS_OUTPUT_LANGUAGE":      "output_language",
@@ -81,9 +85,9 @@ def _apply_env_overrides(config: dict) -> dict:
 
 DEFAULT_CONFIG = _apply_env_overrides({
     "project_dir": os.path.abspath(os.path.join(os.path.dirname(__file__), ".")),
-    "results_dir": os.getenv("TRADINGAGENTS_RESULTS_DIR", os.path.join(_TRADINGAGENTS_HOME, "logs")),
-    "data_cache_dir": os.getenv("TRADINGAGENTS_CACHE_DIR", os.path.join(_TRADINGAGENTS_HOME, "cache")),
-    "memory_log_path": os.getenv("TRADINGAGENTS_MEMORY_LOG_PATH", os.path.join(_TRADINGAGENTS_HOME, "memory", "trading_memory.md")),
+    "results_dir": os.getenv("TRADINGAGENTS_RESULTS_DIR") or os.path.join(_TRADINGAGENTS_HOME, "logs"),
+    "data_cache_dir": os.getenv("TRADINGAGENTS_CACHE_DIR") or os.path.join(_TRADINGAGENTS_HOME, "cache"),
+    "memory_log_path": os.getenv("TRADINGAGENTS_MEMORY_LOG_PATH") or os.path.join(_TRADINGAGENTS_HOME, "memory", "trading_memory.md"),
     # Optional cap on the number of resolved memory log entries. When set,
     # the oldest resolved entries are pruned once this limit is exceeded.
     # Pending entries are never pruned. None disables rotation entirely.
@@ -103,6 +107,13 @@ DEFAULT_CONFIG = _apply_env_overrides({
     # provider-specific URL here would leak (e.g. OpenAI's /v1 was previously
     # being forwarded to Gemini, producing malformed request URLs).
     "backend_url": None,
+    # A tier may name its own provider and endpoint (#1440): the quick tier serves
+    # the analysts, researchers, debaters and trader, the deep tier the managers.
+    # None means the tier uses llm_provider and backend_url.
+    "quick_think_provider": None,
+    "deep_think_provider": None,
+    "quick_think_backend_url": None,
+    "deep_think_backend_url": None,
     # Provider-specific thinking configuration
     "google_thinking_level": None,      # "high", "minimal", etc.
     "openai_reasoning_effort": None,    # "medium", "high", "low"
@@ -184,22 +195,31 @@ DEFAULT_CONFIG = _apply_env_overrides({
     # based on the ticker's exchange suffix. SPY remains the US default
     # so the reflection label keeps reading "Alpha vs SPY" for US tickers
     # while non-US tickers get their regional index automatically.
-    # Trading days after the analysis date over which a decision's outcome is
-    # measured, for reflection and for the backtest figures.
+    # Trading days from the first close after the analysis date over which a
+    # decision's outcome is measured, for reflection and for the backtest figures.
     "holding_period_days": 5,
     "benchmark_ticker": None,
     "benchmark_map": {
         ".NS":  "^NSEI",       # NSE India (Nifty 50)
         ".BO":  "^BSESN",      # BSE India (Sensex)
         ".T":   "^N225",       # Tokyo (Nikkei 225)
+        ".TW":  "^TWII",       # Taiwan (TAIEX)
+        ".TWO": "^TWII",       # Taipei OTC (TPEx has no Yahoo index; TAIEX)
         ".HK":  "^HSI",        # Hong Kong (Hang Seng)
+        ".SI":  "^STI",        # Singapore (Straits Times)
         ".L":   "^FTSE",       # London (FTSE 100)
+        ".DE":  "^GDAXI",      # Germany (DAX)
+        ".PA":  "^FCHI",       # Paris (CAC 40)
+        ".AS":  "^AEX",        # Amsterdam (AEX)
+        ".SW":  "^SSMI",       # Switzerland (SMI)
+        ".MI":  "FTSEMIB.MI",  # Milan (FTSE MIB)
         ".TO":  "^GSPTSE",     # Toronto (TSX Composite)
         ".AX":  "^AXJO",       # Australia (ASX 200)
         ".KS":  "^KS11",       # KRX KOSPI Composite
         ".KQ":  "^KQ11",       # KRX KOSDAQ Composite
         ".SS":  "000001.SS",   # Shanghai (SSE Composite)
         ".SZ":  "399001.SZ",   # Shenzhen (SZSE Component)
+        ".SA":  "^BVSP",       # B3 Brazil (Ibovespa)
         "":     "SPY",         # default for US-listed tickers (no suffix)
     },
 })

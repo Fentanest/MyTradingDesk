@@ -7,6 +7,7 @@ consumer-local historical authority.
 """
 
 import logging
+import math
 import time
 from typing import Annotated
 
@@ -31,6 +32,19 @@ _YAHOO_HOST = "https://query2.finance.yahoo.com"
 # is treated as stale. Generous enough to span long holiday weekends, tight
 # enough to catch the year-old frames yfinance occasionally returns (#1021).
 MAX_OHLCV_STALE_DAYS = 10
+
+
+def price_text(value: float) -> str:
+    """A price with six significant digits and at least two decimals.
+
+    Fixed decimals print a sub-cent coin as 0.00 and a currency pair without its
+    pips; this keeps both readable.
+    """
+    if not math.isfinite(value):
+        return str(value)
+    decimals = 2 if value == 0 else max(2, 5 - math.floor(math.log10(abs(value))))
+    whole, _, fraction = f"{value:.{decimals}f}".partition(".")
+    return f"{whole}.{fraction.rstrip('0').ljust(2, '0')}"
 
 def raise_for_empty(symbol: str, canonical: str, what: str) -> None:
     """Report an empty Yahoo result as an absence, or as an outage if it is one.
@@ -99,7 +113,7 @@ def _clean_dataframe(data: pd.DataFrame) -> pd.DataFrame:
     """Normalize dates and prices while retaining the latest incomplete bar."""
     data = _ensure_date_column(data)
     data["Date"] = _normalize_dates(data["Date"])
-    data = data.dropna(subset=["Date"])
+    data = data.dropna(subset=["Date"]).copy()
 
     price_cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in data.columns]
     data[price_cols] = data[price_cols].apply(pd.to_numeric, errors="coerce")

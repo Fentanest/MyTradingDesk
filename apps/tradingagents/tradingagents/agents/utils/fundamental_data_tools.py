@@ -1,16 +1,23 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
 from tradingagents.dataflows.advanced_market_data import (
     get_broker_reports as get_broker_reports_cross_market,
+)
+from tradingagents.dataflows.advanced_market_data import (
     get_earnings_call_transcript as get_earnings_call_transcript_cross_market,
+)
+from tradingagents.dataflows.advanced_market_data import (
     get_official_filing_body as get_official_filing_body_cross_market,
+)
+from tradingagents.dataflows.advanced_market_data import (
     get_official_note_sections as get_official_note_sections_cross_market,
 )
 from tradingagents.dataflows.date_window import as_of
 from tradingagents.dataflows.interface import route_to_vendor
+from tradingagents.dataflows.krx_openapi import get_listing_info_krx
 from tradingagents.dataflows.market_profile import is_korean_market_ticker
 from tradingagents.dataflows.opendart import (
     get_company_overview_dart,
@@ -18,7 +25,6 @@ from tradingagents.dataflows.opendart import (
     get_recent_periodic_report_body_dart,
 )
 from tradingagents.dataflows.sec_sources import get_financial_statement_details_sec
-from tradingagents.dataflows.krx_openapi import get_listing_info_krx
 
 
 def get_official_financial_statement_details_cross_market(
@@ -51,7 +57,7 @@ def get_fundamentals(
 @tool
 def get_balance_sheet(
     ticker: Annotated[str, "ticker symbol"],
-    freq: Annotated[str, "reporting frequency: annual/quarterly"] = "quarterly",
+    freq: Annotated[Literal["annual", "quarterly"], "reporting frequency"] = "quarterly",
     curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"] = None,
     trade_date: Annotated[str, InjectedState("trade_date")] = "",
 ) -> str:
@@ -71,7 +77,7 @@ def get_balance_sheet(
 @tool
 def get_cashflow(
     ticker: Annotated[str, "ticker symbol"],
-    freq: Annotated[str, "reporting frequency: annual/quarterly"] = "quarterly",
+    freq: Annotated[Literal["annual", "quarterly"], "reporting frequency"] = "quarterly",
     curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"] = None,
     trade_date: Annotated[str, InjectedState("trade_date")] = "",
 ) -> str:
@@ -91,7 +97,7 @@ def get_cashflow(
 @tool
 def get_income_statement(
     ticker: Annotated[str, "ticker symbol"],
-    freq: Annotated[str, "reporting frequency: annual/quarterly"] = "quarterly",
+    freq: Annotated[Literal["annual", "quarterly"], "reporting frequency"] = "quarterly",
     curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"] = None,
     trade_date: Annotated[str, InjectedState("trade_date")] = "",
 ) -> str:

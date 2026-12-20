@@ -79,6 +79,45 @@ def test_invalid_key_not_mislabeled_as_rate_limit(monkeypatch):
         av._make_api_request("OVERVIEW", {"symbol": "AAPL"})
 
 
+@pytest.mark.unit
+def test_a_rejected_request_is_unavailable_not_data(monkeypatch):
+    """Alpha Vantage answers a call it rejects with {"Error Message": ...} (#1442)."""
+    from tradingagents.dataflows import interface
+    from tradingagents.dataflows.config import set_config
+    from tradingagents.dataflows.errors import VendorUnavailableError
+
+    monkeypatch.setenv("ALPHA_VANTAGE_API_KEY", "k-secret")
+    body = '{"Error Message": "Invalid API call. Please retry or visit the documentation for TIME_SERIES_DAILY."}'
+    monkeypatch.setattr(transport.requests, "get", _patched_get(body))
+
+    with pytest.raises(VendorUnavailableError) as raised:
+        av._make_api_request("OVERVIEW", {"symbol": "ZZZZ"})
+    assert "k-secret" not in str(raised.value)
+
+    from unittest import mock
+    set_config({"data_vendors": {"fundamental_data": "alpha_vantage"}})
+    with mock.patch.dict(interface.VENDOR_METHODS, {"get_fundamentals": {"alpha_vantage": avf.get_fundamentals}}, clear=False):
+        out = interface.route_to_vendor("get_fundamentals", "ZZZZ", None)
+    assert out.startswith("DATA_UNAVAILABLE"), out
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("body", [
+    '{"Note": "Thank you for using key k-secret. API call frequency is 5 calls per minute."}',
+    '{"Information": "the apikey k-secret is invalid or missing."}',
+])
+def test_the_key_never_reaches_an_error_message(monkeypatch, body):
+    """Alpha Vantage can echo the key in its notices; error text reaches logs and reports."""
+    from tradingagents.dataflows.errors import VendorError
+
+    monkeypatch.setenv("ALPHA_VANTAGE_API_KEY", "k-secret")
+    monkeypatch.setattr(transport.requests, "get", _patched_get(body))
+
+    with pytest.raises(VendorError) as raised:
+        av._make_api_request("OVERVIEW", {"symbol": "AAPL"})
+    assert "k-secret" not in str(raised.value)
+
+
 _FUNDAMENTALS_JSON = json.dumps({
     "symbol": "AAPL",
     "annualReports": [
