@@ -3,6 +3,7 @@ import { toChartRows } from "./overlay-points";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { effectiveIndexIndicators, indexMovingAverage, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
+import { MAJOR_INDICES, fetchDomesticTile } from "@/lib/boards/indices-data";
 
 test("SW-P14-F1 ranges match the bar period and actual dates", () => {
   assert.deepEqual(indexRanges("intraday"), ["ALL"]);
@@ -96,4 +97,80 @@ test("fixed public notices (last observation time, partial year) reach the scree
   assert.equal(indexDataNotice(partial, false), partial);
   assert.equal(indexDataNotice(`${failure} · ${partial}`, false), `${failure} · ${partial}`);
   assert.equal(indexDataNotice("조회 실패 · 마지막 확인 x · LS upstream HTTP 503: rate limited", false), "조회 실패");
+});
+
+test("R2-2 holiday domestic tile: fresh 79-bar response and cached display reply are current without a false failure notice", async () => {
+  const rows = Array.from({ length: 79 }, (_, i) => ({
+    stck_bsop_date: "20261218",
+    bsop_hour: `${String(9 + Math.floor(i / 60)).padStart(2, "0")}${String(i % 60).padStart(2, "0")}00`,
+    bstp_nmix_prpr: String(2500 + i),
+    bstp_nmix_oprc: String(2499 + i),
+    bstp_nmix_hgpr: String(2502 + i),
+    bstp_nmix_lwpr: String(2498 + i),
+    acml_vol: "100",
+  }));
+  const metadata = {
+    freshness: "fresh",
+    chart_freshness: "fresh",
+    chart_data_as_of: "20261218",
+    chart_expected_data_as_of: "20261218",
+    live_quote: { bstp_nmix_prpr: "2578.50", bstp_nmix_prdy_vrss: "1.20", bstp_nmix_prdy_ctrt: "0.05" },
+  };
+  const payloads = [
+    { status: "success", data: { ...metadata, output: rows } },
+    { status: "success", data: { ...metadata, output: [], display_bars: rows } },
+  ];
+  for (const payload of payloads) {
+    const prior = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+    try {
+      const tile = await fetchDomesticTile(MAJOR_INDICES[0]);
+      assert.equal(tile.points.length, 79);
+      assert.equal(tile.chartDataAsOf, "20261218");
+      assert.equal(tile.chartCurrent, true);
+      assert.equal(tile.chartError, undefined);
+      assert.equal(tile.chartStaleReason, undefined);
+      assert.notEqual(indexDataNotice(tile.chartError ?? tile.chartStaleReason, false), "조회 실패");
+    } finally {
+      globalThis.fetch = prior;
+    }
+  }
+});
+
+test("R2-2 real stale chart response still preserves stale reason and fail-closed failure notice", async () => {
+  const metadata = {
+    freshness: "fresh",
+    chart_freshness: "stale",
+    chart_stale_reason: "KIS history query failed",
+    chart_data_as_of: "20261218",
+    chart_expected_data_as_of: "20261218",
+    live_quote: { bstp_nmix_prpr: "2578.50" },
+    output: [{
+      stck_bsop_date: "20261218",
+      bsop_hour: "153000",
+      bstp_nmix_prpr: "2578.50",
+      bstp_nmix_oprc: "2570.00",
+      bstp_nmix_hgpr: "2580.00",
+      bstp_nmix_lwpr: "2565.00",
+      acml_vol: "100",
+    }],
+  };
+  const prior = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: "success", data: metadata }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  })) as typeof fetch;
+  try {
+    const tile = await fetchDomesticTile(MAJOR_INDICES[0]);
+    assert.equal(tile.points.length, 1);
+    assert.equal(tile.chartCurrent, false);
+    assert.equal(tile.chartFreshness, "stale");
+    assert.equal(tile.chartStaleReason, "KIS history query failed");
+    assert.equal(indexDataNotice(tile.chartStaleReason, false), "조회 실패");
+  } finally {
+    globalThis.fetch = prior;
+  }
 });

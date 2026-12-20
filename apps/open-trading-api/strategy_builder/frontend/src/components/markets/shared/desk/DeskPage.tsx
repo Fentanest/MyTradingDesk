@@ -534,11 +534,11 @@ export default function DeskPage({
           </Link>
           {/* 투자자 집계는 데스크와 동급 메뉴다 */}
           <Link href="/markets/investor-aggregates" className="ds-btn ds-btn--utility ds-desk-mobile-hide">투자자 집계</Link>
-          {/* Search = 사이드바 종목 필터 토글 */}
+          {/* Search = 사이드바 종목 검색 토글 */}
           <button
             className="ds-icon-btn ds-desk-mobile-hide"
-            aria-label="종목 필터"
-            title="사이드바 종목 필터"
+            aria-label="종목 검색"
+            title="종목 검색"
             onClick={() => setFilterVisible((v) => !v)}
             style={filterVisible ? { background: "var(--ds-surface-sunken)" } : undefined}
           >

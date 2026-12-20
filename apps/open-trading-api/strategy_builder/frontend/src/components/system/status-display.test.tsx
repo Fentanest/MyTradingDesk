@@ -92,9 +92,57 @@ test("P3-3 credential summary display explains unobserved/stale dashes without p
   const now = Date.parse("2026-11-03T14:00:00Z");
   const stale = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-09-24T03:16:01+09:00" }];
   assert.equal(credentialSummary(stale, now).text, "—");
-  assert.deepEqual(formatCredentialSummaryDisplay(stale, now), { text: "7일 경과 실패 1건", tone: "muted" });
+  assert.deepEqual(formatCredentialSummaryDisplay(stale, now), { text: "과거 실패 기록 1건 (2026-09-24)", tone: "muted" });
   const ok = [{ configured: true, last_result_class: "success" }];
   assert.deepEqual(formatCredentialSummaryDisplay(ok), { text: "정상", tone: "positive" });
+});
+
+test("R2-5 credential summary display separates recent 7-day failures from old failure records with KST dates", async () => {
+  const { credentialSummary, formatCredentialSummaryDisplay, systemHeaderState } = await import("./status-display");
+  const now = Date.parse("2026-11-03T14:00:00Z");
+  const staleOpenDart = [{
+    id: "opendart-tradingagents",
+    configured: true,
+    last_result_class: "provider_failure",
+    last_observed_at: "",
+    last_failure_at: "2026-09-23T18:16:01Z",
+  }];
+  // Fail-closed contract stays intact: old failure is neither a recent failure nor 정상.
+  assert.deepEqual(credentialSummary(staleOpenDart, now), { text: "—", tone: "muted" });
+  assert.equal(systemHeaderState("healthy", "healthy", staleOpenDart, now), "healthy");
+  assert.deepEqual(formatCredentialSummaryDisplay(staleOpenDart, now), {
+    text: "과거 실패 기록 1건 (2026-09-24)",
+    tone: "muted",
+  });
+
+  const recent = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-11-03T12:00:00Z" }];
+  assert.deepEqual(credentialSummary(recent, now), { text: "최근 실패 1건", tone: "negative" });
+  assert.deepEqual(formatCredentialSummaryDisplay(recent, now), { text: "최근 7일 실패 1건", tone: "negative" });
+  const recentByFailureAt = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "", last_failure_at: "2026-11-03T12:00:00Z" }];
+  assert.deepEqual(formatCredentialSummaryDisplay(recentByFailureAt, now), { text: "최근 7일 실패 1건", tone: "negative" });
+
+  assert.deepEqual(formatCredentialSummaryDisplay([...recent, ...staleOpenDart], now), {
+    text: "최근 7일 실패 1건 · 과거 실패 기록 1건 (2026-09-24)",
+    tone: "negative",
+  });
+  assert.deepEqual(formatCredentialSummaryDisplay([{ configured: true, last_result_class: "" }, ...staleOpenDart], now), {
+    text: "최근 실패 없음 · 미확인 1건 · 과거 실패 기록 1건 (2026-09-24)",
+    tone: "muted",
+  });
+
+  const multipleStale = [
+    { configured: true, last_result_class: "provider_failure", last_failure_at: "2026-09-23T18:16:01Z" },
+    { configured: true, last_result_class: "http_5xx_failure", last_observed_at: "2026-09-23T18:16:01Z" },
+    { configured: true, last_result_class: "provider_failure", last_failure_at: "2026-09-19T15:00:00Z" },
+  ];
+  assert.deepEqual(formatCredentialSummaryDisplay(multipleStale, now), {
+    text: "과거 실패 기록 3건 (2026-09-24 · 2026-09-20)",
+    tone: "muted",
+  });
+  assert.deepEqual(formatCredentialSummaryDisplay([{ configured: true, last_result_class: "success" }]), {
+    text: "정상",
+    tone: "positive",
+  });
 });
 
 test("P3-3 socket last tick shows 수신 대기 only for a connected socket with no tick", async () => {
