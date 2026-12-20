@@ -293,7 +293,7 @@ pub fn resolve_indicator(
         "foreign_net_buy" | "inst_net_buy" | "retail_net_buy" => {
             let name = match output {
                 "qty" => format!("{indicator_id}_qty"),
-                "consecutive_days" => format!("{indicator_id}_days"),
+                "consecutive_days" => format!("{indicator_id}_consecutive"),
                 _ => indicator_id.to_string(),
             };
             ResolvedIndicator::new(name, vec![param(params, "period", 1.0)])
@@ -1077,7 +1077,7 @@ mod tests {
             ("turnover", "value", "turnover", &[1.0]),
             ("foreign_net_buy", "value", "foreign_net_buy", &[1.0]),
             ("inst_net_buy", "qty", "inst_net_buy_qty", &[1.0]),
-            ("retail_net_buy", "consecutive_days", "retail_net_buy_days", &[1.0]),
+            ("retail_net_buy", "consecutive_days", "retail_net_buy_consecutive", &[1.0]),
             ("std", "value", "std", &[20.0]),
             ("variance", "value", "variance", &[20.0]),
             ("disparity", "value", "disparity", &[20.0]),

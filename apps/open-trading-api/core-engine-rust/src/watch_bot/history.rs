@@ -757,6 +757,9 @@ pub(super) fn runtime_minimum(
     {
         minimum = minimum.max(atr_period);
     }
+    if let Some(rule) = runtime.risk().stop_loss_atr {
+        minimum = minimum.max(rule.period);
+    }
     Ok(minimum)
 }
 

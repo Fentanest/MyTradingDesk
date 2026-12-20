@@ -56,7 +56,7 @@ fn run_case(spec: &Value, case: &Value) -> Vec<Trade> {
             holding_basis_amount: 0, total_basis_amount: 1000, available_cash: cash,
             holding_ratio_pct: Some(0.0), estimated_unit_amount: close as u64,
         };
-        let order_config = super::effective_policy::order_config(&config, &runtime, &sizing, WatchBotMoney::KRW, None);
+        let order_config = super::effective_policy::order_config(&config, &runtime, &sizing, WatchBotMoney::KRW, None, None);
         let decision = desired_order_for_signal(&order_config, None, &signal.action, holding, 0, Some(&sizing), signal.size,
             None, signal.position_adjustment, 0, WatchBotMoney::KRW);
         let decision = super::effective_policy::cap_order(decision, &runtime, &sizing);

@@ -414,7 +414,8 @@ pub fn roc(values: &[f64], period: usize) -> Vec<f64> {
     out
 }
 
-/// Classic momentum as price delta against N bars ago.
+/// Momentum as percent change against N bars ago (matches LEAN `MomentumPercent`).
+/// Example: 10 means +10%.
 pub fn momentum(values: &[f64], period: usize) -> Vec<f64> {
     let n = values.len();
     let mut out = vec![NAN; n];
@@ -422,7 +423,10 @@ pub fn momentum(values: &[f64], period: usize) -> Vec<f64> {
         return out;
     }
     for i in period..n {
-        out[i] = values[i] - values[i - period];
+        let prev = values[i - period];
+        if prev.is_finite() && prev != 0.0 && values[i].is_finite() {
+            out[i] = (values[i] - prev) / prev * 100.0;
+        }
     }
     out
 }

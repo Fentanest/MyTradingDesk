@@ -224,6 +224,9 @@ fn chained_source_series(
     mapped: &crate::indicator_map::ResolvedIndicator,
     candles: &[Candle],
     ctx: Option<&crate::indicator_context::IndicatorEvalContext>,
+    series_context: Option<&RuntimeSeriesContext>,
+    state: Option<&BTreeMap<String, Value>>,
+    intraday: bool,
     depth: usize,
 ) -> Option<Vec<f64>> {
     let name = mapped.name.to_lowercase();
@@ -241,16 +244,22 @@ fn chained_source_series(
     if depth >= MAX_SOURCE_CHAIN_DEPTH {
         return Some(vec![f64::NAN; candles.len()]);
     }
-    let input = alias_input_series(plan, raw, candles, ctx, depth + 1);
+    let input = alias_input_series(
+        plan, raw, candles, ctx, series_context, state, intraday, depth + 1,
+    );
     crate::indicators::single_series_on_chained(&name, &mapped.params, &input)
 }
 
 /// The series of the indicator node whose alias is `alias`, computed over `candles`.
+#[allow(clippy::too_many_arguments)]
 fn alias_input_series(
     plan: &RuntimeGraphPlan,
     alias: &str,
     candles: &[Candle],
     ctx: Option<&crate::indicator_context::IndicatorEvalContext>,
+    series_context: Option<&RuntimeSeriesContext>,
+    state: Option<&BTreeMap<String, Value>>,
+    intraday: bool,
     depth: usize,
 ) -> Vec<f64> {
     let nan = || vec![f64::NAN; candles.len()];
@@ -280,11 +289,33 @@ fn alias_input_series(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
+    if super::model::is_investor_flow_indicator_id(&indicator_id) {
+        return investor_flow_series(
+            &indicator_id,
+            &output,
+            &named,
+            candles,
+            series_context.and_then(|context| context.investor_flow.as_deref()),
+            intraday,
+        );
+    }
     let Some(mapped) = resolve_indicator(&indicator_id, &output, &named) else { return nan() };
     if matches!(mapped.name.as_str(), "open" | "high" | "low" | "close" | "volume" | "change") {
         return price_series(&mapped.name, candles);
     }
-    if let Some(series) = chained_source_series(plan, &named, &mapped, candles, ctx, depth) {
+    if let Some(series) = chained_source_series(
+        plan, &named, &mapped, candles, ctx, series_context, state, intraday, depth,
+    ) {
+        return series;
+    }
+    if let Some(series) = state.and_then(|state| {
+        opening_range_session_series(&mapped.name, &mapped.params, candles, state)
+            .or_else(|| {
+                time_window_guard_session_series(
+                    &mapped.name, &mapped.params, candles, series_context, state,
+                )
+            })
+    }) {
         return series;
     }
     dsl::resolve_series_with_context(
@@ -600,7 +631,17 @@ fn indicator_node_series_for_mode(
     } else if indicator_id == "price_source" {
         price_series(&output, source_candles)
     } else if let Some(series) = mapped.as_ref().and_then(|mapped| {
-        chained_source_series(plan, &named_params, mapped, source_candles, eval_ctx.as_ref(), 0)
+        chained_source_series(
+            plan,
+            &named_params,
+            mapped,
+            source_candles,
+            eval_ctx.as_ref(),
+            series_context,
+            state,
+            crate::candle_time::minute_ncnt(&series_ref.timeframe).is_some(),
+            0,
+        )
     }) {
         series
     } else if let Some(mapped) = mapped {
@@ -677,11 +718,12 @@ fn investor_flow_series(
         "consecutive_days" => InvestorFlowOutput::ConsecutiveDays,
         _ => InvestorFlowOutput::Value,
     };
-    let period = params
-        .get("period")
-        .and_then(value_as_f64)
-        .filter(|value| value.is_finite() && *value >= 1.0 && value.fract() == 0.0)
-        .map(|value| value as usize);
+    let period = match params.get("period") {
+        None | Some(Value::Null) => Some(1usize),
+        Some(value) => value_as_f64(value)
+            .filter(|value| value.is_finite() && *value >= 1.0 && value.fract() == 0.0)
+            .map(|value| value as usize),
+    };
     match (rows, period) {
         (Some(rows), Some(period)) => {
             indicators::investor_flow_indicator_series(candles, rows, side, output, period, intraday)
@@ -1432,11 +1474,22 @@ fn evaluate_scoped_condition_tri(
     };
     let end = base_decisions.last().map(|c| c.ts).unwrap_or(i64::MIN);
     let candles = &source[..source.partition_point(|c| c.ts <= end)];
-    let aliases: Vec<_> = ["left_indicator_alias", "right_indicator_alias"].iter()
-        .filter_map(|key| read_string(&node.data, key)).collect();
+    let aliases: Vec<_> = [
+        "left_indicator_alias",
+        "right_indicator_alias",
+        "low_indicator_alias",
+        "high_indicator_alias",
+    ]
+        .iter()
+        .filter_map(|key| read_string(&node.data, key))
+        .collect();
+    let is_expression = read_string(&node.data, "mode").as_deref() == Some("expression");
     let scoped_cache = plan.nodes.values()
         .filter(|n| n.kind == "indicator")
-        .filter(|n| read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a)))
+        .filter(|n| {
+            is_expression
+                || read_string(&n.data, "alias").is_some_and(|a| aliases.contains(&a))
+        })
         .filter_map(|n| match (replay_alignment, series_context) {
             (Some((_, original)), Some(visible)) => indicator_node_series_for_mode(
                 n, plan, original_base, Some(original), true, None, Some(ReplayAlignment { context: visible, base: base_decisions, output: candles }), Some(state), 0,
@@ -1605,11 +1658,15 @@ fn evaluate_condition_core(
         let Some(right) = scalar_right else {
             cannot_judge!("오른쪽 값이 없습니다");
         };
-        return Ok(Some(operator == "equal"
-            && match (left.as_str(), right.as_str()) {
-                (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
-                _ => left == right,
-            }));
+        let is_equal = match (left.as_str(), right.as_str()) {
+            (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+            _ => left == right,
+        };
+        return Ok(match operator {
+            "equal" => Some(is_equal),
+            "not_equal" => Some(!is_equal),
+            _ => None,
+        });
     }
     let series_of = |prefix: &str| {
         operand_series_with_alignment(
@@ -2372,8 +2429,16 @@ impl<'a> EvalSession<'a> {
 
     fn edge_reaches_target(&mut self, source: &NodeEvaluation, branch: Option<&str>) -> bool {
         match branch.unwrap_or("default") {
-            "true" => source.reached && source.predicate == Some(true),
-            "false" => source.reached && source.predicate == Some(false),
+            "true" => source.reached
+                && match source.tri_state {
+                    Some(tri) => tri == Some(true),
+                    None => source.predicate == Some(true),
+                },
+            "false" => source.reached
+                && match source.tri_state {
+                    Some(tri) => tri == Some(false),
+                    None => source.predicate == Some(false),
+                },
             "loop" => false,
             _ => source.reached,
         }

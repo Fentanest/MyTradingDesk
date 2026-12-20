@@ -259,3 +259,46 @@ async fn cycle_d_yaml_max_open_positions_counts_holdings_and_pending_buys() {
     assert_eq!(same_cycle.filled("000660") + same_cycle.filled("035420"), 0,
         "same-cycle SELL frees no slot until the next cycle: {}", same_cycle.report());
 }
+
+/// P1-21: RiskPct sizing uses ATR(atr_period) × multiplier × money.scale as 1R
+/// when `risk.stop_loss.basis: atr` is configured, and fails closed to 0 shares
+/// when ATR is unusable (zero / insufficient bars).
+#[tokio::test]
+async fn cycle_p1_21_risk_pct_uses_atr_stop_one_r_and_fails_closed() {
+    use super::super::portfolio_risk::atr_risk_quantity;
+    let bars = vec![[101.0, 99.0, 100.0], [101.0, 99.0, 100.0], [101.0, 99.0, 100.0]];
+    let candles = candles_of(&bars);
+    let expected = atr_risk_quantity(&candles, 10_000_000, 0.5, 3, 2.0, WatchBotMoney::KRW).unwrap();
+    assert!(expected > 0, "scenario must produce a positive ATR 1R size");
+    // YAML/builder PositionSizingRule::RiskPct + YAML stop_loss basis atr.
+    let yaml_sizing = json!({"config": {"quantity_per_trade": null, "builder_state": {
+        "positionSizing": {"enabled": true, "basis": "risk_pct", "value": 0.5},
+        "risk": {"stopLoss": {"enabled": true, "basis": "atr", "atrPeriod": 3, "atrMultiplier": 2}}
+    }}});
+    let out = run(Cycle { bars: bars.clone(), ..Cycle::default() }, yaml_sizing.clone()).await;
+    assert_eq!(out.filled("005930"), expected, "{}", out.report());
+    assert_eq!(out.filled("000660"), expected, "{}", out.report());
+
+    // Job-level buy_sizing_basis = risk_per_trade_pct with risk_stop_loss_pct omitted.
+    let job_sizing = json!({"config": {
+        "quantity_per_trade": null,
+        "buy_sizing_basis": "risk_per_trade_pct",
+        "buy_sizing_value": 0.5,
+        "builder_state": {
+            "risk": {"stopLoss": {"enabled": true, "basis": "atr", "atrPeriod": 3, "atrMultiplier": 2}}
+        }
+    }});
+    let out = run(Cycle { bars: bars.clone(), ..Cycle::default() }, job_sizing).await;
+    assert_eq!(out.filled("005930"), expected, "{}", out.report());
+
+    // ATR = 0 (flat bars) fails closed to 0 shares.
+    let flat = vec![[100.0, 100.0, 100.0]];
+    let out = run(Cycle { bars: flat, ..Cycle::default() }, yaml_sizing.clone()).await;
+    assert_eq!(out.buy_total(), 0, "ATR=0 must stay 0 shares: {}", out.report());
+
+    // Insufficient bars for the ATR period fail closed to 0 shares.
+    let mut too_long = yaml_sizing;
+    too_long["config"]["builder_state"]["risk"]["stopLoss"]["atrPeriod"] = json!(1000);
+    let out = run(Cycle { bars, ..Cycle::default() }, too_long).await;
+    assert_eq!(out.buy_total(), 0, "insufficient ATR bars must stay 0 shares: {}", out.report());
+}

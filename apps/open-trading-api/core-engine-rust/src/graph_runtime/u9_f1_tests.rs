@@ -82,3 +82,58 @@ fn u9_f1_reviewer_wts_cross_and_expression_change_without_replay_flag() {
     assert!(old_expr);
     println!("WTS U9: cross={old}, expression={old_expr}");
 }
+
+#[test]
+fn scoped_between_uses_low_and_high_indicator_bounds() {
+    let source = vec![bar(300, 100.), bar(600, 110.), bar(900, 120.)];
+    let base = vec![bar(900, 999.)];
+    let mut context = RuntimeSeriesContext {
+        base_timeframe: "1m".into(),
+        series: HashMap::from([(RuntimeSeriesRef::new("kospi", "1d"), source)]),
+        ..Default::default()
+    };
+    context.market = None;
+    let p = plan(vec![
+        node("lo", "indicator", json!({"alias":"lo","indicator_id":"price_source","output":"close","series_target":"kospi","series_timeframe":"1d"})),
+        node("hi", "indicator", json!({"alias":"hi","indicator_id":"price_source","output":"close","series_target":"kospi","series_timeframe":"1d"})),
+        node("between", "condition", json!({
+            "mode":"condition",
+            "candle_reference":"closed_offset","candle_offset_bars":1,
+            "series_target":"kospi","series_timeframe":"1d",
+            "left_type":"price","left_price_field":"close",
+            "operator":"between",
+            "low_type":"indicator","low_indicator_alias":"lo",
+            "high_type":"indicator","high_indicator_alias":"hi"
+        })),
+    ]);
+    let cache = build_indicator_cache(&p, &base, Some(&context));
+    let node = p.nodes.get("between").unwrap();
+    assert!(evaluate_scoped_condition_node(
+        node, &p, &base, &cache, &BTreeMap::new(), Some(&context), &BTreeMap::new(), None
+    ).unwrap());
+}
+
+#[test]
+fn scoped_expression_reads_indicator_alias_from_auxiliary_series() {
+    let source = vec![bar(300, 100.), bar(600, 200.)];
+    let base = vec![bar(300, 999.), bar(600, 999.)];
+    let context = RuntimeSeriesContext {
+        base_timeframe: "1m".into(),
+        series: HashMap::from([(RuntimeSeriesRef::new("kospi", "1d"), source)]),
+        ..Default::default()
+    };
+    let p = plan(vec![
+        node("aux", "indicator", json!({"alias":"aux","indicator_id":"price_source","output":"close","series_target":"kospi","series_timeframe":"1d"})),
+        node("expr", "condition", json!({
+            "mode":"expression",
+            "expression":"aux > 50",
+            "candle_reference":"closed_offset","candle_offset_bars":1,
+            "series_target":"kospi","series_timeframe":"1d"
+        })),
+    ]);
+    let cache = build_indicator_cache(&p, &base, Some(&context));
+    let node = p.nodes.get("expr").unwrap();
+    assert!(evaluate_scoped_condition_node(
+        node, &p, &base, &cache, &BTreeMap::new(), Some(&context), &BTreeMap::new(), None
+    ).unwrap());
+}

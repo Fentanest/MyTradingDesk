@@ -365,3 +365,77 @@ fn unified_condition_uses_indicator_covers_nested_between_and_minute_repro() {
         .expect_err("must reject higher_tf > 390m");
     assert!(err.contains("MINUTE_REPRODUCIBILITY"), "{err}");
 }
+
+#[test]
+fn unknown_condition_never_fires_false_branch_but_explicit_false_does() {
+    use crate::graph_runtime::model::{build_plan, RuntimeGraphEdge, RuntimeGraphNode};
+    use serde_json::{json, Map};
+
+    let node = |id: &str, kind: &str, data: Map<String, Value>| RuntimeGraphNode {
+        id: id.into(), kind: kind.into(), title: id.into(), data,
+    };
+    let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+        source: source.into(), target: target.into(), branch: branch.map(str::to_string),
+    };
+    let plan_with = |left_alias: &str, threshold: f64| build_plan(
+        "bar_close".into(), BTreeMap::new(), BTreeMap::new(), Default::default(),
+        vec![
+            node("trigger", "trigger", Map::from_iter([("trigger".into(), json!("bar_close"))])),
+            node("px", "indicator", Map::from_iter([
+                ("indicator_id".into(), json!("price_source")),
+                ("alias".into(), json!("px")),
+                ("output".into(), json!("close")),
+            ])),
+            node("cond", "condition", Map::from_iter([
+                ("left_type".into(), json!("indicator")),
+                ("left_indicator_alias".into(), json!(left_alias)),
+                ("operator".into(), json!("greater_than")),
+                ("right_type".into(), json!("value")),
+                ("right_value".into(), json!(threshold)),
+            ])),
+            node("buy", "action", Map::from_iter([("action".into(), json!("buy"))])),
+        ],
+        vec![edge("trigger", "cond", None), edge("cond", "buy", Some("false"))],
+    ).unwrap();
+    let candles = bars(&[100.0]);
+    let row = WatchBotStockRuntime::default();
+    // Missing indicator alias -> NaN -> Unknown: neither true nor false branch may fire.
+    let unknown = plan_with("missing_alias", 50.0);
+    let signal = evaluate_graph_plan_with_context(&unknown, &row, &candles, None, &BTreeMap::new()).unwrap();
+    assert!(matches!(signal.action, Action::Hold), "Unknown must not trigger false branch: {}", signal.reason);
+    // Explicit false (100 > 200 is false): false branch fires.
+    let explicit_false = plan_with("px", 200.0);
+    let signal = evaluate_graph_plan_with_context(&explicit_false, &row, &candles, None, &BTreeMap::new()).unwrap();
+    assert!(matches!(signal.action, Action::Buy), "explicit false must trigger false branch: {}", signal.reason);
+}
+
+#[test]
+fn text_scalar_not_equal_compares_case_insensitively() {
+    use serde_json::{json, Map};
+    let node = |operator: &str| crate::graph_runtime::model::RuntimeGraphNode {
+        id: "text_cond".into(),
+        kind: "condition".into(),
+        title: "text_cond".into(),
+        data: Map::from_iter([
+            ("mode".into(), json!("condition")),
+            ("left_type".into(), json!("event")),
+            ("left_event_field".into(), json!("side")),
+            ("operator".into(), json!(operator)),
+            ("right_type".into(), json!("value")),
+            ("right_value".into(), json!("BUY")),
+        ]),
+    };
+    let candles = bars(&[100.0]);
+    let eval = |operator: &str, side: &str| {
+        let state = BTreeMap::from([("event.side".to_string(), Value::String(side.to_string()))]);
+        evaluate_condition_tri(
+            &node(operator), &candles, &std::collections::HashMap::new(), &state, &BTreeMap::new(),
+            None, &BTreeMap::new(), None, None,
+        ).unwrap()
+    };
+    assert_eq!(eval("not_equal", "SELL"), Some(true));
+    assert_eq!(eval("not_equal", "BUY"), Some(false));
+    assert_eq!(eval("not_equal", "buy"), Some(false));
+    assert_eq!(eval("equal", "buy"), Some(true));
+    assert_eq!(eval("greater_than", "SELL"), None);
+}

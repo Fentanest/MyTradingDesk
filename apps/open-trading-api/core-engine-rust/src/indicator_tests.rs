@@ -380,11 +380,23 @@ mod tests {
     }
 
     #[test]
-    fn momentum_reports_price_delta() {
+    fn momentum_reports_percent_change() {
         let m = momentum(&[10.0, 11.0, 15.0], 2);
         assert!(m[0].is_nan());
         assert!(m[1].is_nan());
-        assert!(approx(m[2], 5.0, 1e-9));
+        // (15 - 10) / 10 * 100 = +50%
+        assert!(approx(m[2], 50.0, 1e-9));
+        let down = momentum(&[100.0, 110.0, 88.0], 2);
+        assert!(approx(down[2], -12.0, 1e-9));
+    }
+
+    #[test]
+    fn momentum_zero_or_non_finite_denominator_stays_nan() {
+        let m = momentum(&[0.0, 5.0, 10.0, f64::NAN, 12.0], 1);
+        assert!(m[1].is_nan(), "zero denominator must stay NaN");
+        assert!(approx(m[2], 100.0, 1e-9));
+        assert!(m[3].is_nan(), "non-finite current value must stay NaN");
+        assert!(m[4].is_nan(), "non-finite denominator must stay NaN");
     }
 
     #[test]

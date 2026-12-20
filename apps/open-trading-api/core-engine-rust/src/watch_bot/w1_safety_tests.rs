@@ -466,3 +466,186 @@ impl Harness {
     pub(super) fn non_get_count(&self) -> usize { self.non_get.load(Ordering::SeqCst) }
     pub(super) fn abort(&self) { self.server.abort(); }
 }
+
+/// P1-23 (#162): POSITION_SIZING_INVALID protection-only mode must run the YAML
+/// protective exits (`risk.stop_loss`, `trailing_stop`, `break_even`,
+/// `profit_protect`, `time_stop.max_bars`) for held symbols while emitting zero
+/// BUYs for flat symbols of the same job.
+#[tokio::test]
+async fn issue_162_protection_only_runs_yaml_protective_exits_and_never_buys_flat_symbols() {
+    let bad_sizing = serde_json::json!({
+        "enabled": true, "basis": "equity_pct", "value": 10, "fixedCash": -100
+    });
+    struct Scenario {
+        name: &'static str,
+        risk: serde_json::Value,
+        peak: Option<f64>,
+        graph_state: serde_json::Value,
+        protect_peak: Option<f64>,
+        expected_reason: Option<&'static str>,
+        expected_key_prefix: Option<&'static str>,
+    }
+    let scenarios = [
+        Scenario {
+            name: "stop_loss",
+            risk: serde_json::json!({"stopLoss": {"enabled": true, "percent": 10}}),
+            peak: None,
+            graph_state: serde_json::json!({}),
+            protect_peak: None,
+            expected_reason: Some("STOP_LOSS"),
+            expected_key_prefix: None,
+        },
+        Scenario {
+            name: "trailing_stop",
+            risk: serde_json::json!({"trailingStop": {"enabled": true, "percent": 10}}),
+            peak: Some(120.0),
+            graph_state: serde_json::json!({}),
+            protect_peak: Some(120.0),
+            expected_reason: None,
+            expected_key_prefix: Some("PROTECT_TRAIL:"),
+        },
+        Scenario {
+            name: "break_even",
+            risk: serde_json::json!({"breakEven": {"enabled": true, "percent": 5}}),
+            peak: Some(110.0),
+            graph_state: serde_json::json!({}),
+            protect_peak: None,
+            expected_reason: Some("BREAK_EVEN"),
+            expected_key_prefix: None,
+        },
+        Scenario {
+            name: "time_stop_max_bars",
+            risk: serde_json::json!({"timeStop": {"enabled": true, "maxBars": 1}}),
+            peak: None,
+            graph_state: serde_json::json!({"entry_time": 1}),
+            protect_peak: None,
+            expected_reason: Some("TIME_STOP"),
+            expected_key_prefix: None,
+        },
+        Scenario {
+            name: "profit_protect",
+            risk: serde_json::json!({"profitProtect": {
+                "enabled": true, "activationProfitPct": 10, "protectProfitPct": 2
+            }}),
+            peak: None,
+            graph_state: serde_json::json!({}),
+            protect_peak: Some(120.0),
+            expected_reason: None,
+            expected_key_prefix: Some("PROTECT_PROFIT:"),
+        },
+    ];
+    for scenario in scenarios {
+        let h = harness(Some(90.0)).await;
+        *h.quote.lock().unwrap() = Some(90.0);
+        let mut held = serde_json::json!({
+            "code": "005930",
+            "strategy_qty": 10,
+            "strategy_avg_entry_price": 100.0,
+            "strategy_cost_amount": 1000,
+            "graph_state": scenario.graph_state,
+        });
+        if let Some(peak) = scenario.peak {
+            held["strategy_peak_price"] = serde_json::json!(peak);
+        }
+        let extra = serde_json::json!({
+            "config": {
+                "protective_stop_price": null,
+                "stocks": [{"code": "005930"}, {"code": "000660"}],
+                "builder_state": {
+                    "positionSizing": bad_sizing,
+                    "risk": scenario.risk,
+                }
+            },
+            "stocks": [held, {"code": "000660", "strategy_qty": 0}]
+        });
+        let mut job = job(&format!("w162-p123-{}", scenario.name), "buy", extra);
+        if let Some(peak) = scenario.protect_peak {
+            job.stocks[0].protect.peak = Some(peak);
+        }
+        job.config.stocks = vec![
+            serde_json::from_value(serde_json::json!({"code": "005930"})).unwrap(),
+            serde_json::from_value(serde_json::json!({"code": "000660"})).unwrap(),
+        ];
+        let after = if scenario.protect_peak.is_some() {
+            let bar = crate::history_cache::Bar {
+                bar_observed_at: None,
+                current_bar: false,
+                provider_received: false,
+                candle: crate::candle::Candle::new(100, 90.0, 90.0, 90.0, 90.0, 10.0),
+                state: crate::candle_expectations::PeriodState::Closed,
+                settlement_at: 101,
+            };
+            super::protect_ledger::TEST_HISTORY
+                .scope((vec![bar], vec![(100, 101)], vec![]), run(&h, job))
+                .await
+        } else {
+            run(&h, job).await
+        };
+        let label = scenario.name;
+        assert_eq!(
+            after.runtime.buy_halt.as_ref().map(|h| h.reason.as_str()),
+            Some("STRATEGY_PARAM_INVALID_PROTECTION_ONLY"),
+            "{label}: {:?}",
+            after.runtime.last_error
+        );
+        assert!(
+            after.runtime.last_error.as_deref().is_some_and(|e| e.contains("POSITION_SIZING_INVALID")),
+            "{label}: {:?}",
+            after.runtime.last_error
+        );
+        let sells: Vec<_> = after
+            .fills
+            .iter()
+            .filter(|f| f.side == "SELL" && f.stock_code == "005930")
+            .collect();
+        assert_eq!(sells.len(), 1, "{label}: expected one protective SELL: {:?}", after.events);
+        assert_eq!(sells[0].quantity, 10, "{label}");
+        assert!(after.fills.iter().all(|f| f.side != "BUY"), "{label}: 0 BUYs: {:?}", after.fills);
+        assert!(
+            after.fills.iter().all(|f| f.stock_code != "000660"),
+            "{label}: flat symbol must not trade: {:?}",
+            after.fills
+        );
+        let held_row = after.stocks.iter().find(|r| r.code == "005930").unwrap();
+        if let Some(reason) = scenario.expected_reason {
+            assert_eq!(held_row.last_signal_reason.as_deref(), Some(reason), "{label}: {:?}", after.events);
+        }
+        if let Some(prefix) = scenario.expected_key_prefix {
+            assert!(
+                held_row.last_processed_signal_key.as_deref().is_some_and(|key| key.starts_with(prefix)),
+                "{label}: {:?}",
+                held_row.last_processed_signal_key
+            );
+        }
+        h.server.abort();
+    }
+}
+
+/// P1-19: explicit force_exit_at_hhmm must fire even when allow_overnight stays at
+/// its default true; the old `!allow_overnight` guard made it a silent no-op.
+#[tokio::test]
+async fn force_exit_at_hhmm_fires_with_allow_overnight_true() {
+    let h = harness(Some(100.0)).await;
+    *h.quote.lock().unwrap() = Some(100.0);
+    let extra = serde_json::json!({
+        "config": {
+            "allow_overnight": true,
+            "force_exit_at_hhmm": "00:00",
+            "protective_stop_price": null,
+            "auto_sell": true
+        }
+    });
+    let after = run(&h, job("p1-19-force", "sell", extra)).await;
+    assert_eq!(after.fills.len(), 1, "{:?}", after.events);
+    assert_eq!(after.fills[0].side, "SELL");
+    assert_eq!(after.fills[0].quantity, 10);
+    assert!(
+        after.stocks[0]
+            .last_processed_signal_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("FORCE_SELL:")),
+        "{:?}",
+        after.stocks[0].last_processed_signal_key
+    );
+    h.server.abort();
+}

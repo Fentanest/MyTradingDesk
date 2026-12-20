@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 use crate::{
     graph_runtime::{
         interpreter::GraphOrderSize,
-        model::{build_plan_from_builder_state, RuntimeGraphPlan},
+        model::{
+            build_plan, build_plan_from_builder_state, RuntimeGraphEdge, RuntimeGraphNode,
+            RuntimeGraphPlan, RuntimeRiskSettings,
+        },
     },
     state::EngineState,
     strategy::{self, Action},
@@ -179,7 +182,7 @@ fn configured_sell_order_size(config: &WatchBotJobConfig) -> GraphOrderSize {
     if config.sell_sizing_basis.eq_ignore_ascii_case("holding_pct") {
         let fraction = (config.sell_sizing_value.clamp(0.0, 100.0) / 100.0).max(0.0);
         return if fraction > 0.0 {
-            GraphOrderSize::Fraction(fraction)
+            GraphOrderSize::HoldingFraction(fraction)
         } else {
             GraphOrderSize::Full
         };
@@ -237,10 +240,101 @@ pub(super) fn protection_only_runtime(
     crate::graph_runtime::model::validate_strategy_risk_configs(&doc)?;
     let mut risk = crate::graph_runtime::model::collect_strategy_risk_settings(&doc)?;
     risk.policy = policy;
+    if let Some(plan) = protection_only_graph_plan(risk.clone()) {
+        return Ok(ResolvedJobRuntime::Graph(Box::new(plan)));
+    }
     Ok(ResolvedJobRuntime::Legacy {
         entry: None, trading: None, exit: None, risk,
         position_sizing: None,
     })
+}
+
+/// #162 P1-23: when the strategy's YAML `risk` block declares protective exits, synthesize
+/// a pure protection-only graph (no entry/indicator/position-sizing nodes) so the normal
+/// graph evaluator runs `stop_loss`/`take_profit`/`trailing_stop`/`break_even`/`time_stop`
+/// risk nodes while `protect_ledger::settings` still sees `profit_protect`/`regime_guard`.
+fn protection_only_graph_plan(risk: RuntimeRiskSettings) -> Option<RuntimeGraphPlan> {
+    let has_time_stop = risk.time_stop_max_bars.is_some() || risk.time_stop_max_days.is_some();
+    let rules = [
+        (
+            "stop_loss",
+            risk.stop_loss_pct.is_some() || risk.stop_loss_atr.is_some(),
+        ),
+        (
+            "take_profit",
+            risk.take_profit_pct.is_some()
+                || risk.take_profit_atr.is_some()
+                || risk.take_profit_r_multiple.is_some(),
+        ),
+        (
+            "trailing_stop",
+            risk.trailing_stop_pct.is_some() && risk.protection.trail.is_none(),
+        ),
+        ("break_even", risk.break_even_pct.is_some()),
+        ("time_stop", has_time_stop),
+    ];
+    let has_rule = rules.iter().any(|(_, enabled)| *enabled);
+    let has_protection = risk.protection.enabled() || risk.protection.regime.is_some();
+    if !has_rule && !has_protection {
+        return None;
+    }
+    let mut trigger = RuntimeGraphNode {
+        id: "trigger_bar_close".into(),
+        kind: "trigger".into(),
+        title: "Bar Close Trigger".into(),
+        data: serde_json::Map::new(),
+    };
+    trigger
+        .data
+        .insert("trigger".into(), serde_json::Value::String("bar_close".into()));
+    let mut nodes = vec![trigger];
+    let mut edges = Vec::new();
+    if has_rule {
+        let mut sell = RuntimeGraphNode {
+            id: "action_sell".into(),
+            kind: "action".into(),
+            title: "Sell".into(),
+            data: serde_json::Map::new(),
+        };
+        sell.data
+            .insert("action".into(), serde_json::Value::String("sell".into()));
+        sell.data
+            .insert("stage".into(), serde_json::Value::String("exit".into()));
+        nodes.push(sell);
+    }
+    for (rule, enabled) in rules {
+        if !enabled {
+            continue;
+        }
+        let risk_id = format!("risk_{rule}");
+        let mut node = RuntimeGraphNode {
+            id: risk_id.clone(),
+            kind: "risk".into(),
+            title: format!("{rule} risk"),
+            data: serde_json::Map::new(),
+        };
+        node.data
+            .insert("rule".into(), serde_json::Value::String(rule.to_string()));
+        nodes.push(node);
+        edges.push(RuntimeGraphEdge {
+            source: "trigger_bar_close".into(),
+            target: risk_id.clone(),
+            branch: None,
+        });
+        edges.push(RuntimeGraphEdge {
+            source: risk_id,
+            target: "action_sell".into(),
+            branch: Some("true".into()),
+        });
+    }
+    build_plan(
+        "bar_close".to_string(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        risk,
+        nodes,
+        edges,
+    )
 }
 
 fn sha256_hex(raw: &str) -> String {
@@ -609,6 +703,37 @@ mod tests {
             apply_order_size(GraphOrderSize::Fraction(0.5), base, 0, holding),
             0
         );
+    }
+
+    #[test]
+    fn holding_pct_sell_sizes_against_current_holding_after_scale_in() {
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id": "holding-pct",
+            "name": "holding-pct",
+            "strategy_name": "strategy",
+            "dry_run": true,
+            "auto_sell": true,
+            "sell_sizing_basis": "holding_pct",
+            "sell_sizing_value": 50.0
+        }))
+        .unwrap();
+        let decision = desired_order_for_signal(
+            &config,
+            None,
+            &Action::Sell,
+            20,
+            0,
+            None,
+            GraphOrderSize::Full,
+            Some(10),
+            false,
+            0,
+            WatchBotMoney::KRW,
+        );
+        let OrderDecision::Ready { side: Side::Sell, quantity, .. } = decision else {
+            panic!("expected SELL ready");
+        };
+        assert_eq!(quantity, 10, "50% of current holding (20), not first entry (10)");
     }
 
     #[test]

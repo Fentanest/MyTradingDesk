@@ -1236,3 +1236,22 @@ mod minute_reproducibility {
         ).is_ok());
     }
 }
+
+#[test]
+fn investor_flow_consecutive_and_legacy_days_both_satisfy_c1_requirements() {
+    let params = BTreeMap::from([("period".to_string(), json!(3))]);
+    for side in ["foreign_net_buy", "inst_net_buy", "retail_net_buy"] {
+        for output in ["value", "qty", "consecutive_days"] {
+            let requirement = builder(side, output, &params, 0)
+                .unwrap_or_else(|e| panic!("{side}/{output}: {e:?}"));
+            assert_eq!(requirement.bars, 3, "{side}/{output}");
+        }
+        let resolved = crate::indicator_map::resolve_indicator(side, "consecutive_days", &params).unwrap();
+        assert_eq!(resolved.name, format!("{side}_consecutive"));
+        for name in [format!("{side}_consecutive"), format!("{side}_days")] {
+            let requirement = native(&name, &[3.0], 0)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(requirement.bars, 3, "{name}");
+        }
+    }
+}

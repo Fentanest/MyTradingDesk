@@ -689,6 +689,12 @@ pub fn validate(s: &KisStrategy) -> ValidationReport {
             errs.push(format!("{label} has no conditions"));
         }
         for c in node.all_conditions() {
+            if let Some(pattern) = c.candlestick.as_deref() {
+                if pattern.trim().is_empty() {
+                    errs.push(format!("{label}: incomplete condition {:?}", c));
+                }
+                continue;
+            }
             let rhs_free = matches!(c.operator.as_str(), "between" | "rising" | "falling");
             if c.indicator.is_empty()
                 || c.operator.is_empty()

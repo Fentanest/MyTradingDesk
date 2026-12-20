@@ -385,4 +385,32 @@ strategy:
         assert!(validate_request_body(BASE).valid);
         assert!(!validate_request_body("not: [valid").valid);
     }
+
+    #[test]
+    fn candlestick_condition_yaml_is_valid_and_empty_pattern_is_rejected() {
+        let yaml = r#"
+version: "1.2"
+metadata:
+  name: candle
+strategy:
+  id: candle
+  candlesticks:
+    - {id: engulfing, alias: bull}
+  entry:
+    logic: AND
+    conditions:
+      - {candlestick: bull, signal: bullish}
+  exit:
+    logic: OR
+    conditions:
+      - {candlestick: bull, signal: detected}
+"#;
+        let report = validate_import_yaml(yaml);
+        assert!(report.valid, "{:?}", report.errors);
+
+        let empty = yaml.replace("candlestick: bull, signal: bullish", "candlestick: \"  \", signal: bullish");
+        let report = validate_import_yaml(&empty);
+        assert!(!report.valid, "blank candlestick pattern must stay fail-closed");
+        assert!(report.errors.iter().any(|e| e.contains("incomplete condition")), "{:?}", report.errors);
+    }
 }
