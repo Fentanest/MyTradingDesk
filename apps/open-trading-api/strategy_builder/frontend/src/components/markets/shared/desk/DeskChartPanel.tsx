@@ -98,7 +98,10 @@ import {
   deskLiveBarRender,
   deskLiveTickUpdate,
   deskVisibleBarCount,
-  deskVisibleLogicalRange,
+  deskVisibleBarsAfterRange,
+  planDeskVisibleBarsApplication,
+  resetDeskVisibleBarsOnContextChange,
+  resolveDeskVisibleBarsCommit,
   type DeskLiveSample,
   type DeskRenderCandle,
 } from "./live/forming-render";
@@ -535,8 +538,9 @@ function DeskChartPanelImpl({
   //    데이터·지표는 자르지 않으므로 이후 수동 팬/줌이 자유롭고, 기간 전환·캔들
   //    갱신으로 setData 가 다시 돌 때도 재적용한다. 빈 값이면 fitContent.
   //  · 차트 → 입력: 휠·드래그 줌을 subscribeVisibleLogicalRangeChange 로 받아
-  //    현재 보이는 봉 수를 입력에 표시하고, visibleBarsRef(재적용 기준값)도 그
-  //    값으로 갱신한다 — 봉 단위를 바꿔도 "마지막으로 보던 봉수"가 유지된다.
+  //    현재 보이는 봉 수를 입력에 표시한다. 자동 모드의 짧은 봉 수는 재적용
+  //    기준으로 고정하지 않으므로 종목·주기 전환 시 해당 주기의 기본 표시
+  //    범위로 초기화되고, 동일 주기 안의 수동 입력·줌만 유지된다.
   const [barsInput, setBarsInput] = useState("");
   const visibleBarsRef = useRef<{ bars: number | null; explicit: boolean }>({ bars: null, explicit: false });
   const barsInputElRef = useRef<HTMLInputElement | null>(null);
@@ -548,39 +552,27 @@ function DeskChartPanelImpl({
     const ts = chartRef.current?.timeScale();
     if (!ts) return;
     // `total` is the rendered bar count (a D display slot counts as one bar).
-    const range = deskVisibleLogicalRange(total, visibleBarsRef.current.bars);
-    if (range == null) {
+    const plan = planDeskVisibleBarsApplication(visibleBarsRef.current, total);
+    if (plan.range == null) {
       // setData may already have fitted the same short series, emitting no
-      // later range event. Keep the automatic first-window input in sync too.
-      if (!visibleBarsRef.current.explicit && total > 0) {
-        visibleBarsRef.current.bars = total;
-        if (document.activeElement !== barsInputElRef.current) setBarsInput(String(total));
+      // later range event. Sync only the display input; an automatic short
+      // count must not become the re-apply target for the next series.
+      if (plan.autoSyncInput != null && document.activeElement !== barsInputElRef.current) {
+        setBarsInput(String(plan.autoSyncInput));
       }
       // 미설정이거나 캔들 개수보다 크면 전체 표시.
       ts.fitContent();
       return;
     }
     // 오른쪽 끝 고정을 유지하며 최신 N칸까지 표시한다.
-    ts.setVisibleLogicalRange(range);
+    ts.setVisibleLogicalRange(plan.range);
   }, []);
 
   const commitVisibleBars = useCallback(() => {
-    const raw = barsInput.trim();
-    if (raw === "") {
-      visibleBarsRef.current = { bars: null, explicit: true };
-      applyVisibleBars(renderTotal);
-      return;
-    }
-    const n = Math.floor(Number(raw));
-    if (!Number.isFinite(n) || n < 5) {
-      // 잘못된 값은 무시 — 입력을 직전 적용값으로 되돌린다.
-      const cur = visibleBarsRef.current.bars;
-      setBarsInput(cur == null ? "" : String(cur));
-      return;
-    }
-    visibleBarsRef.current = { bars: n, explicit: true };
-    setBarsInput(String(n));
-    applyVisibleBars(renderTotal);
+    const next = resolveDeskVisibleBarsCommit(visibleBarsRef.current, barsInput, totalBarsRef.current);
+    visibleBarsRef.current = next.state;
+    if (next.display != null) setBarsInput(next.display);
+    if (next.apply) applyVisibleBars(renderTotal);
   }, [barsInput, renderTotal, applyVisibleBars]);
 
   const applyVisibility = useCallback(() => {
@@ -709,7 +701,7 @@ function DeskChartPanelImpl({
       // total 은 렌더된 봉 수(D 오늘 표시 칸 포함)다.
       const bars = deskVisibleBarCount(range, totalBarsRef.current);
       if (bars == null) return;
-      visibleBarsRef.current.bars = bars;
+      visibleBarsRef.current = deskVisibleBarsAfterRange(visibleBarsRef.current, bars);
       // 타이핑 중(포커스)인 입력은 덮어쓰지 않는다.
       if (document.activeElement !== barsInputElRef.current) setBarsInput(String(bars));
     };
@@ -883,7 +875,7 @@ function DeskChartPanelImpl({
     // Session authority may pass through unknown without changing that context.
     const sameContext = previous.key.split(":").slice(0, 2).join(":") === historyKey.split(":").slice(0, 2).join(":") &&
       previous.key.endsWith(`:${timeframe}`);
-    if (!sameContext) visibleBarsRef.current.explicit = false;
+    visibleBarsRef.current = resetDeskVisibleBarsOnContextChange(visibleBarsRef.current, sameContext);
     const firstMinuteWindow = !visibleBarsRef.current.explicit && timeframe.endsWith("m") && rows.length > 0 &&
       (previous.key !== historyKey || previous.times.length === 0)
       ? planFirstChartWindow({ timeframe, width: containerRef.current?.clientWidth }).visibleBars
@@ -1441,29 +1433,34 @@ function DeskChartPanelImpl({
         <div style={{ flex: 1, minWidth: 0 }} />
         {/* 최근 N봉만 표시 — Enter/blur 로 확정, 빈 값이면 전체 표시.
             차트를 직접 줌하면 이 입력도 현재 보이는 봉 수로 따라온다. */}
-        <span style={{ fontSize: 11, color: TV.muted }}>봉수</span>
-        <input
-          ref={barsInputElRef}
-          className="ds-input"
-          type="number"
-          min={5}
-          value={barsInput}
-          onChange={(e) => setBarsInput(e.target.value)}
-          onBlur={commitVisibleBars}
-          onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-          placeholder="봉수"
-          aria-label="최근 N봉만 표시"
-          title="최근 N봉만 표시 — Enter 적용, 비우면 전체 · 차트 줌을 따라감"
-          style={{ width: 72, padding: "3px 8px", fontSize: 12 }}
-        />
-        <button
-          onClick={handleScreenshot}
-          aria-label="차트 PNG 저장"
-          title="차트 PNG 저장"
-          style={{ background: "transparent", border: "none", color: TV.muted, cursor: "pointer", display: "flex" }}
+        <div
+          className="ds-desk-chart-controls inline-flex items-center whitespace-nowrap shrink-0"
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap", flexShrink: 0 }}
         >
-          <Camera className="ds-icon ds-icon--sm" />
-        </button>
+          <span style={{ fontSize: 11, color: TV.muted }}>봉수</span>
+          <input
+            ref={barsInputElRef}
+            className="ds-input"
+            type="number"
+            min={5}
+            value={barsInput}
+            onChange={(e) => setBarsInput(e.target.value)}
+            onBlur={commitVisibleBars}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            placeholder="봉수"
+            aria-label="최근 N봉만 표시"
+            title="최근 N봉만 표시 — Enter 적용, 비우면 전체 · 차트 줌을 따라감"
+            style={{ width: 72, padding: "3px 8px", fontSize: 12 }}
+          />
+          <button
+            onClick={handleScreenshot}
+            aria-label="차트 PNG 저장"
+            title="차트 PNG 저장"
+            style={{ background: "transparent", border: "none", color: TV.muted, cursor: "pointer", display: "flex" }}
+          >
+            <Camera className="ds-icon ds-icon--sm" />
+          </button>
+        </div>
       </div>
 
       {history.key === historyKey && history.note && <div className="ds-caption" role="status" data-desk-history-partial="">과거 일부만 받음 · {history.note}</div>}

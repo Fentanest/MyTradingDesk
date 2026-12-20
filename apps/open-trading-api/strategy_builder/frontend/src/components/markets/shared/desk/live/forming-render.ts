@@ -320,6 +320,57 @@ export function deskVisibleBarCount(
   return bars < 1 ? null : bars;
 }
 
+/** "최근 N봉만 표시" re-apply state. `explicit` marks a user-selected N/zoom. */
+export type DeskVisibleBarsState = { bars: number | null; explicit: boolean };
+
+/** Context switches reset both the explicit flag and a count pinned for the old timeframe. */
+export function resetDeskVisibleBarsOnContextChange(
+  current: DeskVisibleBarsState,
+  sameContext: boolean,
+): DeskVisibleBarsState {
+  return sameContext ? current : { bars: null, explicit: false };
+}
+
+/** Range events sync the re-apply count only while the user owns it (explicit N/zoom). */
+export function deskVisibleBarsAfterRange(
+  current: DeskVisibleBarsState,
+  observedBars: number,
+): DeskVisibleBarsState {
+  if (!current.explicit || current.bars === observedBars) return current;
+  return { ...current, bars: observedBars };
+}
+
+/** Input commit: empty = auto/fit, invalid = restore the current count, valid = explicit N. */
+export function resolveDeskVisibleBarsCommit(
+  current: DeskVisibleBarsState,
+  rawInput: string,
+  totalBars: number,
+): { state: DeskVisibleBarsState; display: string | null; apply: boolean } {
+  const raw = rawInput.trim();
+  if (raw === "") return { state: { bars: null, explicit: false }, display: null, apply: true };
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 5) {
+    const shown = current.bars != null && totalBars > 0
+      ? Math.min(current.bars, totalBars)
+      : (current.bars ?? (totalBars > 0 ? totalBars : null));
+    return { state: current, display: shown == null ? "" : String(shown), apply: false };
+  }
+  return { state: { bars: n, explicit: true }, display: String(n), apply: true };
+}
+
+/**
+ * One apply pass: an automatic short series only keeps its input in sync and
+ * never becomes the re-apply target; an explicit count applies its window.
+ */
+export function planDeskVisibleBarsApplication(
+  current: DeskVisibleBarsState,
+  total: number,
+): { range: { from: number; to: number } | null; autoSyncInput: number | null } {
+  const range = deskVisibleLogicalRange(total, current.bars);
+  if (range != null) return { range, autoSyncInput: null };
+  return { range: null, autoSyncInput: !current.explicit && total > 0 ? total : null };
+}
+
 /**
  * N15-R3-5 (R35-01) — the render datum of one live-tick update. The merged
  * bar is the OFFICIAL row's value (it stays the indicator/merge input, with

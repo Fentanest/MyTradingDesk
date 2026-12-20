@@ -302,6 +302,13 @@ body {
   min-width: 0;
   white-space: nowrap;
 }
+.ds-desk-chart-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .ds-desk-chart-timeframes {
   display: flex;
   align-items: center;

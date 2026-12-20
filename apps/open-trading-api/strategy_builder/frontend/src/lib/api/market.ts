@@ -589,6 +589,8 @@ export type LastKnownPriceQuote = {
   quoted_at: string | null;
   observed_at: string | null;
   stale_reason: string;
+  /** 이 종목의 시세 조회 자체가 실패했는지. 종목별 판정에 쓴다. */
+  query_failed?: boolean;
   daily_close_reason?: string;
   durable_at: string | null;
   /** Change belongs to this observation's trading date, never the request date. */
@@ -680,6 +682,7 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       !lastKnownTimestamp(quote.quoted_at) ||
       !lastKnownTimestamp(quote.observed_at) ||
       typeof quote.stale_reason !== "string" ||
+      (quote.query_failed !== undefined && typeof quote.query_failed !== "boolean") ||
       (quote.daily_close_reason !== undefined && typeof quote.daily_close_reason !== "string") ||
       !lastKnownTimestamp(quote.durable_at) ||
       (quote.reference_trading_date !== undefined && typeof quote.reference_trading_date!=="string") ||

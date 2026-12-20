@@ -139,7 +139,24 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 }
 func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
 	now := lastKnownNow(d)
-	r, err := fetchChartCacheContext(ctx, d, code, venue, period, from, to, false, now)
+	fetchFrom, fetchTo := from, to
+	redirected := false
+	// A confirmed KR holiday has no bars today; initial lookups redirect to the
+	// previous confirmed open trading day like today's window route. Explicit
+	// ranges and open/unknown calendar days keep the original request. The
+	// full multi-day window stays under the normal range rule (allowed today
+	// is only for the single-day today route).
+	if from == "" && to == "" {
+		if priorTradingDate := closedTodayPreviousKRTradingDate(d, chartAxis(venue), now); priorTradingDate != "" {
+			redirected = true
+			fetchFrom, fetchTo = "", strings.ReplaceAll(priorTradingDate, "-", "")
+		}
+	}
+	r, err := fetchChartCacheContext(ctx, d, code, venue, period, fetchFrom, fetchTo, false, now)
+	if redirected && err != "" && ctx.Err() == nil {
+		// Preserve the existing probe when the prior-day read cannot be validated.
+		r, err = fetchChartCacheContext(ctx, d, code, venue, period, from, to, false, now)
+	}
 	out := chartCacheMinutes(r)
 
 	if limit > 0 && len(out) > limit {
