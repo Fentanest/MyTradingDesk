@@ -37,3 +37,15 @@ test("P2-2 investor aggregate rows link to desk by symbol with mouse and keyboar
   assert.match(page, /onKeyDown=\{\(event\) => \{[\s\S]*?event\.key === "Enter" \|\| event\.key === " "[\s\S]*?openDesk\(r\.code\)/);
   assert.match(page, /style=\{\{ cursor: "pointer" \}\}/);
 });
+
+test("R2-4 shared desk topbar search icon button has 종목 검색 label and title", () => {
+  const page = readFileSync("src/components/markets/shared/desk/DeskPage.tsx", "utf8");
+  const searchIconAt = page.indexOf("<Search");
+  assert.ok(searchIconAt >= 0, "DeskPage should render the Search icon button");
+  const openAt = page.lastIndexOf("<button", searchIconAt);
+  const closeAt = page.indexOf("</button>", searchIconAt);
+  assert.ok(openAt >= 0 && closeAt > searchIconAt, "Search icon should belong to a button");
+  const searchButton = page.slice(openAt, closeAt + "</button>".length);
+  assert.match(searchButton, /aria-label="종목 검색"/);
+  assert.match(searchButton, /title="종목 검색"/);
+});

@@ -218,8 +218,14 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					t.Fatalf("received price lost: %#v", body)
 				}
 			}
-			if calls.Load() != 2 || storeCalls.Load() != 0 {
-				t.Fatalf("core calls=%d store calls=%d; want one live + one cache, zero store", calls.Load(), storeCalls.Load())
+			// Fresh replies use the 15s cache; stale/unavailable replies are not
+			// cached, so the retry must query the core again.
+			wantCalls := int32(2)
+			if tc.health == "query_failed" || tc.reason == "overlap_verification_unavailable" {
+				wantCalls = 4
+			}
+			if calls.Load() != wantCalls || storeCalls.Load() != 0 {
+				t.Fatalf("core calls=%d store calls=%d; want %d calls, zero store", calls.Load(), storeCalls.Load(), wantCalls)
 			}
 		})
 	}
@@ -502,6 +508,142 @@ func TestMarketIndexTimepriceOnWeekendAndKRXHolidayUsesPreviousConfirmed5mBars(t
 			}
 			if quoteCalls.Load() != 1 || cacheCalls.Load() != 1 {
 				t.Fatalf("quote calls=%d cache calls=%d, want 1/1", quoteCalls.Load(), cacheCalls.Load())
+			}
+		})
+	}
+}
+
+func TestMarketIndexTimepriceRecoversAfterUncachedFailureAndKeepsFreshCache(t *testing.T) {
+	originalNow := marketIndexNow
+	now := time.Date(2026, 12, 18, 11, 0, 0, 0, kstZone)
+	marketIndexNow = func() time.Time { return now }
+	defer func() { marketIndexNow = originalNow }()
+
+	bar := p3cBar(indexMinuteTestTS(2026, 12, 18, 9, 0), 10, "Closed")
+	bar.Candle.Open, bar.Candle.High, bar.Candle.Low, bar.Candle.Close = 105, 105, 105, 105
+
+	for _, tc := range []struct {
+		name      string
+		first     string
+		wantCalls int32
+	}{
+		{"transient_503_recovers_immediately", "503", 2},
+		{"stale_reply_recovers_immediately", "stale", 2},
+		{"fresh_reply_uses_15s_cache", "fresh", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var quoteCalls, cacheCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/ls/index-quote/001":
+					quoteCalls.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"upcode": "001", "index_value": 110, "prev_index": 100,
+						"open": 104, "high": 111, "low": 103, "volume": 30,
+					})
+				case "/api/history-cache":
+					call := cacheCalls.Add(1)
+					var in struct {
+						Key  chartCacheKey `json:"key"`
+						AsOf string        `json:"as_of"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+						t.Errorf("decode history-cache request: %v", err)
+						http.Error(w, "bad request", http.StatusBadRequest)
+						return
+					}
+					if call == 1 && tc.first == "503" {
+						http.Error(w, "synthetic core failure", http.StatusServiceUnavailable)
+						return
+					}
+					if call == 1 && tc.first == "stale" {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"key": in.Key, "as_of": in.AsOf, "source": "KIS",
+							"health": "query_failed", "verified": false, "reason": "synthetic provider failure",
+							"bars": []any{},
+							"display_bars": []any{map[string]any{
+								"candle": map[string]any{
+									"ts": bar.Candle.Ts, "open": bar.Candle.Open, "high": bar.Candle.High,
+									"low": bar.Candle.Low, "close": bar.Candle.Close, "volume": bar.Candle.Volume,
+								},
+								"state": "Closed", "settlement_at": bar.Settlement,
+							}},
+						})
+						return
+					}
+					_ = json.NewEncoder(w).Encode(chartCacheResponse{
+						Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+						Health: "healthy", Verified: true, Bars: []chartCacheBar{bar},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			deps := writeIndexCalendarFixture(t, [2]string{"20261218", calendarConfirmedOpen})
+			deps.RustEngine = server.URL
+			key := marketCacheKey("index-root-live", "001", "5")
+			marketDataCache.mu.Lock()
+			delete(marketDataCache.items, key)
+			marketDataCache.mu.Unlock()
+			defer func() {
+				marketDataCache.mu.Lock()
+				delete(marketDataCache.items, key)
+				marketDataCache.mu.Unlock()
+			}()
+
+			app := fiber.New()
+			app.Get("/index", marketIndexTimeprice(deps))
+			request := func() map[string]any {
+				t.Helper()
+				resp, err := app.Test(httptest.NewRequest(http.MethodGet,
+					"/index?FID_INPUT_HOUR_1=300&FID_INPUT_ISCD=0001&FID_COND_MRKT_DIV_CODE=U", nil), testWaitLimitMS(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				var body map[string]any
+				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				if resp.StatusCode != 200 {
+					t.Fatalf("status=%d body=%#v", resp.StatusCode, body)
+				}
+				return body
+			}
+
+			first := request()
+			switch tc.first {
+			case "503":
+				if first["chart_freshness"] != "unavailable" || first["chart_stale_reason"] != "index cache HTTP 503" || len(asArray(first["output"])) != 0 {
+					t.Fatalf("first 503 response: %#v", first)
+				}
+				if _, ok := loadFreshMarketCache(key); ok {
+					t.Fatal("503 failure response must not be cached")
+				}
+			case "stale":
+				if first["chart_freshness"] != "stale" || len(asArray(first["output"])) != 0 || len(asArray(first["display_bars"])) != 1 {
+					t.Fatalf("first stale response: %#v", first)
+				}
+				if _, ok := loadFreshMarketCache(key); ok {
+					t.Fatal("stale response must not be cached")
+				}
+			default:
+				if first["chart_freshness"] != "fresh" || len(asArray(first["output"])) != 1 {
+					t.Fatalf("first fresh response: %#v", first)
+				}
+			}
+
+			second := request()
+			rows := asArray(second["output"])
+			if second["chart_freshness"] != "fresh" || len(rows) != 1 ||
+				parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 105 ||
+				len(asArray(second["display_bars"])) != 0 {
+				t.Fatalf("second response should be fresh with normal bars: %#v", second)
+			}
+			if quoteCalls.Load() != tc.wantCalls || cacheCalls.Load() != tc.wantCalls {
+				t.Fatalf("quote calls=%d cache calls=%d, want %d each", quoteCalls.Load(), cacheCalls.Load(), tc.wantCalls)
 			}
 		})
 	}

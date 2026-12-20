@@ -54,7 +54,12 @@ export function credentialOperationLabel(operation?: string | null): string {
   return ({ business: "업무 호출", token: "토큰 발급", credential_validation: "수동 검증" } as Record<string, string>)[operation] ?? "기타 호출";
 }
 
-type CredentialLike = { configured: boolean; last_result_class: string; last_observed_at?: string };
+type CredentialLike = {
+  configured: boolean;
+  last_result_class: string;
+  last_observed_at?: string | null;
+  last_failure_at?: string | null;
+};
 
 /** 마지막 관측이 이 기간보다 오래된 실패는 「최근 실패」가 아니라 「오래된 실패」로 센다(그 뒤 쓰이지 않은 자격증명이 경고를 영구히 붙잡지 않게). */
 export const CREDENTIAL_STALE_FAILURE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -63,8 +68,13 @@ function isFailure(item: CredentialLike): boolean {
   return item.configured && !!item.last_result_class && item.last_result_class !== "success";
 }
 
+function credentialFailureTimestamp(item: CredentialLike): string | null | undefined {
+  return item.last_observed_at || item.last_failure_at;
+}
+
 function isStaleFailure(item: CredentialLike, now: number): boolean {
-  const observed = item.last_observed_at ? Date.parse(item.last_observed_at) : NaN;
+  const stamp = credentialFailureTimestamp(item);
+  const observed = stamp ? Date.parse(stamp) : NaN;
   return isFailure(item) && Number.isFinite(observed) && now - observed > CREDENTIAL_STALE_FAILURE_MS;
 }
 
@@ -75,6 +85,30 @@ export function credentialFailureCount(credentials: readonly CredentialLike[] | 
 
 export function credentialStaleFailureCount(credentials: readonly CredentialLike[] | null | undefined, now: number = Date.now()): number {
   return (credentials ?? []).filter((item) => isStaleFailure(item, now)).length;
+}
+
+const KST_DATE_PARTS = new Intl.DateTimeFormat("en", {
+  timeZone: "Asia/Seoul",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** 7일을 넘긴 실패가 일어난 KST 날짜(YYYY-MM-DD)를 중복 없이 최신순으로 모은다. */
+function credentialStaleFailureDates(credentials: readonly CredentialLike[] | null | undefined, now: number = Date.now()): string[] {
+  const dates = new Set<string>();
+  for (const item of credentials ?? []) {
+    if (!isStaleFailure(item, now)) continue;
+    const stamp = credentialFailureTimestamp(item);
+    const parsed = stamp ? Date.parse(stamp) : NaN;
+    if (!Number.isFinite(parsed)) continue;
+    const parts = KST_DATE_PARTS.formatToParts(new Date(parsed));
+    const year = parts.find((part) => part.type === "year")?.value;
+    const month = parts.find((part) => part.type === "month")?.value;
+    const day = parts.find((part) => part.type === "day")?.value;
+    if (year && month && day) dates.add(`${year}-${month}-${day}`);
+  }
+  return [...dates].sort().reverse();
 }
 
 /**
@@ -113,21 +147,28 @@ export function credentialSummary(credentials: readonly CredentialLike[] | null 
   return { text: "정상", tone: "positive" };
 }
 
-/** 요약 카드 표시용 — — 인 경우에도 미확인/오래된 실패 사유를 밝힌다(정상으로 승격 금지). */
+/** 요약 카드 표시용 — 최근 7일 실패와 7일을 넘긴 과거 실패 기록을 기간·날짜로 구분하되 사실은 숨기지 않는다(정상으로 승격 금지). */
 export function formatCredentialSummaryDisplay(
   credentials: readonly CredentialLike[] | null | undefined,
   now: number = Date.now(),
 ): { text: string; tone: "negative" | "muted" | "positive" } {
-  const summary = credentialSummary(credentials, now);
-  if (summary.text !== "—") return summary;
+  const failures = credentialFailureCount(credentials, now);
   const unobserved = credentialUnobservedCount(credentials);
   const stale = credentialStaleFailureCount(credentials, now);
+  const dates = credentialStaleFailureDates(credentials, now);
+  const staleText = `과거 실패 기록 ${stale}건${dates.length ? ` (${dates.join(" · ")})` : ""}`;
+  if (failures > 0) {
+    return {
+      text: stale > 0 ? `최근 7일 실패 ${failures}건 · ${staleText}` : `최근 7일 실패 ${failures}건`,
+      tone: "negative",
+    };
+  }
   if (unobserved > 0 && stale > 0) {
-    return { text: `최근 실패 없음 · 미확인 ${unobserved}건 · 7일 경과 실패 ${stale}건`, tone: "muted" };
+    return { text: `최근 실패 없음 · 미확인 ${unobserved}건 · ${staleText}`, tone: "muted" };
   }
   if (unobserved > 0) return { text: `최근 실패 없음 · 미확인 ${unobserved}건`, tone: "muted" };
-  if (stale > 0) return { text: `7일 경과 실패 ${stale}건`, tone: "muted" };
-  return summary;
+  if (stale > 0) return { text: staleText, tone: "muted" };
+  return { text: "정상", tone: "positive" };
 }
 
 /** 소켓 마지막 시세 셀 — 연결됐지만 체결 수신이 아직 없으면 휴장·장외 대기로 표시한다. */
