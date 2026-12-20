@@ -230,6 +230,13 @@ func (o *OperatorControl) Available() bool {
 	return o != nil && len(o.token) >= operatorTokenMinBytes
 }
 
+// operationsReady also admits the explicit WTS_AUTH_DISABLED private-LAN mode,
+// where RequireOperator admits the fixed principal without a startup token.
+// Available() itself stays token-only: WebSessions.Configured() relies on it.
+func (o *OperatorControl) operationsReady() bool {
+	return o != nil && (o.Available() || (o.webSessions != nil && o.webSessions.disabled))
+}
+
 func operatorPrincipalFrom(c *fiber.Ctx) string {
 	if c == nil {
 		return ""
@@ -241,7 +248,7 @@ func operatorPrincipalFrom(c *fiber.Ctx) string {
 // RequireOperator is designed to be installed once on the whole ops route
 // group. Individual handlers must never duplicate or weaken this check.
 func (o *OperatorControl) RequireOperator(c *fiber.Ctx) error {
-	if o.webSessions != nil && o.webSessions.disabled {
+	if o != nil && o.webSessions != nil && o.webSessions.disabled {
 		// WTS_AUTH_DISABLED (development): the single administrator needs no cookie or Bearer.
 		c.Locals(operatorPrincipalKey, operatorPrincipal)
 		return c.Next()
@@ -270,7 +277,7 @@ func (o *OperatorControl) RequireOperator(c *fiber.Ctx) error {
 }
 
 func (o *OperatorControl) IssueChallenge(principal string, binding OperatorBinding) (OperatorChallenge, error) {
-	if !o.Available() || principal != operatorPrincipal {
+	if !o.operationsReady() || principal != operatorPrincipal {
 		return OperatorChallenge{}, errOperatorUnavailable
 	}
 	normalized, err := binding.normalized()
@@ -301,7 +308,7 @@ func (o *OperatorControl) IssueChallenge(principal string, binding OperatorBindi
 // ConsumeChallenge performs the compare-and-mark under one mutex so two
 // concurrent mutation requests cannot both pass the same challenge.
 func (o *OperatorControl) ConsumeChallenge(principal string, binding OperatorBinding, challengeID string) error {
-	if !o.Available() || principal != operatorPrincipal {
+	if !o.operationsReady() || principal != operatorPrincipal {
 		return errOperatorUnavailable
 	}
 	normalized, err := binding.normalized()
@@ -339,7 +346,7 @@ func operatorRateLimit(operationClass string) int {
 }
 
 func (o *OperatorControl) AllowOperation(principal, operationClass string) (time.Duration, error) {
-	if !o.Available() || principal != operatorPrincipal {
+	if !o.operationsReady() || principal != operatorPrincipal {
 		return 0, errOperatorUnavailable
 	}
 	if !validOperatorOperationClass(operationClass) {

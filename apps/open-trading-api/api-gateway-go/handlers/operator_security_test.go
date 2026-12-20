@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -306,4 +307,201 @@ func TestOperatorIdempotencyRestoresAndSerializesConcurrentIntents(t *testing.T)
 	if replay == nil || replay.Phase != "result" || replay.RequestID != requestID || replay.ResultClass != "success" {
 		t.Fatalf("durable idempotency was not restored: %#v", replay)
 	}
+}
+
+func TestOperatorChallengeWorksWhenAuthDisabledOnPrivateLANWithoutToken(t *testing.T) {
+	t.Setenv("WTS_AUTH_DISABLED", "true")
+	root := t.TempDir()
+	control := NewOperatorControl(filepath.Join(root, "missing", "operator-token"), filepath.Join(root, "data"))
+	sessions := NewWebSessionsForMode(control, "lan", "http://192.168.0.10:8080")
+	if control.Available() {
+		t.Fatal("missing operator token must keep Available false")
+	}
+	if !sessions.disabled || sessions.Configured() {
+		t.Fatalf("disabled=%v configured=%v", sessions.disabled, sessions.Configured())
+	}
+
+	probe := fiber.New()
+	probe.Post("/probe", control.RequireOperator, func(c *fiber.Ctx) error {
+		if operatorPrincipalFrom(c) != operatorPrincipal {
+			return c.SendStatus(http.StatusInternalServerError)
+		}
+		return c.SendStatus(http.StatusNoContent)
+	})
+	response, err := probe.Test(httptest.NewRequest(http.MethodPost, "/probe", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("RequireOperator status=%d want 204", response.StatusCode)
+	}
+
+	binding := validOperatorBinding()
+	if _, err := control.IssueChallenge("intruder", binding); !errors.Is(err, errOperatorUnavailable) {
+		t.Fatalf("non-operator principal must be rejected, got %v", err)
+	}
+	issued, err := control.IssueChallenge(operatorPrincipal, binding)
+	if err != nil {
+		t.Fatalf("issue challenge in disabled private-LAN mode: %v", err)
+	}
+	differentScope := binding
+	differentScope.Scope = OperatorScope{Symbol: "000660"}
+	if err := control.ConsumeChallenge(operatorPrincipal, differentScope, issued.ID); !errors.Is(err, errChallengeInvalid) {
+		t.Fatalf("different-scope challenge should fail, got %v", err)
+	}
+	if err := control.ConsumeChallenge(operatorPrincipal, binding, issued.ID); err != nil {
+		t.Fatalf("consume challenge: %v", err)
+	}
+	if err := control.ConsumeChallenge(operatorPrincipal, binding, issued.ID); !errors.Is(err, errChallengeConsumed) {
+		t.Fatalf("challenge reuse should fail, got %v", err)
+	}
+
+	for index := 0; index < 6; index++ {
+		if _, err := control.AllowOperation(operatorPrincipal, binding.OperationClass); err != nil {
+			t.Fatalf("operation allowance %d failed: %v", index, err)
+		}
+	}
+	if retry, err := control.AllowOperation(operatorPrincipal, binding.OperationClass); !errors.Is(err, errOperationRateLimited) || retry <= 0 {
+		t.Fatalf("expected rate limit with retry, got retry=%s err=%v", retry, err)
+	}
+
+	app := fiber.New()
+	RegisterSystemOps(app.Group("/api/system/ops", control.RequireOperator), &Deps{Operator: control, DataRoot: control.dataRoot})
+	payload, err := json.Marshal(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/system/ops/challenges", bytes.NewReader(payload))
+	request.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
+	response, err = app.Test(request, testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("challenge endpoint status=%d body=%s", response.StatusCode, body)
+	}
+	var challenge OperatorChallenge
+	if err := json.NewDecoder(response.Body).Decode(&challenge); err != nil || challenge.ID == "" {
+		t.Fatalf("challenge endpoint returned invalid body: %#v err=%v", challenge, err)
+	}
+}
+
+func TestOperatorChallengeStaysFailClosedWhenAuthDisabledForbiddenOrFalse(t *testing.T) {
+	binding := validOperatorBinding()
+	requireOperatorStatus := func(t *testing.T, control *OperatorControl) int {
+		t.Helper()
+		app := fiber.New()
+		app.Post("/probe", control.RequireOperator, func(c *fiber.Ctx) error {
+			return c.SendStatus(http.StatusNoContent)
+		})
+		response, err := app.Test(httptest.NewRequest(http.MethodPost, "/probe", nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode == http.StatusServiceUnavailable {
+			body, _ := io.ReadAll(response.Body)
+			if !strings.Contains(string(body), errOperatorUnavailable.Error()) {
+				t.Fatalf("503 body=%s", body)
+			}
+		}
+		return response.StatusCode
+	}
+	assertUnavailable := func(t *testing.T, control *OperatorControl) {
+		t.Helper()
+		if _, err := control.IssueChallenge(operatorPrincipal, binding); !errors.Is(err, errOperatorUnavailable) {
+			t.Fatalf("IssueChallenge err=%v, want errOperatorUnavailable", err)
+		}
+		if err := control.ConsumeChallenge(operatorPrincipal, binding, "unavailable-challenge"); !errors.Is(err, errOperatorUnavailable) {
+			t.Fatalf("ConsumeChallenge err=%v, want errOperatorUnavailable", err)
+		}
+		if _, err := control.AllowOperation(operatorPrincipal, binding.OperationClass); !errors.Is(err, errOperatorUnavailable) {
+			t.Fatalf("AllowOperation err=%v, want errOperatorUnavailable", err)
+		}
+		if status := requireOperatorStatus(t, control); status != http.StatusServiceUnavailable {
+			t.Fatalf("RequireOperator status=%d want 503", status)
+		}
+	}
+	missingTokenControl := func(t *testing.T) *OperatorControl {
+		t.Helper()
+		root := t.TempDir()
+		return NewOperatorControl(filepath.Join(root, "missing", "operator-token"), filepath.Join(root, "data"))
+	}
+
+	t.Run("auth disabled forbidden", func(t *testing.T) {
+		t.Setenv("WTS_AUTH_DISABLED", "true")
+		for _, c := range []struct{ mode, origin string }{
+			{"domain", "https://desk.example.com"},
+			{"", ""},
+			{"lan", "http://100.64.0.1:8080"},
+			{"lan", "http://[2400:1::1]:8080"},
+			{"lan", "http://8.8.8.8:8080"},
+		} {
+			control := missingTokenControl(t)
+			sessions := NewWebSessionsForMode(control, c.mode, c.origin)
+			if sessions.disabled {
+				t.Fatalf("%s %s unexpectedly disabled auth", c.mode, c.origin)
+			}
+			assertUnavailable(t, control)
+		}
+	})
+
+	for _, disabledValue := range []string{"false", "unset"} {
+		t.Run("auth enabled "+disabledValue, func(t *testing.T) {
+			if disabledValue == "unset" {
+				t.Setenv("WTS_AUTH_DISABLED", "")
+				if err := os.Unsetenv("WTS_AUTH_DISABLED"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv("WTS_AUTH_DISABLED", disabledValue)
+			}
+			control := missingTokenControl(t)
+			sessions := NewWebSessionsForMode(control, "lan", "http://192.168.0.10:8080")
+			if sessions.disabled {
+				t.Fatal("auth unexpectedly disabled")
+			}
+			assertUnavailable(t, control)
+		})
+	}
+
+	t.Run("auth enabled with token preserves bearer fail-closed", func(t *testing.T) {
+		t.Setenv("WTS_AUTH_DISABLED", "false")
+		control, _ := newTestOperatorControl(t)
+		sessions := NewWebSessionsForMode(control, "lan", "http://192.168.0.10:8080")
+		if sessions.disabled {
+			t.Fatal("auth unexpectedly disabled")
+		}
+		app := fiber.New()
+		app.Post("/probe", control.RequireOperator, func(c *fiber.Ctx) error {
+			if operatorPrincipalFrom(c) != operatorPrincipal {
+				return c.SendStatus(http.StatusInternalServerError)
+			}
+			return c.SendStatus(http.StatusNoContent)
+		})
+		for _, tc := range []struct {
+			authorization string
+			want          int
+		}{
+			{"Bearer " + strings.Repeat("b", 64), http.StatusUnauthorized},
+			{"", http.StatusUnauthorized},
+			{"Bearer " + strings.Repeat("a", 64), http.StatusNoContent},
+		} {
+			request := httptest.NewRequest(http.MethodPost, "/probe", nil)
+			if tc.authorization != "" {
+				request.Header.Set(fiber.HeaderAuthorization, tc.authorization)
+			}
+			response, err := app.Test(request, testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != tc.want {
+				t.Fatalf("Authorization=%q status=%d want=%d", tc.authorization, response.StatusCode, tc.want)
+			}
+		}
+	})
 }
