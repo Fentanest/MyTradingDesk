@@ -71,3 +71,52 @@
 ### 결과 포크 커밋
 
 - `a14c02ff` — `보안: open-trading-api 선별 패치 반영`
+
+---
+
+## Sync #2 — 2077773 → f098dc7 (2026-12-21)
+
+- **기준 upstream**: `2077773` (Sync #1 `b4e6249` 이후) → `f098dc7` (8커밋)
+- **방식**: 포크 구조를 유지한 파일별 선별 이식. upstream 전체 병합·덮어쓰기를 하지 않는다.
+- **원칙**: 공식 KIS API 문서/엑셀 정본과 WTS 제품 계약을 우선하며, upstream 회귀는 기각하고 근거를 남긴다.
+
+### upstream 커밋 판정
+
+| SHA | 판정 | 근거 |
+| --- | --- | --- |
+| `cd63cae` | 기각 | README의 KIS Developers 신규 서비스(AI 에이전트·투자전략 플레이그라운드) 안내 문구 전용. 포크 README·제품 동작과 무관 |
+| `f89a8cc` | 수용·이식 | KIS Trading MCP `tools/base.py`: `ast` 기반 `_extract_function_signature`로 반환 타입 어노테이션(`-> dict:`)·docstring 예시(`'CANO'`)의 파라미터 오인 제거, `CANO` 대문자 키를 실제 소문자 파라미터명(`cano`)으로 정규화, 예제 trenv 추출의 대문자 키 주입 제거. 로컬 보안 강화(`_validate_env_dv`, 고정 runner, `_serialize_params_for_runner`)는 보존 |
+| `3a9be59` | 수용·이식(일부) | 전/모의 토큰 파일 분리(`examples_llm/kis_auth.py`, `examples_user/kis_auth.py`)와 `stocks_info/` 11개 Python의 `os.path.join`·`cp949` 인코딩 수정 이식. 로컬 `.env` 로딩·`KIS_TOKEN_DIR` 계약은 보존하고 YAML은 `yaml.safe_load` 사용. `backtester/` 6파일은 로컬 구조·범위 밖이라 미이식 |
+| `4a51f91` | 부분 수용·부분 기각 | 해외주식 `asking_price`(`HDFSASP0` 71컬럼 `RSYM`~`DASK10`)·`delayed_asking_price_asia`(`HDFSASP1` 17컬럼 `RSYM`~`DASK1`)·`delayed_ccnl`(`HDFSCNT0` 26컬럼 `RSYM`~`MTYP`) 3종 및 `examples_user/overseas_stock/overseas_stock_functions_ws.py`만 이식. **`ccnl_nxt`(`H0NXCNT0`)를 `H0NXASP0` 62컬럼으로 덮어쓴 변경은 기각**(아래 근거) |
+| `605df1c` | 수용·이식 | 위 해외주식 3종 응답 컬럼을 upstream 최종본으로 확정(10호가 확장·`RSYM` 추가). `ccnl_nxt` 관련 변경 없음 |
+| `74b0a08` | 부분 수용 | 해외주식 `chk_asking_price.py`, `chk_delayed_asking_price_asia.py`, `chk_delayed_ccnl.py` 3파일만 이식. `chk_ccnl_nxt.py`는 기각된 62컬럼 기준 chk 변경이므로 미이식 |
+| `b0a0d33` | 수용·이식 | 실시간 구독 해제 `tr_type` 안내 `"0"`→`"2"` 교정을 37파일(`examples_llm/**`, `examples_user/**`, `MCP/KIS Code Assistant MCP/data.csv`)과 `apps/open-trading-api/examples.md` 34행에 반영. `ccnl_nxt`의 47개 체결가 컬럼은 건드리지 않고 주석만 교정 |
+| `f098dc7` | 수용·이식 | `stocks_info/종목마스터정보(주식선물옵션).h`·`종목마스터정보(지수선물옵션).h`의 신규 `info_type` 코드 주석 추가 |
+
+### `4a51f91` `ccnl_nxt`(`H0NXCNT0`) 62컬럼 덮어쓰기 기각 근거
+
+- 공식 KIS 엑셀 `docs/broker-apis/attachments/kis/kis_api_collection-20261201.xlsx`의 「국내주식 실시간체결가 (NXT)」 대조 결과, `H0NXCNT0`은 기존 **47개 체결가 컬럼**(`MKSC_SHRN_ISCD`…`VI_STND_PRC`, `MARKET_CLS_CODE`)이 정본이다.
+- upstream `4a51f91`은 같은 응답 컬럼 목록을 호가 API(`H0NXASP0`)의 62컬럼(`ASKP1..10`/`BIDP1..10` 등)으로 잘못 덮어쓴 버그다. 따라서 `examples_llm/domestic_stock/ccnl_nxt/ccnl_nxt.py`, `examples_user/domestic_stock/domestic_stock_functions_ws.py`, `chk_ccnl_nxt.py`, `tr_registry.json`, `ws_generated.rs`의 정본 47컬럼을 보존했다. (`b0a0d33`의 `tr_type` 주석 교정만 적용)
+
+### 해외주식 필드·런타임 반영 상태
+
+- `examples_llm/overseas_stock/asking_price/asking_price.py`(`HDFSASP0`, 71컬럼 `RSYM..DASK10`), `delayed_asking_price_asia/delayed_asking_price_asia.py`(`HDFSASP1`, 17컬럼 `RSYM..DASK1`), `delayed_ccnl/delayed_ccnl.py`(`HDFSCNT0`, 26컬럼 `RSYM..MTYP`)과 각 `chk_*.py`, `examples_user/overseas_stock/overseas_stock_functions_ws.py`를 반영했다.
+- `apps/open-trading-api/tr_registry.json`·`core-engine-rust/src/ws_generated.rs`는 `build_tr_registry.py --pretty`·`gen_ws_subscribe.py`로 재생성했고 `scripts/check-generated-drift.py` 0 drift를 확인했다.
+- 런타임 `apps/open-trading-api/ls-market-feed/kis_ws.go`의 `kisRecord`는 해외 실시간 레코드 선두 `RSYM` 컬럼을 이미 처리하고, `core-engine-rust/src/kis_ws.rs`는 구독 해제 `tr_type="2"`를 이미 처리 중이므로 별도 런타임 수정은 필요 없다.
+
+### `lightweight-charts` `5.2.0 → 5.4.0` 정렬
+
+- `apps/open-trading-api/strategy_builder/frontend/package.json`을 `^5.4.0`으로 올리고 `npm install`로 `package-lock.json`을 `5.4.0`으로 갱신해 BT(`mytradingdesk-backtest`)와 버전을 일치시켰다.
+- upstream `v5.2.1..v5.4.0`에서 v5.3.0의 zero-padded `BusinessDay` 문자열 검증(`a08d6be5c6`)과 `separatorColor` 관련 변경(`c8a15878f5`)을 확인했으며 WTS 차트 코드(문자열 시간 비의존·`UTCTimestamp` 중심)와 호환된다. v5.4.0의 나머지 변경(곡선 제어점·플러그인 패키지 등)도 WTS 사용 API에 breaking 변경 없음.
+- `npx tsc --noEmit`, `npm run test`(1656 pass, 0 fail), `npm run build` 전원 PASS.
+
+### 기타 브로커 refer 6종 대조 결과
+
+| refer | 범위 | 판정 | 근거 |
+| --- | --- | --- | --- |
+| `KiwoomRestApi.Net` | `b5a57e6 → eccd7e4` (v0.11.0/v0.11.1, `e2ffe4a`) | 무수정 | 미국 23.5h 세션·ET 20:00~20:30 공백·ET 20:30 롤오버는 WTS `contracts/us-broker-order-window-contract.json`에 기반영(공지 70/71호), 계좌 TR 1/s 유량 정책은 `kiwoom/client.go::domesticAccountTR`에 기반영(공지 68호). `ka10001`/`ka10028`/`ka90008` 등 시세·차트 TR 미사용 |
+| `kiwoom-rest-api` | `7f471f3 → aff2387` (0.7.1) | 무수정 | Python 클라이언트 리팩터링·에러코드 힌트 중심. WTS는 자체 Go 클라이언트를 사용하고 8005/1700..1702 오류를 기처리 |
+| `Kiwoom-REST-API` | `953e5db → 9234fda` (v1.0.2) | 무수정 | 공식 샘플 저장소(Apache-2.0)의 문서·README·CLI/MCP 패키징 변경 |
+| `tossinvest-cli` | `438c490 → 4a94d69` (v0.58.1, `7d53b79`) | 무수정 | WTS `handlers/toss_domestic.go::cancelTossOrder`는 공식 OpenAPI만 직접 호출(웹 세션 사전조회 없음). `handlers/toss_web.go`는 표시 전용 JSON API이며 `/assets/v2` JS 번들 스크래핑 미사용 |
+| `finnhub-go` | `8071bcd → b752cd4` (v2.0.25) | 무수정 | `price target history` 신규 엔드포인트 추가뿐. WTS는 `/api/v1/stock/market-holiday`만 직접 HTTP 호출하며 SDK 미사용 |
+| `krsec` | `cc48751 → 675719a` (v0.33.1) | 무수정 | KIS/Kiwoom KST 토큰 만료 파싱(`auth.go`, `kiwoom/client.go`), Kiwoom 8005 무효화, Toss 단일발급 락(`tokenMu`), `OrderAuthority.Prepare` 정정 검증 등이 WTS에 이미 구현됨 |
