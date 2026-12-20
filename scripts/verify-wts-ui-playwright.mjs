@@ -16,7 +16,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const BASE_URL = (process.env.WTS_UI_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
+const RAW_BASE_URL = (process.env.WTS_UI_URL || "http://127.0.0.1:8080").replace(/\/+$/, "");
+const BASE_URL = RAW_BASE_URL.replace(/\/trading$/, "");
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const READ_LIFECYCLE_POST_SUFFIXES = [
   "/api/markets/chart-cache/views/attach",
@@ -26,18 +27,18 @@ const READ_LIFECYCLE_POST_SUFFIXES = [
 ];
 const ROUTES = [
   "/",
-  "/markets",
-  "/markets/overseas-stock",
-  "/markets/watchlist",
-  "/markets/indices",
-  "/markets/investor-aggregates",
-  "/markets/agents",
-  "/portfolio",
-  "/builder",
-  "/watch-bot",
-  "/system/status",
-  "/settings",
-  "/login",
+  "/trading/markets",
+  "/trading/markets/overseas-stock",
+  "/trading/markets/watchlist",
+  "/trading/markets/indices",
+  "/trading/markets/investor-aggregates",
+  "/trading/markets/agents",
+  "/trading/portfolio",
+  "/trading/builder",
+  "/trading/watch-bot",
+  "/trading/system/status",
+  "/trading/settings",
+  "/watch-live/watch-bot",
 ];
 const FORBIDDEN_TEXT_PATTERNS = [
   { name: "NaN", pattern: String.raw`\bNaN\b` },
@@ -319,17 +320,22 @@ async function runRouteMatrix(browser) {
                 null,
               finalUrl: window.location.href,
               docOverflowPx: document.documentElement.scrollWidth - window.innerWidth,
+              isGatewayLanding: Boolean(document.querySelector(".lp-wrap")),
             };
           });
           result.status = response ? response.status() : null;
           result.finalUrl = metrics.finalUrl;
           result.theme = metrics.theme;
           result.docOverflowPx = metrics.docOverflowPx;
+          result.isGatewayLanding = metrics.isGatewayLanding;
           result.forbiddenMatches = findForbiddenMatches(metrics.text, FORBIDDEN_TEXT_PATTERNS);
           result.consoleErrors = record.consoleErrors;
           result.pageErrors = record.pageErrors;
           result.httpErrors = record.httpErrors;
           if (result.status !== 200) fail(label, `final HTTP ${result.status}`);
+          if (route !== "/" && metrics.isGatewayLanding) {
+            fail(label, "fell back to static gateway landing page instead of Next.js app route");
+          }
           for (const message of record.pageErrors) fail(`${label} pageerror`, message);
           for (const entry of record.httpErrors) fail(`${label} HTTP ${entry.status}`, entry.url);
           if (result.forbiddenMatches.length > 0) {
@@ -348,6 +354,7 @@ async function runRouteMatrix(browser) {
           result.ok =
             !result.error &&
             result.status === 200 &&
+            !(route !== "/" && result.isGatewayLanding) &&
             result.pageErrors.length === 0 &&
             result.httpErrors.length === 0 &&
             result.forbiddenMatches.length === 0 &&
@@ -632,9 +639,9 @@ async function runIndicesChecks(browser) {
   });
   const page = await newGuardedPage(context);
   const record = attachObservers(page);
-  const label = "indices /markets/indices";
+  const label = "indices /trading/markets/indices";
   const result = {
-    route: "/markets/indices",
+    route: "/trading/markets/indices",
     tileCount: 0,
     sparklines: [],
     detailChart: null,
@@ -644,7 +651,7 @@ async function runIndicesChecks(browser) {
     ok: false,
   };
   try {
-    const response = await page.goto(`${BASE_URL}/markets/indices`, {
+    const response = await page.goto(`${BASE_URL}/trading/markets/indices`, {
       waitUntil: "domcontentloaded",
       timeout: 30000,
     });
@@ -809,9 +816,9 @@ async function runPortfolioChecks(browser) {
   });
   const page = await newGuardedPage(context);
   const record = attachObservers(page);
-  const label = "portfolio /portfolio";
+  const label = "portfolio /trading/portfolio";
   const result = {
-    route: "/portfolio",
+    route: "/trading/portfolio",
     svgChartCount: 0,
     charts: [],
     nanCount: 0,
@@ -822,7 +829,7 @@ async function runPortfolioChecks(browser) {
     ok: false,
   };
   try {
-    const response = await page.goto(`${BASE_URL}/portfolio`, {
+    const response = await page.goto(`${BASE_URL}/trading/portfolio`, {
       waitUntil: "domcontentloaded",
       timeout: 30000,
     });
@@ -969,10 +976,10 @@ async function main() {
   try {
     routes = await runRouteMatrix(browser);
     for (const symbol of ["005930", "000250"]) {
-      charts.kr.push(await runDeskSymbolCheck(browser, "kr", "/markets", symbol));
+      charts.kr.push(await runDeskSymbolCheck(browser, "kr", "/trading/markets", symbol));
     }
     for (const symbol of ["AAPL", "WMT"]) {
-      charts.us.push(await runDeskSymbolCheck(browser, "us", "/markets/overseas-stock", symbol));
+      charts.us.push(await runDeskSymbolCheck(browser, "us", "/trading/markets/overseas-stock", symbol));
     }
     indices = await runIndicesChecks(browser);
     portfolio = await runPortfolioChecks(browser);
