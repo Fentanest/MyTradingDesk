@@ -350,7 +350,9 @@ export function resolveDeskVisibleBarsCommit(
   if (raw === "") return { state: { bars: null, explicit: false }, display: null, apply: true };
   const n = Math.floor(Number(raw));
   if (!Number.isFinite(n) || n < 5) {
-    const shown = current.bars ?? (totalBars > 0 ? totalBars : null);
+    const shown = current.bars != null && totalBars > 0
+      ? Math.min(current.bars, totalBars)
+      : (current.bars ?? (totalBars > 0 ? totalBars : null));
     return { state: current, display: shown == null ? "" : String(shown), apply: false };
   }
   return { state: { bars: n, explicit: true }, display: String(n), apply: true };

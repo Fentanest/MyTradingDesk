@@ -46,10 +46,11 @@ func TestR3HolidayMinuteCandlesRedirectToPriorConfirmedTradingDay(t *testing.T) 
 		mu.Lock()
 		requests = append(requests, r3MinuteCoreRequest{Key: key, From: from, To: to, AsOf: asOf})
 		mu.Unlock()
-		bar := p3cBar(time.Date(2026, 12, 18, 9, 0, 0, 0, kstZone).Unix(), 123, "Closed")
+		bar17 := p3cBar(time.Date(2026, 12, 17, 9, 0, 0, 0, kstZone).Unix(), 121, "Closed")
+		bar18 := p3cBar(time.Date(2026, 12, 18, 9, 0, 0, 0, kstZone).Unix(), 123, "Closed")
 		_ = json.NewEncoder(w).Encode(chartCacheResponse{
 			Key: key, AsOf: asOf, Source: "KIS", Verified: true, Health: "healthy",
-			Bars: []chartCacheBar{bar},
+			Bars: []chartCacheBar{bar17, bar18},
 		})
 	})
 	defer core.Close()
@@ -67,7 +68,7 @@ func TestR3HolidayMinuteCandlesRedirectToPriorConfirmedTradingDay(t *testing.T) 
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK || out["error"] != "" || len(asArray(out["candles"])) != 1 {
+	if resp.StatusCode != http.StatusOK || out["error"] != "" || len(asArray(out["candles"])) != 2 {
 		t.Fatalf("status=%d out=%+v", resp.StatusCode, out)
 	}
 	mu.Lock()

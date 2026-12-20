@@ -159,6 +159,11 @@ test("R3-1: manual zoom keeps explicit range sync; empty commit returns to auto 
     "an invalid automatic commit restores the currently visible bar count",
   );
   assert.deepEqual(
+    resolveDeskVisibleBarsCommit({ bars: 240, explicit: false }, "2", 8),
+    { state: { bars: 240, explicit: false }, display: "8", apply: false },
+    "a short automatic minute series restores its visible 8 bars, not the 240-bar first window",
+  );
+  assert.deepEqual(
     resolveDeskVisibleBarsCommit({ bars: null, explicit: false }, "2", 0),
     { state: { bars: null, explicit: false }, display: "", apply: false },
   );

@@ -538,8 +538,9 @@ function DeskChartPanelImpl({
   //    데이터·지표는 자르지 않으므로 이후 수동 팬/줌이 자유롭고, 기간 전환·캔들
   //    갱신으로 setData 가 다시 돌 때도 재적용한다. 빈 값이면 fitContent.
   //  · 차트 → 입력: 휠·드래그 줌을 subscribeVisibleLogicalRangeChange 로 받아
-  //    현재 보이는 봉 수를 입력에 표시하고, visibleBarsRef(재적용 기준값)도 그
-  //    값으로 갱신한다 — 봉 단위를 바꿔도 "마지막으로 보던 봉수"가 유지된다.
+  //    현재 보이는 봉 수를 입력에 표시한다. 자동 모드의 짧은 봉 수는 재적용
+  //    기준으로 고정하지 않으므로 종목·주기 전환 시 해당 주기의 기본 표시
+  //    범위로 초기화되고, 동일 주기 안의 수동 입력·줌만 유지된다.
   const [barsInput, setBarsInput] = useState("");
   const visibleBarsRef = useRef<{ bars: number | null; explicit: boolean }>({ bars: null, explicit: false });
   const barsInputElRef = useRef<HTMLInputElement | null>(null);
