@@ -405,7 +405,7 @@ export function PricingSettingsPanel() {
           {rows.some(row => ["commission_only_tax_unavailable", "fund_tax_type_unavailable"].includes(pricingCalculationCode(row))) &&
             <p className="ds-caption" data-testid="pricing-fund-tax-note">ETF·ETN 세금은 종목별 과세 유형을 확인한 뒤 계산합니다. 수수료 적용 여부는 각 행에 표시합니다.</p>}
           <p className="ds-caption" data-testid="pricing-return-impact">설정을 저장하면 보유종목의 비용 평가에 반영됩니다.</p>
-          {notice ? <p role="status" style={{ color: "var(--ds-positive)" }}>{scopedMessage(notice)}</p> : null}
+          {notice ? <p role="status" style={{ color: "var(--ds-success)" }}>{scopedMessage(notice)}</p> : null}
           {loadError ? <p role="alert" className="ds-negative">{loadError}</p> : null}
           {error ? <p role="alert" className="ds-negative">{scopedMessage(error)}</p> : null}
           {pricingWarningTexts(settings && accountConfirmed ? settings.warnings : []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}

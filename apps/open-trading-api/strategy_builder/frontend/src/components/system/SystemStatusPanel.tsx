@@ -48,9 +48,9 @@ const messageOf = formatOperatorError;
 
 function statusTone(status: string): string {
   return ["healthy", "fresh", "success", "ready", "idle", "waiting"].includes(status)
-    ? "var(--ds-positive)"
+    ? "var(--ds-success)"
     : ["unavailable", "unreachable", "unhealthy", "timeout", "stale", "degraded"].includes(status)
-      ? "var(--ds-negative)"
+      ? "var(--ds-danger)"
       : "var(--ds-ink-muted)";
 }
 
@@ -188,7 +188,7 @@ export function SystemStatusPanel() {
           {status?.credentials?.length ? (
             <article className="ds-card" style={{ padding: 14 }}>
               <div className="ds-stat-label">연결 정보</div>
-              <strong style={{ color: credentialCard.tone === "negative" ? "var(--ds-negative)" : credentialCard.tone === "positive" ? "var(--ds-positive)" : "var(--ds-ink-muted)" }}>
+              <strong style={{ color: credentialCard.tone === "negative" ? "var(--ds-danger)" : credentialCard.tone === "positive" ? "var(--ds-success)" : "var(--ds-ink-muted)" }}>
                 {credentialCard.text}
               </strong>
             </article>
