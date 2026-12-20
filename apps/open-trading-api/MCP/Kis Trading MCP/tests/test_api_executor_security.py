@@ -77,3 +77,34 @@ def test_trenv_expression_allowlist_rejects_attribute_escape() -> None:
         ApiExecutor._serialize_params_for_runner(
             {"cano": "ka._TRENV.my_acct.__class__"}
         )
+
+
+def test_function_signature_ignores_return_annotation_and_docstring_example() -> None:
+    code = '''def sample_cano(cano="", env_dv="real") -> dict:
+    """CANO 예시가 docstring에 들어 있는 함수"""
+    return {"ok": True}
+'''
+    name, params = ApiExecutor._extract_function_signature(code)
+    assert name == "sample_cano"
+    assert params == {"cano", "env_dv"}
+
+
+def test_uppercase_cano_is_normalized_and_not_injected(tmp_path: Path) -> None:
+    api_path = tmp_path / "api_code.py"
+    api_path.write_text(
+        '''def sample_cano(cano="", env_dv="real") -> dict:
+    """CANO 예시가 docstring에 들어 있는 함수"""
+    return {"ok": True}
+''',
+        encoding="utf-8",
+    )
+    ApiExecutor._modify_api_code(
+        str(api_path),
+        {"CANO": "12345678-01", "env_dv": "real"},
+        "domestic_stock",
+    )
+
+    payload = json.loads((tmp_path / "params.json").read_text(encoding="utf-8"))
+    assert "CANO" not in payload["params"]
+    assert "cano" in payload["params"]
+    assert payload["params"]["cano"] == {"__expr__": "ka._TRENV.my_acct"}
