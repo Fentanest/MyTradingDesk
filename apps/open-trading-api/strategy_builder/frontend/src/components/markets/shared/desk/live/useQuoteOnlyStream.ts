@@ -19,6 +19,7 @@ import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallb
  */
 
 import { screenText } from "@/lib/api/client";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
@@ -534,9 +535,45 @@ export function applyDisplayQuoteBootstrap(
   const inScope = new Set(pendingScope);
   const pending = response.quotes.filter(quote => quote.price === null &&
     quote.daily_close_reason === "regular_close_pending" && inScope.has(quote.symbol)).map(quote => quote.symbol);
-  const complete = scope.length > 0 && scope.every(code => store.getSnapshot().byCode[code]?.price > 0);
-  if (failed) store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED : "시세 조회 지연", scope);
-  else store.settleBootstrap(connectionKey, scope);
+  const completeFor = (codes: readonly string[]) =>
+    codes.length > 0 && codes.every(code => store.getSnapshot().byCode[code]?.price > 0);
+  // Per-symbol lookup outcomes are fail-closed: only an explicit
+  // query_failed === false row confirms that symbol's lookup succeeded.
+  const rowSucceeded = new Set<string>();
+  const rowFailed = new Set<string>();
+  for (const quote of response.quotes) {
+    if (!marketRulesFor(market).lastKnownCodeAccepted(quote.symbol)) continue;
+    const code = market === "kr"
+      ? normalizeDomesticStockCode(quote.symbol)
+      : quote.symbol.trim().toUpperCase();
+    if (!code) continue;
+    if (quote.query_failed === false) rowSucceeded.add(code);
+    else if (quote.query_failed === true) rowFailed.add(code);
+  }
+  if (failed) {
+    // An explicit per-row success releases only that symbol from the batch
+    // failure; status:"error" (HTTP 502) and missing/true row flags stay failed.
+    const confirmed = response.status === "error"
+      ? new Set<string>()
+      : new Set(scope.filter(code => rowSucceeded.has(code) && !rowFailed.has(code)));
+    const succeededScope = scope.filter(code => confirmed.has(code));
+    const failedScope = scope.filter(code => !confirmed.has(code));
+    if (succeededScope.length > 0) store.settleBootstrap(connectionKey, succeededScope);
+    if (failedScope.length > 0) {
+      store.fail(completeFor(failedScope) ? QUOTE_LOOKUP_FAILED_STORED : "시세 조회 지연", failedScope);
+    }
+  } else {
+    // Even when the top-level flag is false, a row marked query_failed:true is
+    // never settled and stays registered as a failure.
+    const connectionCodes = new Set(codesOf(connectionKey));
+    const extraRowFailures = [...rowFailed].filter(code => !scope.includes(code) && connectionCodes.has(code));
+    const failedScope = [...new Set([...scope.filter(code => rowFailed.has(code)), ...extraRowFailures])];
+    const succeededScope = scope.filter(code => !rowFailed.has(code));
+    if (succeededScope.length > 0) store.settleBootstrap(connectionKey, succeededScope);
+    if (failedScope.length > 0) {
+      store.fail(completeFor(failedScope) ? QUOTE_LOOKUP_FAILED_STORED : "시세 조회 지연", failedScope);
+    }
+  }
   store.updateClosePending(connectionKey, pendingScope, pending);
   return axisState;
 }
