@@ -16,6 +16,12 @@ class TestExactIdMatches:
         assert caps.supports_tool_choice is False
         assert caps.requires_reasoning_content_roundtrip is True
 
+    def test_deepseek_flash_alias_rejects_tool_choice(self):
+        """``deepseek-flash`` is what the model picker offers for V4.1 Flash."""
+        caps = get_capabilities("deepseek-flash")
+        assert caps.supports_tool_choice is False
+        assert caps.requires_reasoning_content_roundtrip is True
+
     def test_deepseek_v4_flash_rejects_tool_choice(self):
         caps = get_capabilities("deepseek-v4-flash")
         assert caps.supports_tool_choice is False

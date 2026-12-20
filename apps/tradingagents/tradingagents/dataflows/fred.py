@@ -76,6 +76,17 @@ MACRO_SERIES = {
     "consumer_sentiment": "UMCSENT",
     "housing_starts": "HOUST",
     "retail_sales": "RSAFS",
+    # Euro area (for non-US tickers such as Euronext .PA): FRED mirrors the ECB
+    # policy rates, Eurostat HICP and GDP, and OECD long-term government yields,
+    # so the same vintage pinning keeps euro-area data point-in-time.
+    "ecb_deposit_rate": "ECBDFR",
+    "ecb_main_refi_rate": "ECBMRRFR",
+    "euro_hicp": "CP0000EZ19M086NEST",
+    "euro_core_hicp": "00XEFDEZ19M086NEST",
+    "euro_real_gdp": "CLVMNACSCAB1GQEA19",
+    "germany_10y": "IRLTLT01DEM156N",
+    "france_10y": "IRLTLT01FRM156N",
+    "eur_usd": "DEXUSEU",
 }
 
 
@@ -275,8 +286,8 @@ def get_macro_data(
         pct = f" ({delta / base * 100:+.2f}%)" if base != 0 else ""
         summary = (
             f"\n**Latest:** {last_val} ({last_date}) | "
-            f"**Change over window:** {delta:+.2f}{pct} "
-            f"from {first_val} ({first_date})\n"
+            f"**Change from {first_date} to {last_date}:** {delta:+.2f}{pct}, "
+            f"from {first_val}\n"
         )
     except ValueError:
         summary = f"\n**Latest:** {last_val} ({last_date})\n"

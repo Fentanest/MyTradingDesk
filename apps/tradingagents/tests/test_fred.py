@@ -87,6 +87,23 @@ class FredResolutionTests(unittest.TestCase):
         self.assertEqual(fred._resolve_series_id("Fed Funds Rate"), "FEDFUNDS")
         self.assertEqual(fred._resolve_series_id("10y-treasury"), "DGS10")
 
+    def test_euro_area_aliases_map_to_series_ids(self):
+        expected = {
+            "ecb_deposit_rate": "ECBDFR",
+            "ecb_main_refi_rate": "ECBMRRFR",
+            "euro_hicp": "CP0000EZ19M086NEST",
+            "euro_core_hicp": "00XEFDEZ19M086NEST",
+            "euro_real_gdp": "CLVMNACSCAB1GQEA19",
+            "germany_10y": "IRLTLT01DEM156N",
+            "france_10y": "IRLTLT01FRM156N",
+            "eur_usd": "DEXUSEU",
+        }
+        for alias, series_id in expected.items():
+            with self.subTest(alias=alias):
+                self.assertEqual(fred._resolve_series_id(alias), series_id)
+        self.assertEqual(fred._resolve_series_id("ECB Deposit Rate"), "ECBDFR")
+        self.assertEqual(fred._resolve_series_id("euro-hicp"), "CP0000EZ19M086NEST")
+
     def test_unknown_alias_is_treated_as_raw_series_id(self):
         # Power users can pass any FRED series ID; we uppercase by convention.
         self.assertEqual(fred._resolve_series_id("dgs30"), "DGS30")
@@ -127,8 +144,9 @@ class FredFormattingTests(unittest.TestCase):
         self.assertIn("Units: %", out)
         self.assertIn("Frequency: Monthly (SA)", out)
         self.assertIn("**Latest:** 4.4 (2025-09-01)", out)
-        # change over the window: 4.4 - 4.1 = +0.30
-        self.assertIn("+0.30", out)
+        # The change names the observations it spans, not the lookback window.
+        self.assertIn("**Change from 2025-06-01 to 2025-09-01:** +0.30 (+7.32%), from 4.1", out)
+        self.assertNotIn("Change over window", out)
         self.assertIn("| 2025-06-01 | 4.1 |", out)
 
     def test_missing_value_is_skipped(self):
@@ -162,8 +180,7 @@ class FredFormattingTests(unittest.TestCase):
         with mock.patch.object(fred, "_request", side_effect=_request_stub(obs=obs)):
             out = fred.get_macro_data("unemployment", "2025-12-31", 365)
         self.assertIn(f"most recent {fred.MAX_ROWS}", out)
-        # change-over-window must reference the true first (0) and last value
-        self.assertIn("from 0 ", out)
+        self.assertIn("+49.00, from 0\n", out)
         body_rows = [ln for ln in out.splitlines() if ln.startswith("| 2025")]
         self.assertEqual(len(body_rows), fred.MAX_ROWS)
 

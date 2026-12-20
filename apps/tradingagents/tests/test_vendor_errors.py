@@ -26,6 +26,7 @@ from tradingagents.dataflows.errors import (
     VendorError,
     VendorNotConfiguredError,
     VendorRateLimitError,
+    VendorUnavailableError,
 )
 from tradingagents.dataflows.fred import FredNotConfiguredError
 
@@ -65,14 +66,16 @@ def _capture_failure(call):
 @pytest.mark.unit
 class HierarchyTests(unittest.TestCase):
     def test_all_conditions_derive_from_vendor_error(self):
-        for cls in (NoMarketDataError, VendorRateLimitError, VendorNotConfiguredError):
+        for cls in (NoMarketDataError, VendorUnavailableError, VendorRateLimitError, VendorNotConfiguredError):
             self.assertTrue(issubclass(cls, VendorError))
+        self.assertTrue(issubclass(VendorRateLimitError, VendorUnavailableError))
 
     def test_not_configured_is_still_a_value_error(self):
         # Back-compat: existing `except ValueError` callers keep working.
         self.assertTrue(issubclass(VendorNotConfiguredError, ValueError))
 
     def test_vendor_named_errors_subclass_the_generic_bases(self):
+        self.assertTrue(issubclass(AlphaVantageRateLimitError, VendorUnavailableError))
         self.assertTrue(issubclass(AlphaVantageRateLimitError, VendorRateLimitError))
         self.assertTrue(issubclass(AlphaVantageNotConfiguredError, VendorNotConfiguredError))
         self.assertTrue(issubclass(FredNotConfiguredError, VendorNotConfiguredError))
@@ -122,6 +125,26 @@ class RouterHandlesBaseTypesTests(unittest.TestCase):
         ):
             out = interface.route_to_vendor("get_stock_data", "AAPL", "2026-01-01", "2026-01-10")
         self.assertEqual(out, "YF")
+
+    def test_an_unavailable_vendor_keeps_absence_from_being_claimed(self):
+        # The throttled vendor's coverage was never learned, so "no usable data
+        # from any configured vendor" would be a claim nobody checked.
+        def throttled(*a, **k):
+            raise VendorUnavailableError("Yahoo HTTP 429")
+
+        def timed_out(*a, **k):
+            raise TimeoutError("read timed out")    # a vendor that does not type its failures
+
+        def not_covered(*a, **k):
+            raise NoMarketDataError("AAPL", "AAPL", "not covered")
+
+        for chain in ({"yfinance": throttled, "alpha_vantage": not_covered},
+                      {"yfinance": not_covered, "alpha_vantage": throttled},
+                      {"alpha_vantage": timed_out, "yfinance": not_covered}):
+            set_config({"data_vendors": {"core_stock_apis": ",".join(chain)}})
+            with mock.patch.dict(interface.VENDOR_METHODS, {"get_stock_data": chain}, clear=False):
+                out = interface.route_to_vendor("get_stock_data", "AAPL", "2026-01-01", "2026-01-10")
+            self.assertTrue(out.startswith("DATA_UNAVAILABLE"), out)
 
     def test_sole_unconfigured_vendor_surfaces_the_error(self):
         # With no fallback, the not-configured condition must surface (not vanish).

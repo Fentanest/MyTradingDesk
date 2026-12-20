@@ -9,7 +9,8 @@ import json
 import logging
 import os
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,11 +25,15 @@ from tradingagents.agents.utils.agent_utils import (
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.context_service import fetch_context_bundle
 from tradingagents.dataflows.candle_store import load_candle_store_ohlcv
-from tradingagents.dataflows.config import set_config
+from tradingagents.dataflows.config import run_config, set_config
 from tradingagents.dataflows.market_profile import infer_market_profile
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
-from tradingagents.llm_clients import create_llm_client
+from tradingagents.llm_clients import build_llm_kwargs, create_tier_client, tier_provider
+from tradingagents.llm_clients.factory import (
+    _coerce_max_retries as _coerce_max_retries,
+    _coerce_max_tokens as _coerce_max_tokens,
+)
 from tradingagents.reporting import write_report_tree
 from tradingagents.web._market_clock import market_today_iso
 
@@ -61,35 +66,29 @@ def _validate_trade_date(trade_date) -> str:
     return value
 
 
-def _coerce_max_retries(value):
-    """Validate an ``llm_max_retries`` value to a non-negative int.
+def _by_day(closes, today_date):
+    """Final closes keyed by their market's calendar date, unusable closes dropped.
 
-    Accepts an int or a numeric string (env vars arrive as strings). Rejects
-    booleans and negatives loudly so a misconfiguration fails at startup rather
-    than silently disabling retries.
+    A missing or non-positive close is no price at all, not a bar to score
+    on. A bar dated today (in the market's time zone) is the session still
+    trading, whose close is only a live price, so it is not scored yet.
     """
-    if isinstance(value, bool):
-        raise ValueError(f"llm_max_retries must be an integer, not a boolean: {value!r}")
-    try:
-        n = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"llm_max_retries must be an integer, got {value!r}") from exc
-    if n < 0:
-        raise ValueError(f"llm_max_retries must be >= 0, got {n}")
-    return n
+    if closes is None or closes.empty or "Close" not in closes.columns:
+        return closes.iloc[0:0] if closes is not None else closes
+    closes = closes[closes["Close"] > 0]
+    if getattr(closes.index, "tz", None) is not None:
+        closes = closes.tz_localize(None)
+    if not closes.empty:
+        closes = closes[closes.index.date < today_date]
+    return closes
 
 
-def _coerce_max_tokens(value):
-    """Validate a configured output-token cap as a positive integer."""
-    if isinstance(value, bool):
-        raise ValueError(f"max_tokens must be an integer, not a boolean: {value!r}")
-    try:
-        n = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"max_tokens must be an integer, got {value!r}") from exc
-    if n <= 0:
-        raise ValueError(f"max_tokens must be > 0, got {n}")
-    return n
+@dataclass
+class Settlement:
+    """What a settlement pass did: the decisions it settled and those it could not."""
+
+    settled: list[tuple[str, str]] = field(default_factory=list)        # (ticker, date)
+    failed: list[tuple[str, str, str]] = field(default_factory=list)    # (ticker, date, reason)
 
 
 class TradingAgentsGraph:
@@ -122,28 +121,11 @@ class TradingAgentsGraph:
         os.makedirs(self.config["data_cache_dir"], exist_ok=True)
         os.makedirs(self.config["results_dir"], exist_ok=True)
 
-        # Initialize LLMs with provider-specific thinking configuration
-        llm_kwargs = self._get_provider_kwargs()
-
-        # Add callbacks to kwargs if provided (passed to LLM constructor)
-        if self.callbacks:
-            llm_kwargs["callbacks"] = self.callbacks
-
-        deep_client = create_llm_client(
-            provider=self.config["llm_provider"],
-            model=self.config["deep_think_llm"],
-            base_url=self.config.get("backend_url"),
-            **llm_kwargs,
-        )
-        quick_client = create_llm_client(
-            provider=self.config["llm_provider"],
-            model=self.config["quick_think_llm"],
-            base_url=self.config.get("backend_url"),
-            **llm_kwargs,
-        )
-
-        self.deep_thinking_llm = deep_client.get_llm()
-        self.quick_thinking_llm = quick_client.get_llm()
+        # Initialize LLMs with provider-specific thinking configuration. A
+        # tier can name its own provider and endpoint (#1440).
+        extra = {"callbacks": self.callbacks} if self.callbacks else {}
+        self.deep_thinking_llm = create_tier_client(self.config, "deep", **extra).get_llm()
+        self.quick_thinking_llm = create_tier_client(self.config, "quick", **extra).get_llm()
 
         self.memory_log = TradingMemoryLog(self.config)
 
@@ -184,43 +166,7 @@ class TradingAgentsGraph:
 
     def _get_provider_kwargs(self) -> dict[str, Any]:
         """Get provider-specific kwargs for LLM client creation."""
-        kwargs = {}
-        provider = self.config.get("llm_provider", "").lower()
-
-        if provider == "google":
-            thinking_level = self.config.get("google_thinking_level")
-            if thinking_level:
-                kwargs["thinking_level"] = thinking_level
-
-        elif provider == "openai":
-            reasoning_effort = self.config.get("openai_reasoning_effort")
-            if reasoning_effort:
-                kwargs["reasoning_effort"] = reasoning_effort
-
-        elif provider == "anthropic":
-            effort = self.config.get("anthropic_effort")
-            if effort:
-                kwargs["effort"] = effort
-
-        # Sampling temperature is cross-provider: forward it whenever set.
-        # float() here so a value coming from a TRADINGAGENTS_TEMPERATURE env
-        # string ("0.2") works the same as a programmatic float.
-        temperature = self.config.get("temperature")
-        if temperature is not None and temperature != "":
-            kwargs["temperature"] = float(temperature)
-
-        # SDK retry budget is cross-provider. Forward it only when explicitly set
-        # so each provider keeps its own default (usually 2) otherwise (#1091).
-        max_retries = self.config.get("llm_max_retries")
-        if max_retries is not None and max_retries != "":
-            kwargs["max_retries"] = _coerce_max_retries(max_retries)
-
-        max_tokens = self.config.get("max_tokens")
-        if max_tokens is not None and max_tokens != "":
-            key = "max_output_tokens" if provider == "google" else "max_tokens"
-            kwargs[key] = _coerce_max_tokens(max_tokens)
-
-        return kwargs
+        return build_llm_kwargs(self.config)
 
     def _resolve_benchmark(self, ticker: str) -> str | None:
         """Pick the benchmark ticker for alpha calculation against ``ticker``.
@@ -254,123 +200,160 @@ class TradingAgentsGraph:
         self, ticker: str, trade_date: str, holding_days: int = 5,
         benchmark: str = "SPY",
     ) -> tuple[float | None, float | None, int | None, str | None]:
-        """Fetch raw and alpha return for ticker over holding_days from trade_date.
+        """Fetch raw and alpha return for ticker over holding_days after trade_date.
 
+        The position is entered at the first close after ``trade_date``: a run
+        dated ``trade_date`` reads news published after that day's close (#1518).
         ``benchmark`` is the index used as the alpha baseline (resolved by the
         caller via ``_resolve_benchmark``). Returns ``(raw_return, alpha_return,
-        holding_days, resolution_date)``. The full holding window must have
-        traded; otherwise all four return values are ``None``.
+        holding_days, resolution_date)``, or all ``None`` when the full holding
+        window has not traded yet (or the symbol is delisted / has no rows).
+        A failure to read the prices is raised for the caller to report.
         """
-        try:
-            start = datetime.strptime(trade_date, "%Y-%m-%d")
-            # holding_days counts trading days, so ask for the calendar span they
-            # occupy (about 7 for every 5) plus a week for holidays.
-            end = start + timedelta(days=round(holding_days * 7 / 5) + 7)
-            market = "kr" if ticker.upper().endswith((".KS", ".KQ")) else "us"
-            today = datetime.strptime(market_today_iso(market), "%Y-%m-%d")
-            end = min(end, today)
-            end_str = end.strftime("%Y-%m-%d")
+        start = datetime.strptime(trade_date, "%Y-%m-%d")
+        market = "kr" if ticker.upper().endswith((".KS", ".KQ")) else "us"
+        today_date = datetime.strptime(market_today_iso(market), "%Y-%m-%d").date()
+        # The entry and holding_days more sessions all close after the decision
+        # date and before today, with a day's slack for markets east of UTC.
+        if (today_date - start.date()).days < holding_days + 1:
+            return None, None, None, None
+        today = datetime.combine(today_date, datetime.min.time())
+        today_end = today + timedelta(days=1)
 
-            stock = load_candle_store_ohlcv(ticker, trade_date, end_str)
-            bench = load_candle_store_ohlcv(benchmark, trade_date, end_str)
+        end = start + timedelta(days=round((holding_days + 1) * 7 / 5) + 7)
+        # From a week earlier, so the benchmark has a close on or before entry.
+        bench_start = (start - timedelta(days=7)).strftime("%Y-%m-%d")
 
-            if len(stock) <= holding_days or len(bench) <= holding_days:
-                return None, None, None, None
+        def closes(until):
+            end_str = min(until, today_end).strftime("%Y-%m-%d")
+            stock = _by_day(
+                load_candle_store_ohlcv(ticker, trade_date, end_str), today_date
+            )
+            stock = stock[stock.index > start]
+            bench = _by_day(
+                load_candle_store_ohlcv(benchmark, bench_start, end_str), today_date
+            )
+            return stock, bench
 
-            raw = float(
-                (stock["Close"].iloc[holding_days] - stock["Close"].iloc[0])
-                / stock["Close"].iloc[0]
+        def traded(stock, bench):
+            return (
+                len(stock) > holding_days
+                and not bench.empty
+                and bench.index[-1] >= stock.index[holding_days]
             )
-            bench_ret = float(
-                (bench["Close"].iloc[holding_days] - bench["Close"].iloc[0])
-                / bench["Close"].iloc[0]
-            )
-            alpha = raw - bench_ret
-            resolution_date = stock.index[holding_days].strftime("%Y-%m-%d")
-            return raw, alpha, holding_days, resolution_date
-        except Exception as e:
-            logger.warning(
-                "Could not resolve outcome for %s on %s vs %s (will retry next run): %s",
-                ticker, trade_date, benchmark, e,
-            )
+
+        stock, bench = closes(end)
+        # A window that has passed without trading through spans a closure longer
+        # than the week allowed for holidays (a national holiday, a halt): ask
+        # through today instead.
+        if not traded(stock, bench) and end.date() < today_date:
+            stock, bench = closes(today_end)
+
+        # Require the full holding window to have traded. A rerun before it has
+        # leaves the entry pending to retry next run, rather than settling on a
+        # premature partial return (#1169).
+        if len(stock) <= holding_days:
+            return None, None, None, None
+        entry, exit_ = stock.index[0], stock.index[holding_days]
+        # The window is the stock's own sessions; the benchmark is valued at its
+        # last close by each end, so both returns span the same dates even when
+        # the calendars differ (a coin trades at weekends, an index does not).
+        # It must have traded through the exit, or its close there may yet move.
+        if bench.empty or bench.index[0] > entry or bench.index[-1] < exit_:
             return None, None, None, None
 
-    def _resolve_pending_entries(self, ticker: str) -> None:
-        """Resolve pending log entries for ticker at the start of a new run.
+        raw = float((stock["Close"].iloc[holding_days] - stock["Close"].iloc[0])
+                    / stock["Close"].iloc[0])
+        bench_entry, bench_exit = bench["Close"].asof(entry), bench["Close"].asof(exit_)
+        bench_ret = float((bench_exit - bench_entry) / bench_entry)
+        alpha = raw - bench_ret
+        # Every close used is known by the exit: the point-in-time cutoff for
+        # injecting the lesson (#1251).
+        resolution_date = exit_.strftime("%Y-%m-%d")
+        return raw, alpha, holding_days, resolution_date
 
-        Fetches returns for each same-ticker pending entry, generates reflections,
-        then writes all updates in a single atomic batch write to avoid redundant I/O.
-        Skips entries whose price data is not yet available (too recent or delisted).
+    def _resolve_pending_entries(self, ticker: str, *, wait: bool = True) -> Settlement:
+        """Settle pending log entries for ticker at the start of a new run.
 
-        Trade-off: only same-ticker entries are resolved per run.  Entries for
-        other tickers accumulate until that ticker is run again.
+        One pass at a time per log (``memory_log.settling()``), so runs sharing
+        a log never pay for the same reflection twice. Each outcome is written
+        as soon as its reflection is done, so an interrupted pass keeps what it
+        finished. Entries whose window has not traded yet are skipped; an entry
+        whose prices or reflection could not be had stays pending and is
+        reported as failed. Returns what was settled and what failed.
         """
-        pending = [e for e in self.memory_log.get_pending_entries() if e["ticker"] == ticker]
-        if not pending:
-            return
+        result = Settlement()
+        lock = getattr(self.memory_log, "settling", None)
+        scope = lock(wait=wait) if lock is not None else nullcontext(True)
+        with scope as held:
+            if not held:
+                return result
+            pending = [e for e in self.memory_log.get_pending_entries() if e["ticker"] == ticker]
+            if not pending:
+                return result
 
-        benchmark = self._resolve_benchmark(ticker)
-        updates = []
-        for entry in pending:
-            run_id = entry.get("run_id")
-            if run_id:
-                outcome = self._fetch_watch_bot_outcome(run_id, ticker)
-                if outcome is not None:
-                    raw_return = float(outcome["raw_return_pct"]) / 100.0
-                    holding_days = max(
-                        0, int((int(outcome.get("holding_seconds") or 0) + 86_399) // 86_400)
+            benchmark = self._resolve_benchmark(ticker)
+            for entry in pending:
+                run_id = entry.get("run_id")
+                if run_id:
+                    outcome = self._fetch_watch_bot_outcome(run_id, ticker)
+                    if outcome is not None:
+                        raw_return = float(outcome["raw_return_pct"]) / 100.0
+                        holding_days = max(
+                            0, int((int(outcome.get("holding_seconds") or 0) + 86_399) // 86_400)
+                        )
+                        evidence = (
+                            "Owned watch-bot closing-fill evidence: "
+                            f"realized P&L {int(outcome['realized_pnl']):+d} {outcome['currency']}, "
+                            f"return {raw_return:+.1%}, source {outcome['source']}, "
+                            f"fill {outcome.get('fill_order_id') or 'client-intent'}. "
+                            "Benchmark alpha is n/a because an execution fill does not prove a benchmark counterfactual."
+                        )
+                        if self.memory_log.update_with_realized_execution(
+                            research_run_id=run_id,
+                            ticker=ticker,
+                            raw_return=raw_return,
+                            holding_days=holding_days,
+                            evidence=evidence,
+                        ):
+                            result.settled.append((ticker, entry["date"]))
+                            continue
+                if benchmark is None:
+                    # 시장 미확인 — 알파 계산만 보류(체결 결과 기록은 위에서 이미 처리).
+                    logger.warning("Benchmark market not confirmed for %s; alpha pending", ticker)
+                    continue
+                try:
+                    raw, alpha, days, resolution_date = self._fetch_returns(
+                        ticker, entry["date"], self.config.get("holding_period_days", 5),
+                        benchmark=benchmark,
                     )
-                    evidence = (
-                        "Owned watch-bot closing-fill evidence: "
-                        f"realized P&L {int(outcome['realized_pnl']):+d} {outcome['currency']}, "
-                        f"return {raw_return:+.1%}, source {outcome['source']}, "
-                        f"fill {outcome.get('fill_order_id') or 'client-intent'}. "
-                        "Benchmark alpha is n/a because an execution fill does not prove a benchmark counterfactual."
+                except Exception as exc:
+                    logger.warning("Prices for settling %s on %s were unavailable: %s",
+                                   ticker, entry["date"], exc)
+                    result.failed.append((ticker, entry["date"], f"prices unavailable: {exc}"))
+                    continue
+                if raw is None:
+                    continue  # price not available yet — try again next run
+                try:
+                    reflection = self.reflector.reflect_on_final_decision(
+                        final_decision=entry.get("decision", ""),
+                        raw_return=raw,
+                        alpha_return=alpha,
+                        benchmark_name=benchmark,
+                        holding_days=days,
                     )
-                    if self.memory_log.update_with_realized_execution(
-                        research_run_id=run_id,
-                        ticker=ticker,
-                        raw_return=raw_return,
-                        holding_days=holding_days,
-                        evidence=evidence,
-                    ):
-                        continue
-            if benchmark is None:
-                # 시장 미확인 — 알파 계산만 보류(체결 결과 기록은 위에서 이미 처리).
-                logger.warning("Benchmark market not confirmed for %s; alpha pending", ticker)
-                continue
-            raw, alpha, days, resolution_date = self._fetch_returns(
-                ticker, entry["date"], self.config.get("holding_period_days", 5),
-                benchmark=benchmark,
-            )
-            if raw is None:
-                continue  # price not available yet — try again next run
-            try:
-                reflection = self.reflector.reflect_on_final_decision(
-                    final_decision=entry.get("decision", ""),
-                    raw_return=raw,
-                    alpha_return=alpha,
-                    benchmark_name=benchmark,
-                    holding_days=days,
-                )
-            except Exception as exc:
-                # Reflection calls a provider, and this runs on the way into a
-                # new run: a transient failure leaves the entry pending for the
-                # next one rather than stopping the analysis that was asked for.
-                logger.warning("Reflection failed for %s on %s: %s", ticker, entry["date"], exc)
-                continue
-            updates.append({
-                "ticker": ticker,
-                "trade_date": entry["date"],
-                "raw_return": raw,
-                "alpha_return": alpha,
-                "holding_days": days,
-                "reflection": reflection,
-                "resolution_date": resolution_date,
-            })
-
-        if updates:
-            self.memory_log.batch_update_with_outcomes(updates)
+                except Exception as exc:
+                    # Reflection calls a provider: a transient failure leaves the entry
+                    # pending for the next pass rather than stopping the analysis.
+                    logger.warning("Reflection failed for %s on %s: %s", ticker, entry["date"], exc)
+                    result.failed.append((ticker, entry["date"], f"reflection failed: {exc}"))
+                    continue
+                if self.memory_log.update_with_outcome(
+                    ticker, entry["date"], raw, alpha, days, reflection,
+                    resolution_date=resolution_date,
+                ):
+                    result.settled.append((ticker, entry["date"]))
+        return result
 
     @staticmethod
     def _fetch_watch_bot_outcome(run_id: str, ticker: str) -> dict | None:
@@ -487,7 +470,8 @@ class TradingAgentsGraph:
         set_config({"market_profile": resolved_market_profile})
 
         # Pending memory-log entries are settled in create_run_state (v0.5.0).
-        with self.checkpoint_scope(company_name, trade_date, asset_type, portfolio) as checkpoint_thread_id:
+        with run_config(self.config), \
+                self.checkpoint_scope(company_name, trade_date, asset_type, portfolio) as checkpoint_thread_id:
             return self._run_graph(
                 company_name,
                 trade_date,
@@ -546,6 +530,30 @@ class TradingAgentsGraph:
                 self._run_signature(asset_type, portfolio),
             )
 
+    def run_settings(self) -> dict:
+        """What produces this graph's runs, for the saved report and state log.
+
+        An allowlist: endpoints (a backend_url can carry credentials), keys and
+        local paths are never recorded.
+        """
+        import tradingagents
+
+        cfg = self.config
+        return {
+            "version": getattr(tradingagents, "__version__", "0.7.1+kr"),
+            "llm_provider": cfg.get("llm_provider"),
+            "deep_think_provider": tier_provider(cfg, "deep") if cfg.get("llm_provider") else None,
+            "deep_think_llm": cfg.get("deep_think_llm"),
+            "quick_think_provider": tier_provider(cfg, "quick") if cfg.get("llm_provider") else None,
+            "quick_think_llm": cfg.get("quick_think_llm"),
+            "analysts": list(self.selected_analysts),
+            "max_debate_rounds": cfg.get("max_debate_rounds"),
+            "max_risk_discuss_rounds": cfg.get("max_risk_discuss_rounds"),
+            "output_language": cfg.get("output_language"),
+            "data_vendors": dict(cfg.get("data_vendors") or {}),
+            "tool_vendors": dict(cfg.get("tool_vendors") or {}),
+        }
+
     def save_reports(self, final_state, ticker, save_path=None) -> Path:
         """Write the markdown report tree for a completed run, like the CLI does.
 
@@ -559,7 +567,8 @@ class TradingAgentsGraph:
                 / "reports"
                 / f"{safe_ticker_component(ticker)}_{stamp}"
             )
-        return write_report_tree(final_state, ticker, save_path)
+        settings = self.run_settings() if self is not None and hasattr(self, "run_settings") else None
+        return write_report_tree(final_state, ticker, save_path, settings=settings)
 
     def create_run_state(
         self,
@@ -579,6 +588,7 @@ class TradingAgentsGraph:
         itself would skip the decision log. A caller that already fetched the
         bundle (the CLI, to refuse an empty one) passes it in.
         """
+        trade_date = _validate_trade_date(trade_date)
         self._resolve_pending_entries(company_name)
         if context_bundle is None:
             context_bundle = fetch_context_bundle(
@@ -601,15 +611,34 @@ class TradingAgentsGraph:
             portfolio_context=portfolio.render(company_name) if portfolio is not None else "",
         )
 
-    def settle_pending(self, company_name):
+    def settle_pending(self, company_name, *, wait: bool = True) -> Settlement:
         """Settle this ticker's decisions whose holding window has now traded.
 
-        A run settles the ticker's earlier decisions on its way in, so the most
-        recent one stays pending until the next run for that ticker. A caller
-        that is done analyzing a ticker (a backtest sweep, a scheduled job) calls
-        this to settle it now.
+        A run settles its ticker's earlier decisions as it starts, so the most
+        recent one stays pending until a later run. A caller that is done
+        analyzing a ticker (a backtest sweep, a scheduled job) calls this to
+        settle it now. Returns what was settled and what failed.
         """
-        self._resolve_pending_entries(company_name)
+        with run_config(self.config):
+            return self._resolve_pending_entries(company_name, wait=wait)
+
+    def settle_all_pending(self, *, wait: bool = True) -> Settlement:
+        """Settle every ticker's decisions whose holding window has now traded (#1445).
+
+        For a scheduler whose tickers rotate: a ticker it stops analysing would
+        otherwise keep its decisions pending, and their lessons out of later runs.
+        With ``wait=False`` a pass already running on the same log is not waited for.
+        """
+        result = Settlement()
+        with run_config(self.config):
+            for ticker in dict.fromkeys(
+                e["ticker"] for e in self.memory_log.get_pending_entries()
+            ):
+                done = self._resolve_pending_entries(ticker, wait=wait)
+                if done:
+                    result.settled.extend(done.settled)
+                    result.failed.extend(done.failed)
+        return result
 
     def record_decision(self, company_name, trade_date, final_state):
         """Log a finished run's decision for reflection on the next same-ticker run."""

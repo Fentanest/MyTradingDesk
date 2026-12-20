@@ -48,3 +48,66 @@ def test_save_reports_defaults_under_results_dir(tmp_path):
     assert out.exists()
     assert out.parent.parent.name == "reports"  # results_dir/reports/AAPL_<stamp>/...
     assert out.parent.name.startswith("AAPL_")
+
+
+SETTINGS = {"version": "0.7.1", "llm_provider": "openai", "deep_think_llm": "gpt-6-sol",
+            "quick_think_llm": "gpt-6-luna", "analysts": ["market", "news"], "max_debate_rounds": 1,
+            "max_risk_discuss_rounds": 2, "data_vendors": {"core_stock_apis": "candle_store"}}
+
+
+@pytest.mark.unit
+def test_the_report_header_names_the_analysis_date_rating_and_settings(tmp_path):
+    from tradingagents.reporting import analyst_names
+
+    state = dict(_state(), trade_date="2026-09-23", final_trade_decision="**Rating**: Overweight\n\nAdd.")
+    header = write_report_tree(state, "NVDA", tmp_path, settings=SETTINGS).read_text().split("## ")[0]
+
+    assert "Analysis date: 2026-09-23" in header
+    assert "- Rating: Overweight" in header
+    assert "TradingAgents 0.7.1" in header
+    assert "openai, deep gpt-6-sol, quick gpt-6-luna" in header
+    assert "Analysts: market, news" in header
+    assert analyst_names(["market", "social", "news"]) == ["market", "sentiment", "news"]
+
+
+@pytest.mark.unit
+def test_a_decision_without_a_rating_is_reported_as_review(tmp_path):
+    state = dict(_state(), final_trade_decision="No clear call.")
+    header = write_report_tree(state, "NVDA", tmp_path).read_text().split("## ")[0]
+    assert "- Rating: REVIEW" in header
+
+
+@pytest.mark.unit
+def test_the_header_names_the_sentiment_analyst_as_users_select_it(tmp_path):
+    settings = {**SETTINGS, "analysts": ["market", "social", "news"]}
+    out = write_report_tree(_state(), "NVDA", tmp_path, settings=settings)
+    text = out.read_text()
+    assert "market, sentiment, news" in text and "social" not in text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("empty_value", [None, ""])
+def test_save_reports_replaces_previous_run_sections(tmp_path, empty_value):
+    write_report_tree(dict(_state(), trade_date="2026-09-22"), "AAPL", tmp_path)
+    (tmp_path / "notes.md").write_text("User notes", encoding="utf-8")
+    (tmp_path / "1_analysts").mkdir(exist_ok=True)
+    (tmp_path / "1_analysts" / "notes.md").write_text("Analyst notes", encoding="utf-8")
+
+    second = {
+        "trade_date": "2026-09-23",
+        "market_report": "NEW MARKET",
+        "news_report": empty_value,
+        "investment_debate_state": {"bull_history": empty_value},
+    }
+    out = write_report_tree(second, "AAPL", tmp_path)
+
+    assert (tmp_path / "1_analysts" / "market.md").read_text() == "NEW MARKET"
+    for filename in (
+        "1_analysts/news.md", "2_research/bull.md", "2_research/manager.md",
+        "3_trading/trader.md", "4_risk/neutral.md", "5_portfolio/decision.md",
+    ):
+        assert not (tmp_path / filename).exists()
+    assert (tmp_path / "notes.md").read_text() == "User notes"
+    assert (tmp_path / "1_analysts" / "notes.md").read_text() == "Analyst notes"
+    assert "NEW MARKET" in out.read_text(encoding="utf-8")
+    assert "NEWS" not in out.read_text(encoding="utf-8")

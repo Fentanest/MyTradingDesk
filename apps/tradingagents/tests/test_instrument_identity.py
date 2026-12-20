@@ -56,6 +56,13 @@ class ResolveInstrumentIdentityTests(unittest.TestCase):
         ):
             self.assertEqual(resolve_instrument_identity("TOTDY"), {})
 
+    def test_a_failed_lookup_is_asked_again(self):
+        with patch("tradingagents.agents.utils.agent_utils.yf.Ticker") as mock:
+            type(mock.return_value).info = property(lambda self: (_ for _ in ()).throw(TimeoutError()))
+            self.assertEqual(resolve_instrument_identity("TOTDY"), {})
+            type(mock.return_value).info = {"longName": "TOTO LTD."}
+            self.assertEqual(resolve_instrument_identity("TOTDY")["company_name"], "TOTO LTD.")
+
     def test_result_is_cached(self):
         with patch("tradingagents.agents.utils.agent_utils.yf.Ticker") as mock:
             mock.return_value.info = {"longName": "TOTO LTD."}

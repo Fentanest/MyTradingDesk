@@ -19,3 +19,14 @@ def test_string_overrides(monkeypatch):
     assert dc.DEFAULT_CONFIG["quick_think_llm"] == "gemini-3-flash-preview"
     assert dc.DEFAULT_CONFIG["backend_url"] == "https://example.invalid/v1"
     assert dc.DEFAULT_CONFIG["output_language"] == "Chinese"
+
+
+def test_tier_provider_and_backend_overrides(monkeypatch):
+    dc = reload_default_config_with_env(
+        monkeypatch,
+        TRADINGAGENTS_DEEP_THINK_PROVIDER="anthropic",
+        TRADINGAGENTS_QUICK_THINK_BACKEND_URL="http://localhost:8000/v1",
+    )
+    assert dc.DEFAULT_CONFIG["deep_think_provider"] == "anthropic"
+    assert dc.DEFAULT_CONFIG["quick_think_backend_url"] == "http://localhost:8000/v1"
+    assert dc.DEFAULT_CONFIG["quick_think_provider"] is None

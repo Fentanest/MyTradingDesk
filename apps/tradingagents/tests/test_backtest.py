@@ -246,3 +246,55 @@ def test_the_window_reported_is_the_one_the_outcomes_used(tmp_path):
     log.update_with_outcome("NVDA", "2026-01-05", 0.1, 0.04, 21, "note", "2026-02-01")
 
     assert "21 trading days" in summarize(log).render()
+
+
+@pytest.mark.unit
+def test_a_ticker_or_date_given_twice_runs_and_settles_once(tmp_path):
+    run_backtest(["NVDA", "NVDA"], ["2026-01-05", "2026-01-05"], _config(tmp_path))
+    graph = _FakeGraph.instances[-1]
+    assert graph.calls == [("NVDA", "2026-01-05")]
+    assert graph.settled == ["NVDA"]
+
+
+@pytest.mark.unit
+def test_sweeps_started_in_the_same_second_get_their_own_runs(tmp_path, monkeypatch):
+    import tradingagents.backtest as backtest
+
+    class _Frozen(backtest.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 20, 9, 30, 0)
+
+    monkeypatch.setattr(backtest, "datetime", _Frozen)
+    first = run_backtest(["NVDA"], ["2026-01-05"], _config(tmp_path))
+    second = run_backtest(["NVDA"], ["2026-01-05"], _config(tmp_path))
+
+    assert first.run_id == "20260120_093000" and second.run_id == "20260120_093000_2"
+    assert first.cells_run == second.cells_run == 1
+
+
+@pytest.mark.unit
+def test_handled_settlement_failures_reach_the_backtest_result(tmp_path, monkeypatch):
+    from tradingagents.graph.trading_graph import Settlement
+
+    def _settle(self, ticker):
+        self.settled.append(ticker)
+        return Settlement(
+            settled=[],
+            failed=[(ticker, "2026-01-05", "prices unavailable: vendor unavailable")],
+        )
+
+    monkeypatch.setattr(_FakeGraph, "settle_pending", _settle, raising=False)
+    result = run_backtest(["NVDA", "AAPL"], ["2026-01-05"], _config(tmp_path))
+
+    assert result.settlement_failures == [
+        ("NVDA", "2026-01-05: prices unavailable: vendor unavailable"),
+        ("AAPL", "2026-01-05: prices unavailable: vendor unavailable"),
+    ]
+    assert _FakeGraph.instances[-1].settled == ["NVDA", "AAPL"]
+
+
+@pytest.mark.unit
+def test_a_settle_pending_returning_none_is_still_safe(tmp_path):
+    result = run_backtest(["NVDA"], ["2026-01-05"], _config(tmp_path))
+    assert result.settlement_failures == []

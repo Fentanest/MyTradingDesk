@@ -7,6 +7,61 @@
 
 ---
 
+## Sync #4 — v0.5.0 → v0.7.1 Python 선별 이식 + v0.7.1 → v1.0.3 TS 전환 기각 (상태: 구현·자체 검증 완료, 2026-12-21, DeepSeek)
+
+- **범위**: `v0.5.0` (`2d17df8`) → `v0.7.1` (`c454491`, `origin/0.7.x`), 비병합 커밋 168개. 전체 3-way 병합이 아니라 포크의 기존 파일 경로(`apps/tradingagents/tradingagents/*`, `apps/tradingagents/cli/*`)에 커밋별로 정밀 선별 이식했다.
+- **보존 불변식**: 국장(DART·KRX·ECOS·Toss·네이버·씽크풀) 데이터소스/도구, KST 시계(`market_today_iso`), bundle-only 분석가·context-service 번들, `/agents` 마운트, 한국어 출력, KRW 가격·단위 가드, 워치봇 `run_id` 실현손익(`update_with_realized_execution`, `_fetch_watch_bot_outcome`), 캔들스토어 OHLCV(`load_candle_store_ohlcv`), 포크 분할 테스트, Alpha Vantage metered transport를 무손실 유지했다. SEC 직접 송신 금지 계약과 API 키 `.env` 저장 금지도 그대로다.
+- **패키지 대이동 없음**: 업스트림의 `dataflows/vendors/`, `tradingagents/memory/`, `agents/tools.py`, `agents/context.py`·`rating.py` 이동은 수용하지 않고 포크의 기존 경로에 수정·기능만 옮겼다(`web/runtime_graph_run.py`·기존 테스트 호환 유지).
+
+### v0.5.0 → v0.7.1 선별 이식 판정표
+
+| 업스트림 커밋 | 판정 | 포크 반영·사유 |
+|---|---|---|
+| `9df071b` | 수용 | Google Gemini 기본 600초 타임아웃(`REQUEST_TIMEOUT_SECONDS`) 및 명시 timeout 우선. |
+| `ae04247` | 수용 | Anthropic effort 게이트가 dated snapshot(`claude-sonnet-4-20250514`, `claude-opus-4-5-20251101`)을 정확히 판정. |
+| `347974a` | 수용 | Azure OpenAI에 `max_tokens` 전달 및 `backend_url`을 `azure_endpoint`로 사용. |
+| `ecd3404` | 수용 | `deepseek-flash` 별칭을 thinking capability에 등록. |
+| `25a86a8` | 수용 | `TRADINGAGENTS_*` 빈 경로 변수는 기본 경로 유지(`or`). |
+| `cc39a35`, `7142746` | 조정수용 | tier별 provider/endpoint(`quick_think_provider`·`deep_think_provider`·`*_backend_url`), `build_llm_kwargs`·`tier_provider`·`create_tier_client`를 포크 factory에 공유하고 `callbacks`·`_get_provider_kwargs` 호환 유지. CLI는 `cli/main.py::_build_run_config`에서 선택값이 있을 때만 thinking 설정을 덮어쓴다. |
+| `5c2dded`, `47ac1f2` | 수용 | `benchmark_map`에 `.SA`·`.TW`·`.TWO`·`.SI`·`.DE`·`.PA`·`.AS`·`.SW`·`.MI` 추가(기존 `.KS`·`.KQ`·`.SS`·`.SZ`·`""` 유지). |
+| `42e2d56`, `fc1ab1d`, `11dab3b` | 조정수용 | 새 `files.py` 대신 `dataflows/utils.py`에 `replace_file`·`locked(wait=)` 추가. `TradingMemoryLog`에 `settling()`, 모든 쓰기 경로 lock + 원자적 replace, `update_with_outcome -> bool`. 정산은 락·항목별 즉시 저장·실패 보고. |
+| `caf6792` | 수용 | `get_past_context`·`_apply_rotation`을 기록 순서가 아니라 결정일(`(date, index)`) 기준으로 정렬. |
+| `13cf1e8`, `f5e3eae`, `eb4a486` | 조정수용 | `trading_graph.py::_fetch_returns`에 `_by_day`(양수 종가·tz 정규화·당일 미확정 봉 제외), 결정일 이후 첫 종가 진입, 같은 날짜 구간 벤치마크 `asof`, 장기 휴장 재조회를 적용하되 `load_candle_store_ohlcv`·`market_today_iso`를 그대로 사용. |
+| `5d8de36` | 수용 | `TradingAgentsGraph.settle_pending`·`settle_all_pending`이 `Settlement(settled, failed)` 반환. 워치봇 `run_id` 실현손익 및 `benchmark is None` 보류 경로 보존. |
+| `e973dd0`, `28d3265`, `1c0e3e3` | 수용 | 백테스트 ticker/date 중복 제거, `run_id` 미지정 시 원자적 `_new_run` 디렉터리 선점(`_2`, `_3`), 정산 실패 `result.settlement_failures` 보고. |
+| `f723824`, `ee06dcb`, `a5b0f21`, `bf7f4b5` | 수용 | `date_window` 정규 `YYYY-MM-DD`·잘못된 start/역전 범위 `ValueError`, 도구에서 오류 문자열 반환, 재무제표 `freq` Literal 제한, `create_run_state` 거래일 검증. |
+| `3225a3c`, `62a06ed` | 수용 | Portfolio/Position `allow_inf_nan=False`, 브로커 별칭 정규화 매칭(`positions_in`) 및 복수 보유분 `(listed as ...)` 렌더링. |
+| `00924bb`, `ec2ecc7`, `5ca37b5`, `97b79e0` | 조정수용 | `VendorUnavailableError` 신설(기존 `VendorRateLimitError` 하위 호환), 라우터에서 unavailable/no-data 우선순위 적용. Alpha Vantage는 포크 metered transport를 유지한 채 `Error Message`를 `VendorUnavailableError`로, 모든 notice에서 API 키 마스킹. SEC 벤더 관련 부분은 미이식. |
+| `6c23d75`, `9dceea6`, `810b4cc`, `4429078`, `0d22cad`, `b176c93`, `bbd4d04` | 조정수용 | `stockstats_utils.price_text`로 `get_candle_store_data`·`market_data_validator._fmt` 가격 표기, OHLCV 정리 `.copy()`, `y_finance.get_fundamentals` %·통화 단위, insider `VendorError` 재전파, `yfinance_news` null-safe 및 search 폴백(무응답·무태그 `VendorUnavailableError`). |
+| `21bc5d8`, `460b82e`, `d53b076` | 조정수용 | `reporting.py`에 `analyst_names`·헤더 rating/settings·관리 섹션 파일 정리(사용자 파일 비삭제). 포크에는 HTML 단일 페이지 리포트가 없어 미도입. |
+| `b690dc7`, `1d92269`, `df630b9` | 수용 | `rating.py::extract_rating`을 v0.7.1 규칙(단어 내부 `rating` 차단, own rating line/타사 등급 구분, 라벨 없는 산문 `None`/`REVIEW`, 상충 등급 `None`/`REVIEW`)으로 이식. |
+| `b78f136`, `4187716`, `f9d6495`, `b3ca569`, `b899097`, `a334a1f`, `96daaf1`, `a6318b3` | 조정수용 | Polymarket `_odds` 2유효숫자, StockTwits HTML entity 디코딩, FRED 변경 기간 문구·유로존 alias 8종, `resolve_instrument_identity` 실패 비캐시(`cache_clear` 속성 유지), CLI ticker 검증을 데이터 계층 규칙으로 통일, `ContextVar` `run_config`으로 `propagate`·`settle_pending`·`settle_all_pending` 스코핑. |
+| `ec4e2c8` | 이미 충족 | 포크 Docker 빌드 컨텍스트와 `.dockerignore`가 이미 `.env*`를 제외한다. |
+| `sec_edgar` 관련 커밋 일체 (`d7ac946`, `da6b35f`, `a9cc3be`, `c78fa86`, `1cf16bd`, `2717033`, `50bf38e` 등) | **기각** | 포크는 SEC 직접 송신을 context-service 어댑터 하나로 제한한다(`tests/architecture/context_service_contracts.py::test_sec_direct_transport_inventory_is_context_adapter_only`). `sec_edgar.py` 벤더·라우트·테스트를 도입하지 않는다. `d7ac946`/`da6b35f`는 SEC EDGAR filing-date 전제 수정이므로 해당 없음. |
+| `071a6ce`, `69042d6`, `36479ae` | **기각** | ChatGPT CLI OAuth 브라우저 로그인/구독 provider 도입. 자격증명·터미널 인증 흐름을 제품에 추가하지 않는다. |
+| `c3cdaeb` | **기각** | 터미널 시작 시 새 릴리스·공지 체크는 오프라인/국장 실행과 무관한 외부 호출이며 제품 계약에 맞지 않는다. |
+| `c924f84`, `b838e25` | **기각** | TypeSafe Jev 기반 소셜 스크리닝은 제품 미도입 의존성·외부 서비스다. |
+| `f65fcab` | **기각** | 그래프 병렬 정산 단계는 포크의 bundle-only 그래프·정산 흐름과 호환되지 않는다. 정산 개선은 `11dab3b`·`5d8de36`의 락/즉시 저장/명시 호출 형태로만 반영. |
+| `6097b58`, `852ffea`, `c50420f` | **기각** | `dataflows/vendors/`, `agents/tools.py`, `tradingagents/memory/` 패키지 대이동 리팩터. 포크 기존 경로·테스트·`web/runtime_graph_run.py` 호환을 위해 미이식. |
+| `f281feb` | **기각** | 기본 모델(GPT-6 Sol/Luna, Claude Opus 5.5 등) 변경. 포크 기본 모델·모델 카탈로그 정책을 유지한다. |
+| `56a98d9` | **기각** | HTML 단일 페이지 리포트(`report_html.py`) 도입. 포크 리포트 트리·매니페스트·DOCX 경로를 유지한다. |
+| 업스트림 ToolNode/live-tool 분석가 재도입·프롬프트 전면 개편(`ca2ebbb` 등), `4e1faf6` SignalProcessor 제거, `e7354d8` decision log 이동 | **기각** | 포크 bundle-only 분석가·국장 프롬프트·가격 단위 가드·`SignalProcessor`/`TradingMemoryLog` 경로가 상위이다. |
+
+### v0.7.1 → v1.0.3 TypeScript/Node 전면 재작성 기각
+
+- 업스트림 `v1.0.0~v1.0.3`(`c454491` → `1d94c9c`)은 Python 패키지(`tradingagents/*.py`, `reporting.py`, `Dockerfile` 등)를 삭제하고 TypeScript/Node(`package.json`, `tsconfig.json`, `src/*.ts`)로 전면 재작성했다. 비교 통계: **439 files changed, +88,056 / -30,634**.
+- 우리 `apps/tradingagents`는 Python 3.14 + FastAPI/LangGraph + Docker + 국장 전용(KRX/OpenDART/ECOS/Naver/Toss/Thinkpool, context-service bundle-only, 워치봇 브리지, 캔들스토어) 포크다. TS 전환의 전제(패키지·런타임·데이터 어댑터·번들·배포 표면)가 구조적으로 달라 채택할 수 없다.
+- 따라서 Python `0.7.x` 계보(`0.7.1+kr`)를 **마지막 Python 동기화 기준선**으로 고정하고, `v1.0.x` TS 전환은 공식 기각한다.
+
+### 검증
+
+- TradingAgents 전체(`tests/test_doc_sync_*` 제외, 컨테이너 러너): **1623 passed, 2 skipped, 140 subtests passed, 0 failed**.
+- 아키텍처 계약(`tests/architecture/context_service_contracts.py`, `tests/architecture/doc_sync_registry_integrity.py`): 통과.
+- Ruff(`apps/tradingagents`, `ruff check .`): 신규 경고 0건.
+- 정적 회귀·신규 테스트: LLM/설정(tier provider·Azure·capabilities), 메모리 로그 동시성·정산 창/최종 종가·날짜 정렬, 백테스트 dedupe/run_id/실패 보고, 도구 날짜·포트폴리오 finite/alias, vendor 오류·Alpha Vantage 마스킹, yahoo 가격·통화·뉴스, 리포트 헤더/섹션 정리, rating 무결성, Polymarket/StockTwits/FRED/identity/CLI/config 스코프 회귀를 추가·갱신했다.
+
+---
+
 ## Sync #3 — v0.4.0 → v0.5.0 (상태: 병합·포크 테스트 완료, 2026-09-23, Claude 예외 실행)
 
 - 범위: `v0.4.0`(`2448d0a`) → `v0.5.0`(`2d17df8`), 비병합 커밋 72개(병합·릴리스 메타 포함 74). 도구 `scripts/upstream-merge-scaffold.sh`(3-way, 포크 삭제 26 기대치 일치). 충돌 41(UU 29·DU 11·UD 1), 자동 병합 39, upstream 신규 16.

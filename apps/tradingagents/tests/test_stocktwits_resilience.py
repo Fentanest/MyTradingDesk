@@ -8,6 +8,7 @@ transport error must degrade to a placeholder rather than raise.
 from __future__ import annotations
 
 import http.client
+import json
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -93,3 +94,26 @@ class TestStockTwitsCryptoSymbols:
         ):
             stocktwits.fetch_stocktwits_messages("BTC-USD")
         assert "/symbol/BTC.X.json" in seen["url"]
+
+
+def _stream(body):
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"messages": [
+                {"created_at": "2026-09-22T10:00:00Z", "body": body,
+                 "user": {"username": "u"}, "entities": {}},
+            ]}).encode()
+    return _Resp()
+
+
+@pytest.mark.unit
+def test_html_entities_in_message_bodies_are_decoded():
+    with _no_curl_cffi(), patch.object(stocktwits, "urlopen", return_value=_stream("S&amp;P wasn&#39;t up")):
+        out = stocktwits.fetch_stocktwits_messages("NVDA")
+    assert "S&P wasn't up" in out

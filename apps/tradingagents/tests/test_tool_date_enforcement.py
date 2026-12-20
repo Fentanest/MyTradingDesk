@@ -139,3 +139,69 @@ def test_propagate_rejects_a_future_date(monkeypatch):
     monkeypatch.setattr(tg, "market_today_iso", lambda market: "2026-09-10")
     with pytest.raises(ValueError, match="future"):
         object.__new__(tg.TradingAgentsGraph).propagate("AAPL", "2026-09-11")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("requested, expected", [
+    ("2026-8-1", "2026-08-01"),
+])
+def test_as_of_serves_unpadded_dates_canonically(requested, expected):
+    assert as_of(requested, TRADE_DATE) == expected
+    assert as_of("2026-9-14", "") == "2026-09-14"
+
+
+@pytest.mark.unit
+def test_as_of_window_serves_unpadded_dates_canonically():
+    assert as_of_window("2026-8-1", "2026-8-10", TRADE_DATE) == ("2026-08-01", "2026-08-10")
+
+
+@pytest.mark.unit
+def test_an_unpadded_date_reaches_the_vendor_in_canonical_form():
+    args = _run(fundamental_data_tools.get_income_statement, {"ticker": "NVDA", "curr_date": "2026-7-3"}, fundamental_data_tools)
+    assert args[-1] == "2026-07-03"
+    args = _run(news_data_tools.get_news, {"ticker": "NVDA", "start_date": "2026-7-1", "end_date": "2026-7-3"}, news_data_tools)
+    assert args[-2:] == ("2026-07-01", "2026-07-03")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("tool", ["get_news", "get_stock_data"])
+def test_a_start_date_that_is_not_a_date_is_sent_back_to_the_model(tool):
+    module = news_data_tools if tool == "get_news" else core_stock_tools
+    with mock.patch.object(module, "route_to_vendor", return_value="ok") as routed:
+        out = getattr(module, tool).func("NVDA", "2026-09-26\u0629", "2026-10-03", trade_date="2026-10-03")
+    assert not routed.called
+    assert "YYYY-MM-DD" in out and "start_date" in out
+
+
+@pytest.mark.unit
+def test_a_window_whose_start_is_not_a_date_is_refused():
+    with pytest.raises(ValueError, match="start_date"):
+        as_of_window("2026-09-26\u0629", "2026-10-03", "2026-10-03")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("tool", [
+    fundamental_data_tools.get_balance_sheet,
+    fundamental_data_tools.get_cashflow,
+    fundamental_data_tools.get_income_statement,
+])
+def test_a_statement_frequency_is_one_the_vendors_serve(tool):
+    schema = tool.tool_call_schema.model_json_schema()["properties"]["freq"]
+    assert schema["enum"] == ["annual", "quarterly"]
+
+
+@pytest.mark.unit
+def test_a_window_that_ends_before_it_starts_is_sent_back_to_the_model():
+    with mock.patch.object(core_stock_tools, "route_to_vendor", return_value="ok") as routed:
+        out = core_stock_tools.get_stock_data.func("NVDA", "2026-08-12", "2026-08-01", trade_date=TRADE_DATE)
+    assert not routed.called
+    assert "start_date" in out and "end_date" in out
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad", ["2026-9-10", "2026-09-10 00:00", "Sept 10", None])
+def test_create_run_state_rejects_a_non_canonical_date(bad):
+    from tradingagents.graph.trading_graph import TradingAgentsGraph
+
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        object.__new__(TradingAgentsGraph).create_run_state("AAPL", bad)

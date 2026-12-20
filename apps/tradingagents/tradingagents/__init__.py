@@ -1,5 +1,9 @@
+"""TradingAgents: multi-agent LLM financial trading framework."""
+
 import contextlib
 import warnings
+
+__version__ = "0.7.1+kr"
 
 # Load .env files at package import so DEFAULT_CONFIG's env-var overlay
 # (and every llm_clients consumer) sees the user's keys regardless of
