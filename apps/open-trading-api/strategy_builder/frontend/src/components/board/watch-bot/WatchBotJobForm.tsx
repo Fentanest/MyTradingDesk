@@ -1059,7 +1059,7 @@ export function WatchBotJobForm({
               role="note"
               className="ds-caption"
               data-testid="watch-bot-minute-input-notice"
-              style={{ color: "var(--ds-text-secondary)" }}
+              style={{ color: "var(--ds-ink-secondary)" }}
             >
               {minuteInputNotice}
             </div>

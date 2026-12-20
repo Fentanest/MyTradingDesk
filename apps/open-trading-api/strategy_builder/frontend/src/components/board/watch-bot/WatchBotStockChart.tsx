@@ -333,7 +333,7 @@ export function WatchBotStockChart({
         {excluded > 0 ? <span className="ds-caption">세션 미확인 {excluded}봉 제외</span> : null}
         {input.sessions.length > 0 && !(market === "us" && !minuteMode) ? <span
           aria-hidden
-          style={{ width: 1, height: 24, background: "var(--ds-border)" }}
+          style={{ width: 1, height: 24, background: "var(--ds-hairline)" }}
         /> : null}
         {(market === "us" && !minuteMode ? [] : input.sessions).map(([key, label]) => (
           <button

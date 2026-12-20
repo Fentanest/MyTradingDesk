@@ -214,7 +214,7 @@ body {
 .ds-builder-primitive-groups span {
   min-width: 78px;
   color: var(--ds-ink-muted);
-  font-size: var(--ds-font-xs);
+  font-size: var(--ds-data-sm-size);
 }
 
 .ds-builder-primitive-groups b {
@@ -949,7 +949,7 @@ body {
     border: 1px solid var(--ds-warning);
     border-radius: var(--ds-radius-sm);
     color: var(--ds-ink-secondary);
-    background: var(--ds-surface-alt);
+    background: var(--ds-surface-sunken);
   }
   .ds-watchbot-inline-confirm .ds-btn { min-height: 44px; }
 }
