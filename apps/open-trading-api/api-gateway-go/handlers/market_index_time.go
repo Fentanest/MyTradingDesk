@@ -85,11 +85,13 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		}
 
 		boundary, calendarErr := indexMinuteBoundary(c, d, now)
+		var cacheErr string
 		if calendarErr != nil {
 			result["chart_freshness"] = "unavailable"
 			result["chart_stale_reason"] = calendarErr.Error()
 		} else {
-			cache, cacheErr := fetchIndexChartCache(c.UserContext(), d, params["FID_INPUT_ISCD"], strconv.Itoa(ncnt)+"m", boundary.Date, boundary.Date, now)
+			cache, fetchErr := fetchIndexChartCache(c.UserContext(), d, params["FID_INPUT_ISCD"], strconv.Itoa(ncnt)+"m", boundary.Date, boundary.Date, now)
+			cacheErr = fetchErr
 			result["chart_cache_health"] = cache.Health
 			result["chart_cache_verified"] = cache.Verified
 			result["chart_cache_reason"] = cache.Reason
@@ -134,7 +136,11 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				}
 			}
 		}
-		storeMarketCache(cacheKey, domesticIndexTimepriceTRID, result, indexMinuteChartCacheTTL, indexMinuteChartCacheStale)
+		// Only a fresh chart observation may be cached: a transient KIS/history
+		// failure or stale/unavailable reply must not lock the tile for 15s.
+		if calendarErr == nil && cacheErr == "" && result["chart_freshness"] == "fresh" {
+			storeMarketCache(cacheKey, domesticIndexTimepriceTRID, result, indexMinuteChartCacheTTL, indexMinuteChartCacheStale)
+		}
 		return c.JSON(cloneMarketPayload(result))
 	}
 }
