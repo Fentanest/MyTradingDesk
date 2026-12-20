@@ -114,3 +114,44 @@ fn authoring_validation_rejects_bad_period_and_typo_keys() {
         assert!(crate::indicator_map::resolve_indicator(id, "bogus", &BTreeMap::new()).is_none());
     }
 }
+
+#[test]
+fn omitted_or_null_period_defaults_to_one_but_explicit_invalid_period_stays_nan() {
+    let candles = daily_candles();
+    let context = RuntimeSeriesContext {
+        base_timeframe: "1d".into(),
+        market: Some(crate::indicator_context::EvalMarket::new(false)),
+        investor_flow: Some(rows()),
+        ..Default::default()
+    };
+    let plan_with_params = |params: Option<Value>| {
+        let mut data = Map::from_iter([
+            ("indicator_id".into(), json!("foreign_net_buy")),
+            ("alias".into(), json!("flow")),
+            ("output".into(), json!("value")),
+        ]);
+        if let Some(params) = params {
+            data.insert("params".into(), params);
+        }
+        let node = RuntimeGraphNode {
+            id: "flow".into(),
+            kind: "indicator".into(),
+            title: "flow".into(),
+            data,
+        };
+        crate::graph_runtime::model::build_plan(
+            "bar_close".into(), BTreeMap::new(), BTreeMap::new(), Default::default(), vec![node], Vec::new(),
+        ).unwrap()
+    };
+    for params in [None, Some(json!({})), Some(json!({"period": null}))] {
+        let plan = plan_with_params(params.clone());
+        let values = build_indicator_cache(&plan, &candles, Some(&context))["flow"].clone();
+        assert_eq!(values[9], 80.0, "period default: {params:?}");
+        assert_eq!(values[0], 10.0, "period default: {params:?}");
+    }
+    for bad in [json!({"period": 0}), json!({"period": -1}), json!({"period": 1.5}), json!({"period": "bad"})] {
+        let plan = plan_with_params(Some(bad.clone()));
+        let values = build_indicator_cache(&plan, &candles, Some(&context))["flow"].clone();
+        assert!(values.iter().all(|value| value.is_nan()), "explicit invalid period must stay NaN: {bad}");
+    }
+}

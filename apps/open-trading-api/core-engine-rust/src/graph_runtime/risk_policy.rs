@@ -366,8 +366,7 @@ impl EffectiveRiskPolicy {
     }
 
     pub fn needs_clock(&self) -> bool {
-        self.entry_after.is_some() || self.entry_before.is_some()
-            || (!self.allow_overnight && self.force_exit.is_some())
+        self.entry_after.is_some() || self.entry_before.is_some() || self.force_exit.is_some()
     }
 
     /// WTS protection pass precedes the ordinary graph pass, independently of auto_sell.
@@ -382,7 +381,7 @@ impl EffectiveRiskPolicy {
         if self.protective_take_profit_price.filter(|p| p.is_finite() && *p > 0.0).is_some_and(|p| price >= p) {
             return Some("보호 익절가 도달");
         }
-        if !self.allow_overnight && self.force_exit.zip(minutes).is_some_and(|(force, now)| now >= force) {
+        if self.force_exit.zip(minutes).is_some_and(|(force, now)| now >= force) {
             return Some("FORCE_SELL");
         }
         None
@@ -413,6 +412,16 @@ mod tests {
             assert!(err.contains("RISK_POLICY_UNRESOLVED"), "{err}");
             assert!(err.contains("force_exit_at_hhmm"), "{err}");
         }
+    }
+
+    #[test]
+    fn force_exit_fires_when_allow_overnight_is_true() {
+        let p = policy(true, Some(15 * 60 + 20));
+        assert!(p.needs_clock());
+        assert_eq!(p.priority_exit(10, 100.0, Some(15 * 60 + 19)), None);
+        assert_eq!(p.priority_exit(10, 100.0, Some(15 * 60 + 20)), Some("FORCE_SELL"));
+        // The allow_overnight=false without force_exit rule stays unchanged.
+        assert!(policy(false, None).validate_policy_rules(true).is_err());
     }
 
     #[test]

@@ -250,3 +250,41 @@ fn benchmark_parent_and_scope_mismatch_fail_closed() {
     c2.data.insert("series_timeframe".into(), json!("15m"));
     assert!(plan_of(vec![unscoped, c2]).is_ok());
 }
+
+#[test]
+fn chained_source_over_investor_flow_computes_ema_over_flow_series() {
+    let rows = super::investor_flow_tests::rows();
+    let candles: Vec<Candle> = rows
+        .iter()
+        .map(|row| {
+            let naive = chrono::NaiveDateTime::parse_from_str(
+                &format!("{}0000", row.date), "%Y%m%d%H%M",
+            )
+            .unwrap();
+            Candle::new(crate::candle_time::kst_naive_to_epoch(naive), 1.0, 1.0, 1.0, 1.0, 1.0)
+        })
+        .collect();
+    let plan = plan_of(vec![
+        node("flow", "foreign_net_buy", "value", json!({"period": 1})),
+        node("ema_flow", "ema", "value", json!({"period": 3, "source": "flow"})),
+    ])
+    .unwrap();
+    let context = RuntimeSeriesContext {
+        base_timeframe: "1d".into(),
+        market: Some(crate::indicator_context::EvalMarket::new(false)),
+        investor_flow: Some(rows),
+        ..Default::default()
+    };
+    let cache = build_indicator_cache(&plan, &candles, Some(&context));
+    assert!(cache["flow"].iter().all(|v| v.is_finite()));
+    let flow = &cache["flow"];
+    let expected = crate::indicators::ema(flow, 3);
+    for i in 0..candles.len() {
+        let (actual, want) = (cache["ema_flow"][i], expected[i]);
+        assert!(
+            actual.to_bits() == want.to_bits() || (actual - want).abs() <= 1e-12,
+            "ema_flow[{i}] {actual} != {want}"
+        );
+    }
+    assert!(cache["ema_flow"].last().unwrap().is_finite());
+}

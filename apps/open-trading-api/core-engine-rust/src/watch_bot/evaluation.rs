@@ -1441,7 +1441,6 @@ impl WatchBotManager {
         // any symbol, auxiliary or correlation history can wait on broker/OWNER.
         let mut protection_attempted = HashSet::new();
         for protection_only in [true, false] {
-            if !protection_only && param_error_protection_only.is_some() { continue; }
             let history_deadline =
                 tokio::time::Instant::now() + super::history::CYCLE_HISTORY_BUDGET;
             let mut pending_orders: Vec<PendingOrderCandidate> = Vec::new();
@@ -1481,7 +1480,9 @@ impl WatchBotManager {
                 if stop_blocked.contains(&normalized_code) {
                     continue;
                 }
-                if protection_only && row.strategy_qty.unwrap_or_default() == 0 {
+                if (protection_only || param_error_protection_only.is_some())
+                    && row.strategy_qty.unwrap_or_default() == 0
+                {
                     continue;
                 }
                 if !protection_only && protection_attempted.contains(&normalized_code) {
@@ -2302,6 +2303,19 @@ impl WatchBotManager {
                         },
                     }
                 };
+                let signal = if param_error_protection_only.is_some()
+                    && matches!(signal.action, Action::Buy)
+                {
+                    strategy::SignalResult {
+                        code: signal.code,
+                        name: signal.name,
+                        strength: 0.0,
+                        reason: "전략 파라미터 오류로 보호 전용 실행 중입니다".into(),
+                        action: Action::Hold,
+                    }
+                } else {
+                    signal
+                };
                 row.last_signal_action = Some(action_label(&signal.action).to_string());
                 row.last_signal_reason = Some(signal.reason.clone());
                 // The record states the decision actually taken (after freshness / activation gates).
@@ -2350,8 +2364,9 @@ impl WatchBotManager {
                 let selected_market_minutes = session_context.local_minutes()?;
                 let policy = &strategy_runtime.risk().policy;
                 let entry_window_open = policy.entry_open(selected_market_minutes);
-                let force_exit_due = !policy.allow_overnight
-                    && policy.force_exit.is_some_and(|force| selected_market_minutes >= force);
+                let force_exit_due = policy
+                    .force_exit
+                    .is_some_and(|force| selected_market_minutes >= force);
                 let episode_base_qty = row
                     .graph_state
                     .get("first_entry_qty")
@@ -2399,10 +2414,58 @@ impl WatchBotManager {
                     }
                     _ => None,
                 };
+                let atr_stop_quantity = match (
+                    super::effective_policy::sizing_request_state(&updated.config),
+                    strategy_runtime.position_sizing(),
+                ) {
+                    (
+                        Ok(super::effective_policy::SizingRequestState::Committed),
+                        _,
+                    ) if updated.config.buy_sizing_basis.as_deref()
+                        == Some("risk_per_trade_pct")
+                        && updated.config.risk_stop_loss_pct.is_none() =>
+                    {
+                        match (
+                            strategy_runtime.risk().stop_loss_atr,
+                            policy_sizing.as_ref(),
+                        ) {
+                            (Some(rule), Some(sizing)) => {
+                                Some(super::effective_policy::atr_stop_risk_quantity(
+                                    closed_signal_candles,
+                                    sizing.total_basis_amount,
+                                    updated.config.buy_sizing_value.unwrap_or_default(),
+                                    rule,
+                                    money,
+                                ))
+                            }
+                            _ => None,
+                        }
+                    }
+                    (
+                        Ok(super::effective_policy::SizingRequestState::Omitted),
+                        Some(crate::graph_runtime::model::PositionSizingRule::RiskPct(pct)),
+                    ) => match (
+                        strategy_runtime.risk().stop_loss_atr,
+                        policy_sizing.as_ref(),
+                    ) {
+                        (Some(rule), Some(sizing)) => {
+                            Some(super::effective_policy::atr_stop_risk_quantity(
+                                closed_signal_candles,
+                                sizing.total_basis_amount,
+                                pct,
+                                rule,
+                                money,
+                            ))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 let order_config = policy_sizing.as_ref().map(|sizing|
                     super::effective_policy::order_config(
                         &updated.config, &strategy_runtime, sizing, money,
                         atr_sizing.as_ref().and_then(|r| r.as_ref().ok().copied()),
+                        atr_stop_quantity,
                     )
                 ).unwrap_or_else(|| updated.config.clone());
                 let base_order_decision = desired_order_for_signal(
@@ -3040,6 +3103,16 @@ impl WatchBotManager {
                         OrderDecision::Ready { side: Side::Buy, quantity, signal_label, note }
                     })(),
                     other => other,
+                };
+
+                // 이중 안전장치: 파라미터 오류 보호 전용 실행에서는 신규 BUY 주문을 100% 차단한다.
+                let order_decision = if param_error_protection_only.is_some() {
+                    match order_decision {
+                        OrderDecision::Ready { side: Side::Buy, .. } => OrderDecision::None,
+                        other => other,
+                    }
+                } else {
+                    order_decision
                 };
 
                 match order_decision {

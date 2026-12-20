@@ -129,11 +129,45 @@ pub(super) fn resolve_risk(
                 .filter(|s| s.enabled)
                 .and_then(|s| s.percent)
         });
-        if !stop.is_some_and(|s| s.is_finite() && s > 0.0) {
+        let yaml_atr_stop = config.risk_stop_loss_pct.is_none()
+            && doc
+                .risk
+                .as_ref()
+                .and_then(|r| r.stop_loss.as_ref())
+                .is_some_and(|s| {
+                    s.enabled
+                        && s.basis
+                            .as_deref()
+                            .is_some_and(|b| b.trim().eq_ignore_ascii_case("atr"))
+                        && s.atr_period.is_some_and(|p| p >= 1)
+                        && s.atr_multiplier
+                            .is_some_and(|m| m.is_finite() && m > 0.0)
+                });
+        if !stop.is_some_and(|s| s.is_finite() && s > 0.0) && !yaml_atr_stop {
             return Err("한 번에 잃어도 되는 금액에 맞춰 사려면 손절까지 몇 % 떨어질지 입력해야 합니다".into());
         }
     }
     Ok((doc, policy))
+}
+
+/// ATR-based 1R risk-per-share sizing for `risk_pct` / `risk_per_trade_pct`.
+/// Returns 0 (fail-closed) when ATR, equity, or the risk budget cannot produce a safe size.
+pub(super) fn atr_stop_risk_quantity(
+    candles: &[crate::candle::Candle],
+    equity: u64,
+    risk_pct: f64,
+    rule: crate::graph_runtime::model::AtrRule,
+    money: WatchBotMoney,
+) -> u64 {
+    super::portfolio_risk::atr_risk_quantity(
+        candles,
+        equity,
+        risk_pct,
+        rule.period,
+        rule.multiplier,
+        money,
+    )
+    .unwrap_or(0)
 }
 
 /// Convert YAML sizing only when the job did not commit a sizing choice. Existing
@@ -145,11 +179,28 @@ pub(super) fn order_config(
     money: WatchBotMoney,
     // `atr_risk` quantity computed from candles by the caller (`atr_risk_quantity`).
     atr_quantity: Option<u64>,
+    // ATR-based risk quantity for `risk_pct`/`risk_per_trade_pct` when stop_loss.basis=atr.
+    atr_stop_quantity: Option<u64>,
 ) -> WatchBotJobConfig {
     let mut out = config.clone();
     if out.buy_sizing_basis.as_deref() == Some("risk_per_trade_pct")
         && out.risk_stop_loss_pct.is_none()
     {
+        if let Some(qty) = atr_stop_quantity.filter(|_| runtime.risk().stop_loss_atr.is_some()) {
+            let unit = sizing.estimated_unit_amount.max(1);
+            let qty = qty.min(sizing.available_cash / unit);
+            out.buy_sizing_basis = Some(
+                if qty == 0 {
+                    "available_cash_pct"
+                } else {
+                    "fixed_quantity"
+                }
+                .into(),
+            );
+            out.buy_sizing_value = Some(qty as f64);
+            out.quantity_per_trade = Some(qty);
+            return out;
+        }
         out.risk_stop_loss_pct = runtime.risk().stop_loss_pct;
     }
     // Only an omitted request inherits YAML; rejected partial requests are
@@ -169,15 +220,23 @@ pub(super) fn order_config(
         PositionSizingRule::EquityPct(pct) => (equity * pct / 100.0 / unit).floor(),
         PositionSizingRule::CashPct(pct) => (cash * pct / 100.0 / unit).floor(),
         PositionSizingRule::AtrRisk { .. } => atr_quantity.unwrap_or(0) as f64,
-        PositionSizingRule::RiskPct(pct) => super::sizing::risk_based_quantity(
-            pct,
-            config
-                .risk_stop_loss_pct
-                .or(runtime.risk().stop_loss_pct)
-                .unwrap_or_default(),
-            sizing.total_basis_amount,
-            sizing.estimated_unit_amount.max(1),
-        ) as f64,
+        PositionSizingRule::RiskPct(pct) => {
+            if let Some(qty) =
+                atr_stop_quantity.filter(|_| runtime.risk().stop_loss_atr.is_some())
+            {
+                qty as f64
+            } else {
+                super::sizing::risk_based_quantity(
+                    pct,
+                    config
+                        .risk_stop_loss_pct
+                        .or(runtime.risk().stop_loss_pct)
+                        .unwrap_or_default(),
+                    sizing.total_basis_amount,
+                    sizing.estimated_unit_amount.max(1),
+                ) as f64
+            }
+        }
     };
     let qty = if qty.is_finite() && qty >= 1.0 {
         qty as u64
@@ -286,7 +345,8 @@ watch_bot:
         let explicit = serde_json::from_value(serde_json::to_value(explicit).unwrap()).unwrap();
         let (_, p) = resolve(&doc, &explicit).unwrap();
         assert!(p.entry_open(540));
-        assert_eq!(p.priority_exit(1, 100.0, Some(543)), None);
+        // P1-19: force_exit_at_hhmm is independent of allow_overnight (true by default).
+        assert_eq!(p.priority_exit(1, 100.0, Some(543)), Some("FORCE_SELL"));
         assert_eq!(p.max_position_size, Some(0.0));
         assert_eq!(p.sources["allow_overnight"], "request");
     }
@@ -317,20 +377,20 @@ risk: {max_position_size: 0}
             estimated_unit_amount: 100,
         };
         assert_eq!(
-            order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
+            order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW, None, None).buy_sizing_value,
             Some(8.0)
         );
         let explicit = config(
             json!({"buy_sizing_basis":"available_cash_pct", "buy_sizing_value":0, "allow_overnight":false}),
         );
         assert_eq!(
-            order_config(&explicit, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
+            order_config(&explicit, &runtime, &sizing, WatchBotMoney::KRW, None, None).buy_sizing_value,
             Some(0.0)
         );
         let quantity = config(json!({"quantity_per_trade":2}));
         let quantity_runtime = super::super::decision::runtime_from_strategy(&doc, &quantity).unwrap();
         assert_eq!(
-            order_config(&quantity, &quantity_runtime, &sizing, WatchBotMoney::KRW, None).quantity_per_trade,
+            order_config(&quantity, &quantity_runtime, &sizing, WatchBotMoney::KRW, None, None).quantity_per_trade,
             Some(2)
         );
         assert!(super::super::decision::runtime_from_strategy(&doc, &config(json!({"buy_sizing_value":10}))).err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
@@ -338,7 +398,7 @@ risk: {max_position_size: 0}
         // SPL-S8-F1/B4: fixed_cash=800 is money, not 800% of available cash.
         // The old Some(10.0) assertion pinned the unit-mixing defect.
         assert_eq!(
-            order_config(&partial, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
+            order_config(&partial, &runtime, &sizing, WatchBotMoney::KRW, None, None).buy_sizing_value,
             None
         );
         assert!(super::super::decision::runtime_from_strategy(&doc, &partial)
@@ -349,7 +409,7 @@ risk: {max_position_size: 0}
         assert!(super::super::decision::runtime_from_strategy(&doc, &same_basis)
             .err().unwrap().starts_with("RISK_POLICY_UNRESOLVED:"));
         assert_eq!(
-            order_config(&same_basis, &runtime, &sizing, WatchBotMoney::KRW, None).buy_sizing_value,
+            order_config(&same_basis, &runtime, &sizing, WatchBotMoney::KRW, None, None).buy_sizing_value,
             None
         );
         // Existing saved fixed-quantity forms keep their effective shares
@@ -362,7 +422,7 @@ risk: {max_position_size: 0}
             let legacy = config(saved);
             let legacy = serde_json::from_value(serde_json::to_value(legacy).unwrap()).unwrap();
             let legacy_runtime = super::super::decision::runtime_from_strategy(&doc, &legacy).unwrap();
-            let order = order_config(&legacy, &legacy_runtime, &sizing, WatchBotMoney::KRW, None);
+            let order = order_config(&legacy, &legacy_runtime, &sizing, WatchBotMoney::KRW, None, None);
             assert_eq!(
                 super::super::sizing::resolve_buy_quantity(
                     &order, None, &sizing, 0, false, 0, WatchBotMoney::KRW,
@@ -503,5 +563,78 @@ risk: {max_position_size: 0}
         let builder = json!({"strategyOrder":{"type":"limit","offset_pct":0.2,"time_in_force":"DAY"}});
         let doc = crate::graph_runtime::model::builder_policy_document(&builder).unwrap();
         assert_eq!(resolve(&doc, &config(json!({}))).unwrap().1.strategy_limit_cap_pct, Some(0.2));
+    }
+
+    #[test]
+    fn atr_stop_loss_allows_risk_per_trade_and_sizes_from_one_r() {
+        let doc = crate::parser::parse_yaml_str(
+            r#"
+metadata: {name: atr-risk}
+strategy:
+  id: atr-risk
+  position_sizing: {basis: risk_pct, value: 1}
+  entry: {conditions: [{indicator: close, operator: greater_than, value: 0}]}
+risk:
+  stop_loss: {enabled: true, basis: atr, atr_period: 3, atr_multiplier: 2}
+"#,
+        )
+        .unwrap();
+        let job = config(json!({
+            "buy_sizing_basis": "risk_per_trade_pct", "buy_sizing_value": 1.0
+        }));
+        let runtime = super::super::decision::runtime_from_strategy(&doc, &job).unwrap();
+        assert_eq!(runtime.risk().stop_loss_atr.map(|r| r.period), Some(3));
+        let rule = crate::graph_runtime::model::AtrRule { period: 3, multiplier: 2.0 };
+        let candles: Vec<crate::candle::Candle> = (0..3)
+            .map(|i| crate::candle::Candle::new(i, 100.0, 102.0, 98.0, 100.0, 1.0))
+            .collect();
+        // ATR=4, multiplier=2 -> 1R=8; equity 100,000 * 1% / 8 = 125.
+        assert_eq!(atr_stop_risk_quantity(&candles, 100_000, 1.0, rule, WatchBotMoney::KRW), 125);
+        // USD ledger scale is applied to 1R.
+        assert_eq!(
+            atr_stop_risk_quantity(&candles, 100_000_000, 1.0, rule, WatchBotMoney::USD),
+            12
+        );
+        // Fail-closed: short history, ATR=0, non-finite ATR, zero equity.
+        assert_eq!(atr_stop_risk_quantity(&candles[..2], 100_000, 1.0, rule, WatchBotMoney::KRW), 0);
+        let flat: Vec<_> = (0..3)
+            .map(|i| crate::candle::Candle::new(i, 100.0, 100.0, 100.0, 100.0, 1.0))
+            .collect();
+        assert_eq!(atr_stop_risk_quantity(&flat, 100_000, 1.0, rule, WatchBotMoney::KRW), 0);
+        let nan: Vec<_> = (0..3)
+            .map(|i| crate::candle::Candle::new(i, 100.0, f64::NAN, 98.0, 100.0, 1.0))
+            .collect();
+        assert_eq!(atr_stop_risk_quantity(&nan, 100_000, 1.0, rule, WatchBotMoney::KRW), 0);
+        assert_eq!(atr_stop_risk_quantity(&candles, 0, 1.0, rule, WatchBotMoney::KRW), 0);
+
+        let sizing = PositionSizingSnapshot {
+            basis: "purchase".into(),
+            holding_eval_amount: 0,
+            holding_purchase_amount: 0,
+            holding_basis_amount: 0,
+            total_basis_amount: 100_000,
+            available_cash: 1_000_000,
+            holding_ratio_pct: None,
+            estimated_unit_amount: 100,
+        };
+        // Job-level risk_per_trade_pct + YAML ATR stop uses the ATR 1R quantity.
+        let order = order_config(&job, &runtime, &sizing, WatchBotMoney::KRW, None, Some(125));
+        assert_eq!((order.buy_sizing_basis.as_deref(), order.buy_sizing_value), (Some("fixed_quantity"), Some(125.0)));
+        // Available cash caps the order (1,000 / 100 = 10 shares).
+        let mut cash_capped = sizing.clone();
+        cash_capped.available_cash = 1_000;
+        let order = order_config(&job, &runtime, &cash_capped, WatchBotMoney::KRW, None, Some(125));
+        assert_eq!(order.buy_sizing_value, Some(10.0));
+        // Fail-closed 0 quantity stays an explicit no-buy.
+        let order = order_config(&job, &runtime, &sizing, WatchBotMoney::KRW, None, Some(0));
+        assert_eq!((order.buy_sizing_basis.as_deref(), order.buy_sizing_value), (Some("available_cash_pct"), Some(0.0)));
+
+        // YAML PositionSizingRule::RiskPct with omitted job sizing uses ATR 1R too.
+        let omitted = config(json!({}));
+        let runtime = super::super::decision::runtime_from_strategy(&doc, &omitted).unwrap();
+        let order = order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW, None, Some(125));
+        assert_eq!((order.buy_sizing_basis.as_deref(), order.buy_sizing_value), (Some("fixed_quantity"), Some(125.0)));
+        let order = order_config(&omitted, &runtime, &sizing, WatchBotMoney::KRW, None, Some(0));
+        assert_eq!((order.buy_sizing_basis.as_deref(), order.buy_sizing_value), (Some("available_cash_pct"), Some(0.0)));
     }
 }

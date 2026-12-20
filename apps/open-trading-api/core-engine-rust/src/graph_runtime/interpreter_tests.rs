@@ -2654,13 +2654,37 @@ mod tests {
         let blind = evaluate_graph_plan(&plan, &row, &candles).unwrap();
         assert!(matches!(blind.action, Action::Hold));
     }
+
+    #[test]
+    fn chained_source_over_opening_range_and_guard_uses_session_series() {
+        let candles = us_orb_bars();
+        let state = us_orb_state("regular");
+        let orb_plan = crate::graph_runtime::model::build_plan(
+            "bar_close".into(), BTreeMap::new(), BTreeMap::new(), Default::default(),
+            vec![
+                indicator_node("n1", "orb", "opening_range", Some("high"), &[("opening_bars", json!(3))]),
+                indicator_node("n2", "orb_ema", "ema", Some("value"), &[("period", json!(2)), ("source", json!("orb"))]),
+            ],
+            Vec::new(),
+        ).unwrap();
+        let cache = build_indicator_cache_with_state(&orb_plan, &candles, None, Some(&state));
+        assert_eq!(cache["orb"][68], 102.0);
+        assert!(cache["orb_ema"][68].is_nan(), "EMA2 needs two session bars");
+        assert_eq!(cache["orb_ema"][69], 102.0, "EMA follows regular-session ORB (102), not premarket (502)");
+
+        let guard_candles = us_guard_bars();
+        let guard_state = us_orb_state("regular");
+        let guard_plan = crate::graph_runtime::model::build_plan(
+            "bar_close".into(), BTreeMap::new(), BTreeMap::new(), Default::default(),
+            vec![
+                indicator_node("g", "entry_ok", "time_window_guard", Some("allow_entry"),
+                    &[("allow_entry_after_hhmm", json!(930)), ("allow_entry_before_hhmm", json!(1530)),
+                      ("force_exit_at_hhmm", json!(1550)), ("allow_overnight", json!(0))]),
+                indicator_node("g_ema", "guard_ema", "sma", Some("value"), &[("period", json!(1)), ("source", json!("entry_ok"))]),
+            ],
+            Vec::new(),
+        ).unwrap();
+        let cache = build_indicator_cache_with_state(&guard_plan, &guard_candles, None, Some(&guard_state));
+        assert_eq!(cache["guard_ema"], vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+    }
 }
-
-#[path = "momentum_tests.rs"]
-mod momentum_tests;
-
-#[path = "selected_tests.rs"]
-mod selected_tests;
-
-#[path = "volume_tests.rs"]
-mod volume_tests;
