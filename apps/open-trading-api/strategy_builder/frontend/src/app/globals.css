@@ -234,6 +234,71 @@ body {
   border-top: 1px solid var(--ds-hairline);
 }
 
+.ds-builder-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-space-sm);
+  align-self: flex-start;
+}
+.ds-builder-file-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-space-sm);
+  padding: var(--ds-space-md);
+  border: 1px dashed var(--ds-hairline-strong);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-surface-sunken);
+}
+.ds-builder-file-drop[data-drag-over="true"] {
+  border-color: var(--ds-primary);
+  background: var(--ds-primary-soft);
+}
+.ds-builder-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.ds-builder-file-name {
+  font-size: var(--ds-data-md-size);
+  color: var(--ds-ink);
+  overflow-wrap: anywhere;
+}
+.ds-builder-strategy-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ds-space-xs);
+  padding-bottom: var(--ds-space-sm);
+  border-bottom: 1px solid var(--ds-hairline-strong);
+}
+.ds-builder-strategy-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-space-xs);
+}
+.ds-builder-strategy-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ds-builder-yaml-preview {
+  margin: 0;
+  padding: var(--ds-space-md);
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85em;
+  background: var(--ds-surface-sunken);
+  border: 1px solid var(--ds-hairline);
+  border-radius: var(--ds-radius-sm);
+  color: var(--ds-ink);
+}
+
 @media (max-width: 1180px) {
   .ds-builder-toolbar { align-items: flex-start; flex-direction: column; }
 }
@@ -256,6 +321,7 @@ body {
 .ds-desk-chart-column > .ds-row { flex-shrink: 0; }
 .ds-desk-symbol-title,
 .ds-desk-symbol-meta { flex: none; white-space: nowrap; }
+.ds-desk-topbar [data-desk-current-price] { white-space: nowrap; flex: none; }
 /* Outrank the shared .ds-topbar height so wrapped controls stay inside the header. */
 .ds-topbar.ds-desk-topbar {
   height: auto;
@@ -268,22 +334,21 @@ body {
 @media (min-width: 1400px) and (max-width: 1680px) {
   .ds-desk-page-scope[data-market="kr"] .ds-topbar.ds-desk-topbar {
     flex-wrap: nowrap;
-    gap: 6px;
+    gap: 4px;
     padding-left: var(--ds-space-sm);
     padding-right: var(--ds-space-sm);
     overflow: visible;
   }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title,
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta {
-    flex: 0 1 auto;
-    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title { max-width: 132px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { max-width: 190px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-badge { padding-left: 8px; padding-right: 8px; }
+  /* 종목명은 고정폭(잘림 방지 우선) — 메타·보조 칩이 먼저 줄어든다. */
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title { flex: 0 0 auto; max-width: 132px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 1 auto; min-width: 0; max-width: 190px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn { padding-left: 6px; padding-right: 6px; white-space: nowrap; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-badge { padding-left: 6px; padding-right: 6px; }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-topbar-spacer { min-width: 0; }
 }
 /* Desk chart interval toolbar — shared desktop single-line layout. */
@@ -342,6 +407,37 @@ body {
 /* 로그아웃 확인 창 — 기본 ::backdrop 은 거의 투명해 뒤 화면 글자가 창과 겹쳐 보인다.
    AI 분석 확인 창(agents.module.css .authDialog)과 같은 어둡게 가림을 쓴다(LIVE2 Gemini 14). */
 .ds-session-dialog::backdrop { background: rgba(15, 15, 15, 0.45); }
+
+/* 모바일 가로 레일(56px) 안에서 로그아웃 버튼과 세션 배지가 세로로 넘치지 않게 한 줄로 압축한다. */
+@media (max-width: 900px) {
+  .ds-global-rail-footer .ds-session-menu {
+    flex-direction: row;
+    width: auto;
+    min-width: 56px;
+    height: 48px;
+    min-height: 0;
+    padding: 0 4px;
+    gap: 3px;
+    white-space: nowrap;
+  }
+  .ds-global-rail-footer .ds-session-menu > .ds-icon {
+    width: 14px;
+    height: 14px;
+  }
+  .ds-global-rail-footer .ds-session-menu > span:not(.ds-session-mode-badge) {
+    font-size: 10px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .ds-global-rail-footer .ds-session-mode-badge {
+    flex: none;
+    padding: 2px 5px;
+    gap: 0;
+    font-size: 9px;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+}
 .ds-investor-filter-sep { width: 1px; height: 18px; margin: 0 4px; background: var(--ds-hairline); }
 /* 좁은 화면에서는 묶음이 줄을 바꾸므로 구분선이 줄 끝에 매달리지 않게 감춘다. */
 @media (max-width: 600px) { .ds-investor-filter-sep { display: none; } }

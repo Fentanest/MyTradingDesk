@@ -30,6 +30,7 @@ import {
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
 import { marketRulesFor } from "./market-rules";
+import { DESK_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "./request-timeout";
 import { sameRealtimeState, toLastKnownQuoteSnapshot } from "./stream";
 import type {
   DeskLiveAxis,
@@ -715,32 +716,37 @@ export function useQuoteOnlyStream({
     // 국장은 별도 프런트 권위 DTO가 없다. include_stale 응답의 daily_close는
     // 닫힘의 충분한 증거이고, 그 외에는 실제 시각 순서를 유지한다.
     let inferredAxisState: QuoteAxisState = quoteContext.state ?? "open";
-    const runBootstrap = async () => {
+    const runBootstrap = async (requestSignal: AbortSignal) => {
+      // Restore durable observations before optional live/history reads can stall.
       try {
-        // Restore durable observations before optional live/history reads can stall.
-        try {
-          const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:abort.signal,storedOnly:true,pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS,chartPollIntervalMs:pollIntervalMs});
-          if (stopped()) return;
-          inferredAxisState=applyDisplayQuoteBootstrap(store,stored,market,quoteContext,connectionKey);
-        } catch { if (stopped() || abort.signal.aborted) return; }
-        const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
-          signal: abort.signal, pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS, chartPollIntervalMs:pollIntervalMs,
-        });
+        const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:requestSignal,storedOnly:true,pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS,chartPollIntervalMs:pollIntervalMs});
         if (stopped()) return;
-        inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
+        inferredAxisState=applyDisplayQuoteBootstrap(store,stored,market,quoteContext,connectionKey);
       } catch (error) {
-        if (!stopped() && !abort.signal.aborted) {
-          // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
-          const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
-          store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
-            : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"), streamCodes);
-        }
+        if (stopped() || abort.signal.aborted) return;
+        if (requestSignal.aborted) throw error;
       }
+      const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
+        signal: requestSignal, pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS, chartPollIntervalMs:pollIntervalMs,
+      });
+      if (stopped()) return;
+      inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
     };
     const bootstrap = () => {
       if (stopped()) return Promise.resolve();
       if (bootstrapTask) return bootstrapTask;
-      bootstrapTask = runBootstrap().finally(() => {
+      // A stalled quote lookup must not keep the header/quote slot pending forever.
+      bootstrapTask = withDeskRequestTimeout(
+        abort.signal,
+        signal => runBootstrap(signal),
+        DESK_HTTP_TIMEOUT_MS,
+      ).catch((error) => {
+        if (stopped() || abort.signal.aborted) return;
+        // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
+        const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
+        store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
+          : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"), streamCodes);
+      }).finally(() => {
         bootstrapTask = null;
         if (stopped()) return;
         schedulePendingRetry();
@@ -815,6 +821,9 @@ export function useQuoteOnlyStream({
       scopeGen.current += 1;
       abort.abort();
       closeStream?.();
+      // An aborted bootstrap never reaches its own finally; clear the flag so a
+      // stopped/muted stream cannot leave the quote slot pending forever.
+      if (!initialBootstrapSettled) store.setBootstrapping(connectionKey, false);
     };
   }, [
     codesKey,

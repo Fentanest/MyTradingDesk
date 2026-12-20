@@ -29,7 +29,7 @@ export const LAN_RISKS = [
 const MODE_BADGE: Record<WebAccessMode, string> = { lan: "LAN · HTTP", domain: "도메인 · HTTPS" };
 
 export function SessionModeBadge({ mode }: { mode: WebAccessMode | null }) {
-  return mode ? <span className="ds-badge" data-testid="session-mode-badge">{MODE_BADGE[mode]}</span> : null;
+  return mode ? <span className="ds-badge ds-session-mode-badge" data-testid="session-mode-badge">{MODE_BADGE[mode]}</span> : null;
 }
 
 export function SessionModeNotice({ mode }: { mode: WebAccessMode | null }) {
@@ -85,7 +85,7 @@ export function SessionMenu() {
 
   return (
     <>
-      <button type="button" className="ds-global-rail-link" aria-label="로그아웃" title="로그아웃" onClick={() => setOpen(true)}>
+      <button type="button" className="ds-global-rail-link ds-session-menu" aria-label="로그아웃" title="로그아웃" onClick={() => setOpen(true)}>
         <Lock className="ds-icon ds-icon--md" aria-hidden="true" />
         <span>로그아웃</span>
         <SessionModeBadge mode={accessMode} />

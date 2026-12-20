@@ -1,10 +1,11 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { SessionModeBadge, SessionModeNotice } from "./SessionMenu";
+import { SessionMenu, SessionModeBadge, SessionModeNotice } from "./SessionMenu";
 
 const render = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node);
 
@@ -30,4 +31,16 @@ test("domain: 배지와 암호화 안내, 위험 목록 없음", () => {
 test("null: 배지·안내 모두 생략", () => {
   assert.equal(render(createElement(SessionModeBadge, { mode: null })), "");
   assert.equal(render(createElement(SessionModeNotice, { mode: null })), "");
+});
+
+test("R4-P3-2 모바일 컴팩트 클래스와 가로 레일 한 줄 규칙을 유지한다", () => {
+  const badge = render(createElement(SessionModeBadge, { mode: "lan" }));
+  assert.match(badge, /LAN · HTTP/);
+  assert.match(badge, /ds-session-mode-badge/);
+  const menu = render(createElement(SessionMenu));
+  assert.match(menu, /class="ds-global-rail-link ds-session-menu"/);
+  const css = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
+  const mobile = css.match(/@media \(max-width: 900px\) \{([\s\S]*?)\n\}/g) ?? [];
+  assert.ok(mobile.some(block =>
+    block.includes(".ds-global-rail-footer .ds-session-menu") && /flex-direction:\s*row/.test(block)));
 });

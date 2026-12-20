@@ -2,7 +2,11 @@ import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildDeskTechnical } from "./indicators";
+import {
+  buildDeskTechnical,
+  deskIndicatorHiddenKey,
+  deskIndicatorSeriesVisible,
+} from "./indicators";
 
 // QA-W-FIX-A w-gaps 9 (sibling): with 30 daily bars (the adapters' minimum) the
 // 60/120-day averages do not exist. They used to show 0 and an "above average" tone.
@@ -44,4 +48,18 @@ test("S4b: provisional 마지막 봉은 20일 평균 거래량에서 제외되�
   const settledRows = new Map(settled.groups.find((group) => group.title === "거래량")!.rows.map((row) => [row.label, row]));
   assert.equal(settledRows.get("거래량")?.role, "최근 봉 기준");
   assert.match(String(settledRows.get("20일 평균 거래량")?.role), /^평균 대비 /);
+});
+
+test("R4-P3-5a RSI 범례 토글은 베이스·분절 시리즈 visibility에 동일하게 적용된다", () => {
+  const hidden: Record<string, boolean | undefined> = { rs: true };
+  assert.equal(deskIndicatorSeriesVisible(hidden, "rsi"), true);
+  hidden.rsi = true;
+  assert.equal(deskIndicatorSeriesVisible(hidden, "rsi"), false);
+  hidden.rsi = false;
+  assert.equal(deskIndicatorSeriesVisible(hidden, "rsi"), true);
+  assert.equal(deskIndicatorHiddenKey("rsi"), "rsi");
+  assert.equal(deskIndicatorHiddenKey("bbUpper"), "bb");
+  assert.equal(deskIndicatorHiddenKey("bbLower"), "bb");
+  assert.equal(deskIndicatorSeriesVisible({ bb: true }, "bbUpper"), false);
+  assert.equal(deskIndicatorSeriesVisible({ rsi: true }, "ma5"), true);
 });

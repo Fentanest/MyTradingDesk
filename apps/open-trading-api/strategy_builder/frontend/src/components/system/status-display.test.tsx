@@ -1,8 +1,17 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { credentialFailureCount, credentialResultLabel } from "./status-display";
+
+test("R4-P3-3 지금 검증 버튼은 보조 소형 버튼 스타일과 줄바꿈 방지를 유지한다", () => {
+  const panel = readFileSync(new URL("./SystemStatusPanel.tsx", import.meta.url), "utf8");
+  assert.match(
+    panel,
+    /<button className="ds-btn ds-btn--secondary ds-btn--sm" style=\{\{ whiteSpace: "nowrap" \}\}[\s\S]{0,300}?"지금 검증"/,
+  );
+});
 
 // SW-P16 D47: 10/21 00:4x 운영 응답 — 서비스는 모두 healthy 인데 ls:prod 최근 결과는 http_5xx_failure.
 const observed = [

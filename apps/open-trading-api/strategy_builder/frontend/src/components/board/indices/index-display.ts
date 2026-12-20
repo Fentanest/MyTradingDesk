@@ -47,6 +47,36 @@ export function indexRangeCount(times: readonly number[], preset: IndicesRangePr
   return first < 0 ? 0 : times.length - first;
 }
 
+/**
+ * Logical left padding (in bars) so the first time-axis tick label ("2006. 12. 28.")
+ * is centered inside the plot instead of being clipped at x=0. Keeps the same
+ * right margin as the existing fitContent rightOffset.
+ */
+export function indexAxisLeftPaddingBars(
+  rowCount: number,
+  widthPx: number,
+  labelPx = 96,
+  rightBars = 10,
+): number {
+  if (!Number.isFinite(rowCount) || rowCount <= 0) return 0;
+  const width = Number.isFinite(widthPx) && widthPx > 0 ? widthPx : 600;
+  const halfLabel = labelPx / 2 + 6;
+  const usable = Math.max(halfLabel + 1, width - halfLabel);
+  const pad = ((rowCount + rightBars) * halfLabel) / Math.max(1, usable - halfLabel);
+  return Math.max(1, Math.ceil(pad));
+}
+
+/** Padded logical range for the ALL preset (fitContent + left label room). */
+export function indexAllLogicalRange(
+  rowCount: number,
+  widthPx: number,
+  rightBars = 10,
+): { from: number; to: number } | null {
+  if (!Number.isFinite(rowCount) || rowCount <= 0) return null;
+  const leftPad = indexAxisLeftPaddingBars(rowCount, widthPx, 96, rightBars);
+  return { from: -leftPad - 0.5, to: rowCount - 0.5 + rightBars };
+}
+
 /** A quote-only refresh cannot erase the last chart from the same tile context. */
 export function retainIndexChart(next: TileSnapshot, previous?: TileSnapshot | null): TileSnapshot {
   if (next.points.length || !previous?.points.length) return next;
