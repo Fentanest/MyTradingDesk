@@ -16,7 +16,11 @@ from .alpha_vantage_transport import (
     is_alpha_vantage_rate_limit_payload,
     send_alpha_vantage_request,
 )
-from .errors import VendorNotConfiguredError, VendorRateLimitError, VendorUnavailableError
+from .errors import (
+    VendorNotConfiguredError,
+    VendorRateLimitError,
+    VendorUnavailableError,
+)
 
 # Network timeout (seconds) so a stalled Alpha Vantage request can't hang the
 # CLI/agents indefinitely (#990).

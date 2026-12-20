@@ -29,9 +29,15 @@ from tradingagents.dataflows.config import run_config, set_config
 from tradingagents.dataflows.market_profile import infer_market_profile
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
-from tradingagents.llm_clients import build_llm_kwargs, create_tier_client, tier_provider
+from tradingagents.llm_clients import (
+    build_llm_kwargs,
+    create_tier_client,
+    tier_provider,
+)
 from tradingagents.llm_clients.factory import (
     _coerce_max_retries as _coerce_max_retries,
+)
+from tradingagents.llm_clients.factory import (
     _coerce_max_tokens as _coerce_max_tokens,
 )
 from tradingagents.reporting import write_report_tree
@@ -359,6 +365,7 @@ class TradingAgentsGraph:
     def _fetch_watch_bot_outcome(run_id: str, ticker: str) -> dict | None:
         """Read an evidence-backed outcome without mutating the execution ledger."""
         import os
+
         import requests
 
         base = (os.environ.get("OPEN_TRADING_API_BASE_URL") or "").rstrip("/")

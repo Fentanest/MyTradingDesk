@@ -13,6 +13,7 @@ import pandas as pd
 import yfinance as yf
 from dateutil.relativedelta import relativedelta
 
+from .candle_store import CandleStoreError, load_candle_store_ohlcv
 from .date_window import withhold_live_profile
 from .errors import VendorError, VendorRateLimitError
 from .stockstats_utils import (
@@ -23,7 +24,6 @@ from .stockstats_utils import (
     raise_for_empty,
     yf_retry,
 )
-from .candle_store import CandleStoreError, load_candle_store_ohlcv
 from .symbol_utils import NoMarketDataError, normalize_symbol
 from .utils import vendor_reachable
 
