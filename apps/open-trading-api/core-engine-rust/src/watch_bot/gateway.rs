@@ -59,26 +59,33 @@ impl GatewayEntryHaltSnapshot {
             return unavailable();
         };
         let vi_key = format!("{vi_axis}:{code}");
-        let vi_confirmed = if vi_axis == "krx" {
-            matches!(
-                (feed.vi.get("krx"), vi.vi.get("krx"), vi.vi.get(&vi_key), final_safety.vi.get("krx")),
-                (Some(feed_ack), Some(detail_ack), Some(candidate), Some(final_ack))
-                    if matching_krx_vi_registration(
-                        feed_ack, detail_ack, (feed.observed_at, vi.observed_at), (&today, now_ms),
-                    ) && matching_krx_vi_registration(
-                        detail_ack, final_ack, (vi.observed_at, final_safety.observed_at), (&today, now_ms),
-                    ) && detail_ack.shares_live_socket(candidate, &today, now_ms)
-                        && candidate.registration_revision == detail_ack.registration_revision
-                        && candidate.confirmed_at(now_ms)
-                        && candidate.last_confirmed_at >= detail_ack.registration_ack_at
-            )
-        } else {
+        // Rolling-deploy fallback: a pre-D564 feed marks non-KRX axes
+        // vi_symbol_key_required and publishes only symbol-key confirmations.
+        let legacy_symbol_vi = vi_axis != "krx"
+            && feed
+                .vi
+                .get(vi_axis)
+                .is_some_and(|confirmation| confirmation.reason == "vi_symbol_key_required");
+        let vi_confirmed = if legacy_symbol_vi {
             matching_entry_confirmation(
                 feed.vi.get(&vi_key), vi.vi.get(&vi_key),
                 (feed.observed_at, vi.observed_at), (&today, now_ms),
             ) && matching_entry_confirmation(
                 vi.vi.get(&vi_key), final_safety.vi.get(&vi_key),
                 (vi.observed_at, final_safety.observed_at), (&today, now_ms),
+            )
+        } else {
+            matches!(
+                (feed.vi.get(vi_axis), vi.vi.get(vi_axis), vi.vi.get(&vi_key), final_safety.vi.get(vi_axis)),
+                (Some(feed_ack), Some(detail_ack), Some(candidate), Some(final_ack))
+                    if matching_vi_registration(
+                        feed_ack, detail_ack, (feed.observed_at, vi.observed_at), (&today, now_ms),
+                    ) && matching_vi_registration(
+                        detail_ack, final_ack, (vi.observed_at, final_safety.observed_at), (&today, now_ms),
+                    ) && detail_ack.shares_live_socket(candidate, &today, now_ms)
+                        && candidate.registration_revision == detail_ack.registration_revision
+                        && candidate.confirmed_at(now_ms)
+                        && candidate.last_confirmed_at >= detail_ack.registration_ack_at
             )
         };
         if !vi_confirmed {
@@ -121,15 +128,15 @@ pub(super) fn entry_halt_route(config: &WatchBotJobConfig) -> Option<(&'static s
 
 // The last feed response carries the underlying VI registration as well.
 // A change there retires the candidate snapshot from the earlier VI response.
-fn matching_krx_vi_registration(
+fn matching_vi_registration(
     left: &GatewayEntryConfirmation,
     right: &GatewayEntryConfirmation,
     observed: (i64, i64),
     (today, now_ms): (&str, i64),
 ) -> bool {
     left.shares_live_socket(right, today, now_ms)
-        && left.krx_vi_registration_at(observed.0)
-        && right.krx_vi_registration_at(observed.1)
+        && left.vi_registration_at(observed.0)
+        && right.vi_registration_at(observed.1)
         && left.registration_revision == right.registration_revision
         && left.registration_ack_at == right.registration_ack_at
 }
@@ -2579,23 +2586,38 @@ mod entry_halt_tests {
             "generation":3,"business_date":TODAY,"connected":true,"last_received_at":stamp
         });
         let signal = json!({"state":"confirmed","measured":true,"last_confirmed_at":stamp,"socket":socket});
-        let mut dynamic = signal.clone();
-        dynamic["registration_revision"] = json!(17);
-        let krx_registration = json!({
+        let registration = |revision: u64| json!({
             "state":"unconfirmed","reason":"waiting_for_vi_snapshot",
-            "registration_ack_at":stamp,"registration_revision":18,"socket":socket
+            "registration_ack_at":stamp,"registration_revision":revision,"socket":socket
         });
+        let krx_registration = registration(18);
+        let nxt_registration = registration(17);
+        let unified_registration = registration(17);
+        let mut nxt_candidate = signal.clone();
+        nxt_candidate["registration_revision"] = json!(17);
+        let mut unified_candidate = signal.clone();
+        unified_candidate["registration_revision"] = json!(17);
         let mut krx_candidate = signal.clone();
         krx_candidate["registration_revision"] = json!(18);
         let safety = json!({
             "provider":"kis","connected":true,"observed_at":stamp,
             "last_received_at":stamp,"business_date":TODAY,"socket_generation":3,
-            "vi":{"krx":krx_registration,"nxt:005930":dynamic,"unified:005930":dynamic},
-            "markets":{"krx:kospi":signal,"krx:kosdaq":signal,"nxt:kospi":signal}
+            "vi":{"krx":krx_registration,"nxt":nxt_registration,"unified":unified_registration},
+            "markets":{"krx:kospi":signal,"krx:kosdaq":signal,"nxt:kospi":signal,"unified:kospi":signal}
         });
         let mut candidate_safety = safety.clone();
         candidate_safety["vi"]["krx:005930"] = krx_candidate.clone();
         candidate_safety["vi"]["krx:247540"] = krx_candidate;
+        for code in [X, Y] {
+            candidate_safety["vi"]
+                .as_object_mut()
+                .unwrap()
+                .insert(format!("nxt:{code}"), nxt_candidate.clone());
+            candidate_safety["vi"]
+                .as_object_mut()
+                .unwrap()
+                .insert(format!("unified:{code}"), unified_candidate.clone());
+        }
         [
             json!({"configured":true,"reachable":false,"entry_safety":safety}),
             json!({"active":[],"entry_safety":candidate_safety}),
@@ -2730,7 +2752,7 @@ mod entry_halt_tests {
             (0, "/entry_safety/observed_at", json!(at().timestamp_millis() - 20_001)),
             (1, "/entry_safety/vi/unified:005930/socket/last_received_at", json!(at().timestamp_millis() - 90_001)),
             (1, "/entry_safety/vi/unified:005930/state", json!("unconfirmed")),
-            (0, "/entry_safety/vi/unified:005930/measured", json!(false)),
+            (1, "/entry_safety/vi/unified:005930/measured", json!(false)),
             (1, "/entry_safety/vi", json!({})),
             (1, "/entry_safety/vi/unified:005930/registration_revision", json!(18)),
         ] {
@@ -2740,9 +2762,10 @@ mod entry_halt_tests {
             assert_eq!(reason(invalid, &fixed, &Side::Sell), None, "{pointer}");
         }
         let mut revision_zero = wire();
-        for i in [0, 1] {
-            revision_zero[i]["entry_safety"]["vi"]["unified:005930"]["registration_revision"] = json!(0);
+        for i in [0, 1, 2] {
+            revision_zero[i]["entry_safety"]["vi"]["unified"]["registration_revision"] = json!(0);
         }
+        revision_zero[1]["entry_safety"]["vi"]["unified:005930"]["registration_revision"] = json!(0);
         assert!(reason(revision_zero, &fixed, &Side::Buy).unwrap().contains("확인"));
 
         for (exchange, krx, nxt) in [("1", true, false), ("2", false, true), ("", true, true)] {
@@ -2764,26 +2787,24 @@ mod entry_halt_tests {
         let final_time = at() + chrono::Duration::seconds(1);
         let final_ms = final_time.timestamp_millis();
 
-        for (session, vi_key) in [
-            ("J", "krx"),
-            ("NX", "nxt:005930"),
-            ("UN", "unified:005930"),
+        for (session, axis_key, candidate_key) in [
+            ("J", "krx", "krx:005930"),
+            ("NX", "nxt", "nxt:005930"),
+            ("UN", "unified", "unified:005930"),
         ] {
             let on = config(session, true, "fixed", "KRX");
             let mut baseline = wire();
             for response in &mut baseline {
                 let safety = &mut response["entry_safety"];
-                safety["vi"][vi_key]["registration_revision"] = json!(4);
-                safety["vi"][vi_key]["socket"]["generation"] = json!(2);
+                safety["vi"][axis_key]["registration_revision"] = json!(4);
+                safety["vi"][axis_key]["socket"]["generation"] = json!(2);
             }
-            if session == "J" {
-                // The candidate confirmation is returned only by /vi.
-                let candidate = &mut baseline[1]["entry_safety"]["vi"]["krx:005930"];
-                candidate["registration_revision"] = json!(4);
-                candidate["socket"]["generation"] = json!(2);
-            }
+            // The candidate confirmation is returned only by /vi.
+            let candidate = &mut baseline[1]["entry_safety"]["vi"][candidate_key];
+            candidate["registration_revision"] = json!(4);
+            candidate["socket"]["generation"] = json!(2);
             baseline[2]["entry_safety"]["observed_at"] = json!(final_ms);
-            let mut final_registration = baseline[2]["entry_safety"]["vi"][vi_key].clone();
+            let mut final_registration = baseline[2]["entry_safety"]["vi"][axis_key].clone();
             final_registration["socket"]["last_received_at"] = json!(final_ms);
             let mut disconnected = final_registration.clone();
             disconnected["socket"]["connected"] = json!(false);
@@ -2797,11 +2818,7 @@ mod entry_halt_tests {
             new_generation["socket"]["generation"] = json!(3);
             let mut new_socket = new_generation.clone();
             new_socket["registration_revision"] = json!(5);
-            if session == "J" {
-                new_socket["registration_ack_at"] = json!(final_ms);
-            } else {
-                new_socket["last_confirmed_at"] = json!(final_ms);
-            }
+            new_socket["registration_ack_at"] = json!(final_ms);
 
             for (label, registration, blocked) in [
                 ("same registration with newer receive time", final_registration, false),
@@ -2811,7 +2828,7 @@ mod entry_halt_tests {
                 ("new socket and revision", new_socket, true),
             ] {
                 let mut responses = baseline.clone();
-                responses[2]["entry_safety"]["vi"][vi_key] = registration;
+                responses[2]["entry_safety"]["vi"][axis_key] = registration;
                 let (base, paths, server) = serve_entry_halt_responses(responses).await;
                 let mut cycle = EntryHaltCycle::new(&client, &base, "fixture");
                 let snapshot = cycle.read(&on, WatchBotMoney::KRW, &buy, X).await.unwrap();
@@ -2862,23 +2879,26 @@ mod entry_halt_tests {
         let block = |snapshot, config| parse(snapshot).unwrap().unwrap()
             .buy_block_reason(config, X, "kospi", at());
         let mut snapshot = wire();
-        for entry in &mut snapshot {
+        for (index, entry) in snapshot.iter_mut().enumerate() {
             let safety = &mut entry["entry_safety"];
             safety["connected"] = json!(false);
             safety["socket_generation"] = json!(6);
             safety["last_received_at"] = json!(0);
             safety["vi"]["krx"]["socket"]["connected"] = json!(false);
             safety["vi"]["krx"]["socket"]["generation"] = json!(6);
-            safety["vi"]["nxt:005930"]["socket"]["generation"] = json!(5);
+            safety["vi"]["nxt"]["socket"]["generation"] = json!(5);
+            if index == 1 {
+                safety["vi"]["nxt:005930"]["socket"]["generation"] = json!(5);
+            }
         }
         assert_eq!(block(snapshot.clone(), &nxt), None);
         assert!(block(snapshot.clone(), &krx).is_some());
 
         let mut stale_vi = snapshot.clone();
-        stale_vi[2]["entry_safety"]["vi"]["nxt:005930"]["socket"]["last_received_at"] =
+        stale_vi[2]["entry_safety"]["vi"]["nxt"]["socket"]["last_received_at"] =
             json!(at().timestamp_millis() - 90_001);
         assert!(block(stale_vi, &nxt).is_some());
-        snapshot[1]["entry_safety"]["vi"]["nxt:005930"]["socket"]["connected"] = json!(false);
+        snapshot[1]["entry_safety"]["vi"]["nxt"]["socket"]["connected"] = json!(false);
         assert!(block(snapshot, &nxt).is_some());
     }
 
@@ -2908,7 +2928,7 @@ mod entry_halt_tests {
 
         let mut overflow = wire();
         for index in [0, 1] {
-            overflow[index]["entry_safety"]["vi"].as_object_mut().unwrap().remove("nxt:005930");
+            overflow[index]["entry_safety"]["vi"].as_object_mut().unwrap().remove("nxt");
         }
         let snapshots = [Ok(None), parse(overflow)];
         let jobs = [
@@ -2984,8 +3004,8 @@ mod entry_halt_tests {
     #[test]
     fn legacy_core_requires_date_keys_and_reduced_budget_before_rollback() {
         // The old consumer checks fixed VI keys plus both listing MKO keys.
-        // The prior 41-slot KIS setup reserves 1 desk book, 2 notices and
-        // 9 fixed safety registrations (7 after removing the two date keys).
+        // The 41-slot KIS setup reserves 1 desk book, 2 notices and 9 fixed
+        // safety registrations (3 axis date-key VI + 6 market-operation reps).
         let permits_legacy_buy = |safety: &super::super::gateway_types::GatewayEntrySafety, markets: &HashMap<String, GatewayEntryConfirmation>, axis: &str| {
             let confirmed = |field: Option<&GatewayEntryConfirmation>| {
                 field.is_some_and(|entry| entry.confirmed_at(safety.observed_at))
@@ -2997,10 +3017,9 @@ mod entry_halt_tests {
                 })
         };
         let mut before = wire()[0]["entry_safety"].clone();
-        let legacy_via_ack = before["vi"]["nxt:005930"].clone();
-        before["vi"]["krx"] = legacy_via_ack;
-        for axis in ["nxt", "unified"] {
-            before["vi"][axis] = before["vi"]["krx"].clone();
+        let legacy_via_ack = wire()[1]["entry_safety"]["vi"]["krx:005930"].clone();
+        for axis in ["krx", "nxt", "unified"] {
+            before["vi"][axis] = legacy_via_ack.clone();
             for listing in ["kospi", "kosdaq"] {
                 before["markets"][format!("{axis}:{listing}")] = before["markets"]["krx:kospi"].clone();
             }

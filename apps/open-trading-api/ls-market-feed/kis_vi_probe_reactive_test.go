@@ -36,6 +36,23 @@ func reactiveAllConfig() VIProbeReactiveConfig {
 	return normalizeVIProbeReactive(VIProbeReactiveConfig{Mode: "all"})
 }
 
+// legacyUnmeasuredVIAxesForProbeTest keeps the symbol-key probe handoff tests
+// exercising the retained unmeasured-axis fallback branch. Production axes are
+// all date-key measured (kisMeasuredVIAxes); these tests document the fallback.
+func legacyUnmeasuredVIAxesForProbeTest(t *testing.T, axes ...string) {
+	t.Helper()
+	old := map[string]bool{}
+	for _, axis := range axes {
+		old[axis] = kisMeasuredVIAxes[axis]
+		kisMeasuredVIAxes[axis] = false
+	}
+	t.Cleanup(func() {
+		for axis, value := range old {
+			kisMeasuredVIAxes[axis] = value
+		}
+	})
+}
+
 func reactiveTestShard(t *testing.T, reactive VIProbeReactiveConfig, normal int, clock func() time.Time) *Shard {
 	t.Helper()
 	cfg := Config{
@@ -190,6 +207,7 @@ func readReactiveWSRequestFor(t *testing.T, peer *websocket.Conn, what string) r
 }
 
 func TestReactiveVIProbeCycleCapturesReleaseFramesAndUnsubscribes(t *testing.T) {
+	legacyUnmeasuredVIAxesForProbeTest(t, "nxt", "unified")
 	const date, code = "20261216", "005930"
 	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
 	s := reactiveTestShard(t, reactiveAllConfig(), 3, func() time.Time { return now })
@@ -308,8 +326,8 @@ func TestReactiveVIProbeBudgetHeadroomYieldAndCaps(t *testing.T) {
 	fixedClock := func() time.Time { return base }
 
 	t.Run("headroom_yield_and_demand_increase", func(t *testing.T) {
-		// e.date adds one KRX date-key safety registration.
-		s := reactiveTestShard(t, reactiveAllConfig(), 37, fixedClock)
+		// e.date adds three measured date-key safety registrations.
+		s := reactiveTestShard(t, reactiveAllConfig(), 35, fixedClock)
 		setEntryDate(s, date)
 		if got := len(s.registrationSet(true)); got != 38 {
 			t.Fatalf("normal registrations=%d, want 38", got)
@@ -334,15 +352,15 @@ func TestReactiveVIProbeBudgetHeadroomYieldAndCaps(t *testing.T) {
 			t.Fatalf("budget skip event=%d total=%d want 1 skip only: %v", budgetSkips, codeEvents, events)
 		}
 
-		// room 3 (37 normal): a two-TR symbol would leave only 1 free slot, so yield.
-		room3 := reactiveTestShard(t, reactiveAllConfig(), 36, fixedClock)
+		// room 3 (37 with three date keys): a two-TR symbol would leave only 1 free slot, so yield.
+		room3 := reactiveTestShard(t, reactiveAllConfig(), 34, fixedClock)
 		setEntryDate(room3, date)
 		deliverKRXFrame(t, room3, date, "005930", true, base)
 		if nx, un := hasProbePair(room3.registrations(), "005930"); nx || un {
 			t.Fatalf("room3 added probes with <2 free slots: %v", probeSubs(room3.registrations()))
 		}
-		// room 4 (35 normal): one symbol fits and leaves exactly two free slots.
-		ok := reactiveTestShard(t, reactiveAllConfig(), 35, fixedClock)
+		// room 4 (38 with three date keys): one symbol fits and leaves exactly two free slots.
+		ok := reactiveTestShard(t, reactiveAllConfig(), 33, fixedClock)
 		setEntryDate(ok, date)
 		deliverKRXFrame(t, ok, date, "005930", true, base)
 		subs := ok.registrations()
@@ -385,7 +403,7 @@ func TestReactiveVIProbeBudgetHeadroomYieldAndCaps(t *testing.T) {
 	t.Run("budget_skip_does_not_consume_daily_ledger", func(t *testing.T) {
 		cfg := reactiveAllConfig()
 		cfg.DailyMax = 1
-		s := reactiveTestShard(t, cfg, 37, fixedClock)
+		s := reactiveTestShard(t, cfg, 35, fixedClock)
 		setEntryDate(s, date)
 		_, stop := startReactiveJournal(t, s)
 		deliverKRXFrame(t, s, date, "005930", true, base)
@@ -951,6 +969,7 @@ func deliverReactiveRealACK(t *testing.T, s *Shard, tr, code string, now time.Ti
 }
 
 func TestReactiveVIProbeDemandHandoffReRegistersRealPath(t *testing.T) {
+	legacyUnmeasuredVIAxesForProbeTest(t, "nxt", "unified")
 	const date, code = "20261216", "005930"
 	realSub := Sub{"H0NXVIC0", code}
 	now := time.Date(2026, 12, 16, 9, 5, 0, 0, kstZone)
@@ -1148,6 +1167,7 @@ func probeOwnedLocked(s *Shard, sub Sub) bool {
 }
 
 func TestVIProbeHandoffRealRegistrationStaysContinuous(t *testing.T) {
+	legacyUnmeasuredVIAxesForProbeTest(t, "nxt", "unified")
 	const date, code = "20261216", "005930"
 	realSub := Sub{"H0NXVIC0", code}
 	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
@@ -1292,6 +1312,7 @@ func TestVIProbeHandoffUnsubClosesVIUntilAck(t *testing.T) {
 }
 
 func TestVIProbeHandoffStaleAckBeforePlaceholderConsumedOnce(t *testing.T) {
+	legacyUnmeasuredVIAxesForProbeTest(t, "nxt", "unified")
 	const date, code = "20261216", "005930"
 	realSub := Sub{"H0NXVIC0", code}
 	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}
@@ -1353,6 +1374,7 @@ func TestVIProbeHandoffStaleAckBeforePlaceholderConsumedOnce(t *testing.T) {
 }
 
 func TestVIProbeHandoffReleasedProbeStillPlacesPendingMarker(t *testing.T) {
+	legacyUnmeasuredVIAxesForProbeTest(t, "nxt", "unified")
 	const date, code = "20261216", "005930"
 	realSub := Sub{"H0NXVIC0", code}
 	realRow := plannedRegistration{Sub: realSub, Symbol: Symbol{Market: "kospi", Shcode: code}}

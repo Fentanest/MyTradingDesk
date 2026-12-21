@@ -366,7 +366,7 @@ impl GatewayEntryConfirmation {
                         && entry_timestamp_fresh(socket.last_received_at, now_ms, 90_000)))
     }
 
-    pub(super) fn krx_vi_registration_at(&self, observed_at: i64) -> bool {
+    pub(super) fn vi_registration_at(&self, observed_at: i64) -> bool {
         self.state == "unconfirmed"
             && self.reason == "waiting_for_vi_snapshot"
             && self.registration_revision > 0

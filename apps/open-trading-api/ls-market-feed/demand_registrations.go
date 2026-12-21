@@ -110,7 +110,7 @@ func (d registrationDemand) subscription(spec sessionSpec) (Sub, bool) {
 	if channel == "vi" {
 		if spec.isKIS() {
 			for _, safety := range kisSafetyAxes {
-				if safety.axis == axis && axis != "krx" {
+				if safety.axis == axis && !kisMeasuredVIAxes[axis] {
 					return Sub{safety.viTR, d.Symbol.Shcode}, true
 				}
 			}
@@ -224,7 +224,7 @@ func planRealtimeRegistrations(lookup demandLookup, in demandInputs, kinds []str
 				add(symbol, row.Tuple, book, "orderbook")
 			}
 			for _, vi := range row.VIAxes {
-				if row.Tuple.Market == "kr" && row.Tuple.Tier == tierLiveRequired && (vi == "nxt" || vi == "unified") {
+				if row.Tuple.Market == "kr" && row.Tuple.Tier == tierLiveRequired && (vi == "nxt" || vi == "unified") && !kisMeasuredVIAxes[vi] {
 					add(symbol, row.Tuple, vi, "vi")
 				}
 			}

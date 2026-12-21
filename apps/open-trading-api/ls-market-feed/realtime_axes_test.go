@@ -111,16 +111,15 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	s.kis.entry = newKISEntryState(map[string][]string{"kospi": {symbols[0].Shcode}, "kosdaq": {symbols[1].Shcode}})
 	seedKISNXT(s.kis.entry, "20261201", symbols[0].Shcode, symbols[1].Shcode)
 	s.resetKISEntry("20261201")
-	ls := sessionSpec{Key: "ls:0", Budget: 200}
-	var demands []demandRow
+	ls := sessionSpec{Key: "ls:0", Budget: 0}
 	var row = func(code string, vi []string) demandRow {
 		return demandRow{Entry: code, Tuple: demandTuple{Market: "kr", Listing: "kospi", Session: "nx", Tier: tierLiveRequired}, OrderbookAxes: []string{}, VIAxes: vi}
 	}
-	planFor := func(rows []demandRow) demandPlan {
+	planFor := func(rows []demandRow, kinds []string) demandPlan {
 		kis := sessionSpec{Key: "kis:0", Provider: providerKIS, Budget: s.subscriptionBudget(), Reserved: kisSafetySlots + kisOrderNoticeSlots}
-		return planRealtimeRegistrations(lookup, demandInputs{v2: rows, desk: map[string]time.Time{"kr:000032": time.Now().Add(time.Minute)}}, []string{"quote"}, "unified", 0, []sessionSpec{ls, kis})
+		return planRealtimeRegistrations(lookup, demandInputs{v2: rows}, kinds, "unified", 0, []sessionSpec{ls, kis})
 	}
-	dynamic := func(plan demandPlan) []Sub {
+	dynamicVI := func(plan demandPlan) []Sub {
 		out := []Sub{}
 		for _, row := range plan.Sessions[1].Rows {
 			if _, vi, _ := kisSafetyTR(row.Sub.TrCd); vi {
@@ -129,10 +128,10 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 		}
 		return out
 	}
-	if got := dynamic(planFor([]demandRow{row("000001", nil)})); len(got) != 0 {
+	if got := dynamicVI(planFor([]demandRow{row("000001", nil)}, []string{"quote"})); len(got) != 0 {
 		t.Fatalf("default-off demanded VI: %v", got)
 	}
-	for _, axes := range []string{`["nxt"]`, `[]`} {
+	for _, axes := range []string{`["nxt"]`, `["unified"]`, `["nxt","unified"]`, `[]`} {
 		raw := fmt.Sprintf(`{"schema_version":2,"symbols":[{"market":"kr","code":"000001","confirmed_listing":"kospi","market_session":"nx","tier":"live_required","required_vi_axes":%s},{"market":"kr","code":"000001","confirmed_listing":"kospi","market_session":"nx","tier":"live_required","required_vi_axes":["nxt","unified"]}]}`, axes)
 		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
@@ -141,22 +140,26 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := dynamic(planFor(bot.V2))
-		if len(got) != 2 || got[0] != (Sub{"H0NXVIC0", "000001"}) || got[1] != (Sub{"H0UNVIC0", "000001"}) {
-			t.Fatalf("multi-job union lost after edit: %v", got)
+		// All three VI axes are fixed date-key safety registrations now:
+		// per-symbol VI demand must consume zero dynamic slots.
+		if got := dynamicVI(planFor(bot.V2, []string{"quote"})); len(got) != 0 {
+			t.Fatalf("per-symbol VI consumed dynamic slots (axes=%s): %v", axes, got)
 		}
 	}
+
+	demands := make([]demandRow, 0, len(symbols))
 	for _, symbol := range symbols {
-		demands = append(demands, row(symbol.Shcode, []string{"nxt"}))
+		demands = append(demands, row(symbol.Shcode, []string{"nxt", "unified"}))
 	}
-	boundary := planFor(demands[:31])
-	s.setPlannedRegistrations(boundary.Sessions[1])
-	overflow := planFor(demands)
-	if len(s.kisSafetySubscriptions()) != 7 || s.subscriptionBudget() != 40 ||
-		boundary.Sessions[1].Registrations != 41 || len(dynamic(boundary)) != 31 || len(boundary.OverflowTuples) != 0 ||
-		overflow.Sessions[1].Registrations != 41 || len(dynamic(overflow)) != 31 ||
-		len(overflow.Sessions[0].Rows) != 0 || len(overflow.OverflowTuples) != 1 {
-		t.Fatalf("41/42 boundary: 41=%+v 42=%+v", boundary.Sessions, overflow)
+	boundary := planFor(demands[:29], []string{"trade"})
+	overflow := planFor(demands[:30], []string{"trade"})
+	if len(s.kisSafetySubscriptions()) != 9 || s.subscriptionBudget() != 40 ||
+		boundary.Sessions[1].Registrations != 40 || len(dynamicVI(boundary)) != 0 || len(boundary.OverflowTuples) != 0 ||
+		len(boundary.Sessions[1].Rows) != 29 ||
+		overflow.Sessions[1].Registrations != 40 || len(dynamicVI(overflow)) != 0 ||
+		len(overflow.Sessions[0].Rows) != 0 || len(overflow.OverflowTuples) != 1 ||
+		overflow.OverflowTuples[0].Symbol != "000030" {
+		t.Fatalf("29/30 dynamic boundary: 29=%+v 30=%+v", boundary.Sessions, overflow)
 	}
 	previous := map[[5]string]int{}
 	for _, r := range boundary.Sessions[1].Rows {
@@ -164,11 +167,11 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 			previous[r.Demand.registrationKey()] = 2
 		}
 	}
-	newFirst := append([]demandRow{demands[31]}, demands[:31]...)
-	replanned := planRealtimeRegistrations(lookup, demandInputs{v2: newFirst, previousLive: previous}, []string{"quote"}, "unified", 0,
+	newFirst := append([]demandRow{demands[29]}, demands[:29]...)
+	replanned := planRealtimeRegistrations(lookup, demandInputs{v2: newFirst, previousLive: previous}, []string{"trade"}, "unified", 0,
 		[]sessionSpec{ls, boundary.Sessions[1].Spec})
-	if len(replanned.OverflowTuples) != 1 || replanned.OverflowTuples[0].Symbol != "000032" {
-		t.Fatalf("new demand displaced admitted live VI: %+v", replanned.OverflowTuples)
+	if len(replanned.OverflowTuples) != 1 || replanned.OverflowTuples[0].Symbol != "000030" {
+		t.Fatalf("new demand displaced admitted live demand: %+v", replanned.OverflowTuples)
 	}
 
 	s.kis.htsID = "fixture-hts"
@@ -178,9 +181,11 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	wireDone := make(chan error, 1)
-	// Inject one extra desired row to test the independent wire guard.
+	// Inject two extra desired rows to hit the independent 41-slot wire guard.
 	tooMany := boundary.Sessions[1]
-	tooMany.Rows = append(append([]plannedRegistration(nil), tooMany.Rows...), plannedRegistration{Sub: Sub{"H0NXVIC0", "000032"}, Symbol: symbols[31]})
+	tooMany.Rows = append(append([]plannedRegistration(nil), tooMany.Rows...),
+		plannedRegistration{Sub: Sub{kisNXTQuoteTR, "000030"}, Symbol: symbols[29]},
+		plannedRegistration{Sub: Sub{kisKRXQuoteTR, "000030"}, Symbol: symbols[29]})
 	s.setPlannedRegistrations(tooMany)
 	go func() { wireDone <- s.register(ctx, client, 1) }()
 	seen := map[Sub]bool{}
@@ -215,24 +220,28 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	case <-time.After(testWaitLimit(t)):
 		t.Fatal("failed to stop the 42nd wire registration")
 	}
-	for _, row := range []Sub{{"H0STVIC0", "20261201"}, {"H0NXVIC0", "000031"}, {"H0UNASP0", "000032"}} {
+	for _, row := range []Sub{{"H0STVIC0", "20261201"}, {"H0NXVIC0", "20261201"}, {"H0UNVIC0", "20261201"},
+		{kisNXTTradeTR, "000029"}} {
 		if !seen[row] {
 			t.Fatalf("expected wire registration absent: %+v", row)
 		}
 	}
-	for _, row := range []Sub{{"H0NXVIC0", "20261201"}, {"H0UNVIC0", "20261201"}, {"H0NXVIC0", "000032"}} {
+	for _, row := range []Sub{{"H0NXVIC0", "005930"}, {"H0UNVIC0", "005930"},
+		{"H0NXVIC0", "000001"}, {"H0UNVIC0", "000001"}, {"H0NXVIC0", "000030"}, {"H0UNVIC0", "000030"}} {
 		if seen[row] {
-			t.Fatalf("unexpected wire registration: %+v", row)
+			t.Fatalf("unexpected per-symbol VI wire registration: %+v", row)
 		}
 	}
 
 	feed := &Feed{}
 	feed.recordDemandPlan(lookup, demandInputs{}, overflow, 0, nil, nil)
 	status := feed.demandStatus()
-	for _, name := range []string{"demand_overflow_tuples", "demand_unserved_tuples"} {
-		if !strings.Contains(status[name], `"channel":"vi"`) || !strings.Contains(status[name], `"symbol":"000032"`) {
-			t.Fatalf("%s=%s", name, status[name])
-		}
+	if !strings.Contains(status["demand_overflow_tuples"], `"channel":"trade"`) ||
+		!strings.Contains(status["demand_overflow_tuples"], `"symbol":"000030"`) {
+		t.Fatalf("demand_overflow_tuples=%s", status["demand_overflow_tuples"])
+	}
+	if status["demand_unserved_tuples"] != "[]" {
+		t.Fatalf("per-symbol VI demand must not report unserved tuples: %s", status["demand_unserved_tuples"])
 	}
 }
 
@@ -432,10 +441,13 @@ func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 	s := kisTestShard([]Symbol{{Shcode: "005930", Market: "kospi"}}, false)
 	s.bus = &RedisBus{rdb: rdb}
 	s.kis.entry = newKISEntryState(nil)
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261201"}
+	}
 	s.resetKISEntry("20261201")
 	s.beginKISSafetyGeneration(20)
 	s.connected.Store(true)
-	for _, sub := range []Sub{{"H0UNVIC0", "005930"}, {"H0NXVIC0", "005930"}} {
+	for _, sub := range []Sub{{"H0UNVIC0", "20261201"}, {"H0NXVIC0", "20261201"}} {
 		s.prepareKISSafetyRegistration(sub)
 		s.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, time.Now())
 	}
@@ -446,8 +458,11 @@ func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())})
 	}
 	before := status()
-	if before.SocketGeneration != 20 || before.VI["unified:005930"].State != "confirmed" || before.VI["unified:005930"].RegistrationRevision == 0 {
-		t.Fatalf("dynamic confirmation missing: %+v", before)
+	if before.SocketGeneration != 20 || before.VI["unified"].State != "unconfirmed" ||
+		before.VI["unified"].Reason != marketdata.KRXVIWaitingForSnapshot || before.VI["unified"].RegistrationRevision == 0 ||
+		before.VI["nxt"].State != "unconfirmed" || before.VI["nxt"].Reason != marketdata.KRXVIWaitingForSnapshot ||
+		before.VI["nxt"].RegistrationRevision == 0 {
+		t.Fatalf("axis date-key confirmation missing: %+v", before)
 	}
 	legacy := `{"source":"kis","business_date":"20261201","kis_exch_cls_code":"1","shcode":"005930","axis":"unified","active":"true"}`
 	if err := rdb.HSet(ctx, viActiveKey, "unified:005930", legacy).Err(); err != nil {
@@ -485,8 +500,10 @@ func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 		t.Fatal("receive loop did not stop after the damaged frame")
 	}
 	after := status()
-	if after.VI["unified:005930"].State != "unconfirmed" || after.VI["unified:005930"].Reason != "damaged_vi_frame" ||
-		after.VI["unified:005930"].RegistrationRevision != before.VI["unified:005930"].RegistrationRevision || after.VI["nxt:005930"].State != "confirmed" {
+	if after.VI["unified"].State != "unconfirmed" || after.VI["unified"].Reason != "damaged_vi_frame" ||
+		after.VI["unified"].RegistrationRevision != before.VI["unified"].RegistrationRevision ||
+		after.VI["nxt"].State != "unconfirmed" || after.VI["nxt"].Reason != marketdata.KRXVIWaitingForSnapshot ||
+		after.VI["nxt"].RegistrationRevision != before.VI["nxt"].RegistrationRevision {
 		t.Fatalf("damaged frame scope or revision: %+v", after)
 	}
 }
@@ -494,54 +511,55 @@ func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 func TestRT3DynamicVIResubscribeACK(t *testing.T) {
 	for _, tc := range []struct {
 		name, tr, axis string
-		lateFirstACK   bool
 	}{
-		{name: "after_confirmed_unsubscribe", tr: "H0NXVIC0", axis: "nxt"},
-		{name: "retired_ack_arrives_after_resubscribe", tr: "H0UNVIC0", axis: "unified", lateFirstACK: true},
+		{name: "nxt_date_key", tr: "H0NXVIC0", axis: "nxt"},
+		{name: "unified_date_key", tr: "H0UNVIC0", axis: "unified"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const date = "20261202"
 			shard := kisTestShard(nil, false)
 			shard.kis.entry = newKISEntryState(nil)
-			shard.resetKISEntry("20261202")
+			shard.domesticSession = func() SessionState {
+				return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+			}
+			shard.resetKISEntry(date)
 			shard.beginKISSafetyGeneration(1)
-			sub := Sub{tc.tr, "005930"}
-			key := tc.axis + ":" + sub.TrKey
+			sub := Sub{tc.tr, date}
+			key := tc.axis
 			now := time.Date(2026, 12, 2, 9, 5, 0, 0, kstZone)
 			ack := func(at time.Time) {
 				shard.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, at)
 			}
-			requireState := func(state string, revision uint64) {
+			requireState := func(state, reason string, revision uint64, ackAt int64) {
 				t.Helper()
 				got := shard.kis.entry.vi[key]
-				if revision == 0 || got.RegistrationRevision != revision || got.State != state {
-					t.Fatalf("VI %s: got %+v, want %s at revision %d", key, got, state, revision)
+				if revision == 0 || got.RegistrationRevision != revision || got.State != state ||
+					got.Reason != reason || got.RegistrationAckAt != ackAt {
+					t.Fatalf("VI %s: got %+v, want %s/%s at revision %d ack %d", key, got, state, reason, revision, ackAt)
 				}
 			}
 
 			shard.prepareKISSafetyRegistration(sub)
 			first := shard.kis.entry.vi[key].RegistrationRevision
-			requireState("unconfirmed", first)
-			if !tc.lateFirstACK {
-				ack(now)
-				requireState("confirmed", first)
-			}
-			shard.retireKISSafetyRegistration(sub)
-			if _, exists := shard.kis.entry.vi[key]; exists {
-				t.Fatal("retired VI confirmation remains visible")
-			}
+			requireState("unconfirmed", "waiting_for_registration_ack", first, 0)
+			ack(now)
+			requireState("unconfirmed", marketdata.KRXVIWaitingForSnapshot, first, now.UnixMilli())
 
+			// Same-socket re-registration assigns a fresh revision and waits for
+			// its own ACK; the old ACK cannot restore the axis.
+			e := shard.kis.entry
+			e.mu.Lock()
+			delete(e.registrations, sub)
+			delete(e.ackPending, sub)
+			e.mu.Unlock()
 			shard.prepareKISSafetyRegistration(sub)
 			second := shard.kis.entry.vi[key].RegistrationRevision
 			if second <= first {
 				t.Fatalf("new registration revision %d must follow %d", second, first)
 			}
-			requireState("unconfirmed", second)
-			if tc.lateFirstACK {
-				ack(now.Add(time.Second))
-				requireState("unconfirmed", second)
-			}
-			ack(now.Add(2 * time.Second))
-			requireState("confirmed", second)
+			requireState("unconfirmed", "waiting_for_registration_ack", second, 0)
+			ack(now.Add(time.Second))
+			requireState("unconfirmed", marketdata.KRXVIWaitingForSnapshot, second, now.Add(time.Second).UnixMilli())
 		})
 	}
 }

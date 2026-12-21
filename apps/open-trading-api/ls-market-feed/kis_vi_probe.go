@@ -677,6 +677,23 @@ func (s *Shard) kisRealVIRegistration(sub Sub) bool {
 	return real
 }
 
+// hasRealVIRegistration reports whether the live socket carries any real
+// safety registration for tr (date-key or symbol-key).
+func (s *Shard) hasRealVIRegistration(tr string) bool {
+	e := s.kis.entry
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for sub := range e.registrations {
+		if sub.TrCd == tr {
+			return true
+		}
+	}
+	return false
+}
+
 func viProbeSymbolCode(raw string) (string, bool) {
 	code := strings.TrimSpace(raw)
 	if len(code) == 7 && (code[0] == 'Q' || code[0] == 'q') && validKRCode(code[1:]) {
@@ -700,6 +717,11 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 		return false
 	}
 	if s.kis == nil || s.kis.viProbe == nil {
+		return false
+	}
+	// A real VI registration on the live socket owns every frame for its TR;
+	// the diagnostic probe never swallows real date-key or symbol-key traffic.
+	if len(body) > 0 && s.hasRealVIRegistration(trCd) {
 		return false
 	}
 	if len(body) == 0 {

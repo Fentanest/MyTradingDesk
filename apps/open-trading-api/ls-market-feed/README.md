@@ -121,14 +121,17 @@ trade_volume, acc_volume, turnover, open, high, low, trade_time`.
 ### LS 시장 단위 TR 제거(U20·U21, 2026-10-04 사용자 결정)
 
 LS 장운영(JIF)·VI(VI_/NVI/UVI)·투자자 매매추이(BMT/UBT/NBT)는 등록하지 않는다. 운영 `.env` 의
-`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 한투는 KRX VI `H0STVIC0(BSOP_DATE)` 1칸과
-장운영 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0`의 KOSPI·KOSDAQ 대표 종목 6칸을 고정 등록한다.
-NXT·통합 VI는 수요에 따라 `H0NXVIC0(종목코드)`·`H0UNVIC0(종목코드)`로 등록한다.
-KRX의 당일 구독 ACK는 워치봇 후보별 VI 스냅샷 조회를 시작할 근거로 기록한다. 게이트웨이는 현행 등록에서
-후보의 비발동을 확인하면 해당 종목의 VI 확인값을 반환한다. KRX VI가 손상되면 소켓을 재연결해 같은 절차를
-거친다. 발동·해제 시각이 손상된 KRX VI 이벤트는 기존 활성 행과 최신 전이를 보존한다. Redis는 당일
-종목별 이벤트 시각 순서를 적용하고 기동과 재연결에서도 활성 행을 보존한다. NXT·통합은 등록 ACK로
-종목별 키를 확인하고 축 전체는 `unconfirmed`(`measured: false`, `vi_symbol_key_required`)로 유지된다.
+`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 한투는 KRX·NXT·통합 VI
+`H0STVIC0`·`H0NXVIC0`·`H0UNVIC0(YYYYMMDD)` 3칸과 장운영 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0`의
+KOSPI·KOSDAQ 대표 종목 6칸을 고정 등록한다(안전 슬롯 9칸, 동적 가용 슬롯 29칸). 3축 모두 매 영업일
+일자키로 등록되며 종목별 VI 등록은 하지 않는다. 각 축의 당일 구독 ACK는 워치봇 후보별 VI 스냅샷
+조회를 시작할 근거로 기록한다. 게이트웨이는 현행 등록에서 후보의 비발동을 확인하면 해당 종목의 VI
+확인값을 반환한다. 축의 VI 레코드에서 종목을 식별할 수 없으면 해당 축만 fail-closed로 닫고 같은 소켓에서
+UNSUB/SUB 재등록해 새 ACK로 복구한다. 3축 중 어느 축이든 VI 프레임이 손상·해석불가면
+소켓을 재연결해 같은 절차를 거친다.
+발동·해제 시각이 손상된 VI 이벤트는 기존 활성 행과 최신 전이를 보존한다. NXT·통합 발동은 예정
+해제시각(`VI_CNCL_HOUR`)이 채워져 오므로 발동 시각(`CNTG_VI_HOUR`) 이후의 유효한 해제시각을
+허용한다. Redis는 당일 종목별 이벤트 시각 순서를 적용하고 기동과 재연결에서도 활성 행을 보존한다.
 장운영은 현 소켓의 MKO 프레임으로 확인한다. 각 신호의 `socket`에 거래일·연결 세대·최근 수신을
 기록하며, 워치봇은 후보 VI와 해당 상장 시장의 소켓을 각각 확인한다.
 국장 시장 전체 투자자 추이는 게이트웨이의 한투 0403 기록기(KRX 축)만 쓴다.
