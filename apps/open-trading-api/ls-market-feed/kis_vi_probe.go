@@ -58,6 +58,7 @@ type kisVIProbe struct {
 	owner    *Shard
 	symbols  []string
 	reactive VIProbeReactiveConfig
+	dateKey  string // D563 YYYYMMDD key probe; empty means off
 	mu       sync.Mutex
 	owned    map[Sub]bool // every probe registration ever planned on this shard
 	skipped  int
@@ -113,16 +114,29 @@ func normalizeVIProbeReactive(c VIProbeReactiveConfig) VIProbeReactiveConfig {
 	return c
 }
 
-func newKISVIProbe(owner *Shard, symbols []string, reactive VIProbeReactiveConfig) *kisVIProbe {
+func newKISVIProbe(owner *Shard, symbols []string, reactive VIProbeReactiveConfig, dateKey string) *kisVIProbe {
 	reactive = normalizeVIProbeReactive(reactive)
-	if len(symbols) == 0 && !reactive.Enabled() {
+	if dateKey != "" {
+		dateKey = parseVIProbeDateKey(dateKey)
+	}
+	if len(symbols) == 0 && !reactive.Enabled() && dateKey == "" {
 		return nil
 	}
 	return &kisVIProbe{
-		owner: owner, symbols: symbols, reactive: reactive, owned: map[Sub]bool{},
+		owner: owner, symbols: symbols, reactive: reactive, dateKey: dateKey, owned: map[Sub]bool{},
 		handoffs: map[Sub]bool{}, probeAcks: map[Sub]int{}, handoffAcks: map[Sub]int{},
 		chosen: map[string]bool{}, active: map[string]*viProbeReactiveState{}, skipLogged: map[string]bool{},
 	}
+}
+
+// ownsDateKey reports whether tr is owned by the date-key diagnostic probe.
+func (p *kisVIProbe) ownsDateKey(tr string) bool {
+	if p == nil || p.dateKey == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.owned[Sub{tr, p.dateKey}]
 }
 
 func (p *kisVIProbe) reactiveEnabled() bool {
@@ -534,6 +548,22 @@ func (s *Shard) withVIProbe(subs []Sub) []Sub {
 			subs = append(subs, sub)
 		}
 	}
+	if p.dateKey != "" {
+		for _, tr := range kisVIProbeTRs {
+			sub := Sub{tr, p.dateKey}
+			if normalPresent[sub] || present[sub] {
+				continue
+			}
+			if room <= 0 {
+				skipped++
+				continue
+			}
+			room--
+			p.owned[sub] = true
+			present[sub] = true
+			subs = append(subs, sub)
+		}
+	}
 	if skipped != p.skipped {
 		p.skipped = skipped
 		if skipped > 0 {
@@ -701,7 +731,7 @@ func (s *Shard) handleVIProbe(trCd string, header, body map[string]any, now time
 	}
 	code, ok := viProbeSymbolCode(toStr(body["MKSC_SHRN_ISCD"]))
 	if ok {
-		if !s.viProbeOwns(trCd, code) {
+		if !s.viProbeOwns(trCd, code) && !(s.kis.viProbe.ownsDateKey(trCd) && !s.kisRealVIRegistration(Sub{trCd, code})) {
 			return false
 		}
 	} else if !s.viProbeOwnsTR(trCd) {
