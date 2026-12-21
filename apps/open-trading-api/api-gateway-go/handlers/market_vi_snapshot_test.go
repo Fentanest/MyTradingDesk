@@ -718,3 +718,17 @@ func TestD564UnifiedPostAckActiveAndLegacySymbolFallback(t *testing.T) {
 		f.sent(t, []string{"NX:" + n58Code})
 	})
 }
+
+func TestD564ApplyInitialVINilMapDoesNotPanic(t *testing.T) {
+	safety := marketdata.EntrySafety{}
+	targets := []viSnapshotTarget{
+		{axis: "krx", code: n58Code, division: "J"},
+		{axis: "nxt", code: n58Code, division: "NX"},
+		{axis: "unified", code: n58Code, division: "J", exchange: "1"},
+		{axis: "unified", code: n58Code, division: "NX", exchange: "2"},
+	}
+	active := applyInitialVI(nil, &safety, targets, nil, nil, nil)
+	if len(active) != 0 || safety.VI != nil {
+		t.Fatalf("empty entry_safety mutated: active=%v vi=%v", active, safety.VI)
+	}
+}

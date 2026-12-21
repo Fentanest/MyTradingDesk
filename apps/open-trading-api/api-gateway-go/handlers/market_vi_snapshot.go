@@ -460,36 +460,39 @@ func applyInitialVI(status map[string]string, safety *marketdata.EntrySafety, ta
 			fail(resultKey, viSnapshotUnverified)
 		}
 	}
-	for key, reason := range failures {
-		previous, had := safety.VI[key]
-		c := marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason,
-			RegistrationRevision: previous.RegistrationRevision, Socket: previous.Socket}
-		axis, _, _ := strings.Cut(key, ":")
-		if axisConf, ok := safety.VI[axis]; ok {
-			if c.Socket == nil {
-				c.Socket = axisConf.Socket
+	if safety.VI != nil {
+		for key, reason := range failures {
+			previous, had := safety.VI[key]
+			c := marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason,
+				RegistrationRevision: previous.RegistrationRevision, Socket: previous.Socket}
+			axis, _, _ := strings.Cut(key, ":")
+			if axisConf, ok := safety.VI[axis]; ok {
+				if c.Socket == nil {
+					c.Socket = axisConf.Socket
+				}
+				if c.RegistrationRevision == 0 {
+					c.RegistrationRevision = axisConf.RegistrationRevision
+				}
 			}
-			if c.RegistrationRevision == 0 {
-				c.RegistrationRevision = axisConf.RegistrationRevision
+			if had {
+				c.RegistrationRevision = previous.RegistrationRevision
+				c.Socket = previous.Socket
 			}
+			safety.VI[key] = c
 		}
-		if had {
-			c.RegistrationRevision = previous.RegistrationRevision
-			c.Socket = previous.Socket
-		}
-		safety.VI[key] = c
-	}
-	for key, check := range verified {
-		if _, failed := failures[key]; failed {
-			continue
-		}
-		axisConf := safety.VI[check.axis]
-		safety.VI[key] = marketdata.EntryConfirmation{
-			State:                "confirmed",
-			Measured:             true,
-			LastConfirmedAt:      check.result.verifiedAt,
-			RegistrationRevision: check.revision,
-			Socket:               axisConf.Socket,
+		for key, check := range verified {
+			if _, failed := failures[key]; failed {
+				continue
+			}
+			axisConf := safety.VI[check.axis]
+			safety.VI[key] = marketdata.EntryConfirmation{
+				State:                "confirmed",
+				Measured:             true,
+				LastConfirmedAt:      check.result.verifiedAt,
+				RegistrationRevision: check.revision,
+				Reason:               "vi_initial_snapshot_verified",
+				Socket:               axisConf.Socket,
+			}
 		}
 	}
 	return active

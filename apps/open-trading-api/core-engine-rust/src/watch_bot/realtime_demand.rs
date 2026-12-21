@@ -661,7 +661,7 @@ mod tests {
                 let _ = (vi, enabled);
                 assert!(
                     row.get("required_vi_axes").is_none(),
-                    "{session} {routing:?} {fixed:?} halt option {enabled}:                      all three VI axes are fixed date-key registrations",
+                    "{session} {routing:?} {fixed:?} halt option {enabled}: all three VI axes are fixed date-key registrations",
                 );
             }
         }
