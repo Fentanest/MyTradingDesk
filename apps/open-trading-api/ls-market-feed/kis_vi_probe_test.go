@@ -45,7 +45,7 @@ func probeSubs(subs []Sub) []Sub {
 func probeDateKeyShard(t *testing.T, dateKey string, symbols []string, plain int, extra ...Sub) *Shard {
 	t.Helper()
 	cfg := Config{VIProbeSymbols: symbols, VIProbeDateKey: dateKey,
-		SocketJournalDir: filepath.Join(t.TempDir(), "journal"),
+		SocketJournalDir:  filepath.Join(t.TempDir(), "journal"),
 		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}
 	s := NewKISShard(0, cfg, kisKey{ID: kisOrderKeyID}, nil, nil, nil, &RedisBus{}, nil)
 	var rows []plannedRegistration
@@ -246,16 +246,20 @@ func TestD563VIProbeDateKeyYieldsToRealVIRegistration(t *testing.T) {
 	e := s.kis.entry
 	body := map[string]any{"BSOP_DATE": "20261221", "MKSC_SHRN_ISCD": "005930", "VI_CLS_CODE": "Y"}
 	for _, tr := range []string{"H0NXVIC0", "H0UNVIC0"} {
-		sub := Sub{tr, "005930"}
-		e.mu.Lock()
-		e.registrations[sub] = 1
-		e.mu.Unlock()
-		if s.handleVIProbe(tr, map[string]any{"tr_cd": tr, "field_count": 15}, body, time.Now()) {
-			t.Fatalf("%s frame taken by probe despite real registration %v", tr, sub)
+		// Real registrations now use the business-date key; a real symbol-key
+		// registration must also keep priority if one ever exists.
+		for _, key := range []string{"20261221", "005930"} {
+			sub := Sub{tr, key}
+			e.mu.Lock()
+			e.registrations[sub] = 1
+			e.mu.Unlock()
+			if s.handleVIProbe(tr, map[string]any{"tr_cd": tr, "field_count": 15}, body, time.Now()) {
+				t.Fatalf("%s frame taken by probe despite real registration %v", tr, sub)
+			}
+			e.mu.Lock()
+			delete(e.registrations, sub)
+			e.mu.Unlock()
 		}
-		e.mu.Lock()
-		delete(e.registrations, sub)
-		e.mu.Unlock()
 	}
 }
 
@@ -309,6 +313,7 @@ func TestD543VIProbeIsReadOnlyForEntrySafety(t *testing.T) {
 		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}, "boot", time.Now())
 	dir := s.socketJournal.dir
 	s.registrations() // plans the probe registrations
+	probeList := probeSubs(s.registrations())
 	e := s.kis.entry
 	e.date = "20261214"
 	snapshot := func() string {
@@ -318,7 +323,7 @@ func TestD543VIProbeIsReadOnlyForEntrySafety(t *testing.T) {
 	}
 	before := snapshot()
 	now := time.Now()
-	for _, sub := range probeSubs(s.registrations()) {
+	for _, sub := range probeList {
 		s.prepareKISSafetyRegistration(sub) // writer path must skip probe subs
 	}
 	ack := func(tr, key, rt, msgCD string) {

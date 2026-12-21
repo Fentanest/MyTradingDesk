@@ -8,15 +8,23 @@ package main
 // Market operation: 「국내주식 장운영정보 (KRX)」(H0STMKO0, B24:B34, code table G27),
 // 「(NXT)」(H0NXMKO0, B24:B34), 「(통합)」(H0UNMKO0, B24:B33 — no MKSC_SHRN_ISCD).
 //
-// VI tr_key: H0STVIC0 G22 says business date while C22/F22 and B40/B41 say
-// stock code; the date key was measured live on 2026-10-14 (intraday-measure-
-// 20261014.md: multi-symbol frames). NXT/통합 use the stock code (G31);
-// #32 (6B-4) removes their date-key probes and keeps axis-wide VI unconfirmed.
+// VI tr_key: H0STVIC0, H0NXVIC0 and H0UNVIC0 all take the business date
+// (YYYYMMDD). KRX was measured live on 2026-10-14 (intraday-measure-20261014.md:
+// multi-symbol frames); NXT and 통합 were measured live on 2026-12-21 (D563:
+// H0NXVIC0 3 records matched H0UNVIC0 EXCH_CLS_CODE=2 1:1, and H0UNVIC0 carried
+// KRX EXCH_CLS_CODE=1 matching H0STVIC0 1:1). All three axes are registered
+// axis-wide on the business date and confirmed through candidate REST snapshots.
 // MKO tr_key is a stock code on all three sheets (one representative per market).
 //
-// The KRX date-key ACK identifies the live subscription for candidate REST
-// verification. Dynamic VI uses its symbol ACK, and market operation needs a
-// frame on the live socket.
+// NXT/unified activations (both H0NXVIC0 and H0UNVIC0 EXCH_CLS_CODE=2) carry
+// CNTG_VI_HOUR (trigger) and a filled VI_CNCL_HOUR (scheduled release a couple
+// of minutes later: 2026-12-21 measured CNTG_VI_HOUR=141304,
+// VI_CNCL_HOUR=141504). KRX activations leave VI_CNCL_HOUR=000000. A Y record
+// with a valid release clock at or after the trigger is active; releases still
+// carry CNTG_VI_HOUR=000000 and the release clock in VI_CNCL_HOUR.
+//
+// The axis date-key ACK identifies the live subscription for candidate REST
+// verification. Market operation needs a frame on the live socket.
 import (
 	"context"
 	"encoding/json"
@@ -48,9 +56,10 @@ var errKISVIRecoveryRequired = errors.New("KRX VI recovery requires fresh regist
 
 var kisSafetyMarkets = []string{"kospi", "kosdaq"}
 
-// kisMeasuredVIAxes lists the VI axes with a measured date key
-// (KRX, 2026-10-14). Only these axes may be confirmed axis-wide.
-var kisMeasuredVIAxes = map[string]bool{"krx": true}
+// kisMeasuredVIAxes lists the VI axes with a measured date key: KRX
+// (2026-10-14) and NXT/통합 (2026-12-21 D563). All may be confirmed axis-wide
+// through their date-key registration ACK plus candidate REST snapshots.
+var kisMeasuredVIAxes = map[string]bool{"krx": true, "nxt": true, "unified": true}
 
 // Measured date-key VI plus KOSPI/KOSDAQ market operations on every axis.
 var kisSafetySlots = len(kisMeasuredVIAxes) + len(kisSafetyAxes)*len(kisSafetyMarkets)
@@ -229,11 +238,12 @@ func (e *kisEntryState) resetConfirmationLocked(date string) {
 		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: previous.RegistrationRevision}
 	}
 	for _, a := range kisSafetyAxes {
-		e.vi[a.axis] = unconfirmed("waiting_for_registration_ack")
 		if !kisMeasuredVIAxes[a.axis] {
 			e.vi[a.axis] = unconfirmed("vi_symbol_key_required")
 		} else if date == "" {
 			e.vi[a.axis] = unconfirmed("business_date_unconfirmed")
+		} else {
+			e.vi[a.axis] = unconfirmed("waiting_for_registration_ack")
 		}
 		for _, market := range kisSafetyMarkets {
 			key := a.axis + ":" + market
@@ -424,10 +434,12 @@ func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 	e.registrations[sub] = revision
 	if vi {
 		key := axis
-		if validKRCode(sub.TrKey) {
-			key += ":" + sub.TrKey
-		} else if !kisMeasuredVIAxes[axis] {
-			return
+		if !kisMeasuredVIAxes[axis] {
+			if validKRCode(sub.TrKey) {
+				key += ":" + sub.TrKey
+			} else {
+				return
+			}
 		}
 		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: revision}
 		e.ackPending[sub] = time.Now()
@@ -481,7 +493,7 @@ func (e *kisEntryState) invalidateVILocked(axis, code, reason string) error {
 			e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason, RegistrationRevision: c.RegistrationRevision}
 		}
 	}
-	if axis == "krx" {
+	if kisMeasuredVIAxes[axis] {
 		// An unidentified event may have changed another stock's VI. A later
 		// event on this socket cannot fill that gap. Let Run re-register.
 		return errKISVIRecoveryRequired
@@ -510,6 +522,17 @@ func (s *Shard) kisSafetySubscriptions() []Sub {
 	return subs
 }
 
+// businessDateUnconfirmedLocked reports whether any measured VI axis is
+// waiting for a known business date. Caller holds e.mu.
+func (e *kisEntryState) businessDateUnconfirmedLocked() bool {
+	for axis := range kisMeasuredVIAxes {
+		if kisMeasuredVIAxes[axis] && e.vi[axis].Reason == "business_date_unconfirmed" {
+			return true
+		}
+	}
+	return false
+}
+
 // A trading-date change retires the old socket/registrations before a new date
 // is sent. Reuse the existing reconnect owner instead of adding a second writer.
 // Calendar uncertainty fails the VI axes closed but keeps the socket. When the
@@ -525,14 +548,15 @@ func (f *Feed) refreshKISEntryDate() {
 		e := s.kis.entry
 		e.mu.Lock()
 		stale := date != "" && e.date != date
-		resume := date != "" && !stale && e.vi["krx"].Reason == "business_date_unconfirmed"
-		if date == "" || e.vi["krx"].Reason == "business_date_unconfirmed" {
+		unconfirmed := e.businessDateUnconfirmedLocked()
+		resume := date != "" && !stale && unconfirmed
+		if date == "" || unconfirmed {
 			e.resetConfirmationLocked(date)
 		}
 		if resume {
-			axes := map[string]bool{"krx": true}
-			for sub := range e.registrations {
-				if axis, vi, ok := kisSafetyTR(sub.TrCd); ok && vi {
+			axes := map[string]bool{}
+			for axis := range kisMeasuredVIAxes {
+				if kisMeasuredVIAxes[axis] {
 					axes[axis] = true
 				}
 			}
@@ -614,12 +638,19 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 			out.SocketGeneration = socket.Generation
 			out.Connected = socket.Connected
 			out.LastReceivedAt = socket.LastReceivedAt
-			out.VI["krx"] = signal(e.vi["krx"])
+			for axis := range kisMeasuredVIAxes {
+				if kisMeasuredVIAxes[axis] {
+					out.VI[axis] = signal(e.vi[axis])
+				}
+			}
 		}
 		for key, c := range e.vi {
 			// A dynamic VI key exists only on sessions carrying that
 			// registration. A newer owner invalidates an old owner's ACK.
-			if key != "krx" && (out.VI[key].Socket == nil || socket.Generation > out.VI[key].Socket.Generation) {
+			if kisMeasuredVIAxes[key] {
+				continue
+			}
+			if out.VI[key].Socket == nil || socket.Generation > out.VI[key].Socket.Generation {
 				out.VI[key] = signal(c)
 			}
 		}
@@ -669,9 +700,9 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 		}
 	}
 	if vi {
-		if axis != "krx" && validKRCode(key) && revision != 0 {
+		if !kisMeasuredVIAxes[axis] && validKRCode(key) && revision != 0 {
 			// A current-revision reply — success or explicit refusal — settles
-			// this VI registration's ACK wait.
+			// this VI registration's ACK wait for an unmeasured (symbol-key) axis.
 			delete(e.ackPending, sub)
 			confirmation := unconfirmed("registration_refused:" + rsp)
 			if rsp == registerOK && e.date != "" {
@@ -802,15 +833,18 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 			e.vi[key] = dynamic
 		}
 		// VI_CLS_CODE has no legend in the VI sheets. Y/N follows the KRX MKO
-		// sheet G32 and the measured frames: activation carries a trigger clock
-		// and an empty release clock, while every release measured on
-		// 2026-10-14 and 2026-12-07 carries CNTG_VI_HOUR=000000 and its clock in
-		// VI_CNCL_HOUR. A filled trigger is accepted on release only when it is a
-		// valid clock that does not follow the release. Other combinations stay
-		// fail-closed because VI absence on the axis would no longer be a fact.
+		// sheet G32 and the measured frames: KRX activation (2026-10-14) carries
+		// a trigger clock and an empty release clock, while every release measured
+		// on 2026-10-14 and 2026-12-07 carries CNTG_VI_HOUR=000000 and its clock
+		// in VI_CNCL_HOUR. NXT/unified activation measured on 2026-12-21 (D563)
+		// fills VI_CNCL_HOUR with the scheduled release clock after the trigger
+		// (141304 -> 141504), so a Y record accepts a later valid release clock.
+		// Other combinations stay fail-closed because VI absence on the axis
+		// would no longer be a fact.
 		cls := toStr(body["VI_CLS_CODE"])
 		trigger, cancel := toStr(body["CNTG_VI_HOUR"]), toStr(body["VI_CNCL_HOUR"])
-		active := cls == "Y" && validKISVIHour(trigger) && (cancel == "" || cancel == "000000")
+		active := cls == "Y" && validKISVIHour(trigger) &&
+			(cancel == "" || cancel == "000000" || (validKISVIHour(cancel) && cancel >= trigger))
 		released := cls == "N" && validKISVIHour(cancel) &&
 			(trigger == "" || trigger == "000000" || (validKISVIHour(trigger) && trigger <= cancel))
 		if (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {

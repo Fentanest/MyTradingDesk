@@ -10,8 +10,9 @@
 //! `non_required_holding` (the feed ranks its own watchlists between the two). The v1 row fields (`code`/`symbol`,
 //! `exchange`, `live`) stay on every row. Universe codes (`@...`) are never
 //! exported; they are being removed and must not expand into a subscription list.
-//! Domestic live tuples union execution orderbook and opt-in dynamic VI axes
-//! across jobs without changing the strategy session on the row.
+//! Domestic live tuples union execution orderbook axes across jobs without
+//! changing the strategy session on the row. VI coverage is fixed on all three
+//! date-key axis registrations, so no per-symbol VI axis demand is exported.
 //!
 //! A required (live or dry-run job) symbol whose listing or session axis is not
 //! explicitly known is never guessed: the document then carries
@@ -124,9 +125,6 @@ impl DemandTuple {
         if !axes.orderbook.is_empty() {
             row["required_orderbook_axes"] = json!(axes.orderbook);
         }
-        if !axes.vi.is_empty() {
-            row["required_vi_axes"] = json!(axes.vi);
-        }
         row
     }
 }
@@ -134,7 +132,6 @@ impl DemandTuple {
 #[derive(Default)]
 struct RequiredAxes {
     orderbook: BTreeSet<&'static str>,
-    vi: BTreeSet<&'static str>,
 }
 
 fn execution_orderbook_axes(
@@ -219,14 +216,7 @@ impl WatchBotManager {
                             session,
                             &job.config.execution_policy,
                         ));
-                        if job.config.vi_guard.block_buy_on_vi {
-                            axes.vi.extend(match session {
-                                "nx" => Some("nxt"),
-                                "un" => Some("unified"),
-                                // J is covered by the fixed H0STVIC0 subscription.
-                                _ => None,
-                            });
-                        }
+
                     }
                 }
             }
@@ -668,10 +658,10 @@ mod tests {
                     row["required_orderbook_axes"], books,
                     "{session} {routing:?} {fixed:?}"
                 );
-                assert_eq!(
-                    row.get("required_vi_axes").cloned(),
-                    vi.filter(|_| enabled).map(|axis| json!([axis])),
-                    "{session} {routing:?} {fixed:?} halt option {enabled}",
+                let _ = (vi, enabled);
+                assert!(
+                    row.get("required_vi_axes").is_none(),
+                    "{session} {routing:?} {fixed:?} halt option {enabled}:                      all three VI axes are fixed date-key registrations",
                 );
             }
         }
@@ -693,7 +683,10 @@ mod tests {
         insert(&manager, "live-order", vec![first.clone(), second.clone()]);
         let document = manager.realtime_demand_document().await;
         assert_eq!(document["symbols"].as_array().unwrap().len(), 1);
-        assert_eq!(document["symbols"][0]["required_vi_axes"], json!(["nxt"]));
+        assert!(
+            document["symbols"][0].get("required_vi_axes").is_none(),
+            "date-key safety registrations replaced per-symbol VI demand"
+        );
 
         first.config.enabled = false;
         insert(&manager, "live-order", vec![first.clone(), second.clone()]);

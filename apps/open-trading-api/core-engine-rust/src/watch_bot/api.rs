@@ -1580,10 +1580,9 @@ mod vi_option_tests {
             let document = manager.realtime_demand_document().await;
             let row = &document["symbols"][0];
             assert_eq!(row["code"], "005930");
-            assert_eq!(
-                row.get("required_vi_axes"),
-                expected.then(|| json!(["nxt"])).as_ref(),
-                "{name}"
+            assert!(
+                row.get("required_vi_axes").is_none(),
+                "{name}: all three VI axes are fixed date-key registrations"
             );
         }
     }

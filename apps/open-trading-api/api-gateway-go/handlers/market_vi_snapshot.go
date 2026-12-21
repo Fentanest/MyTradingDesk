@@ -25,10 +25,14 @@ type viSnapshotTarget struct {
 }
 
 func (t viSnapshotTarget) confirmationKey() string {
-	if t.axis == "krx" {
-		return t.axis
-	}
 	return t.axis + ":" + t.code
+}
+
+// legacySymbolVI recognizes a pre-D564 feed response for non-KRX axes: the
+// axis-wide confirmation is vi_symbol_key_required and the old per-symbol
+// confirmation key was already confirmed on the live socket.
+func legacySymbolVI(safety marketdata.EntrySafety, target viSnapshotTarget) bool {
+	return target.axis != "krx" && safety.VI[target.axis].Reason == "vi_symbol_key_required"
 }
 
 func (t viSnapshotTarget) eventField() string {
@@ -103,7 +107,16 @@ type viSnapshotKey struct {
 }
 
 func initialVIKey(status map[string]string, safety marketdata.EntrySafety, target viSnapshotTarget) (viSnapshotKey, bool) {
-	conf := safety.VI[target.confirmationKey()]
+	legacy := legacySymbolVI(safety, target)
+	var conf marketdata.EntryConfirmation
+	if legacy {
+		conf = safety.VI[target.confirmationKey()]
+	} else {
+		// All three axes register one business-date key and carry the axis-wide
+		// waiting_for_vi_snapshot ACK evidence; candidate snapshots verify each
+		// requested symbol/venue.
+		conf = safety.VI[target.axis]
+	}
 	now := time.Now()
 	today := marketdata.TodayKST(now)
 	incarnation := status["bus_contract_v2_incarnation"]
@@ -118,13 +131,13 @@ func initialVIKey(status map[string]string, safety marketdata.EntrySafety, targe
 		revision:   conf.RegistrationRevision,
 		target:     target,
 	}
-	if target.axis == "krx" {
-		key.ackAt = conf.RegistrationAckAt
-		return key, conf.State == "unconfirmed" && conf.Reason == marketdata.KRXVIWaitingForSnapshot &&
-			key.ackAt > 0 && key.ackAt <= safety.ObservedAt
+	if legacy {
+		return key, conf.State == "confirmed" && conf.Measured &&
+			conf.LastConfirmedAt > 0 && conf.LastConfirmedAt <= safety.ObservedAt
 	}
-	return key, conf.State == "confirmed" && conf.Measured &&
-		conf.LastConfirmedAt > 0 && conf.LastConfirmedAt <= safety.ObservedAt
+	key.ackAt = conf.RegistrationAckAt
+	return key, conf.State == "unconfirmed" && conf.Reason == marketdata.KRXVIWaitingForSnapshot &&
+		key.ackAt > 0 && key.ackAt <= safety.ObservedAt
 }
 
 type viSnapshotResult struct {
@@ -317,55 +330,108 @@ func (d *Deps) verifyInitialVI(ctx context.Context, status map[string]string, sa
 	return results, fields
 }
 
+func viRowMatchesTarget(row marketdata.VI, target viSnapshotTarget) bool {
+	if row.Axis != target.axis || row.Code != target.code {
+		return false
+	}
+	if target.exchange == "" {
+		return true
+	}
+	// An older unified row without an exchange tag cannot prove either venue
+	// inactive; fail closed by treating it as covering this venue.
+	return row.KisExchClsCode == "" || row.KisExchClsCode == target.exchange
+}
+
+func viSnapshotFailureRank(reason string) int {
+	switch reason {
+	case viSnapshotActive:
+		return 3
+	case viSnapshotBudget:
+		return 2
+	default:
+		return 1
+	}
+}
+
 func applyInitialVI(status map[string]string, safety *marketdata.EntrySafety, targets []viSnapshotTarget, results map[viSnapshotTarget]viSnapshotCheck, active []marketdata.VI, events map[string]int64) []marketdata.VI {
-	blocked := make(map[string]string)
+	type verifiedVI struct {
+		result   viSnapshotResult
+		axis     string
+		revision uint64
+	}
+	failures := map[string]string{}
+	verified := map[string]verifiedVI{}
+	fail := func(key, reason string) {
+		if reason == "" {
+			reason = viSnapshotUnverified
+		}
+		if current, exists := failures[key]; !exists || viSnapshotFailureRank(reason) > viSnapshotFailureRank(current) {
+			failures[key] = reason
+		}
+	}
+	legacyTargets := map[viSnapshotTarget]bool{}
 	for _, target := range targets {
-		key, ready := initialVIKey(status, *safety, target)
-		check, ok := results[target]
-		if target.axis == "krx" {
-			active = applyKRXInitialVI(safety, target, key, ready, check, active)
+		if legacySymbolVI(*safety, target) {
+			legacyTargets[target] = true
+		}
+	}
+	// Legacy per-symbol feed responses keep their original rolling-deploy path.
+	for _, target := range targets {
+		if !legacyTargets[target] {
 			continue
 		}
+		key, ready := initialVIKey(status, *safety, target)
+		check, ok := results[target]
 		if !ready {
 			if _, exists := safety.VI[target.confirmationKey()]; exists {
-				blocked[target.confirmationKey()] = viSnapshotUnverified
+				fail(target.confirmationKey(), viSnapshotUnverified)
 			}
 			continue
 		}
 		switch {
 		case !ok || key != check.key:
-			blocked[target.confirmationKey()] = viSnapshotUnverified
+			fail(target.confirmationKey(), viSnapshotUnverified)
 		case check.result.reason != "":
-			blocked[target.confirmationKey()] = check.result.reason
+			fail(target.confirmationKey(), check.result.reason)
 		case check.result.state == "Y" && events[target.eventField()] <= check.result.startedAt:
 			active = appendSnapshotVI(active, target, key.epoch.date)
 		}
 	}
-	for key, reason := range blocked {
-		previous := safety.VI[key]
-		safety.VI[key] = marketdata.EntryConfirmation{
-			State: "unconfirmed", Reason: reason, RegistrationRevision: previous.RegistrationRevision, Socket: previous.Socket,
+	for _, target := range targets {
+		if legacyTargets[target] {
+			continue
 		}
-	}
-	return active
-}
-
-func applyKRXInitialVI(safety *marketdata.EntrySafety, target viSnapshotTarget, key viSnapshotKey, ready bool, check viSnapshotCheck, active []marketdata.VI) []marketdata.VI {
-	confirmation := marketdata.EntryConfirmation{State: "unconfirmed", Reason: viSnapshotUnverified,
-		RegistrationRevision: key.revision, Socket: safety.VI["krx"].Socket}
-	if ready && key == check.key {
-		switch {
-		case check.result.reason != "":
-			confirmation.Reason = check.result.reason
-		case check.result.state == "Y":
-			confirmation.Reason = viSnapshotActive
-			active = appendSnapshotVI(active, target, key.epoch.date)
-		case check.result.state == "N" && check.result.startedAt >= key.ackAt:
+		key, ready := initialVIKey(status, *safety, target)
+		check, ok := results[target]
+		resultKey := target.confirmationKey()
+		if !ready {
+			fail(resultKey, viSnapshotUnverified)
+			continue
+		}
+		if !ok || key != check.key {
+			fail(resultKey, viSnapshotUnverified)
+			continue
+		}
+		if check.result.reason != "" {
+			fail(resultKey, check.result.reason)
+			continue
+		}
+		switch check.result.state {
+		case "Y":
+			if target.axis == "krx" || events[target.eventField()] <= check.result.startedAt {
+				active = appendSnapshotVI(active, target, key.epoch.date)
+			}
+			fail(resultKey, viSnapshotActive)
+		case "N":
+			if check.result.startedAt < key.ackAt {
+				fail(resultKey, viSnapshotUnverified)
+				continue
+			}
 			// A missed release can leave a pre-ACK activation behind. Scope the
-			// newer REST result to this candidate response. Live activations in
-			// the new registration and uncertain ordering still block.
+			// newer REST result to this candidate/venue registration; live
+			// post-ACK activations still block.
 			active = slices.DeleteFunc(active, func(row marketdata.VI) bool {
-				if row.Code != target.code || row.Axis != "krx" || row.BusinessDate != key.epoch.date ||
+				if !viRowMatchesTarget(row, target) || row.BusinessDate != key.epoch.date ||
 					row.RecvTs <= 0 || row.RecvTs >= key.ackAt || row.Time == "000000" {
 					return false
 				}
@@ -373,19 +439,58 @@ func applyKRXInitialVI(safety *marketdata.EntrySafety, target viSnapshotTarget, 
 				return err == nil && eventAt.UnixMilli() < key.ackAt
 			})
 			if slices.ContainsFunc(active, func(row marketdata.VI) bool {
-				return row.Active && row.Axis == "krx" && row.Code == target.code
+				return row.Active && viRowMatchesTarget(row, target)
 			}) {
-				confirmation.Reason = viSnapshotActive
-			} else {
-				confirmation.State = "confirmed"
-				confirmation.Measured = true
-				confirmation.LastConfirmedAt = check.result.verifiedAt
-				confirmation.Reason = "vi_initial_snapshot_verified"
+				fail(resultKey, viSnapshotActive)
+				continue
 			}
+			current, ok := verified[resultKey]
+			if !ok {
+				current = verifiedVI{axis: target.axis, revision: key.revision}
+			}
+			// All targets sharing this confirmation key came from the same axis
+			// registration; LastConfirmedAt reflects all venues being verified.
+			current.axis = target.axis
+			current.revision = key.revision
+			if !ok || check.result.verifiedAt > current.result.verifiedAt {
+				current.result = check.result
+			}
+			verified[resultKey] = current
+		default:
+			fail(resultKey, viSnapshotUnverified)
 		}
 	}
-	if safety.VI != nil {
-		safety.VI["krx:"+target.code] = confirmation
+	for key, reason := range failures {
+		previous, had := safety.VI[key]
+		c := marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason,
+			RegistrationRevision: previous.RegistrationRevision, Socket: previous.Socket}
+		axis, _, _ := strings.Cut(key, ":")
+		if axisConf, ok := safety.VI[axis]; ok {
+			if c.Socket == nil {
+				c.Socket = axisConf.Socket
+			}
+			if c.RegistrationRevision == 0 {
+				c.RegistrationRevision = axisConf.RegistrationRevision
+			}
+		}
+		if had {
+			c.RegistrationRevision = previous.RegistrationRevision
+			c.Socket = previous.Socket
+		}
+		safety.VI[key] = c
+	}
+	for key, check := range verified {
+		if _, failed := failures[key]; failed {
+			continue
+		}
+		axisConf := safety.VI[check.axis]
+		safety.VI[key] = marketdata.EntryConfirmation{
+			State:                "confirmed",
+			Measured:             true,
+			LastConfirmedAt:      check.result.verifiedAt,
+			RegistrationRevision: check.revision,
+			Socket:               axisConf.Socket,
+		}
 	}
 	return active
 }
