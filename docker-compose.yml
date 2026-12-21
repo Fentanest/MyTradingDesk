@@ -619,6 +619,8 @@ services:
       LS_FEED_SUBSCRIBE: ${LS_FEED_SUBSCRIBE:-trade,quote}
       # D543 진단 전용(읽기 전용 VI 구독 6자리 코드, 쉼표 구분). 비우면 동작 변화 없음.
       LS_FEED_VI_PROBE_SYMBOLS: ${LS_FEED_VI_PROBE_SYMBOLS:-}
+      # D563 진단 전용 일자키 VI 프로브(YYYYMMDD, 기본 꺼짐). 100% 읽기 전용 격리.
+      LS_FEED_VI_PROBE_DATE_KEY: ${LS_FEED_VI_PROBE_DATE_KEY:-}
       # D543 반응형 진단 전용(기본 꺼짐). file=허용 목록 파일 종목만, all=모든 KRX VI 종목.
       LS_FEED_VI_PROBE_REACTIVE: ${LS_FEED_VI_PROBE_REACTIVE:-}
       LS_FEED_VI_PROBE_REACTIVE_CODES_FILE: ${LS_FEED_VI_PROBE_REACTIVE_CODES_FILE:-}

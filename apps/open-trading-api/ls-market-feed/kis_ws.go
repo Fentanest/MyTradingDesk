@@ -349,7 +349,7 @@ func NewKISShard(id int, cfg Config, key kisKey, approvals *kisApprovals, symbol
 		shard.notice = newNoticeSession(providerKIS)
 	}
 	if key.ID == kisOrderKeyID {
-		shard.kis.viProbe = newKISVIProbe(shard, cfg.VIProbeSymbols, cfg.VIProbeReactive)
+		shard.kis.viProbe = newKISVIProbe(shard, cfg.VIProbeSymbols, cfg.VIProbeReactive, cfg.VIProbeDateKey)
 	}
 	for id, live := range quote {
 		shard.quotes.setLive(id, live)

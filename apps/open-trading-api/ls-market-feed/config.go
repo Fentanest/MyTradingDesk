@@ -154,6 +154,44 @@ func logVIProbeReactiveStart(cfg VIProbeReactiveConfig) {
 		cfg.Mode, codes, cfg.MaxSymbols, cfg.HoldSeconds, cfg.UntilHHMM, cfg.DailyMax)
 }
 
+// parseVIProbeDateKey accepts only a valid calendar date "YYYYMMDD" (D563).
+// Empty/whitespace is silently off; any other malformed value logs a warning
+// and fails closed off.
+func parseVIProbeDateKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	valid := len(s) == 8
+	if valid {
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				valid = false
+				break
+			}
+		}
+	}
+	if valid {
+		if _, _, _, ok := parseYYYYMMDD(s); !ok {
+			valid = false
+		} else if _, err := time.Parse("20060102", s); err != nil {
+			valid = false
+		}
+	}
+	if !valid {
+		log.Printf("LS_FEED_VI_PROBE_DATE_KEY=%q invalid (want valid calendar YYYYMMDD) — date-key VI probe disabled", s)
+		return ""
+	}
+	return s
+}
+
+func logVIProbeDateKeyStart(dateKey string) {
+	if dateKey == "" {
+		return
+	}
+	log.Printf("ls-market-feed: DIAGNOSTIC READ-ONLY DATE-KEY VI PROBE ACTIVE (D563): date_key=%s — entry_safety/bot-demand/order paths untouched", dateKey)
+}
+
 // Config is the environment-driven configuration for the feed.
 type Config struct {
 	WSURL            string
@@ -213,6 +251,9 @@ type Config struct {
 	// VIProbeSymbols is the D543 diagnostic read-only VI probe (kis_vi_probe.go).
 	VIProbeSymbols  []string
 	VIProbeReactive VIProbeReactiveConfig
+	// VIProbeDateKey is the D563 diagnostic date-key VI subscription key
+	// (YYYYMMDD) for H0NXVIC0/H0UNVIC0. Empty means off.
+	VIProbeDateKey string
 }
 
 func csv(v string) []string {
@@ -312,6 +353,10 @@ func LoadConfig() Config {
 	cfg.SocketJournalMaxBytes = int64(max(1, envInt("LS_FEED_SOCKET_JOURNAL_MAX_BYTES", 64<<20)))
 	cfg.VIProbeSymbols = parseVIProbeSymbols(os.Getenv("LS_FEED_VI_PROBE_SYMBOLS"))
 	cfg.VIProbeReactive = loadVIProbeReactiveConfig()
+	cfg.VIProbeDateKey = parseVIProbeDateKey(os.Getenv("LS_FEED_VI_PROBE_DATE_KEY"))
+	if cfg.VIProbeDateKey != "" {
+		logVIProbeDateKeyStart(cfg.VIProbeDateKey)
+	}
 	cfg.KISRESTURL, cfg.KISWSURL, cfg.KISKeys = kisConfigFromEnv()
 	cfg.KISHTSID = strings.TrimSpace(os.Getenv("KIS_HTS_ID"))
 	return cfg

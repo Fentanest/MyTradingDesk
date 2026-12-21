@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,6 +40,223 @@ func probeSubs(subs []Sub) []Sub {
 		}
 	}
 	return out
+}
+
+func probeDateKeyShard(t *testing.T, dateKey string, symbols []string, plain int, extra ...Sub) *Shard {
+	t.Helper()
+	cfg := Config{VIProbeSymbols: symbols, VIProbeDateKey: dateKey,
+		SocketJournalDir: filepath.Join(t.TempDir(), "journal"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}
+	s := NewKISShard(0, cfg, kisKey{ID: kisOrderKeyID}, nil, nil, nil, &RedisBus{}, nil)
+	var rows []plannedRegistration
+	for i := 0; i < plain; i++ {
+		code := fmt.Sprintf("%06d", 100+i)
+		rows = append(rows, plannedRegistration{Sub: Sub{kisKRXTradeTR, code}, Symbol: Symbol{Market: "kospi", Shcode: code}})
+	}
+	for _, sub := range extra {
+		rows = append(rows, plannedRegistration{Sub: sub, Symbol: Symbol{Market: "kospi", Shcode: sub.TrKey}})
+	}
+	s.setPlannedRegistrations(sessionPlan{Rows: rows})
+	s.kis.entry = newKISEntryState(nil)
+	return s
+}
+
+func TestD563VIProbeDateKeyConfigAndBanner(t *testing.T) {
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(oldOut)
+
+	for _, bad := range []string{"", "   ", "20261399", "20260230", "005930", "2026122", "abcdefgh"} {
+		t.Setenv("LS_FEED_VI_PROBE_DATE_KEY", bad)
+		buf.Reset()
+		if got := LoadConfig().VIProbeDateKey; got != "" {
+			t.Fatalf("invalid date key %q accepted as %q", bad, got)
+		}
+		if strings.Contains(buf.String(), "DATE-KEY VI PROBE ACTIVE") {
+			t.Fatalf("banner logged for invalid date key %q: %s", bad, buf.String())
+		}
+	}
+	buf.Reset()
+	t.Setenv("LS_FEED_VI_PROBE_DATE_KEY", " 20261221 ")
+	if got := LoadConfig().VIProbeDateKey; got != "20261221" {
+		t.Fatalf("valid date key parsed = %q", got)
+	}
+	want := "ls-market-feed: DIAGNOSTIC READ-ONLY DATE-KEY VI PROBE ACTIVE (D563): date_key=20261221 — entry_safety/bot-demand/order paths untouched"
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("startup banner = %q, want substring %q", buf.String(), want)
+	}
+}
+
+func TestD563VIProbeDateKeySubscriptionsStayInsideSpareBudget(t *testing.T) {
+	dateSubs := []Sub{{"H0NXVIC0", "20261221"}, {"H0UNVIC0", "20261221"}}
+	hasAll := func(subs, want []Sub) bool {
+		set := map[Sub]bool{}
+		for _, sub := range subs {
+			set[sub] = true
+		}
+		for _, sub := range want {
+			if !set[sub] {
+				return false
+			}
+		}
+		return true
+	}
+	for _, tc := range []struct{ spare, wantDate int }{{2, 2}, {1, 1}, {0, 0}} {
+		plain := kisSessionSubscriptionBudget - tc.spare
+		s := probeDateKeyShard(t, "20261221", nil, plain)
+		subs := s.registrations()
+		if len(subs) != plain+tc.wantDate || len(subs) > kisSessionSubscriptionBudget {
+			t.Fatalf("spare=%d subs=%d want=%d", tc.spare, len(subs), plain+tc.wantDate)
+		}
+		// Every normal registration must remain intact.
+		var normal []Sub
+		for i := 0; i < plain; i++ {
+			normal = append(normal, Sub{kisKRXTradeTR, fmt.Sprintf("%06d", 100+i)})
+		}
+		if !hasAll(subs, normal) {
+			t.Fatalf("spare=%d normal registrations disturbed: %v", tc.spare, subs)
+		}
+		var gotDate []Sub
+		for _, sub := range subs {
+			if sub == dateSubs[0] || sub == dateSubs[1] {
+				gotDate = append(gotDate, sub)
+			}
+		}
+		if len(gotDate) != tc.wantDate || !hasAll(gotDate, dateSubs[:tc.wantDate]) {
+			t.Fatalf("spare=%d date-key subs=%v want=%v", tc.spare, gotDate, dateSubs[:tc.wantDate])
+		}
+	}
+}
+
+func TestD563VIProbeDateKeyFramesAndAckReadOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := probeDateKeyShard(t, "20261221", nil, 3)
+	s.socketJournal = startSocketJournal(ctx, Config{SocketJournalDir: filepath.Join(t.TempDir(), "j"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}, "boot", time.Now())
+	dir := s.socketJournal.dir
+	subs := s.registrations()
+	dateSubs := []Sub{{"H0NXVIC0", "20261221"}, {"H0UNVIC0", "20261221"}}
+	subSet := map[Sub]bool{}
+	for _, sub := range subs {
+		subSet[sub] = true
+	}
+	for _, sub := range dateSubs {
+		if !subSet[sub] {
+			t.Fatalf("missing date-key subscription %v in %v", sub, subs)
+		}
+	}
+	e := s.kis.entry
+	e.date = "20261221"
+	snapshot := func() string {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return fmt.Sprintf("%v|%v|%v|%v|%v|%v|%s", e.vi, e.registrations, e.pending, e.ackPending, e.reRegisterAxes, kisMeasuredVIAxes, e.date)
+	}
+	before := snapshot()
+	now := time.Now()
+	for _, sub := range dateSubs {
+		header := map[string]any{
+			"tr_cd": sub.TrCd, "tr_key": sub.TrKey, "rsp_cd": registerOK,
+			"rsp_msg": "SUBSCRIBE SUCCESS", "rt_cd": "0", "msg_cd": "OPSP0000",
+		}
+		if err := s.handleFrame(ctx, 1, nil, sub.TrCd, header, nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.subscribed.Load(); got != 2 {
+		t.Fatalf("date-key ack subscribed=%d want 2", got)
+	}
+	frame := func(tr string, values []string) {
+		frames, _, err := s.decodeKIS([]byte("0|" + tr + "|1|" + strings.Join(values, "^")))
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("decode: %v %v", frames, err)
+		}
+		if err := s.handleFrame(ctx, 1, nil, tr, frames[0].header, frames[0].body, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nx := []string{"20261221", "005930", "SAMSUNG", "1", "Y", "090001", "091001", "1", "100", "90", "10", "95", "5", "1", "N"}
+	un1 := []string{"20261221", "005930", "SAMSUNG", "1", "Y", "090002", "092001", "1", "100", "90", "10", "95", "5", "1", "1", "N"}
+	un2 := []string{"20261221", "005930", "SAMSUNG", "1", "N", "090003", "092002", "2", "100", "90", "10", "95", "5", "1", "2", "Y"}
+	frame("H0NXVIC0", nx)
+	frame("H0UNVIC0", un1)
+	frame("H0UNVIC0", un2)
+	if after := snapshot(); after != before {
+		t.Fatalf("entry_safety changed:\nbefore %s\nafter  %s", before, after)
+	}
+	if s.vicks.Load() != 0 {
+		t.Fatalf("vicks polluted: %d", s.vicks.Load())
+	}
+	s.socketJournal.emit(now, socketJournalEvent{Event: "process_stop", Intentional: true})
+	stopSocketJournalTest(t, s.socketJournal, cancel)
+	paths, _ := filepath.Glob(filepath.Join(dir, "socket-events-*.jsonl"))
+	var raw []byte
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b...)
+	}
+	got := map[string][]map[string]any{}
+	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+		var ev map[string]any
+		if err := json.Unmarshal(line, &ev); err != nil {
+			t.Fatal(err)
+		}
+		kind, _ := ev["event"].(string)
+		got[kind] = append(got[kind], ev)
+	}
+	if len(got["vi_probe_ack"]) != 2 || len(got["vi_probe_frame"]) != 3 {
+		t.Fatalf("journal events: %v", got)
+	}
+	for i, tr := range []string{"H0NXVIC0", "H0UNVIC0"} {
+		a := got["vi_probe_ack"][i]
+		if a["tr_id"] != tr || a["tr_key"] != "20261221" || a["vi_probe"] != true || a["msg1"] != "ok" {
+			t.Fatalf("date-key ack[%d] = %v", i, a)
+		}
+	}
+	f1, f2, f3 := got["vi_probe_frame"][0], got["vi_probe_frame"][1], got["vi_probe_frame"][2]
+	checkFrame := func(f map[string]any, tr string, fields float64, viCls, cncl, cntg, kind, exch, etp any) {
+		t.Helper()
+		if f["tr_id"] != tr || f["field_count"] != fields || f["bsop_date"] != "20261221" ||
+			f["mksc_shrn_iscd"] != "005930" || f["vi_cls_code"] != viCls ||
+			f["vi_cncl_hour"] != cncl || f["cntg_vi_hour"] != cntg ||
+			f["vi_kind_code"] != kind || f["etp_yn"] != etp {
+			t.Fatalf("frame = %v", f)
+		}
+		if exch == nil {
+			if f["exch_cls_code"] != nil {
+				t.Fatalf("unexpected exch_cls_code: %v", f)
+			}
+		} else if f["exch_cls_code"] != exch {
+			t.Fatalf("exch_cls_code=%v want %v (%v)", f["exch_cls_code"], exch, f)
+		}
+	}
+	checkFrame(f1, "H0NXVIC0", float64(15), "Y", "090001", "091001", "1", nil, "N")
+	checkFrame(f2, "H0UNVIC0", float64(16), "Y", "090002", "092001", "1", "1", "N")
+	checkFrame(f3, "H0UNVIC0", float64(16), "N", "090003", "092002", "2", "2", "Y")
+}
+
+func TestD563VIProbeDateKeyYieldsToRealVIRegistration(t *testing.T) {
+	s := probeDateKeyShard(t, "20261221", nil, 3)
+	s.registrations()
+	e := s.kis.entry
+	body := map[string]any{"BSOP_DATE": "20261221", "MKSC_SHRN_ISCD": "005930", "VI_CLS_CODE": "Y"}
+	for _, tr := range []string{"H0NXVIC0", "H0UNVIC0"} {
+		sub := Sub{tr, "005930"}
+		e.mu.Lock()
+		e.registrations[sub] = 1
+		e.mu.Unlock()
+		if s.handleVIProbe(tr, map[string]any{"tr_cd": tr, "field_count": 15}, body, time.Now()) {
+			t.Fatalf("%s frame taken by probe despite real registration %v", tr, sub)
+		}
+		e.mu.Lock()
+		delete(e.registrations, sub)
+		e.mu.Unlock()
+	}
 }
 
 func TestD543VIProbeUnsetChangesNothing(t *testing.T) {
