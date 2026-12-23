@@ -14,6 +14,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const orderInputFreshnessSeconds int64 = 60
@@ -213,29 +214,11 @@ func completeInputRecord(path string, r orderInputRecord) error {
 	if len(raw) > 2*orderguard.MaxCommandBytes {
 		return errors.New("replay evidence too large")
 	}
-	f, e := os.CreateTemp(filepath.Dir(path), ".input-result-")
-	if e != nil {
-		return e
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if e = f.Chmod(0600); e == nil {
-		_, e = f.Write(raw)
-	}
-	if e == nil {
-		e = f.Sync()
-	}
-	closeErr := f.Close()
-	if e != nil {
-		return e
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if e = os.Rename(name, path); e != nil {
-		return e
-	}
-	return syncInputDir(filepath.Dir(path))
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: ".input-result-*",
+		SyncDir:     true,
+	})
 }
 
 // RegisterOrderInputInternal is outside /api and web-gateway explicitly denies

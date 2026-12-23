@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 type OverviewCache struct {
@@ -59,48 +61,16 @@ func (s *OverviewStore) WritePinned(cache OverviewCache) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.MkdirAll(s.root, 0o750); err != nil {
+	if err := atomicfile.WriteJSONIndent(s.path(cache.Mode), cache, true, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o640,
+		TempPattern: ".overview-*.tmp",
+		SyncDir:     true,
+	}); err != nil {
 		return err
 	}
-	payload, err := json.MarshalIndent(cache, "", "  ")
-	if err != nil {
-		return err
-	}
-	payload = append(payload, '\n')
-	temporary, err := os.CreateTemp(s.root, ".overview-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		_ = temporary.Close()
-		if removeTemporary {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-	if err := temporary.Chmod(0o640); err != nil {
-		return err
-	}
-	if _, err := temporary.Write(payload); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, s.path(cache.Mode)); err != nil {
-		return err
-	}
-	removeTemporary = false
-	directory, err := os.Open(s.root)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
+	return nil
 }
 
 func (s *OverviewStore) Read(mode RefreshMode) (OverviewCache, error) {

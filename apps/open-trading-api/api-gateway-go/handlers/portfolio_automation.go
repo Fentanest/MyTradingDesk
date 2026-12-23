@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 )
 
@@ -247,40 +248,11 @@ func normalizePortfolioAutomationLedgerRecord(record portfolioAutomationLedgerRe
 }
 
 func writePortfolioAutomationAtomic(directory, name string, payload []byte) error {
-	temporary, err := os.CreateTemp(directory, ".automation-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		_ = temporary.Close()
-		if removeTemporary {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-	if err := temporary.Chmod(0o640); err != nil {
-		return err
-	}
-	if _, err := temporary.Write(payload); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, filepath.Join(directory, name)); err != nil {
-		return err
-	}
-	removeTemporary = false
-	dir, err := os.Open(directory)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return atomicfile.WriteFile(filepath.Join(directory, name), payload, atomicfile.Options{
+		Mode:        0o640,
+		TempPattern: ".automation-*.tmp",
+		SyncDir:     true,
+	})
 }
 
 type PortfolioAutomation struct {

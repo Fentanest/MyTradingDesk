@@ -36,6 +36,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const (
@@ -420,16 +422,11 @@ func (s *etfTaxSource) Facts(ctx context.Context, symbol string, dates []string,
 }
 
 func writeJSONFile(path string, value any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
-	}
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	temporary := path + ".tmp"
-	if err := os.WriteFile(temporary, payload, 0o640); err != nil {
-		return err
-	}
-	return os.Rename(temporary, path)
+	return atomicfile.WriteJSON(path, value, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o640,
+		TempPattern: ".etf-tax-*.tmp",
+		SyncDir:     true,
+	})
 }

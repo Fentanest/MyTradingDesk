@@ -47,6 +47,7 @@ import (
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const (
@@ -1275,42 +1276,15 @@ func writeCalendarBytesAtomic(path string, raw []byte) error {
 }
 
 func writeCalendarBytesAtomicMode(path string, raw []byte, mode os.FileMode) error {
-	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(directory, ".calendar-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(mode); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if _, err := temporary.Write(raw); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return err
-	}
-	return syncCalendarDirectory(directory)
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        mode,
+		TempPattern: ".calendar-*.tmp",
+		SyncDir:     true,
+	})
 }
 
 func syncCalendarDirectory(directory string) error {
-	file, err := os.Open(directory)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	return file.Sync()
+	return atomicfile.SyncDir(directory)
 }

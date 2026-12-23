@@ -38,6 +38,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
+
 	// tzdata 임베드: America/New_York 로드가 컨테이너 tzdata 유무에 좌우되면
 	// 실패 시 조용히 UTC 로 떨어져 세션 판정이 통째로 틀어진다(종전
 	// convertToTimezone 이 에러를 먹고 now 를 그대로 돌려주던 실패 모드).
@@ -355,7 +357,7 @@ func stringPtr(v string) *string { return &v }
 
 // kstZone 은 한국 표준시(UTC+9, 서머타임 없음)다. KIS 주간거래 접수 시작처럼
 // 브로커 운영 시각이 KST 로만 정의된 값의 변환에만 쓴다.
-var kstZone = time.FixedZone("KST", 9*3600)
+var kstZone = kst.Location()
 
 // BrokerOrderWindows 는 계약본 `broker_order_windows` 의 Go 사본이다.
 // 테스트(contract_test.go)가 같은 JSON 을 읽어 1:1 동치를 강제한다.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	kstpkg "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 )
 
 const (
@@ -1380,7 +1381,7 @@ func derivativeRho(dm *NormalizedDerivativeMetrics) string {
 // deskProductNow is the clock for ELW remaining-day math; tests replace it.
 var deskProductNow = time.Now
 
-var deskELWKST = time.FixedZone("Asia/Seoul", 9*60*60)
+var deskELWKST = kstpkg.Location()
 
 func elwRightTypeLabel(code string) string {
 	switch strings.ToUpper(strings.TrimSpace(code)) {

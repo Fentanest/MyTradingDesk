@@ -20,6 +20,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 var (
@@ -107,49 +109,13 @@ func (s *Store) WritePinned(snapshot Snapshot) (Snapshot, bool, error) {
 	} else {
 		snapshot.BreakBefore = snapshot.BreakBefore || changed
 	}
-	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return Snapshot{}, false, err
-	}
-	payload, err := json.MarshalIndent(snapshot, "", "  ")
-	if err != nil {
-		return Snapshot{}, false, err
-	}
-	payload = append(payload, '\n')
-	temporary, err := os.CreateTemp(directory, ".snapshot-*.tmp")
-	if err != nil {
-		return Snapshot{}, false, err
-	}
-	temporaryPath := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		_ = temporary.Close()
-		if removeTemporary {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-	if err := temporary.Chmod(0o640); err != nil {
-		return Snapshot{}, false, err
-	}
-	if _, err := temporary.Write(payload); err != nil {
-		return Snapshot{}, false, err
-	}
-	if err := temporary.Sync(); err != nil {
-		return Snapshot{}, false, err
-	}
-	if err := temporary.Close(); err != nil {
-		return Snapshot{}, false, err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return Snapshot{}, false, err
-	}
-	removeTemporary = false
-	dirHandle, err := os.Open(directory)
-	if err != nil {
-		return Snapshot{}, false, err
-	}
-	defer dirHandle.Close()
-	if err := dirHandle.Sync(); err != nil {
+	if err := atomicfile.WriteJSONIndent(path, snapshot, true, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o640,
+		TempPattern: ".snapshot-*.tmp",
+		SyncDir:     true,
+	}); err != nil {
 		return Snapshot{}, false, err
 	}
 	return snapshot, false, nil

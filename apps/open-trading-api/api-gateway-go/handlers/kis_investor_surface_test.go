@@ -187,3 +187,24 @@ func TestSWINT2KISInvestorBlankValuesStayNull(t *testing.T) {
 		t.Fatalf("wire=%s", wire)
 	}
 }
+
+func TestKISInvestorClockWorksWithoutTZData(t *testing.T) {
+	t.Setenv("ZONEINFO", "/nonexistent/tzdata")
+	t.Setenv("TZ", "UTC")
+	loc := kisInvestorKST()
+	if loc == nil || loc.String() != "KST" {
+		t.Fatalf("kisInvestorKST() = %v, want fixed KST", loc)
+	}
+	if _, offset := time.Date(2026, 1, 15, 12, 0, 0, 0, loc).Zone(); offset != 9*3600 {
+		t.Fatalf("kisInvestorKST offset = %d, want 32400", offset)
+	}
+	if got := kisInvestorDate(time.Date(2026, 1, 15, 15, 0, 0, 0, time.UTC)); got != "20260116" {
+		t.Fatalf("kisInvestorDate(15:00Z) = %q, want 20260116", got)
+	}
+	if !kisInvestorRecordingWindow(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("kisInvestorRecordingWindow(00:00Z=09:00 KST) = false, want true")
+	}
+	if kisInvestorRecordingWindow(time.Date(2026, 9, 1, 6, 36, 0, 0, time.UTC)) {
+		t.Fatal("kisInvestorRecordingWindow(06:36Z=15:36 KST) = true, want false")
+	}
+}

@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const (
@@ -665,48 +667,13 @@ func (store *Store) overlayPath(accountRef string) string {
 }
 
 func writeJSONAtomically(directory, filename string, value any) error {
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return err
-	}
-	payload, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	payload = append(payload, '\n')
-	temporary, err := os.CreateTemp(directory, ".pricing-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		_ = temporary.Close()
-		if removeTemporary {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-	if err := temporary.Chmod(0o640); err != nil {
-		return err
-	}
-	if _, err := temporary.Write(payload); err != nil {
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, filepath.Join(directory, filename)); err != nil {
-		return err
-	}
-	removeTemporary = false
-	directoryHandle, err := os.Open(directory)
-	if err != nil {
-		return err
-	}
-	defer directoryHandle.Close()
-	return directoryHandle.Sync()
+	return atomicfile.WriteJSONIndent(filepath.Join(directory, filename), value, true, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o640,
+		TempPattern: ".pricing-*.tmp",
+		SyncDir:     true,
+	})
 }
 
 func sortedOverrides(byRow map[string]Override) []Override {

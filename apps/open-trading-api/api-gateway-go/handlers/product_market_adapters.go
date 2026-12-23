@@ -237,9 +237,9 @@ func (a *productMarketDataAdapter) fetchLS(ctx context.Context, request ProductM
 		selector = "t1904"
 		date := request.AsOfDate
 		if date == "" {
-			date = time.Now().In(time.FixedZone("KST", 9*60*60)).Format("20060102")
+			date = time.Now().In(kstZone).Format("20060102")
 		}
-		if _, err := time.ParseInLocation("20060102", date, time.FixedZone("KST", 9*60*60)); err != nil {
+		if _, err := time.ParseInLocation("20060102", date, kstZone); err != nil {
 			return nil, "", fmt.Errorf("date must be YYYYMMDD in Asia/Seoul: %w", err)
 		}
 		body["t1904InBlock"] = map[string]any{"shcode": request.Symbol, "date": date, "sgb": "1"}

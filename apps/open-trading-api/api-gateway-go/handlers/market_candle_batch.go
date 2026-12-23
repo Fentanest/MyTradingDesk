@@ -418,7 +418,7 @@ func candleBatchSessionMatches(requested, observed string) bool {
 }
 
 func candleTradingDate(epoch int64, venue string) string {
-	zone := time.FixedZone("KST", 9*60*60)
+	zone := kstZone
 	if venue == "us" {
 		if value, err := time.LoadLocation("America/New_York"); err == nil {
 			zone = value

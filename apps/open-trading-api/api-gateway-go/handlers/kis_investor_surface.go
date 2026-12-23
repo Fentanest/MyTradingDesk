@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	kstpkg "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 )
 
 const (
@@ -382,11 +383,7 @@ func kisInvestorDate(at time.Time) string {
 }
 
 func kisInvestorKST() *time.Location {
-	location, err := time.LoadLocation("Asia/Seoul")
-	if err != nil {
-		panic("Asia/Seoul timezone data is required: " + err.Error())
-	}
-	return location
+	return kstpkg.Location()
 }
 
 func kisOutputRows(payload map[string]any, key string) []map[string]any {
