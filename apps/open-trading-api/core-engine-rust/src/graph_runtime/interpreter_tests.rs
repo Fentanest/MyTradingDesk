@@ -2687,4 +2687,139 @@ mod tests {
         let cache = build_indicator_cache_with_state(&guard_plan, &guard_candles, None, Some(&guard_state));
         assert_eq!(cache["guard_ema"], vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
     }
+
+    fn higher_tf_daily_plan(
+        indicator_id: &str,
+        output: &str,
+        params: serde_json::Value,
+        expression: &str,
+    ) -> RuntimeGraphPlan {
+        let node = |id: &str, kind: &str, data: Map<String, Value>| RuntimeGraphNode {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            title: id.to_string(),
+            data,
+        };
+        let edge = |source: &str, target: &str, branch: Option<&str>| RuntimeGraphEdge {
+            source: source.to_string(),
+            target: target.to_string(),
+            branch: branch.map(str::to_string),
+        };
+        crate::graph_runtime::model::build_plan(
+            "bar_close".into(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Default::default(),
+            vec![
+                node(
+                    "trigger",
+                    "trigger",
+                    Map::from_iter([("trigger".to_string(), json!("bar_close"))]),
+                ),
+                node(
+                    "ind",
+                    "indicator",
+                    Map::from_iter([
+                        ("alias".to_string(), json!("sig")),
+                        ("indicator_id".to_string(), json!(indicator_id)),
+                        ("output".to_string(), json!(output)),
+                        ("params".to_string(), params),
+                    ]),
+                ),
+                node(
+                    "cond",
+                    "condition",
+                    Map::from_iter([
+                        ("mode".to_string(), json!("expression")),
+                        ("expression".to_string(), json!(expression)),
+                    ]),
+                ),
+                node("buy", "action", Map::from_iter([("action".to_string(), json!("buy"))])),
+                node("sell", "action", Map::from_iter([("action".to_string(), json!("sell"))])),
+            ],
+            vec![
+                edge("trigger", "cond", None),
+                edge("cond", "buy", Some("true")),
+                edge("cond", "sell", Some("false")),
+            ],
+        )
+        .expect("plan")
+    }
+
+    fn higher_tf_daily_candles(rising: bool) -> Vec<Candle> {
+        let base = 1_767_225_600_i64;
+        (0..125)
+            .map(|i| {
+                let close = if rising { 200.0 + i as f64 } else { 200.0 - 0.5 * i as f64 };
+                Candle::new(base + i as i64 * 86_400, close, close + 1.0, close - 1.0, close, 1_000.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn daily_watch_bot_triggers_higher_tf_ema_and_rsi_regime_buy_and_sell() {
+        for (indicator_id, output, params, expression, rising_buy, falling_buy) in [
+            (
+                "higher_tf_ema",
+                "value",
+                json!({"group_bars": 5, "period": 5}),
+                "close > sig",
+                true,
+                false,
+            ),
+            (
+                "higher_tf_rsi_regime",
+                "bull",
+                json!({"group_bars": 5, "period": 5, "lookback_bars": 3, "bull_floor": 55.0}),
+                "sig > 0",
+                true,
+                false,
+            ),
+            (
+                "higher_tf_rsi_regime",
+                "bear",
+                json!({"group_bars": 5, "period": 5, "lookback_bars": 3, "bear_ceiling": 60.0}),
+                "sig > 0",
+                false,
+                true,
+            ),
+        ] {
+            let plan = higher_tf_daily_plan(indicator_id, output, params, expression);
+            let run = |rising: bool| {
+                let candles = higher_tf_daily_candles(rising);
+                evaluate_graph_plan(&plan, &WatchBotStockRuntime::default(), &candles)
+                    .unwrap_or_else(|error| panic!("{indicator_id}.{output} rising={rising}: {error}"))
+            };
+            let rising = run(true);
+            let falling = run(false);
+            assert_eq!(
+                matches!(rising.action, Action::Buy),
+                rising_buy,
+                "{indicator_id}.{output} rising: {:?} ({})",
+                rising.action,
+                rising.reason
+            );
+            assert_eq!(
+                matches!(rising.action, Action::Sell),
+                !rising_buy,
+                "{indicator_id}.{output} rising: {:?} ({})",
+                rising.action,
+                rising.reason
+            );
+            assert_eq!(
+                matches!(falling.action, Action::Buy),
+                falling_buy,
+                "{indicator_id}.{output} falling: {:?} ({})",
+                falling.action,
+                falling.reason
+            );
+            assert_eq!(
+                matches!(falling.action, Action::Sell),
+                !falling_buy,
+                "{indicator_id}.{output} falling: {:?} ({})",
+                falling.action,
+                falling.reason
+            );
+        }
+    }
 }

@@ -26,6 +26,73 @@ fn finish(errors: Vec<String>, warnings: Vec<String>, summary: ValidationSummary
     ValidationReport { valid: errors.is_empty(), errors, warnings, summary }
 }
 
+fn signal_timeframe(doc: &KisStrategy) -> &str {
+    doc.watch_bot
+        .as_ref()
+        .and_then(|watch| watch.signal_timeframe.as_deref())
+        .map(str::trim)
+        .filter(|timeframe| !timeframe.is_empty())
+        .unwrap_or("1d")
+}
+
+fn minute_legacy_warnings(
+    timeframe: &str,
+    entry: Option<&crate::dsl::Condition>,
+    trading: Option<&crate::dsl::Condition>,
+    exit: Option<&crate::dsl::Condition>,
+    warnings: &mut Vec<String>,
+) {
+    for conditions in [[entry, exit], [trading, None]] {
+        if let Err(reason) = crate::c1_preparation::preparation::validate_minute_reproducibility(
+            timeframe,
+            "kr",
+            None,
+            conditions,
+            None,
+        ) {
+            push_unique(warnings, reason);
+        }
+    }
+}
+
+fn minute_graph_warnings(
+    timeframe: &str,
+    plan: &crate::graph_runtime::model::RuntimeGraphPlan,
+    warnings: &mut Vec<String>,
+) {
+    if let Err(reason) = crate::c1_preparation::preparation::validate_minute_reproducibility(
+        timeframe,
+        "kr",
+        None,
+        [None, None],
+        Some(plan),
+    ) {
+        push_unique(warnings, reason);
+    }
+}
+
+fn check_minute_reproducibility(
+    doc: &KisStrategy,
+    execution: &strategy::StrategyExecution,
+    warnings: &mut Vec<String>,
+) {
+    let timeframe = signal_timeframe(doc);
+    match execution {
+        strategy::StrategyExecution::Graph(plan) => {
+            minute_graph_warnings(timeframe, plan, warnings);
+        }
+        strategy::StrategyExecution::Legacy { entry, trading, exit } => {
+            minute_legacy_warnings(
+                timeframe,
+                entry.as_ref(),
+                trading.as_ref(),
+                exit.as_ref(),
+                warnings,
+            );
+        }
+    }
+}
+
 /// Risk-policy checks shared by both entry points. Returns the document with
 /// the default job policy applied (what the watch bot sees).
 fn check_risk_policy(
@@ -65,8 +132,11 @@ pub(crate) fn validate_import_yaml(yaml: &str) -> ValidationReport {
     let mut warnings = report.warnings.clone();
     if check_risk_policy(&doc, &mut errors, &mut warnings).is_some() {
         let overrides = BTreeMap::new();
-        if let Err(err) = strategy::build_strategy_execution(&doc, &overrides) {
-            push_unique(&mut errors, err);
+        match strategy::build_strategy_execution(&doc, &overrides) {
+            Ok(execution) => {
+                check_minute_reproducibility(&doc, &execution, &mut warnings);
+            }
+            Err(err) => push_unique(&mut errors, err),
         }
     }
     finish(errors, warnings, report.summary)
@@ -87,12 +157,21 @@ pub(crate) fn validate_import_builder_state(builder_state: &Value) -> Validation
                 builder["risk"] = risk;
                 let overrides = BTreeMap::new();
                 match build_plan_from_builder_state(&builder, &overrides) {
-                    Ok(Some(_)) => {}
+                    Ok(Some(plan)) => {
+                        minute_graph_warnings(signal_timeframe(&doc), &plan, &mut warnings);
+                    }
                     Ok(None) => {
                         let legacy = strategy::ensure_builder_state_runtime_supported(&builder)
-                            .and_then(|_| strategy::conditions_from_builder_state_staged(&builder).map(|_| ()));
-                        if let Err(err) = legacy {
-                            push_unique(&mut errors, err);
+                            .and_then(|_| strategy::conditions_from_builder_state_staged(&builder));
+                        match legacy {
+                            Ok((entry, trading, exit)) => minute_legacy_warnings(
+                                signal_timeframe(&doc),
+                                entry.as_ref(),
+                                trading.as_ref(),
+                                exit.as_ref(),
+                                &mut warnings,
+                            ),
+                            Err(err) => push_unique(&mut errors, err),
                         }
                     }
                     Err(err) => push_unique(&mut errors, err),
@@ -412,5 +491,95 @@ strategy:
         let report = validate_import_yaml(&empty);
         assert!(!report.valid, "blank candlestick pattern must stay fail-closed");
         assert!(report.errors.iter().any(|e| e.contains("incomplete condition")), "{:?}", report.errors);
+    }
+
+    fn indicator_yaml(indicator_id: &str, timeframe: &str) -> String {
+        let base = BASE.replace(
+            "id: sma\n      alias: fast\n      params: {period: 5}\n    - id: sma\n      alias: slow\n      params: {period: 20}",
+            &format!(
+                "id: {indicator_id}\n      alias: fast\n      params: {{period: 5}}\n    - id: {indicator_id}\n      alias: slow\n      params: {{period: 20}}"
+            ),
+        );
+        format!("{base}watch_bot:\n  signal_timeframe: {timeframe}\n")
+    }
+
+    fn indicator_builder_state(indicator_id: &str, timeframe: &str) -> Value {
+        json!({
+            "watchBot": {"signal_timeframe": timeframe},
+            "algorithm": {"graph": {
+                "entryTrigger": "bar_close",
+                "nodes": [
+                    {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                    {"id": "ind", "kind": "indicator", "title": "ind", "data": {
+                        "indicator_id": indicator_id, "alias": "ind", "output": "value",
+                        "params": {"period": 10}
+                    }},
+                    {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+                ],
+                "edges": [
+                    {"source": "trigger", "target": "ind"},
+                    {"source": "ind", "target": "buy"}
+                ]
+            }}
+        })
+    }
+
+    #[test]
+    fn minute_unconfirmed_indicators_surface_reproducibility_warnings_on_yaml_and_builder_state() {
+        for indicator_id in ["kama", "supertrend", "dema"] {
+            let yaml = indicator_yaml(indicator_id, "5m");
+            let report = validate_import_yaml(&yaml);
+            assert!(report.valid, "{indicator_id} yaml: {:?}", report.errors);
+            assert!(
+                report.warnings.iter().any(|w| w.contains("MINUTE_REPRODUCIBILITY") && w.contains("수렴 범위 미확인")),
+                "{indicator_id} yaml: {:?}",
+                report.warnings
+            );
+
+            let state = indicator_builder_state(indicator_id, "5m");
+            let report = validate_import_builder_state(&state);
+            assert!(report.valid, "{indicator_id} builder: {:?}", report.errors);
+            assert!(
+                report.warnings.iter().any(|w| w.contains("MINUTE_REPRODUCIBILITY") && w.contains("수렴 범위 미확인")),
+                "{indicator_id} builder: {:?}",
+                report.warnings
+            );
+
+            let both = validate_request_body(&json!({"yaml": yaml, "builder_state": state}).to_string());
+            assert!(both.valid, "{indicator_id} both: {:?}", both.errors);
+            assert_eq!(
+                both.warnings.iter().filter(|w| w.contains("MINUTE_REPRODUCIBILITY")).count(),
+                1,
+                "{indicator_id} both: {:?}",
+                both.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn daily_and_confirmed_minute_indicators_have_no_reproducibility_warning() {
+        for (indicator_id, timeframe) in [
+            ("kama", "1d"),
+            ("sma", "5m"),
+            ("ema", "5m"),
+            ("rsi", "5m"),
+        ] {
+            let report = validate_import_yaml(&indicator_yaml(indicator_id, timeframe));
+            assert!(report.valid, "{indicator_id}/{timeframe}: {:?}", report.errors);
+            assert!(
+                !report.warnings.iter().any(|w| w.contains("MINUTE_REPRODUCIBILITY")),
+                "{indicator_id}/{timeframe}: {:?}",
+                report.warnings
+            );
+
+            let state = indicator_builder_state(indicator_id, timeframe);
+            let report = validate_import_builder_state(&state);
+            assert!(report.valid, "{indicator_id}/{timeframe} builder: {:?}", report.errors);
+            assert!(
+                !report.warnings.iter().any(|w| w.contains("MINUTE_REPRODUCIBILITY")),
+                "{indicator_id}/{timeframe} builder: {:?}",
+                report.warnings
+            );
+        }
     }
 }

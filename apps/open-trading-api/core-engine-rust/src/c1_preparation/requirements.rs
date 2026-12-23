@@ -270,6 +270,11 @@ pub fn native(name: &str, params: &[f64], offset: u64) -> Checked<Requirement> {
     let mut authority = false;
     let mut grouped = false;
     let n = match name {
+        "price_source" | "open" | "high" | "low" | "close" | "volume" | "change" => 1,
+        "beta" | "alpha" => {
+            let period = params.first().copied().unwrap_or(252.0);
+            add(integer(period, 1)?, 1)?
+        }
         "ad" | "adl" => 1,
         "adxr" => mul(p(0)?, 3)? - 1,
         "adx_plus_di" | "adx_minus_di" => mul(p(0)?, 2)?,

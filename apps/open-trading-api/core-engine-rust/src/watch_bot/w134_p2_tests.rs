@@ -290,3 +290,222 @@ async fn max_bars_edge_is_refused_identically_at_save_start_and_in_the_cycle() {
         }
     }
 }
+
+fn minute_plan_output(
+    indicator_id: &str,
+    output: &str,
+    params: serde_json::Value,
+) -> crate::graph_runtime::model::RuntimeGraphPlan {
+    let node = crate::graph_runtime::model::RuntimeGraphNode {
+        id: "i".into(),
+        kind: "indicator".into(),
+        title: "i".into(),
+        data: serde_json::json!({
+            "alias": "a",
+            "indicator_id": indicator_id,
+            "output": output,
+            "params": params,
+            "series_target": "self",
+            "series_timeframe": "5m"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    };
+    crate::graph_runtime::model::build_plan(
+        "bar_close".into(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        vec![node],
+        Vec::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn minute_requirement_covers_price_source_beta_alpha_change_outputs() {
+    use crate::c1_preparation::requirements::MinuteLine;
+    let cases = [
+        ("price_source", "open"),
+        ("price_source", "high"),
+        ("price_source", "low"),
+        ("price_source", "close"),
+        ("price_source", "volume"),
+        ("price_source", "change"),
+        ("beta", "value"),
+        ("alpha", "value"),
+        ("change", "value"),
+    ];
+    for (id, output) in cases {
+        let plan = minute_plan_output(id, output, serde_json::json!({}));
+        let result = super::history::graph_minimum_line(
+            &plan,
+            "5m",
+            "self",
+            "5m",
+            MinuteLine::KrKrx,
+        );
+        assert!(result.is_ok(), "{id}.{output}: {result:?}");
+        assert!(!format!("{result:?}").contains("UnsupportedRequirement"), "{id}.{output}");
+    }
+}
+
+const CATALOG: &[(&str, &[&str])] = &[
+    ("sma", &["value"]),
+    ("ema", &["value"]),
+    ("dema", &["value"]),
+    ("tema", &["value"]),
+    ("hma", &["value"]),
+    ("kama", &["value"]),
+    ("alma", &["value"]),
+    ("lwma", &["value"]),
+    ("trima", &["value"]),
+    ("t3", &["value"]),
+    ("zlema", &["value"]),
+    ("wma", &["value"]),
+    ("frama", &["value"]),
+    ("vidya", &["value"]),
+    ("price_source", &["close", "open", "high", "low", "volume", "change"]),
+    ("rsi", &["value"]),
+    ("stochastic", &["k", "d"]),
+    ("stochrsi", &["k", "d"]),
+    ("macd", &["value", "signal", "histogram"]),
+    ("cci", &["value"]),
+    ("williams_r", &["value"]),
+    ("momentum", &["value"]),
+    ("roc", &["value"]),
+    ("apo", &["value"]),
+    ("ppo", &["value", "signal", "histogram"]),
+    ("aroon", &["value", "aroon_up", "aroon_down"]),
+    ("cmo", &["value"]),
+    ("ao", &["value"]),
+    ("cho", &["value"]),
+    ("ultosc", &["value"]),
+    ("trix", &["value"]),
+    ("tsi", &["value", "signal"]),
+    ("rvi", &["value"]),
+    ("dpo", &["value"]),
+    ("kvo", &["value", "signal"]),
+    ("adx", &["value", "plus_di", "minus_di"]),
+    ("adxr", &["value"]),
+    ("ichimoku", &["tenkan", "kijun", "senkou_a", "senkou_b", "chikou"]),
+    ("sar", &["value"]),
+    ("vortex", &["plus_vi", "minus_vi"]),
+    ("chop", &["value"]),
+    ("kst", &["value", "signal"]),
+    ("coppock", &["value"]),
+    ("supertrend", &["value", "direction"]),
+    ("mass_index", &["value"]),
+    ("schaff", &["value"]),
+    ("fisher", &["value"]),
+    ("obv", &["value"]),
+    ("ad", &["value"]),
+    ("adl", &["value"]),
+    ("cmf", &["value"]),
+    ("mfi", &["value"]),
+    ("force", &["value"]),
+    ("vwap", &["value"]),
+    ("session_vwap", &["value"]),
+    ("volume_sma", &["value"]),
+    ("volume_ema", &["value"]),
+    ("turnover", &["value"]),
+    ("foreign_net_buy", &["value", "qty", "consecutive_days"]),
+    ("inst_net_buy", &["value", "qty", "consecutive_days"]),
+    ("retail_net_buy", &["value", "qty", "consecutive_days"]),
+    ("volume_ratio", &["value"]),
+    ("volume_spike", &["value"]),
+    ("ema_distance_pct", &["value"]),
+    ("ma_gap_pct", &["gap_pct", "change_pct"]),
+    ("range_compression", &["value"]),
+    ("lower_high_count", &["value"]),
+    ("higher_low_count", &["value"]),
+    ("rsi_regime", &["bull", "bear"]),
+    ("macd_divergence", &["bull", "bear"]),
+    ("rsi_divergence", &["bull", "bear"]),
+    ("stochastic_divergence", &["bull", "bear"]),
+    ("adaptive_exit", &["trail_level", "inhibit_exit", "allow_exit", "overheat_exit", "bull_mode", "trail_pct"]),
+    ("supercycle_regime", &["active", "score"]),
+    ("higher_tf_ema", &["value"]),
+    ("higher_tf_rsi_regime", &["bull", "bear"]),
+    ("vwma", &["value"]),
+    ("eom", &["value"]),
+    ("atr", &["value"]),
+    ("atr_trailing_stop", &["value"]),
+    ("natr", &["value"]),
+    ("bollinger", &["upper", "middle", "lower", "percent_b", "bandwidth"]),
+    ("keltner", &["upper", "middle", "lower"]),
+    ("donchian", &["upper", "lower"]),
+    ("std", &["value"]),
+    ("variance", &["value"]),
+    ("accbands", &["upper", "middle", "lower"]),
+    ("beta", &["value"]),
+    ("alpha", &["value"]),
+    ("maximum", &["value"]),
+    ("minimum", &["value"]),
+    ("highest_high", &["value"]),
+    ("lowest_low", &["value"]),
+    ("high_pullback_level", &["value"]),
+    ("low_rebound_level", &["value"]),
+    ("high_breakout_level", &["value"]),
+    ("recent_extrema_band", &["high_ref", "low_ref", "high_trigger", "low_trigger"]),
+    ("opening_range", &["high", "low", "mid", "range_pct"]),
+    ("time_window_guard", &["allow_entry", "force_exit", "overnight_allowed"]),
+    ("midpoint", &["value"]),
+    ("midprice", &["value"]),
+    ("logr", &["value"]),
+    ("ibs", &["value"]),
+    ("bop", &["value"]),
+    ("regression", &["value", "slope", "intercept"]),
+    ("pivot", &["high", "low"]),
+    ("augen", &["value"]),
+    ("consecutive", &["value"]),
+    ("disparity", &["value"]),
+    ("volatility_ind", &["value"]),
+    ("change", &["value"]),
+    ("returns", &["value"]),
+];
+const CANDLESTICK_IDS: &[&str] = &[
+    "doji", "dragonfly_doji", "gravestone_doji", "long_legged_doji", "hammer", "hanging_man", "inverted_hammer", "shooting_star",
+    "marubozu", "closing_marubozu", "spinning_top", "belt_hold", "high_wave", "rickshaw_man", "engulfing", "harami",
+    "harami_cross", "piercing", "dark_cloud_cover", "counterattack", "on_neck", "in_neck", "thrusting", "separating_lines",
+    "kicking", "matching_low", "gap_side_by_side_white", "homing_pigeon", "dojistar", "morning_star", "morning_doji_star", "evening_star",
+    "evening_doji_star", "three_white_soldiers", "three_black_crows", "three_inside", "three_outside", "abandoned_baby", "three_stars_in_south", "advance_block",
+    "stalled_pattern", "tasuki_gap", "upside_gap_two_crows", "three_line_strike", "unique_three_river", "breakaway", "mat_hold", "rising_three_methods",
+    "falling_three_methods", "ladder_bottom", "concealing_baby_swallow", "stick_sandwich", "tristar", "identical_three_crows", "two_crows", "up_down_gap_three_methods",
+    "kicking_by_length", "deliberation", "upside_tasuki_gap", "downside_tasuki_gap", "side_by_side_white_lines", "meeting_lines", "opening_marubozu", "matching_high",
+    "tweezer_top", "tweezer_bottom",
+];
+
+#[test]
+fn all_240_catalog_graph_minimum_lines_never_hit_unsupported_requirement() {
+    use crate::c1_preparation::requirements::MinuteLine;
+    let mut total = 0usize;
+    let mut failures = Vec::new();
+    let mut unconfirmed_outputs = 0usize;
+    let mut unconfirmed_ids = std::collections::BTreeSet::new();
+    let mut check = |id: &str, output: &str| {
+        total += 1;
+        let plan = minute_plan_output(id, output, serde_json::json!({}));
+        match super::history::graph_minimum_line(&plan, "5m", "self", "5m", MinuteLine::KrKrx) {
+            Ok(_) => {}
+            Err(error) if error.contains("수렴 범위 미확인") => {
+                unconfirmed_outputs += 1;
+                unconfirmed_ids.insert(id.to_string());
+            }
+            Err(error) => failures.push(format!("{id}.{output}: {error}")),
+        }
+    };
+    for (id, outputs) in CATALOG {
+        for output in *outputs {
+            check(id, output);
+        }
+    }
+    for id in CANDLESTICK_IDS {
+        check(id, "value");
+    }
+    assert_eq!(total, 240, "catalog coverage must stay 112+174 technical plus 66 candlestick outputs");
+    assert!(failures.is_empty(), "unsupported/unexpected errors:\n{}", failures.join("\n"));
+    assert_eq!(unconfirmed_ids.len(), 28, "{unconfirmed_ids:?}");
+    assert_eq!(unconfirmed_outputs, 34);
+}

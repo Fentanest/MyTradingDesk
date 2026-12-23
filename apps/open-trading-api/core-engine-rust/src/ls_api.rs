@@ -1516,6 +1516,30 @@ pub(crate) fn parse_kis_investor_flow_rows(
     by_date.into_values().collect()
 }
 
+/// Read-only local cache reader for the live watch-bot chart indicator lines.
+/// No broker call is made; missing or invalid cache files return `None`.
+pub(crate) fn read_cached_watch_bot_investor_flow(
+    data_root: &str,
+    code: &str,
+    exchange: &str,
+) -> Option<Vec<crate::graph_runtime::model::RuntimeInvestorFlowRow>> {
+    let path = std::path::Path::new(data_root)
+        .join("wts-stock-info/kis-investor-daily")
+        .join(exchange)
+        .join(format!("{code}.json"));
+    let cached: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|value: &Value| {
+            value["source"] == "kis"
+                && value["tr"] == "FHPTJ04160001"
+                && value["code"] == code
+                && value["exchange"] == exchange
+        })?;
+    let rows = parse_kis_investor_flow_rows(&value_rows(cached.get("rows")));
+    (!rows.is_empty()).then_some(rows)
+}
+
 /// Watch-bot read of the KR daily investor flow through the existing KIS
 /// `FHPTJ04160001` history (and its `kis-investor-daily` cache). No LS CSV.
 pub(crate) async fn load_watch_bot_investor_flow(
