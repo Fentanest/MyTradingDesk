@@ -9,11 +9,12 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /build
-COPY . .
+COPY apps/py-shared /build/apps/py-shared
+COPY apps/tradingagents /build/apps/tradingagents
 # A transient pypi read-timeout on httpcore made pip backtrack httpx/anthropic and fail
 # with a misleading "ResolutionImpossible". Longer timeout + retries (env above + flags)
 # survive slow pypi; this is not a real version conflict.
-RUN pip install --no-cache-dir --timeout 120 --retries 10 .
+RUN pip install --no-cache-dir --timeout 120 --retries 10 /build/apps/py-shared /build/apps/tradingagents
 
 FROM python:3.14-slim
 
@@ -35,8 +36,8 @@ RUN apt-get update \
  && install -d -m 0755 -o appuser -g appuser /app/data
 WORKDIR /home/appuser/app
 
-COPY --from=builder --chown=appuser:appuser /build .
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --from=builder --chown=appuser:appuser /build/apps/tradingagents .
+COPY apps/tradingagents/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

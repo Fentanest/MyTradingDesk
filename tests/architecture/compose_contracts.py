@@ -2,11 +2,11 @@
 # Archive writers belong outside this stack.
 from __future__ import annotations
 
-import csv
 import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,7 +17,6 @@ import yaml
 
 from .conftest import normalize_source
 from .dockerfile_include_contracts import _production_includes
-import shlex
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -756,10 +755,20 @@ def _service_requirements(service, tracked):
     elif service == "tradingagents-web":
         ta = "apps/tradingagents/"
         required += [ta + n for n in ("pyproject.toml", "docker-entrypoint.sh", "LICENSE", "NOTICE")]
-        trees += [ta + "tradingagents", ta + "cli"]
+        required += ["apps/py-shared/pyproject.toml"]
+        trees += [ta + "tradingagents", ta + "cli", "apps/py-shared/mtd_shared"]
     elif service == "context-service":
-        required += ["apps/tradingagents/pyproject.toml", "apps/context-service/pyproject.toml"]
-        trees += ["apps/tradingagents/tradingagents", "apps/tradingagents/cli", "apps/context-service/service"]
+        required += [
+            "apps/py-shared/pyproject.toml",
+            "apps/tradingagents/pyproject.toml",
+            "apps/context-service/pyproject.toml",
+        ]
+        trees += [
+            "apps/py-shared/mtd_shared",
+            "apps/tradingagents/tradingagents",
+            "apps/tradingagents/cli",
+            "apps/context-service/service",
+        ]
     elif service == "web-gateway":
         required += ["apps/web-gateway/nginx.conf"]
         trees += ["apps/web-gateway/html", f"{oa}frontend-shared/src/design"]

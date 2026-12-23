@@ -1,11 +1,13 @@
 # 빌드 문맥은 저장소 루트다. Dockerfile 의 COPY 원천만 넣는다.
-#   context-service: apps/tradingagents, apps/context-service
+#   context-service: apps/tradingagents, apps/context-service, apps/py-shared
+#   tradingagents-web/cli: apps/tradingagents, apps/py-shared
 #   web-gateway: apps/web-gateway/nginx.conf, apps/web-gateway/html/,
 #                apps/open-trading-api/frontend-shared/src/design/
 # 디렉터리 단독 예외(!apps/ 등)는 그 아래 전부를 다시 넣으므로 쓰지 않는다.
 *
 !apps/context-service/**
 !apps/tradingagents/**
+!apps/py-shared/**
 !apps/web-gateway/nginx.conf
 !apps/web-gateway/html/**
 !apps/open-trading-api/frontend-shared/src/design/**
