@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 )
 
 const (
@@ -279,31 +281,15 @@ func csvUpper(v string) []string {
 }
 
 func env(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
+	return envx.Default(key, def)
 }
 
 func envInt(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			return n
-		}
-	}
-	return def
+	return envx.Int(key, def)
 }
 
 func envBool(key string, def bool) bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	switch v {
-	case "":
-		return def
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	return envx.Bool(key, def)
 }
 
 // auctionIndicationEnabled keeps the default on (unset/empty/whitespace), an

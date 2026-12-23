@@ -7,6 +7,8 @@
 !order-guard-go/generated_kis_domestic_order_tr.json
 !order-guard-go/*.go
 !order-guard-go/reconcile/*.go
+!pkg/svckit/go.mod
+!pkg/svckit/*/*.go
 !ls-coordinator/go.mod
 !ls-coordinator/*.go
 !core-engine-rust/Cargo.toml

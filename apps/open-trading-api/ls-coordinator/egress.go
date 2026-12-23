@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"log"
 	"net/http"
@@ -29,6 +28,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 )
 
 const brokerHTTPTimeout = 25 * time.Second
@@ -373,10 +375,7 @@ func (e *Egress) restoreUnresolvedOrders() {
 }
 
 func envDefault(key, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-		return value
-	}
-	return fallback
+	return envx.TrimmedDefault(key, fallback)
 }
 
 // executeInvalid marks a request that violates the execute contract.

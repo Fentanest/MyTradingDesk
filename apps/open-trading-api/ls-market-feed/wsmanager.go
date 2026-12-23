@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 )
 
 type registrationWriteError struct {
@@ -290,16 +292,17 @@ func envDurationMS(key string, fallback time.Duration) time.Duration {
 	if raw == "" {
 		return fallback
 	}
-	ms, err := strconv.Atoi(raw)
-	if err != nil || ms <= 0 {
+	duration, ok := envx.ParseDurationMS(raw)
+	if !ok {
 		log.Printf("%s=%q 를 읽을 수 없어 기본 %v 를 쓴다", key, raw, fallback)
 		return fallback
 	}
+	ms := int(duration / time.Millisecond)
 	if ms > maxStaggerMS {
 		log.Printf("%s=%d ms 가 상한 %d ms 를 넘어 기본 %v 를 쓴다", key, ms, maxStaggerMS, fallback)
 		return fallback
 	}
-	return time.Duration(ms) * time.Millisecond
+	return duration
 }
 
 // 지금 재접속을 기다리는 샤드 수. 재접속 창을 **동시에 끊긴 만큼만** 넓히기 위한

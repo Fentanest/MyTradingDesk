@@ -4,6 +4,7 @@ go 1.22.2
 
 require (
 	github.com/alicebob/miniredis/v2 v2.33.0
+	github.com/fentanest/mytradingdesk/pkg/svckit v0.0.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/koreainvestment/open-trading-api/api-gateway-go v0.0.0
 	github.com/redis/go-redis/v9 v9.7.0
@@ -38,3 +39,5 @@ require (
 replace github.com/koreainvestment/open-trading-api/api-gateway-go => ../api-gateway-go
 
 replace github.com/fentanest/mytradingdesk/order-guard-go => ../order-guard-go
+
+replace github.com/fentanest/mytradingdesk/pkg/svckit => ../pkg/svckit

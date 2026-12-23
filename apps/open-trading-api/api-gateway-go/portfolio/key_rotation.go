@@ -21,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 var generationIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -422,12 +424,7 @@ func AbortAccountRefRotation(root string) (RotationState, error) {
 }
 
 func syncDirectory(path string) error {
-	directory, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
+	return fsutil.SyncDir(path)
 }
 
 func validRotationPhase(phase RotationPhase) bool {

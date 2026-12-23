@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 type EvidenceStore struct {
@@ -220,12 +222,7 @@ func privateDir(path string) error {
 	return syncDir(filepath.Dir(path))
 }
 func syncDir(path string) error {
-	f, e := os.Open(path)
-	if e != nil {
-		return e
-	}
-	defer f.Close()
-	return f.Sync()
+	return fsutil.SyncDir(path)
 }
 func exclusiveFile(path string, raw []byte) error {
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

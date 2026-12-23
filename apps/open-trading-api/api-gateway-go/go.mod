@@ -23,7 +23,6 @@ require (
 	github.com/rivo/uniseg v0.2.0 // indirect
 	github.com/savsgio/gotils v0.0.0-20230208104028-c358bd845dee // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
-	github.com/valyala/fasthttp v1.51.0 // indirect
 	github.com/valyala/tcplisten v1.0.0 // indirect
 	golang.org/x/net v0.18.0 // indirect
 	golang.org/x/sys v0.15.0 // indirect
@@ -31,4 +30,11 @@ require (
 
 require github.com/fentanest/mytradingdesk/order-guard-go v0.0.0
 
+require (
+	github.com/fentanest/mytradingdesk/pkg/svckit v0.0.0
+	github.com/valyala/fasthttp v1.51.0
+)
+
 replace github.com/fentanest/mytradingdesk/order-guard-go => ../order-guard-go
+
+replace github.com/fentanest/mytradingdesk/pkg/svckit => ../pkg/svckit
