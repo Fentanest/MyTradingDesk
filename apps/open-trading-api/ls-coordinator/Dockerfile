@@ -2,6 +2,7 @@ FROM golang:1.22-alpine AS build
 WORKDIR /src/ls-coordinator
 COPY ls-coordinator/go.mod ./
 COPY order-guard-go/ /src/order-guard-go/
+COPY pkg/svckit/ /src/pkg/svckit/
 COPY ls-coordinator/*.go ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ls-coordinator .
 

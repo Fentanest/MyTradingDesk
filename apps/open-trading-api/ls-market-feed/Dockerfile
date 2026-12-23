@@ -4,6 +4,7 @@ WORKDIR /src/ls-market-feed
 COPY ls-market-feed/go.mod ls-market-feed/go.sum ./
 COPY api-gateway-go/ /src/api-gateway-go/
 COPY order-guard-go/ /src/order-guard-go/
+COPY pkg/svckit/ /src/pkg/svckit/
 RUN go mod download
 COPY ls-market-feed/ ./
 RUN CGO_ENABLED=0 go build -ldflags "-X main.buildRevision=${VCS_REF}" -o /out/ls-market-feed ./...

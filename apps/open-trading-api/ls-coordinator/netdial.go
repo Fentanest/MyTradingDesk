@@ -7,43 +7,18 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/netip"
-	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 )
 
 func ipv4Network(network, addr string) string {
-	if network != "tcp" {
-		return network
-	}
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "tcp4"
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return "tcp4"
-	}
-	if ip.Unmap().Is4() {
-		return "tcp4"
-	}
-	return network
+	return netdial.IPv4Network(network, addr)
 }
 
 func wrapIPv4Dial(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	if base == nil {
-		base = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return base(ctx, ipv4Network(network, addr), addr)
-	}
+	return netdial.WrapIPv4Dial(base)
 }
 
 func ipv4Transport() *http.Transport {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		base = &http.Transport{}
-	}
-	t := base.Clone()
-	t.DialContext = wrapIPv4Dial(t.DialContext)
-	return t
+	return netdial.IPv4Transport()
 }

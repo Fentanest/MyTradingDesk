@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 // Options controls WriteFile behavior. Zero values select the documented
@@ -30,12 +32,7 @@ var (
 
 // SyncDir fsyncs a directory so a rename into it is durable.
 func SyncDir(dir string) error {
-	file, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	return file.Sync()
+	return fsutil.SyncDir(dir)
 }
 
 // WriteFile atomically replaces path with data.

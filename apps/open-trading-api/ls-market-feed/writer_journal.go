@@ -27,6 +27,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 const (
@@ -123,16 +125,7 @@ func (a *WriterAuthority) removeJournal() error {
 }
 
 func syncDir(dir string) error {
-	handle, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	err = handle.Sync()
-	closeErr := handle.Close()
-	if err != nil {
-		return err
-	}
-	return closeErr
+	return fsutil.SyncDir(dir)
 }
 
 // replayWriterJournal applies the journal at path to ledger. It reports whether
