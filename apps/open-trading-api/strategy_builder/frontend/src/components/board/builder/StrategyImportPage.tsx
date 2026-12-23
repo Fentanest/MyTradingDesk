@@ -88,23 +88,73 @@ export function resolveStrategyHandoffHash(hash: string): StrategyHandoffState {
   return { kind: "yaml", yaml: decoded.yaml };
 }
 
-function clearStrategyHandoffHash(): void {
-  if (typeof window === "undefined") return;
-  const hash = window.location.hash;
-  if (!hash) return;
-  const body = hash.replace(/^#/, "");
+export function clearStrategyHandoffHash(): boolean {
+  if (typeof window === "undefined" || !window.location.hash) return false;
+  const body = window.location.hash.replace(/^#/, "");
   const parts = body.split("&");
+  const hasHandoff = parts.some((part) => {
+    const key = part.split("=", 1)[0];
+    return key === "bt_yaml" || key === "bt_import_yaml";
+  });
+  if (!hasHandoff) return false;
   const remaining = parts.filter((part) => {
+    if (!part) return false;
     const key = part.split("=", 1)[0];
     return key !== "bt_yaml" && key !== "bt_import_yaml";
   });
-  if (remaining.length === parts.length) return;
-  const next = `${window.location.pathname}${window.location.search}${remaining.length ? `#${remaining.join("&")}` : ""}`;
+  const pathname = window.location.pathname || "/";
+  const next = `${pathname}${window.location.search}${remaining.length ? `#${remaining.join("&")}` : ""}`;
   try {
     window.history?.replaceState?.(window.history.state ?? null, "", next);
+    return true;
   } catch {
     // URL 정리 실패는 가져오기 흐름을 막지 않는다.
+    return false;
   }
+}
+
+export interface StrategyHandoffRefs {
+  handled: boolean;
+  pendingYaml: string | null;
+}
+
+export interface StrategyHandoffCallbacks {
+  onInvalid: (error: string) => void;
+  onYaml: (yaml: string) => void;
+  clearHash?: () => void;
+  getHash?: () => string;
+}
+
+export type StrategyHandoffEffectResult = "none" | "invalid" | "yaml" | "resumed" | "skipped";
+
+export function runStrategyHandoffEffect(
+  refs: StrategyHandoffRefs,
+  callbacks: StrategyHandoffCallbacks,
+): StrategyHandoffEffectResult {
+  if (refs.handled === true) {
+    if (refs.pendingYaml !== null) {
+      callbacks.onYaml(refs.pendingYaml);
+      return "resumed";
+    }
+    return "skipped";
+  }
+  refs.handled = true;
+  const hash = callbacks.getHash
+    ? callbacks.getHash()
+    : (typeof window !== "undefined" ? window.location.hash : "");
+  if (!hash) return "none";
+  const handoff = resolveStrategyHandoffHash(hash);
+  if (handoff.kind === "none") return "none";
+  const clearHash = callbacks.clearHash ?? clearStrategyHandoffHash;
+  if (handoff.kind === "invalid") {
+    callbacks.onInvalid(handoff.error);
+    clearHash();
+    return "invalid";
+  }
+  refs.pendingYaml = handoff.yaml;
+  callbacks.onYaml(handoff.yaml);
+  clearHash();
+  return "yaml";
 }
 
 export function StrategyImportPage() {
@@ -132,8 +182,12 @@ export function StrategyImportPage() {
     mounted && typeof window !== "undefined" ? window.location : undefined,
   );
   const locked = busy || checking || Boolean(deletingId);
-  const handoffHandledRef = useRef(false);
-  useEffect(() => () => { checkAbortRef.current?.abort(); }, []);
+  const handoffRef = useRef<StrategyHandoffRefs>({ handled: false, pendingYaml: null });
+  useEffect(() => () => {
+    checkSeqRef.current += 1;
+    checkAbortRef.current?.abort();
+    checkAbortRef.current = null;
+  }, []);
   useEffect(() => {
     let cancelled = false;
     loadConfirmedStrategies().then(value => {
@@ -149,6 +203,7 @@ export function StrategyImportPage() {
   }
   function changeSource(value: string) {
     cancelCheck();
+    handoffRef.current.pendingYaml = null;
     setSource(value); setChecked(null); setError(null); setNotice("");
   }
   async function acceptFile(file: File | undefined) {
@@ -177,14 +232,17 @@ export function StrategyImportPage() {
     const controller = new AbortController();
     checkAbortRef.current = controller;
     const handoff = typeof yamlOverride === "string";
+    if (!handoff) handoffRef.current.pendingYaml = null;
     setChecked(null); setError(null); setNotice(""); setChecking(true);
     try {
       const result = await checkStrategyImport(handoff ? yamlOverride : source, controller.signal);
       if (seq !== checkSeqRef.current) return;
+      if (handoff) handoffRef.current.pendingYaml = null;
       setChecked(result);
       if (handoff) setNotice("백테스트에서 전달된 전략을 자동으로 검사했습니다. 내용을 확인한 뒤 전략 가져오기를 눌러주세요.");
     } catch (err) {
       if (seq !== checkSeqRef.current) return;
+      if (handoff) handoffRef.current.pendingYaml = null;
       const message = err instanceof Error ? err.message : "";
       // Plain guidance first; the contract code/path remains available in details.
       setError(/^[A-Z][A-Z_]+:/.test(message) ? strategyImportError(message) : { message: builderYamlErrorText(err, screenText(message, "전략 YAML을 확인해주세요.")) });
@@ -193,22 +251,19 @@ export function StrategyImportPage() {
     }
   }
   useEffect(() => {
-    if (handoffHandledRef.current) return;
-    handoffHandledRef.current = true;
-    if (typeof window === "undefined" || !window.location.hash) return;
-    const handoff = resolveStrategyHandoffHash(window.location.hash);
-    if (handoff.kind === "none") return;
-    if (handoff.kind === "invalid") {
-      setError({ message: handoff.error });
-      setNotice("");
-      setChecked(null);
-      clearStrategyHandoffHash();
-      return;
-    }
-    setSource(handoff.yaml);
-    setChecked(null);
-    setError(null);
-    void check(handoff.yaml);
+    runStrategyHandoffEffect(handoffRef.current, {
+      onInvalid: (message) => {
+        setError({ message });
+        setNotice("");
+        setChecked(null);
+      },
+      onYaml: (yaml) => {
+        setSource(yaml);
+        setChecked(null);
+        setError(null);
+        void check(yaml);
+      },
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
