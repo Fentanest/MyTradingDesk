@@ -3485,9 +3485,21 @@ pub(crate) fn chart_indicator_lines(
     market: Option<crate::indicator_context::EvalMarket>,
     state: Option<&BTreeMap<String, Value>>,
 ) -> Vec<ChartIndicatorLine> {
+    chart_indicator_lines_with_investor_flow(plan, candles, base_timeframe, market, state, None)
+}
+
+pub(crate) fn chart_indicator_lines_with_investor_flow(
+    plan: &RuntimeGraphPlan,
+    candles: &[Candle],
+    base_timeframe: &str,
+    market: Option<crate::indicator_context::EvalMarket>,
+    state: Option<&BTreeMap<String, Value>>,
+    investor_flow: Option<Vec<super::model::RuntimeInvestorFlowRow>>,
+) -> Vec<ChartIndicatorLine> {
     let context = RuntimeSeriesContext {
         base_timeframe: base_timeframe.to_string(),
         market,
+        investor_flow,
         ..Default::default()
     };
     let cache = build_indicator_cache_tail(plan, candles, Some(&context), state, false);

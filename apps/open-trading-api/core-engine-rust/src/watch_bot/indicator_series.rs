@@ -56,27 +56,85 @@ impl IndicatorSeriesResponse {
 /// Price-axis (`overlay`) vs own-scale (`oscillator`) classification of one indicator output.
 pub(super) fn placement(indicator_id: &str, output: &str) -> &'static str {
     let id = indicator_id.trim().to_ascii_lowercase();
-    let output = output.trim().to_ascii_lowercase();
-    const PRICE_UNIT: &[&str] = &[
-        "ma", "sma", "ema", "wma", "dema", "tema", "hma", "lwma", "trima", "zlema", "kama", "vidya",
-        "frama", "alma", "t3", "vwma", "vwap", "supertrend", "sar", "psar", "price_source",
-        "highest", "lowest", "max", "min", "midpoint", "midprice", "atr_trailing_stop",
-    ];
-    if PRICE_UNIT.contains(&id.as_str()) {
+    let raw_out = output.trim().to_ascii_lowercase();
+    let out = if raw_out.is_empty() { "value" } else { raw_out.as_str() };
+    if matches!(
+        id.as_str(),
+        "sma"
+            | "ma"
+            | "ema"
+            | "wma"
+            | "dema"
+            | "tema"
+            | "hma"
+            | "kama"
+            | "alma"
+            | "lwma"
+            | "trima"
+            | "t3"
+            | "zlema"
+            | "frama"
+            | "vidya"
+            | "higher_tf_ema"
+            | "vwap"
+            | "session_vwap"
+            | "vwma"
+            | "ichimoku"
+            | "sar"
+            | "psar"
+            | "keltner"
+            | "donchian"
+            | "accbands"
+            | "envelope"
+            | "atr_trailing_stop"
+            | "maximum"
+            | "max"
+            | "highest"
+            | "highest_high"
+            | "minimum"
+            | "min"
+            | "lowest"
+            | "lowest_low"
+            | "high_pullback_level"
+            | "low_rebound_level"
+            | "high_breakout_level"
+            | "recent_extrema_band"
+            | "midpoint"
+            | "midprice"
+            | "pivot"
+            | "bb_upper"
+            | "bb_middle"
+            | "bb_lower"
+            | "opening_range_high"
+            | "opening_range_low"
+            | "opening_range_mid"
+            | "adaptive_exit_trail_level"
+            | "regression_intercept"
+    ) {
         return "overlay";
     }
     match id.as_str() {
-        // Band indicators: the bands are prices, the derived measures are not.
-        "bollinger" | "bb" | "keltner" | "accbands" | "donchian" | "pivot" => {
-            if matches!(output.as_str(), "bandwidth" | "width" | "percent_b" | "pct_b" | "percent") {
-                "oscillator"
-            } else {
+        "bollinger" | "bb" => {
+            if matches!(out, "upper" | "middle" | "lower" | "value") { "overlay" } else { "oscillator" }
+        }
+        "supertrend" => {
+            if out == "value" { "overlay" } else { "oscillator" }
+        }
+        "price_source" => {
+            if matches!(out, "close" | "price" | "open" | "high" | "low" | "value") {
                 "overlay"
+            } else {
+                "oscillator"
             }
         }
-        "ichimoku" => "overlay",
+        "adaptive_exit" => {
+            if matches!(out, "trail_level" | "value") { "overlay" } else { "oscillator" }
+        }
         "opening_range" => {
-            if matches!(output.as_str(), "high" | "low" | "mid") { "overlay" } else { "oscillator" }
+            if matches!(out, "high" | "low" | "mid" | "value") { "overlay" } else { "oscillator" }
+        }
+        "regression" => {
+            if matches!(out, "value" | "intercept") { "overlay" } else { "oscillator" }
         }
         _ => "oscillator",
     }
@@ -194,8 +252,18 @@ pub(super) fn build_response(
                 ("__n2_market_session".to_string(), serde_json::json!(session)),
             ])
         });
-    let lines = crate::graph_runtime::interpreter::chart_indicator_lines(
-        &plan, &candles, &evaluated, market, us_session_state.as_ref(),
+    let is_us = market
+        .as_ref()
+        .is_some_and(|market| market.tz == crate::indicator_context::MarketTimezone::Us);
+    let investor_flow = if crate::graph_runtime::model::plan_uses_investor_flow(&plan) && !is_us {
+        let upper = stock_code.trim().to_ascii_uppercase();
+        let code = upper.strip_prefix('A').unwrap_or(&upper);
+        crate::ls_api::read_cached_watch_bot_investor_flow(&state.data_root, code, "U")
+    } else {
+        None
+    };
+    let lines = crate::graph_runtime::interpreter::chart_indicator_lines_with_investor_flow(
+        &plan, &candles, &evaluated, market, us_session_state.as_ref(), investor_flow,
     );
     let start = candles.len().saturating_sub(limit);
     let visible = &candles[start..];
@@ -386,5 +454,205 @@ mod tests {
         let lost = build_response(&state, &unpinned, "005930", None, None, now());
         assert!(!lost.available);
         assert!(lost.reason.as_deref().is_some_and(|r| r.contains("전략을 불러오지 못했습니다")), "{:?}", lost.reason);
+    }
+
+    #[test]
+    fn placement_matches_strategy_preview_classification() {
+        for (id, output) in [
+            ("price_source", "volume"),
+            ("price_source", "change"),
+            ("supertrend", "direction"),
+        ] {
+            assert_eq!(placement(id, output), "oscillator", "{id}.{output}");
+        }
+        for (id, output) in [
+            ("session_vwap", "value"),
+            ("adaptive_exit", "trail_level"),
+            ("higher_tf_ema", "value"),
+            ("maximum", "value"),
+            ("minimum", "value"),
+            ("highest_high", "value"),
+            ("lowest_low", "value"),
+            ("high_pullback_level", "value"),
+            ("low_rebound_level", "value"),
+            ("high_breakout_level", "value"),
+            ("recent_extrema_band", "high_ref"),
+            ("recent_extrema_band", "low_ref"),
+            ("recent_extrema_band", "high_trigger"),
+            ("recent_extrema_band", "low_trigger"),
+            ("regression", "value"),
+            ("regression", "intercept"),
+            ("price_source", "open"),
+            ("price_source", "high"),
+            ("price_source", "low"),
+            ("price_source", "close"),
+            ("supertrend", "value"),
+        ] {
+            assert_eq!(placement(id, output), "overlay", "{id}.{output}");
+        }
+        for (id, output) in [
+            ("adaptive_exit", "bull_mode"),
+            ("regression", "slope"),
+            ("bollinger", "bandwidth"),
+            ("bollinger", "percent_b"),
+            ("opening_range", "range_pct"),
+        ] {
+            assert_eq!(placement(id, output), "oscillator", "{id}.{output}");
+        }
+    }
+
+    fn flow_plan(indicator_id: &str, output: &str) -> crate::graph_runtime::model::RuntimeGraphPlan {
+        let node = crate::graph_runtime::model::RuntimeGraphNode {
+            id: "flow".into(),
+            kind: "indicator".into(),
+            title: "flow".into(),
+            data: json!({
+                "indicator_id": indicator_id,
+                "alias": "flow",
+                "output": output,
+                "params": {"period": 1}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        crate::graph_runtime::model::build_plan(
+            "bar_close".into(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            vec![node],
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn daily_date(ts: i64) -> String {
+        chrono::DateTime::from_timestamp(ts, 0)
+            .unwrap()
+            .format("%Y%m%d")
+            .to_string()
+    }
+
+    #[test]
+    fn chart_indicator_lines_with_investor_flow_renders_all_nine_outputs() {
+        let candles: Vec<Candle> = (0..10)
+            .map(|i| {
+                let ts = FIRST + i * DAY;
+                let close = 100.0 + i as f64;
+                Candle::new(ts, close, close + 1.0, close - 1.0, close, 10.0)
+            })
+            .collect();
+        let rows: Vec<crate::graph_runtime::model::RuntimeInvestorFlowRow> = candles
+            .iter()
+            .enumerate()
+            .map(|(i, candle)| crate::graph_runtime::model::RuntimeInvestorFlowRow {
+                date: daily_date(candle.ts),
+                foreign_value: 10.0 + i as f64,
+                foreign_qty: 100.0 + i as f64,
+                inst_value: 5.0 + i as f64,
+                inst_qty: 50.0 + i as f64,
+                retail_value: 2.0 + i as f64,
+                retail_qty: 20.0 + i as f64,
+            })
+            .collect();
+        for side in ["foreign_net_buy", "inst_net_buy", "retail_net_buy"] {
+            for output in ["value", "qty", "consecutive_days"] {
+                let plan = flow_plan(side, output);
+                let lines = crate::graph_runtime::interpreter::chart_indicator_lines_with_investor_flow(
+                    &plan,
+                    &candles,
+                    "1d",
+                    Some(crate::indicator_context::EvalMarket::new(false)),
+                    None,
+                    Some(rows.clone()),
+                );
+                assert_eq!(lines.len(), 1, "{side}.{output}");
+                assert!(
+                    lines[0].values.last().is_some_and(|value| value.is_finite()),
+                    "{side}.{output}: {:?}",
+                    lines[0].values
+                );
+                assert!(
+                    lines[0].values.iter().any(|value| value.is_finite()),
+                    "{side}.{output}"
+                );
+            }
+        }
+    }
+
+    fn flow_graph_job(indicator_id: &str, output: &str) -> WatchBotPersistedJob {
+        let mut job = graph_job("1d");
+        job.config.builder_state = Some(json!({"algorithm": {"graph": {
+            "entryTrigger": "bar_close",
+            "nodes": [
+                {"id": "trigger", "kind": "trigger", "data": {"trigger": "bar_close"}},
+                {"id": "flow", "kind": "indicator", "title": "FLOW", "data": {
+                    "indicator_id": indicator_id, "alias": "flow", "output": output,
+                    "params": {"period": 1}
+                }},
+                {"id": "buy", "kind": "action", "data": {"action": "buy"}}
+            ],
+            "edges": [
+                {"source": "trigger", "target": "flow"},
+                {"source": "flow", "target": "buy"}
+            ]
+        }}}));
+        job
+    }
+
+    fn seed_investor_flow_cache(root: &std::path::Path, dates: &[String]) {
+        let dir = root.join("wts-stock-info/kis-investor-daily/U");
+        std::fs::create_dir_all(&dir).unwrap();
+        let rows: Vec<serde_json::Value> = dates
+            .iter()
+            .enumerate()
+            .map(|(i, date)| {
+                json!({
+                    "stck_bsop_date": date,
+                    "frgn_ntby_tr_pbmn": 10.0 + i as f64,
+                    "frgn_ntby_qty": 100.0 + i as f64,
+                    "orgn_ntby_tr_pbmn": 5.0 + i as f64,
+                    "orgn_ntby_qty": 50.0 + i as f64,
+                    "prsn_ntby_tr_pbmn": 2.0 + i as f64,
+                    "prsn_ntby_qty": 20.0 + i as f64
+                })
+            })
+            .collect();
+        let saved = json!({
+            "source": "kis", "tr": "FHPTJ04160001", "code": "005930", "exchange": "U",
+            "rows": rows
+        });
+        std::fs::write(dir.join("005930.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn live_watch_bot_chart_reads_investor_flow_cache_for_all_nine_outputs() {
+        let dir = crate::test_temp::TestTempDir::new("series-flow");
+        let bars: Vec<(i64, f64)> = (0..10).map(|i| (FIRST + i * DAY, 100.0 + i as f64)).collect();
+        seed_daily(dir.path(), &bars);
+        let dates: Vec<String> = bars.iter().map(|(ts, _)| daily_date(*ts)).collect();
+        seed_investor_flow_cache(dir.path(), &dates);
+        let state = state_at(dir.path());
+        for side in ["foreign_net_buy", "inst_net_buy", "retail_net_buy"] {
+            for output in ["value", "qty", "consecutive_days"] {
+                let job = flow_graph_job(side, output);
+                let response = build_response(&state, &job, "005930", None, None, now());
+                assert!(response.available, "{side}.{output}: {:?}", response.reason);
+                let line = response
+                    .series
+                    .iter()
+                    .find(|line| line.indicator_id == side && line.title == "FLOW")
+                    .unwrap_or_else(|| panic!("{side}.{output}: {:?}", response.series));
+                assert_eq!(line.placement, "oscillator", "{side}.{output}");
+                assert!(!line.points.is_empty(), "{side}.{output}");
+                assert!(line.points.iter().all(|point| point.value.is_finite()), "{side}.{output}");
+            }
+        }
+        // Leading `A` / lowercase KR codes normalize to the same cache key.
+        let job = flow_graph_job("foreign_net_buy", "value");
+        let normalized = build_response(&state, &job, " a005930 ", None, None, now());
+        assert!(normalized.available, "{:?}", normalized.reason);
+        assert_eq!(normalized.series.len(), 1);
     }
 }

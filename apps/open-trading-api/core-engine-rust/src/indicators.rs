@@ -2342,6 +2342,19 @@ pub fn supercycle_regime_score(
     .1
 }
 
+/// Daily-or-higher bars are at least ~23h apart (daily UTC-midnight bars are
+/// exactly 24h; weekly/monthly bars are further). Intraday series have adjacent
+/// same-session bars closer than 20h, so a >=20h minimum gap cleanly separates
+/// daily+ from intraday without depending on absolute timestamps.
+const DAILY_OR_HIGHER_MIN_GAP_SECS: i64 = 20 * 3600;
+
+fn is_daily_or_higher_series(candles: &[Candle]) -> bool {
+    candles.len() >= 2
+        && candles
+            .windows(2)
+            .all(|w| w[1].ts.saturating_sub(w[0].ts) >= DAILY_OR_HIGHER_MIN_GAP_SECS)
+}
+
 fn higher_tf_grouped_closes(
     candles: &[Candle],
     group_bars: usize,
@@ -2353,15 +2366,21 @@ fn higher_tf_grouped_closes(
         return (higher_closes, mapping);
     }
 
+    // Daily-and-higher bars roll continuously every `group_bars` bars; resetting
+    // by calendar date would clear every single daily bar before a 5-bar bucket
+    // could complete. Intraday bars keep the session-reset definition.
+    let reset_by_session = !is_daily_or_higher_series(candles);
     let mut current_session: Option<(i32, u32)> = None;
     let mut bucket_count = 0usize;
     let mut last_completed: Option<usize> = None;
     for (i, candle) in candles.iter().enumerate() {
-        let session_key =
-            DateTime::from_timestamp(candle.ts, 0).map(|dt| (dt.year(), dt.ordinal()));
-        if session_key != current_session {
-            current_session = session_key;
-            bucket_count = 0;
+        if reset_by_session {
+            let session_key =
+                DateTime::from_timestamp(candle.ts, 0).map(|dt| (dt.year(), dt.ordinal()));
+            if session_key != current_session {
+                current_session = session_key;
+                bucket_count = 0;
+            }
         }
         bucket_count += 1;
         if bucket_count == group_bars {
