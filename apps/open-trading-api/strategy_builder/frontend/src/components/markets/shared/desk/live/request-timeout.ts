@@ -1,3 +1,5 @@
+import { abortError, onAbort as onAbortSignal } from "@/lib/abort-signal";
+
 /** 데스크 REST 한 건의 상한. 폴백 사슬 전체가 아니라 매 시도마다 새로 적용한다. */
 export const DESK_HTTP_TIMEOUT_MS = 20_000;
 /** 미장 차트: 코어 전체 32초 < 게이트웨이 35초 < 브라우저 40초. */
@@ -13,10 +15,6 @@ export function deskDomainTimeoutMs(market: string, domain: string): number {
   void market;
   return ["candles", "intraday", "technical"].includes(domain)
     ? US_CHART_HTTP_TIMEOUT_MS : DESK_HTTP_TIMEOUT_MS;
-}
-
-function abortError(): Error {
-  return Object.assign(new Error("요청이 취소되었습니다"), { name: "AbortError" });
 }
 
 function timeoutError(timeoutMs: number): Error {
@@ -75,11 +73,10 @@ export async function waitForDeskRequest<T>(
   const aborted = new Promise<never>((_, reject) => {
     rejectAbort = reject;
   });
-  const onAbort = () => rejectAbort(abortError());
-  signal.addEventListener("abort", onAbort, { once: true });
+  const detach = onAbortSignal(signal, () => rejectAbort(abortError()));
   try {
     return await Promise.race([promise, aborted]);
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    detach();
   }
 }

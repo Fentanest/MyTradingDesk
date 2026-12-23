@@ -6,6 +6,7 @@ import ts from "typescript";
 import { ApiError, screenText } from "@/lib/api/client";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { normalizeDomesticOrderCode, normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeSymbol } from "@/lib/symbol-normalize";
 import {
   buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel,
   requireDeskOrderRows,
@@ -22,7 +23,7 @@ function harness(market: Market, broker?: string) {
   const names = ["fetchAccount", "fetchOrders", "orderSide", "historyDeskStatus", "usHistoryDeskStatus", "normalizeSymbol"];
   const functions = source.statements.filter((node) =>
     ts.isFunctionDeclaration(node) && node.name && names.includes(node.name.text));
-  assert.equal(functions.length, 4);
+  assert.equal(functions.length, market === "kr" ? 4 : 3);
   const calls: Call[] = [];
   const responses: Record<string, unknown> = {};
   const errors: Record<string, unknown> = {};
@@ -33,6 +34,7 @@ function harness(market: Market, broker?: string) {
     return Promise.resolve(responses[name]);
   };
   const deps = {
+    normalizeSymbol,
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, requireDeskOrderRows,
     mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
     getStoredExecutionBroker: () => broker ?? (market === "kr" ? "ls" : "fixture"),

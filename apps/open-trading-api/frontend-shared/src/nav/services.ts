@@ -19,6 +19,8 @@
  * 메뉴에서 빠졌던 원인이므로 전역 레일에서는 기각한다.
  */
 
+import { resolvePeerServiceUrl } from "../utils/service-links";
+
 export type ServiceId =
   | "builder"
   | "trading"
@@ -69,15 +71,28 @@ export type GlobalNavigationIcon =
 
 /**
  * 백테스트는 별도 프로젝트라 게이트웨이 밖 주소다. `NEXT_PUBLIC_BACKTEST_URL` 이
- * 있으면 그 값, 없으면 지금 접속한 호스트명 + 8081 + `/backtest/` 로 유도한다.
+ * 있으면 그 값(죽은 :8443 은 무시), 없으면 지금 접속한 호스트명 + 8081 + `/backtest/` 로 유도한다.
  * 서버 렌더·hydration 첫 렌더는 `derive=false` 로 호출해 `/backtest/` 상대 경로를 쓰고,
  * 마운트 뒤 `derive=true`(기본: 브라우저면 true)로 호스트 유도 주소를 반영한다.
  */
-export function backtestUrl(derive: boolean = typeof window !== "undefined"): string {
-  const configured = process.env.NEXT_PUBLIC_BACKTEST_URL;
-  if (configured) return configured;
-  if (!derive || typeof window === "undefined") return "/backtest/";
-  return `${window.location.protocol}//${window.location.hostname}:8081/backtest/`;
+export interface BacktestUrlOptions {
+  path?: string;
+  query?: Record<string, string | undefined>;
+  hash?: string;
+}
+
+export function backtestUrl(
+  derive: boolean = typeof window !== "undefined",
+  options: BacktestUrlOptions = {},
+): string {
+  return resolvePeerServiceUrl({
+    target: "backtest",
+    path: options.path,
+    query: options.query,
+    hash: options.hash,
+    envOverride: process.env.NEXT_PUBLIC_BACKTEST_URL,
+    currentLocation: derive && typeof window !== "undefined" ? window.location : null,
+  });
 }
 
 export type GlobalNavigationEntry = {

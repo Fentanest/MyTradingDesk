@@ -321,6 +321,7 @@ body {
 .ds-desk-chart-column > .ds-row { flex-shrink: 0; }
 .ds-desk-symbol-title,
 .ds-desk-symbol-meta { flex: none; white-space: nowrap; }
+.ds-desk-symbol-code { flex-shrink: 0; }
 .ds-desk-topbar [data-desk-current-price] { white-space: nowrap; flex: none; }
 /* Outrank the shared .ds-topbar height so wrapped controls stay inside the header. */
 .ds-topbar.ds-desk-topbar {
@@ -346,7 +347,7 @@ body {
   }
   /* 종목명은 고정폭(잘림 방지 우선) — 메타·보조 칩이 먼저 줄어든다. */
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title { flex: 0 0 auto; max-width: 132px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 1 auto; min-width: 0; max-width: 190px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 0 auto; min-width: 120px; max-width: 190px; }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn { padding-left: 6px; padding-right: 6px; white-space: nowrap; }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-badge { padding-left: 6px; padding-right: 6px; }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-topbar-spacer { min-width: 0; }
@@ -1472,4 +1473,16 @@ input[type="range"].range-blue::-webkit-slider-thumb {
   .ds-news-list td:nth-child(2) { text-align: right; }
   .ds-news-list td:nth-child(3) { grid-column: 1 / -1; padding-top: 8px; }
   .ds-news-list td:nth-child(4) { grid-column: 1 / -1; padding-top: 6px; }
+}
+
+/* ── 데스크 KPI 타일 (1024×768 거래량 잘림·'원' 줄바꿈 방지) ─────────────── */
+.ds-desk-kpi-card { min-width: 0; overflow: hidden; }
+.ds-data-lg.ds-desk-kpi-value {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: clamp(13px, 1.25vw, 17px);
+  line-height: 1.25;
+}
+@media (max-width: 1200px) {
+  .ds-grid-4.ds-desk-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

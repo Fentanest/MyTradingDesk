@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "@/lib/random-uuid";
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
 /**
@@ -35,10 +36,7 @@ export function submitKey(payload: TradingAgentsCreateRunRequest): string {
 }
 
 export function newRequestId(): string {
-  const cryptoApi = globalThis.crypto;
-  if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
-  // http 로 연 화면(보안 문맥 아님)에는 randomUUID 가 없다.
-  return Array.from(cryptoApi.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return safeRandomUUID();
 }
 
 /** 오류가 그 번호의 결과를 확정하는가 — 최초 전송의 검증 거절(400/422)뿐. */

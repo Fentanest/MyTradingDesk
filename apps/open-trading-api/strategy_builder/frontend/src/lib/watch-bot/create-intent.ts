@@ -1,3 +1,4 @@
+import { safeRandomUUID } from "@/lib/random-uuid";
 import type { WatchBotWorkspaceKind } from "@/lib/watch-bot-profile";
 import type { UpsertWatchBotJobRequest } from "@/types/watch-bot";
 
@@ -17,12 +18,7 @@ export class WatchBotServerRejectionError extends Error {
 }
 
 export function newCreateIntentId(): string {
-  const cryptoApi = globalThis.crypto;
-  if (typeof cryptoApi?.randomUUID === "function") return cryptoApi.randomUUID();
-  return Array.from(
-    cryptoApi.getRandomValues(new Uint8Array(16)),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return safeRandomUUID();
 }
 
 /**

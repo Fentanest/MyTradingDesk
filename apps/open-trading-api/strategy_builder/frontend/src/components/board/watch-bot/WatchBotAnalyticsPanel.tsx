@@ -1,5 +1,7 @@
 "use client";
 
+import { WatchBotMetric as Metric } from "./WatchBotMetric";
+
 import { formatWatchBotTime as formatDateTime, watchBotStatusLabel } from "./workspace-display";
 
 import { useMemo, useState } from "react";
@@ -57,14 +59,6 @@ function pathFor(
     .join(" ");
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="ds-stat">
-      <span className="ds-stat-label">{label}</span>
-      <strong className="ds-data-md">{value}</strong>
-    </div>
-  );
-}
 
 export function WatchBotAnalyticsPanel({ job }: { job: WatchBotPersistedJob }) {
   const report = useMemo(() => buildWatchBotAnalyticsReport(job), [job]);

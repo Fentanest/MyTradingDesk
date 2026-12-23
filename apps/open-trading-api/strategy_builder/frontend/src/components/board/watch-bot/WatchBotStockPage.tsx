@@ -1,5 +1,7 @@
 "use client";
 
+import { WatchBotMetric as Metric } from "./WatchBotMetric";
+
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -25,23 +27,6 @@ import { WatchBotStockChart } from "./WatchBotStockChart";
 import { useVisiblePolling } from "./useVisiblePolling";
 import { formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotErrorText, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
-function Metric({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div className="ds-stat">
-      <span className="ds-stat-label">{label}</span>
-      <strong className="ds-data-md">{value}</strong>
-      {hint ? <span className="ds-caption">{hint}</span> : null}
-    </div>
-  );
-}
 
 function Group({
   title,

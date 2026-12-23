@@ -8,7 +8,7 @@ import { brokerStopDerivationNotice } from "./WatchBotBrokerStopProtection";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/icons";
 import { useExecutionBroker } from "@/hooks";
-import { STRATEGY_TIMEFRAME_OPTIONS } from "@/lib/markets/strategy-timeframes";
+import { STRATEGY_TIMEFRAME_OPTIONS } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import { useStrategyExecutor } from "@/hooks/useStrategyExecutor";
 import { executeStrategy, getStrategyTemplate } from "@/lib/api";
 import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
@@ -859,6 +859,8 @@ export function WatchBotJobForm({
             hint="기본 전략이나 내 전략을 선택하세요."
           >
             <select
+              id="watchbot-strategy-select"
+              aria-label="전략"
               className="ds-select"
               value={strategy?.id ?? ""}
               onChange={(event) => chooseStrategy(event.target.value)}
@@ -916,6 +918,8 @@ export function WatchBotJobForm({
           ) : null}
           <Field label="전략 캔들 기준">
             <select
+              id="watchbot-timeframe-select"
+              aria-label="전략 캔들 기준"
               className="ds-select"
               value={form.signalTimeframe}
               onChange={(event) =>

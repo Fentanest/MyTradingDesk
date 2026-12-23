@@ -1,16 +1,18 @@
 import type { DeskLiveOverlay, DeskLiveQuoteSnapshot } from './live/types';
-import type { DeskTile } from './types';
+import type { DeskTile, MarketId } from './types';
 
 /** Display-only summary; never used for a chart tick or an order price. */
 export function deskSummary(
   overlay: DeskLiveOverlay, timeframe: string,
   price: (value: number) => string, quantity: (value: number) => string,
   closedQuote?: DeskLiveQuoteSnapshot | null, closed = false,
+  market?: MarketId,
 ) {
   let tiles = overlay.tiles;
   const recorded = closedQuote;
   if (recorded && [recorded.open, recorded.high, recorded.low, recorded.volume].some(value => value != null)) {
-    const suffix = recorded.ts === 0 ? ` · ${recorded.priceDate}` : "";
+    const zoneSuffix = market === "us" ? " ET" : market === "kr" ? " KST" : "";
+    const suffix = recorded.ts === 0 ? ` · ${recorded.priceDate}${zoneSuffix}` : "";
     tiles = [
       { label: `시가${suffix}`, value: recorded.open == null ? "―" : price(recorded.open) },
       { label: `고가${suffix}`, value: recorded.high == null ? "―" : price(recorded.high), tone: "ds-up" },

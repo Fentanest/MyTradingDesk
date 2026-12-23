@@ -584,7 +584,7 @@ export function useDeskController(
   const merged = useMemo(
     () => ({
       ...deskSummary(overlay, timeframe, presentation.price, rules.fmt.qty,
-        summaryQuote, closedSummary),
+        summaryQuote, closedSummary, presentation.id),
       intraday: intradayQuoteBasis(overlay.intraday, live.selected),
       technical: overlay.technical,
       flow: overlay.flow,

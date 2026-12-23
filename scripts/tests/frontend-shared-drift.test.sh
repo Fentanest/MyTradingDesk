@@ -11,25 +11,25 @@ trap 'rm -rf "$tmp_root"' EXIT
 
 fail() { echo "$*" >&2; exit 1; }
 
-# 시뮬레이션 형제 BT: WTS 공유 파일에서 WTS 전용 6개를 뺀 형태.
+# 시뮬레이션 형제 BT: WTS 공유 파일에서 WTS 전용 4개를 뺀 형태.
 make_sibling() {
   local dest="$1"
   mkdir -p "$dest/$fs_rel"
   cp -R -- "$repo_root/$fs_rel/src" "$dest/$fs_rel/src"
   cp -- "$repo_root/$fs_rel/tsconfig.json" "$dest/$fs_rel/tsconfig.json"
   local f
-  for f in cache/session-cache.ts nav/GlobalNavRail.tsx nav/ServiceSwitcher.tsx \
-           nav/services.ts types/builder-shared.ts utils/technical-indicators.ts; do
+  for f in cache/session-cache.ts nav/GlobalNavRail.tsx \
+           nav/services.ts utils/technical-indicators.ts; do
     rm -- "$dest/$fs_rel/src/$f"
   done
 }
 
 run() { set +e; out="$(bash "$checker" "$@" 2>&1)"; rc=$?; set -e; }
 
-# 1. 동일 + WTS 전용 6개 제외 시뮬레이션 -> exit 0
+# 1. 동일 + WTS 전용 4개 제외 시뮬레이션 -> exit 0
 make_sibling "$tmp_root/match"
 run "$tmp_root/match"
-[[ $rc -eq 0 && "$out" == *"byte-for-byte (6 WTS-only allowlisted)"* ]] || fail "match case failed rc=$rc: $out"
+[[ $rc -eq 0 && "$out" == *"byte-for-byte (4 WTS-only allowlisted)"* ]] || fail "match case failed rc=$rc: $out"
 
 # 2. yamlSerializer.test.ts 1바이트 변조 -> exit 1 + drift
 make_sibling "$tmp_root/drift"

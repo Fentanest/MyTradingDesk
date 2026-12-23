@@ -8,6 +8,7 @@ import {
   formatDate,
   formatKrw,
   formatKrwNumber,
+  formatKstIsoDate,
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
   formatKstYmd,
@@ -19,6 +20,7 @@ import {
   formatShareCount,
   formatShares,
   formatUnit,
+  formatYmdDash,
   normalizeIntradayTimeLabelWithSeconds,
   parseKisInt,
   parseKisNumber,
@@ -171,4 +173,16 @@ test("P8 공용 서식: KST 날짜·시각, 원/주 및 비율 퍼센트의 단�
   assert.equal(formatPercentRatio(0.000146527), "0.01465%");
   assert.equal(formatPrice(0), "0원");
   assert.equal(formatShareCount(3926087), "3,926,087주");
+});
+
+test("공용 formatKstIsoDate 와 formatYmdDash 는 KST 날짜 경계와 YMD 계약을 보존한다", () => {
+  assert.equal(formatKstIsoDate(new Date("2026-08-31T15:05:00Z")), "2026-09-01");
+  assert.equal(formatKstIsoDate(new Date("2026-12-23T14:59:59Z")), "2026-12-23");
+  assert.equal(formatYmdDash("20261223"), "2026-12-23");
+  assert.equal(formatYmdDash("2026-12-23"), "2026-12-23");
+  assert.equal(formatYmdDash(""), "—");
+  assert.equal(formatYmdDash(null), "—");
+  assert.equal(formatYmdDash(undefined, "--"), "--");
+  assert.equal(formatYmdDash("raw", "fallback"), "raw");
+  assert.equal(formatYmdDash("20261223", "fallback"), "2026-12-23");
 });

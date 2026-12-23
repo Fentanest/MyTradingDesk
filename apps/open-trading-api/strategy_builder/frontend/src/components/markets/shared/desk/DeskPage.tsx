@@ -50,7 +50,7 @@
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
 import { usBlueOceanQuoteNotice } from "@/components/markets/shared/us-blueocean-notice";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Bot, Globe2, Moon, Search, Settings, Sun } from "@/generated/frontend-shared/ui/icons";
 import { useDsTheme } from "@/components/board/use-ds-theme";
@@ -105,6 +105,11 @@ import { DeskMobileShell } from "./mobile";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { aftermarketSupportMessage } from "@/lib/api/aftermarket-support";
 import { describeServerMarketStatus } from "@/lib/markets/domestic-market-time";
+import { buildBacktestDeskUrl } from "./desk-backtest-link";
+
+export { buildBacktestDeskUrl } from "./desk-backtest-link";
+
+const subscribeNone = () => () => {};
 
 /**
  * 실제 보드의 패널 구성과 같은 탭.
@@ -153,6 +158,7 @@ export default function DeskPage({
   initialProductType?: DeskProductType;
 }) {
   const [theme, toggleTheme] = useDsTheme();
+  const mounted = useSyncExternalStore(subscribeNone, () => true, () => false);
   const [heroCollapsed, setHeroCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const viewportMode = useViewportMode();
@@ -264,6 +270,13 @@ export default function DeskPage({
    * jstatus 기반 장운영(개장/마감 등) 배너는 구 UI에도 미구현(타입만 존재)이라
    * 이번에 신설하지 않는다 — 스코프 밖.
    */
+  const backtestDeskUrl = buildBacktestDeskUrl({
+    symbol: selected || undefined,
+    market: P.id,
+    theme,
+    envOverride: process.env.NEXT_PUBLIC_BACKTEST_URL,
+    currentLocation: mounted && typeof window !== "undefined" ? window.location : undefined,
+  });
   const isKrDesk = P.id === "kr";
   /* 국장 배지는 서버 세션 권위가 정본이다. 브라우저 시계로 30초마다 장 구분을
    * 다시 계산하지 않는다 — 공휴일·조기폐장에서 브라우저가 정규장이어도 서버가
@@ -345,7 +358,7 @@ export default function DeskPage({
             data-desk-selected-session={session}
             style={{ color: "var(--ds-ink-muted)" }}
           >
-            {selected} · {P.id === "us"
+            <span className="ds-desk-symbol-code">{selected}</span> · {P.id === "us"
               ? `${usExchangeLabel(active?.exchange) ?? "거래소 확인 필요"}${activeSession ? ` · ${activeSession.label}` : ""}`
               : activeSession?.axisLabel ?? P.exchange}
           </span>
@@ -532,6 +545,7 @@ export default function DeskPage({
           <Link href={otherMarketHref} data-testid="desk-other-market" className="ds-btn ds-btn--utility ds-desk-mobile-hide">
             <Globe2 className="ds-icon ds-icon--sm" />{P.id === "kr" ? "미장으로" : "국장으로"}
           </Link>
+          <a data-testid="desk-backtest-link" className="ds-btn ds-btn--utility ds-desk-mobile-hide" target="_blank" rel="noreferrer" href={backtestDeskUrl}>백테스트 ↗</a>
           {/* 투자자 집계는 데스크와 동급 메뉴다 */}
           <Link href="/markets/investor-aggregates" className="ds-btn ds-btn--utility ds-desk-mobile-hide">투자자 집계</Link>
           {/* Search = 사이드바 종목 검색 토글 */}

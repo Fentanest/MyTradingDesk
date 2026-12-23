@@ -40,3 +40,21 @@ test("S4b: provisional 일봉의 요약 타일은 거래량을 잠정으로 표�
   );
   assert.equal(settled.tiles?.at(-1)?.label, '거래량 · 일봉');
 });
+
+test("P3-3 market 가 주어지면 날짜 suffix 에 ET/KST 타임존 라벨을 일관되게 표시한다", () => {
+  const quote = {kind:'snapshot' as const, code:'fixture',price:129,change:7.8,changeRate:6.44,strength:null,tradeTime:'',ts:0,axis:null,tradingDate:'2026-12-23',source:'feed_snapshot',priceDate:'2026-12-22',quotedAt:1,observedAt:1,staleReason:'last_observation',durableAt:1,open:118,high:130,low:117,volume:0};
+  const us = deskSummary({}, 'D', US_PRESENTATION.price, US_PRESENTATION.qty, quote, true, 'us');
+  assert.deepEqual(us.tiles?.map(t => t.label), [
+    '시가 · 2026-12-22 ET', '고가 · 2026-12-22 ET', '저가 · 2026-12-22 ET', '거래량 · 2026-12-22 ET',
+  ]);
+  const krQuote = { ...quote, priceDate: '2026-12-23' };
+  const kr = deskSummary({}, 'D', KR_PRESENTATION.price, KR_PRESENTATION.qty, krQuote, true, 'kr');
+  assert.deepEqual(kr.tiles?.map(t => t.label), [
+    '시가 · 2026-12-23 KST', '고가 · 2026-12-23 KST', '저가 · 2026-12-23 KST', '거래량 · 2026-12-23 KST',
+  ]);
+  // 6-인자 하위 호환: market 미전달 시 기존 라벨 유지.
+  const legacy = deskSummary({}, 'D', KR_PRESENTATION.price, KR_PRESENTATION.qty, krQuote, true);
+  assert.deepEqual(legacy.tiles?.map(t => t.label), [
+    '시가 · 2026-12-23', '고가 · 2026-12-23', '저가 · 2026-12-23', '거래량 · 2026-12-23',
+  ]);
+});

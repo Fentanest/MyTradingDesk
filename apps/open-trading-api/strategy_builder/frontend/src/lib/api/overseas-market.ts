@@ -35,6 +35,8 @@ import {
   type OverseasWatchlistEntry,
 } from "@/lib/overseas-stocks";
 import { formatKstYmd } from "@/lib/markets/shared/desk-format";
+import { toNumber as parseLooseNumber } from "@/lib/number-parse";
+import { normalizeSymbol } from "@/lib/symbol-normalize";
 import {
   decodeEmbeddedSessionAuthority,
   type AuthorityExchange,
@@ -392,18 +394,11 @@ export interface OverseasBreakingNewsResult {
 }
 
 function toNumber(value: unknown) {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : 0;
-  }
-  if (typeof value === "string") {
-    const parsed = Number(value.replace(/,/g, "").trim());
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
+  return parseLooseNumber(value, 0);
 }
 
 function normalizeOverseasSymbol(value: string) {
-  return value.trim().toUpperCase();
+  return normalizeSymbol(value);
 }
 
 export function normalizeLsOverseasQuote(

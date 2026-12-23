@@ -1,3 +1,4 @@
+import { normalizeSymbol } from "@/lib/symbol-normalize";
 export interface OverseasWatchlistEntry {
   symbol: string;
   name: string;
@@ -17,8 +18,9 @@ export function overseasWatchlistKey(entry: Pick<OverseasWatchlistEntry, "symbol
   return `${entry.exchange}|${entry.symbol}`;
 }
 
+
 function normalizeTickerSymbol(value: string) {
-  return value.trim().toUpperCase();
+  return normalizeSymbol(value);
 }
 
 /** 거래소 표기를 해석한다. 빈 값·모르는 값은 NAS 로 추측하지 않고 null("거래소 확인 필요"). */

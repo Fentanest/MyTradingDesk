@@ -23,6 +23,7 @@
  */
 
 import type { ContextPanelMeta } from "@/lib/api/context";
+import { toFiniteNumber } from "@/lib/number-parse";
 import { loadContextPanel } from "./context-panel";
 import type {
   DeskFinancialPeriod,
@@ -65,14 +66,11 @@ const RATIO_META: Record<string, { title: DeskRatioSeriesGroup["title"]; zeroLin
 /* ── 값 파서 ───────────────────────────────────────────────────────────── */
 
 function toNumber(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed || trimmed === "-" || trimmed === "None") return null;
-    const parsed = Number(trimmed.replaceAll(",", ""));
-    return Number.isFinite(parsed) ? parsed : null;
   }
-  return null;
+  return toFiniteNumber(value);
 }
 
 /** KR DART 스냅샷 값 문자열: "633339604000000 KRW (prev: 566942110000000, detail: -)". */

@@ -14,7 +14,7 @@ import type {
 import {
   isMinuteStrategyTimeframe,
   strategyTimeframeLabel,
-} from "@/lib/markets/strategy-timeframes";
+} from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import { riskSourceLabel } from "@/lib/watch-bot/risk";
 import { normalizeWatchBotStocksForEditor } from "@/lib/watch-bot-stocks";
 import { MAX_WATCH_BOT_STOCKS_PER_JOB } from "@/lib/watch-bot/universe-import";

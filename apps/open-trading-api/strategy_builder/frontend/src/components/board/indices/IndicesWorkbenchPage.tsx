@@ -33,7 +33,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useIndicesChartConfig } from "@/hooks/markets/useIndicesChartConfig";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
-import { formatNumber, formatPercent } from "@/generated/frontend-shared/utils/desk-format";
+import { formatNumber, formatPercent, formatYmdDash } from "@/generated/frontend-shared/utils/desk-format";
 import { effectiveIndexIndicators, indexDataNotice, retainIndexChart, indexRanges, indexRangeLabels, indexRangeCount } from "./index-display";
 import "./indices-workbench.css";
 import {
@@ -77,7 +77,7 @@ const fmtCount = (v: number) => formatNumber(v, 3);
 function fmtTime(ts: number): string {
   return new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(ts));
 }
-const fmtDate = (date: string | undefined) => date?.replace(/(\d{4})(\d{2})(\d{2})/, "$1-$2-$3") ?? "—";
+const fmtDate = (date: string | undefined) => formatYmdDash(date, "—");
 
 /* ── 상태 타입 ─────────────────────────────────────────────────────────── */
 
