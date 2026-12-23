@@ -23,6 +23,7 @@ import (
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
@@ -578,11 +579,7 @@ func tossRateInterval(group string, now time.Time) time.Duration {
 	case "MARKET_INFO":
 		return time.Second / 3
 	case "ORDER_INFO":
-		location, err := time.LoadLocation("Asia/Seoul")
-		if err != nil {
-			panic(err)
-		}
-		local := now.In(location)
+		local := now.In(kst.Location())
 		minutes := local.Hour()*60 + local.Minute()
 		if minutes >= 9*60 && minutes < 9*60+10 {
 			return time.Second / 3

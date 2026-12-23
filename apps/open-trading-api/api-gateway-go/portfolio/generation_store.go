@@ -10,11 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const generationManifestFilename = "account-ref-generation-manifest.json"
@@ -467,39 +468,13 @@ func walkRegularFiles(root string, visit func(path, relative string, raw []byte)
 }
 
 func writeExactFile(path string, raw []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".generation-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(mode); err != nil {
-		temporary.Close()
-		return err
-	}
-	if _, err := io.Copy(temporary, bytes.NewReader(raw)); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return err
-	}
-	directory, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        mode,
+		TempPattern: ".generation-*.tmp",
+		SyncDir:     true,
+	})
 }
 
 func writeIndentedJSON(path string, value any, mode os.FileMode) error {

@@ -4,6 +4,8 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 )
 
 // CalculateTWR applies the date-only convention when no intraday NAV exists:
@@ -129,7 +131,7 @@ func flowCoverageReason(current, previous Snapshot) string {
 	}
 	// Dates are the existing broker query's inclusive UTC+9 transaction dates.
 	// Do not promote a successful 35-day request into lifetime flow coverage.
-	location := time.FixedZone("KST", 9*60*60)
+	location := kst.Location()
 	from, e1 := time.ParseInLocation("2006-01-02", coverage.From, location)
 	to, e2 := time.ParseInLocation("2006-01-02", coverage.To, location)
 	if e1 != nil || e2 != nil || from.After(previous.AsOf) || !to.AddDate(0, 0, 1).After(current.AsOf) {

@@ -15,6 +15,7 @@ import (
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 // Market is "kr" or "us". A seven-element scope array is the historical KR
@@ -522,26 +523,11 @@ func (s stopLedger) write(record stopRecord) error {
 	if err != nil || len(raw) > orderguard.MaxResponseBytes {
 		return errors.New("stop record could not be encoded")
 	}
-	file, err := os.CreateTemp(s.root, ".stop-operation-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(raw)
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(file.Name(), s.operationPath(record.Command.OperationID)); err != nil {
-		return err
-	}
-	return syncInputDir(s.root)
+	return atomicfile.WriteFile(s.operationPath(record.Command.OperationID), raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: ".stop-operation-*",
+		SyncDir:     true,
+	})
 }
 
 func (s stopLedger) evidence(value any) (string, error) {

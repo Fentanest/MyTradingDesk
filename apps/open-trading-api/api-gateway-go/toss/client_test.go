@@ -193,3 +193,17 @@ func TestTossSuccessRequiresExactlyOneProviderEnvelope(t *testing.T) {
 		})
 	}
 }
+
+func TestTossRateIntervalWorksWithoutTZData(t *testing.T) {
+	t.Setenv("ZONEINFO", "/nonexistent/tzdata")
+	t.Setenv("TZ", "UTC")
+	// 2026-01-15T00:05:00Z is 09:05 KST, inside the ORDER_INFO open window.
+	open := time.Date(2026, 1, 15, 0, 5, 0, 0, time.UTC)
+	if got := tossRateInterval("ORDER_INFO", open); got != time.Second/3 {
+		t.Fatalf("ORDER_INFO at 09:05 KST = %s, want %s", got, time.Second/3)
+	}
+	closed := time.Date(2026, 1, 15, 0, 10, 0, 0, time.UTC)
+	if got := tossRateInterval("ORDER_INFO", closed); got != time.Second/6 {
+		t.Fatalf("ORDER_INFO at 09:10 KST = %s, want %s", got, time.Second/6)
+	}
+}

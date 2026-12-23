@@ -15,6 +15,8 @@ import (
 	"reflect"
 	"sort"
 	"syscall"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 type CaptureIntent struct {
@@ -245,40 +247,11 @@ func (s *Store) writeIntent(v CaptureIntent) (CaptureResult, error) {
 	return out, nil
 }
 func writeCaptureAtomic(path string, value any) error {
-	dir := filepath.Dir(path)
-	if e := os.MkdirAll(dir, 0750); e != nil {
-		return e
-	}
-	b, e := json.MarshalIndent(value, "", "  ")
-	if e != nil {
-		return e
-	}
-	b = append(b, '\n')
-	f, e := os.CreateTemp(dir, ".capture-*.tmp")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if e = f.Chmod(0640); e != nil {
-		return e
-	}
-	if _, e = f.Write(b); e != nil {
-		return e
-	}
-	if e = f.Sync(); e != nil {
-		return e
-	}
-	if e = f.Close(); e != nil {
-		return e
-	}
-	if e = os.Rename(f.Name(), path); e != nil {
-		return e
-	}
-	d, e := os.Open(dir)
-	if e != nil {
-		return e
-	}
-	defer d.Close()
-	return d.Sync()
+	return atomicfile.WriteJSONIndent(path, value, true, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o640,
+		TempPattern: ".capture-*.tmp",
+		SyncDir:     true,
+	})
 }

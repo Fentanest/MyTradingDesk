@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 
@@ -1098,15 +1099,10 @@ func sanitizeTrendPathSegment(value string) string {
 }
 
 func writeJSONAtomically(path string, payload any) error {
-	raw, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		return err
-	}
-	tempPath := path + ".tmp"
-	if err := os.WriteFile(tempPath, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, path)
+	return atomicfile.WriteJSONIndent(path, payload, false, atomicfile.Options{
+		Mode:        0o644,
+		TempPattern: ".tmp-*",
+	})
 }
 
 func defaultDataRootValue(root string) string {

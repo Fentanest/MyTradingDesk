@@ -23,6 +23,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const (
@@ -276,32 +277,11 @@ func reconcileDigest(raw []byte) string {
 }
 
 func (s *OrderReconcileService) atomicWrite(path string, raw []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err = tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err = tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(name, path); err != nil {
-		return err
-	}
-	return syncInputDir(dir)
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: ".tmp-*",
+		SyncDir:     true,
+	})
 }
 
 func (s *OrderReconcileService) writeObject(dir, key string, v any) error {

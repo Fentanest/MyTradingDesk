@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 type diskToken struct {
@@ -103,27 +105,13 @@ func (c *TokenCache) Reset() error {
 }
 
 func (c *TokenCache) persist() error {
-	payload, err := json.Marshal(c.cached)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(c.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create token cache directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".token-*.tmp") // Created with mode 0600.
-	if err != nil {
-		return fmt.Errorf("create token cache file: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.Write(payload)
-	syncErr := tmp.Sync()
-	closeErr := tmp.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+	if err := atomicfile.WriteJSON(c.path, c.cached, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o700,
+		Mode:        0o600,
+		TempPattern: ".token-*.tmp",
+	}); err != nil {
 		return fmt.Errorf("write token cache: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), c.path); err != nil {
-		return fmt.Errorf("publish token cache: %w", err)
 	}
 	c.pendingWrite = false
 	return nil

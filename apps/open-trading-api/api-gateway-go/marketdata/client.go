@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 	"github.com/redis/go-redis/v9"
 )
@@ -67,7 +68,7 @@ type Quote struct {
 }
 
 // kstZone 은 거래일 판정 기준(Asia/Seoul, 서머타임 없음)이다.
-var kstZone = time.FixedZone("KST", 9*3600)
+var kstZone = kst.Location()
 
 // TodayKST 는 오늘의 KST 거래일 키(YYYYMMDD)다.
 func TodayKST(now time.Time) string { return now.In(kstZone).Format("20060102") }

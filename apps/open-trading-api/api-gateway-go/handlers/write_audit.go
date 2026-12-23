@@ -1,17 +1,17 @@
 package handlers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 // prepareAuditGeneration copies audit/idempotency evidence byte-for-byte. It
@@ -51,40 +51,16 @@ func prepareAuditGeneration(sourceRoot, candidateRoot string) error {
 				return err
 			}
 			destination := filepath.Join(candidateRoot, relative)
-			if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+			if err := atomicfile.WriteFile(destination, raw, atomicfile.Options{
+				MkdirAll:    true,
+				DirMode:     0o750,
+				Mode:        info.Mode().Perm(),
+				TempPattern: ".audit-generation-*.tmp",
+				SyncDir:     true,
+			}); err != nil {
 				return err
 			}
-			temporary, err := os.CreateTemp(filepath.Dir(destination), ".audit-generation-*.tmp")
-			if err != nil {
-				return err
-			}
-			temporaryPath := temporary.Name()
-			defer os.Remove(temporaryPath)
-			if err := temporary.Chmod(info.Mode().Perm()); err != nil {
-				temporary.Close()
-				return err
-			}
-			if _, err := io.Copy(temporary, bytes.NewReader(raw)); err != nil {
-				temporary.Close()
-				return err
-			}
-			if err := temporary.Sync(); err != nil {
-				temporary.Close()
-				return err
-			}
-			if err := temporary.Close(); err != nil {
-				return err
-			}
-			if err := os.Rename(temporaryPath, destination); err != nil {
-				return err
-			}
-			directory, err := os.Open(filepath.Dir(destination))
-			if err != nil {
-				return err
-			}
-			err = directory.Sync()
-			_ = directory.Close()
-			return err
+			return nil
 		}); err != nil {
 			return err
 		}

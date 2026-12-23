@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const (
@@ -69,27 +70,17 @@ func loadChartCachePolicy(path string) (chartCachePolicy, error) {
 }
 
 func saveChartCachePolicy(path string, policy chartCachePolicy) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".chart-cache-policy-*")
+	raw, err := json.Marshal(policy)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(policy)
-	if err == nil {
-		err = file.Sync()
-	}
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(file.Name(), path)
+	raw = append(raw, '\n')
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o600,
+		TempPattern: ".chart-cache-policy-*",
+	})
 }
 
 func RegisterChartCache(api fiber.Router, d *Deps) {

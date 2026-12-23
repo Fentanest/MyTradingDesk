@@ -22,6 +22,7 @@ import (
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
@@ -62,7 +63,7 @@ func (c *Client) accountInterval() time.Duration {
 	return time.Second
 }
 
-var tokenExpiryZone = time.FixedZone("KST", 9*3600)
+var tokenExpiryZone = kst.Location()
 
 type tokenResponse struct {
 	Token       string `json:"token"`
@@ -662,7 +663,7 @@ func (c *Client) n18Gate(ctx context.Context, path, tr string, body map[string]a
 		return err
 	}
 	// The policy window ending at 20:00 does not revive the abolished 62 code.
-	if path == "/api/dostk/ordr" && tr != "kt10003" && body["trde_tp"] == "62" && c.OrderGuard.Now().In(time.FixedZone("KST", 9*3600)).Format("2006-01-02") >= "2026-09-14" {
+	if path == "/api/dostk/ordr" && tr != "kt10003" && body["trde_tp"] == "62" && c.OrderGuard.Now().In(kst.Location()).Format("2006-01-02") >= "2026-09-14" {
 		return orderguard.Invalid()
 	}
 	return nil

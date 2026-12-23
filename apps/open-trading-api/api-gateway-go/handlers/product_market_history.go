@@ -84,7 +84,7 @@ func (r *historicalProductMarketReader) Read(ctx context.Context, request Produc
 	if err != nil {
 		return ProductMarketDataEnvelope{}, err
 	}
-	now := time.Now().In(time.FixedZone("KST", 9*60*60))
+	now := time.Now().In(kstZone)
 	query, from, to, limit, err := productHistoryQuery(request, now)
 	if err != nil {
 		return ProductMarketDataEnvelope{}, err
@@ -178,12 +178,12 @@ func historicalProductTimeframe(operation, requested string) (string, error) {
 
 func productHistoryBound(value string, intraday, end bool) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, value); err == nil {
-		return t.In(time.FixedZone("KST", 9*60*60)), nil
+		return t.In(kstZone), nil
 	}
 	for _, layout := range []string{"20060102", "2006-01-02"} {
 		zone := time.UTC
 		if intraday {
-			zone = time.FixedZone("KST", 9*60*60)
+			zone = kstZone
 		}
 		if t, err := time.ParseInLocation(layout, value, zone); err == nil {
 			if intraday && end {
@@ -249,7 +249,7 @@ func productHistoryQuery(request ProductMarketDataRequest, now time.Time) (map[s
 	if request.Product == "bond_yield_indicator" {
 		// before is inclusive. Include the provider's timestamp anywhere on the
 		// requested KST date; returned dates still encode UTC midnight.
-		before := time.Date(end.Year(), end.Month(), end.Day(), 23, 59, 59, 0, time.FixedZone("KST", 9*60*60)).Format(time.RFC3339)
+		before := time.Date(end.Year(), end.Month(), end.Day(), 23, 59, 59, 0, kstZone).Format(time.RFC3339)
 		return map[string]string{"count": strconv.Itoa(limit), "before": before}, from, end.Unix(), limit, nil
 	}
 	q := map[string]string{"FID_INPUT_ISCD": request.Symbol}
@@ -290,7 +290,7 @@ func normalizeKISProductHistory(request ProductMarketDataRequest, timeframe stri
 		volume := "acml_vol"
 		if timeframe == "1m" {
 			volume = "cntg_vol"
-			stamp, err = time.ParseInLocation("20060102150405", mapString(row, "stck_bsop_date")+mapString(row, "stck_cntg_hour"), time.FixedZone("KST", 9*60*60))
+			stamp, err = time.ParseInLocation("20060102150405", mapString(row, "stck_bsop_date")+mapString(row, "stck_cntg_hour"), kstZone)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("invalid KIS chart timestamp at row %d", i)
@@ -336,7 +336,7 @@ func normalizeTossProductHistory(doc map[string]any) (*NormalizedChartPayload, e
 			return nil, fmt.Errorf("invalid Toss chart timestamp at row %d", i)
 		}
 		// Match candle_store::normalize_daily_ts: the KST calendar date at UTC midnight.
-		date := stamp.In(time.FixedZone("KST", 9*60*60))
+		date := stamp.In(kstZone)
 		stamp = time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC)
 		close := marketDecimal(row["closePrice"])
 		if close == "" {
