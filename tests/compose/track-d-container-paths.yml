@@ -5,8 +5,8 @@ services:
   tradingagents-web:
     image: mytradingdesk-track-d-path-audit-tradingagents:local
     build:
-      context: ./apps/tradingagents
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/tradingagents/Dockerfile
       args:
         VCS_REF: track-d-path-audit
     environment:

@@ -7,9 +7,10 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /build
+COPY apps/py-shared /build/apps/py-shared
 COPY apps/tradingagents /build/apps/tradingagents
 COPY apps/context-service /build/apps/context-service
-RUN pip install --no-cache-dir /build/apps/tradingagents /build/apps/context-service
+RUN pip install --no-cache-dir /build/apps/py-shared /build/apps/tradingagents /build/apps/context-service
 
 FROM python:3.14-slim
 

@@ -23,6 +23,14 @@ except ImportError:
 # Web/CLI credentials are mounted in separate owner directories and loaded once. The old
 # runtime_env.json replay was rejected because an API/CLI request could make a
 # plaintext credential survive process restarts.
+import importlib.util
+import sys
+from pathlib import Path
+
+if importlib.util.find_spec("mtd_shared") is None:
+    _py_shared = Path(__file__).resolve().parents[2] / "py-shared"
+    if (_py_shared / "mtd_shared").is_dir():
+        sys.path.insert(0, str(_py_shared))
 from .secret_files import load_owner_secret_files
 
 load_owner_secret_files()

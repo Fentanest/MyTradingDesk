@@ -84,6 +84,11 @@ run_python_suite() (
 	mkdir -p "$source_dir/$app_dir" || return
 	tar -C "$ROOT/$app_dir" --exclude='.env*' --exclude='data' -cf - . |
 	    tar -C "$source_dir/$app_dir" -xf - || return
+	if [[ -d "$ROOT/apps/py-shared" ]]; then
+		mkdir -p "$source_dir/apps/py-shared" || return
+		tar -C "$ROOT/apps/py-shared" --exclude='.env*' --exclude='data' -cf - . |
+		    tar -C "$source_dir/apps/py-shared" -xf - || return
+	fi
 	if [[ "$app" == context-service ]]; then
 		# These tests resolve shared tracked fixtures from the repository layout.
 		local fixture
