@@ -1,4 +1,5 @@
 import { apiGet } from "./client";
+import { abortError, onAbort as onAbortSignal } from "@/lib/abort-signal";
 import { registerWebSessionCache } from "./web-session";
 
 /**
@@ -168,12 +169,6 @@ function productInfoKey(market: "kr" | "us", symbol: string, options: ProductInf
   return `${market}:${symbol}:${options.productType ?? ""}`;
 }
 
-function abortError(): Error {
-  return typeof DOMException !== "undefined"
-    ? new DOMException("요청이 취소되었습니다", "AbortError")
-    : Object.assign(new Error("요청이 취소되었습니다"), { name: "AbortError" });
-}
-
 function requestDeskProductInfo(
   market: "kr" | "us",
   symbol: string,
@@ -238,13 +233,13 @@ function consumeSharedProductInfo(
     return Promise.reject(abortError());
   }
   return new Promise<DeskProductInfo>((resolve, reject) => {
+    let cleanup = () => {};
     const onAbort = () => {
       cleanup();
       release();
       reject(abortError());
     };
-    const cleanup = () => signal.removeEventListener("abort", onAbort);
-    signal.addEventListener("abort", onAbort, { once: true });
+    cleanup = onAbortSignal(signal, onAbort);
     entry.promise.then(
       (product) => {
         if (released) return;

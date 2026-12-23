@@ -477,9 +477,9 @@ export function DeskQuoteTiles({
 }) {
   if (!tiles?.length) {
     return (
-      <div className="ds-grid-4">
+      <div className="ds-grid-4 ds-desk-kpi-grid">
         {Array.from({ length: 4 }, (_, i) => (
-          <div key={i} className="ds-card" style={{ padding: "var(--ds-space-sm) var(--ds-space-md)" }}>
+          <div key={i} className="ds-card ds-desk-kpi-card" style={{ padding: "var(--ds-space-sm) var(--ds-space-md)" }}>
             <div className="ds-stat">
               {status.phase === "pending" ? (
                 <>
@@ -489,7 +489,7 @@ export function DeskQuoteTiles({
               ) : (
                 <>
                   <span className="ds-stat-label">{["시가", "고가", "저가", "거래량"][i]}</span>
-                  <span className="ds-data-lg" style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}>―</span>
+                  <span className="ds-data-lg ds-desk-kpi-value" style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}>―</span>
                 </>
               )}
             </div>
@@ -499,12 +499,12 @@ export function DeskQuoteTiles({
     );
   }
   return (
-    <div className="ds-grid-4">
+    <div className="ds-grid-4 ds-desk-kpi-grid">
       {tiles.map((t) => (
-        <div key={t.label} className="ds-card" style={{ padding: "var(--ds-space-sm) var(--ds-space-md)" }}>
+        <div key={t.label} className="ds-card ds-desk-kpi-card" style={{ padding: "var(--ds-space-sm) var(--ds-space-md)" }}>
           <div className="ds-stat">
             <span className="ds-stat-label">{t.label}</span>
-            <span className={`ds-data-lg ${t.tone ?? ""}`} style={{ fontWeight: 700 }}>{t.value}</span>
+            <span className={`ds-data-lg ds-desk-kpi-value ${t.tone ?? ""}`} style={{ fontWeight: 700 }}>{t.value}</span>
           </div>
         </div>
       ))}

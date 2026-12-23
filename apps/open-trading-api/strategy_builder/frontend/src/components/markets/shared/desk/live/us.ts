@@ -147,9 +147,7 @@ function usDisplayName(symbol: string, name: string): string {
   return names[normalizeSymbol(symbol)] ?? name;
 }
 
-function normalizeSymbol(value: string) {
-  return value.trim().toUpperCase();
-}
+import { normalizeSymbol } from "@/lib/symbol-normalize";
 
 /* ── 구독 종목 캐시(5분) ───────────────────────────────────────────────── */
 const listLoader = createUsListLoader(async (signal) => {

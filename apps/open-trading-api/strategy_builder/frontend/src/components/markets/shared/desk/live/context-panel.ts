@@ -36,6 +36,7 @@ import {
 } from "@/lib/api/context";
 import { STOCK_INFO_HTTP_TIMEOUT_MS, withDeskRequestTimeout, waitForDeskRequest } from "./request-timeout";
 import { registerWebSessionCache } from "@/lib/api/web-session";
+import { abortError, onAbort as onAbortSignal } from "@/lib/abort-signal";
 
 export type ContextMarket = "kr" | "us";
 
@@ -149,11 +150,6 @@ function releasePanelSlot() {
   else panelInflight -= 1;
 }
 
-/** 취소 사유 — `AbortError` 이름을 맞춰 호출자가 일반 실패와 구분할 수 있게 한다. */
-function abortError(): Error {
-  return Object.assign(new Error("요청이 취소되었습니다"), { name: "AbortError" });
-}
-
 async function requestPanel(params: {
   market: ContextMarket;
   ticker: string;
@@ -236,8 +232,7 @@ function attachWaiter(
     if (panelCache.get(key) === entry) panelCache.delete(key);
     entry.controller.abort();
   };
-  signal.addEventListener("abort", onAbort, { once: true });
-  const detach = () => signal.removeEventListener("abort", onAbort);
+  const detach = onAbortSignal(signal, onAbort);
   entry.promise.then(detach, detach);
   return waitForDeskRequest(entry.promise, signal);
 }

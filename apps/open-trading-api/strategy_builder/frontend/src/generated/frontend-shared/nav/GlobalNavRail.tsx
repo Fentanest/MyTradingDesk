@@ -34,6 +34,7 @@ import {
   Users,
 } from "../ui/icons";
 import type { MarketId, ThemeName } from "../design/tokens";
+import { getDsThemeSnapshot } from "../hooks/use-ds-theme";
 import {
   GLOBAL_NAVIGATION,
   backtestUrl,
@@ -62,10 +63,13 @@ const subscribeNone = () => () => {};
 
 export const GlobalNavRail = memo(function GlobalNavRail({
   current,
+  theme,
   onNavigate,
   footer,
 }: {
   current: GlobalNavigationId;
+  /** 현재 테마가 바뀌면 백테스트 교차 링크의 ?theme= 쿼리도 즉시 갱신한다. */
+  theme?: ThemeName;
   /** 열린 상세 시트의 history 표식을 목적지로 교체한 뒤 이동한다. */
   onNavigate?: (navigate: () => void) => void;
   /** 레일 끝 고정 영역. 셸이 모듈 상수로 넘긴다. */
@@ -136,13 +140,27 @@ export const GlobalNavRail = memo(function GlobalNavRail({
           const Icon = ICONS[item.icon];
           const active = item.id === current;
           // 백테스트 주소는 브라우저 호스트에서 유도하므로 hydration 전엔 서버와 같은 값을 쓴다.
-          const href = item.id === "backtest" ? backtestUrl(mounted) : item.path;
+          // 마운트 후에는 현재 테마를 ?theme= 로 전달해 BT 첫 화면 테마를 맞춘다.
+          const resolvedTheme = theme ?? getDsThemeSnapshot();
+          const href =
+            item.id === "backtest"
+              ? backtestUrl(
+                  mounted,
+                  mounted ? { query: { theme: resolvedTheme } } : undefined,
+                )
+              : item.path;
           return (
             <a
               key={item.id}
               href={href}
               ref={active ? revealActiveOnMobile : undefined}
-              onClick={(event) => handleNavigation(event, href)}
+              onClick={(event) => {
+                const targetHref =
+                  item.id === "backtest"
+                    ? backtestUrl(true, { query: { theme: getDsThemeSnapshot() } })
+                    : href;
+                handleNavigation(event, targetHref);
+              }}
               className={`ds-global-rail-link${active ? " is-active" : ""}${item.danger ? " is-danger" : ""}`}
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
@@ -182,7 +200,7 @@ export function GlobalNavFrame({
       data-theme={theme}
       data-market={market}
     >
-      <GlobalNavRail current={current} onNavigate={onNavigate} footer={footer} />
+      <GlobalNavRail current={current} theme={theme} onNavigate={onNavigate} footer={footer} />
       <div className="ds-global-content" data-testid="global-nav-content">
         {children}
       </div>

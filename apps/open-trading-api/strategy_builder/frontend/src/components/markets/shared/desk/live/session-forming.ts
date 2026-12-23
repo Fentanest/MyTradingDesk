@@ -10,7 +10,7 @@ import { sessionFormingNow, type SessionForming } from "@/lib/api/session-formin
 import type { DeskCandle } from "../types";
 import type { DeskSessionFormingBar } from "./types";
 
-const normalizeSymbol = (value: string) => value.trim().toUpperCase();
+import { normalizeSymbol } from "@/lib/symbol-normalize";
 
 /** Server envelope -> desk display object. null = F not requested (non-D). */
 export function sessionFormingFromServer(

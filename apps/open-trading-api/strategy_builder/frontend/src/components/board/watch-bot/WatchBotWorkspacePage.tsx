@@ -1,10 +1,11 @@
 "use client";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
+import { WatchBotMetric as BaseMetric } from "./WatchBotMetric";
 
 import Link from "next/link";
 import { Dialog } from "./WatchBotDialog";
 import { systemStateLabel } from "@/components/system/status-display";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import {
   Loader2,
   Pause,
@@ -51,6 +52,10 @@ import { useWatchBotNotifications } from "./useWatchBotNotifications";
 import { watchBotErrorText, watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
+
+function Metric(props: Omit<ComponentProps<typeof BaseMetric>, "size">) {
+  return <BaseMetric {...props} size="lg" />;
+}
 
 const STATUS_LABEL: Record<string, string> = {
   running: "실행 중",
@@ -112,27 +117,7 @@ function MiniEquity({ points }: { points?: WatchBotEquityTailPoint[] }) {
   );
 }
 
-function Metric({
-  label,
-  value,
-  toneColor,
-  hint,
-}: {
-  label: string;
-  value: string;
-  toneColor?: string;
-  hint?: string;
-}) {
-  return (
-    <div className="ds-stat">
-      <span className="ds-stat-label">{label}</span>
-      <strong className="ds-data-lg" style={{ color: toneColor }}>
-        {value}
-      </strong>
-      {hint ? <span className="ds-caption">{hint}</span> : null}
-    </div>
-  );
-}
+
 
 
 export function LivePromotion({

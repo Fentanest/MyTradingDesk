@@ -9,7 +9,7 @@ import type {
   OverseasIntradayPoint,
   OverseasOrderbookLevel,
 } from "@/lib/api/overseas-market";
-import { dailyDateUtcMidnightEpochMilliseconds } from "@/lib/markets/shared/desk-format";
+import { dailyDateUtcMidnightEpochMilliseconds, formatYmdDash } from "@/lib/markets/shared/desk-format";
 
 import {
   US_SESSION_TIMEZONE,
@@ -507,6 +507,7 @@ export function formatYmd(value: string) {
   if (value.length !== 8) {
     return value || "--";
   }
+  if (/^\d{8}$/.test(value)) return formatYmdDash(value, value);
   return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}`;
 }
 

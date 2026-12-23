@@ -59,19 +59,23 @@
 
   <script>
     // services.ts 와 같은 목록. 저쪽을 고치면 여기도 고친다.
+    var initialTheme = "light";
+    try { if (localStorage.getItem("ds-theme") === "dark") initialTheme = "dark"; } catch (e) { /* 저장소 차단: 밝은 테마 */ }
     var SERVICES = [
       { path: "/trading/builder", label: "전략 가져오기", desc: "백테스트에서 만든 전략 YAML 가져오기" },
       { path: "/trading", label: "시세 · 주문 데스크", desc: "국내 주식/미국 주식 실시간 시세, 호가, 주문" },
       { path: "/trading/markets/agents", label: "AI 분석", desc: "여러 AI 분석가의 종목 분석과 보고서" },
       { path: "/trading/watch-bot", label: "워치봇 (모의)", desc: "자동매매 감시 워크스페이스 — 모의 주문" },
-      { path: window.location.protocol + "//" + window.location.hostname + ":8081/backtest/", label: "백테스트", desc: "과거 시세로 전략 성과 검증" },
+      { id: "backtest", path: window.location.protocol + "//" + window.location.hostname + ":8081/backtest/?theme=" + initialTheme, label: "백테스트", desc: "과거 시세로 전략 성과 검증" },
       { path: "/watch-live", label: "워치봇 (실전)", desc: "자동매매 감시 워크스페이스 — 실주문", danger: true }
     ];
 
     var grid = document.getElementById("grid");
+    var backtestCard = null;
     SERVICES.forEach(function (s) {
       var a = document.createElement("a");
       a.href = s.path;
+      if (s.id === "backtest") backtestCard = a;
       a.className = "lp-card" + (s.danger ? " lp-card--danger" : "");
       var badge = s.danger
         ? '<span class="ds-badge ds-badge--down">실주문</span>'
@@ -92,6 +96,9 @@
       document.documentElement.setAttribute("data-theme", theme);
       document.documentElement.style.colorScheme = theme;
       btn.textContent = theme === "light" ? "다크" : "라이트";
+      if (backtestCard) {
+        backtestCard.href = window.location.protocol + "//" + window.location.hostname + ":8081/backtest/?theme=" + theme;
+      }
     }
     var saved = null;
     try { saved = localStorage.getItem("ds-theme"); } catch (e) { /* 저장소 차단: 밝은 테마 */ }

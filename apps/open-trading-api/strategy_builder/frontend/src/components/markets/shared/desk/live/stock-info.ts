@@ -46,7 +46,8 @@
 import { koreanOnlyText } from "@/lib/api/client";
 import type { ContextPanelMeta, ContextPanelResponse } from "@/lib/api/context";
 import { getDeskProductInfo, type DeskProductInfo } from "@/lib/api/product-info";
-import { formatKrw } from "@/lib/markets/shared/desk-format";
+import { formatKrw, formatYmdDash } from "@/lib/markets/shared/desk-format";
+import { toFiniteNumber } from "@/lib/number-parse";
 import type { DeskStockInfo } from "../types";
 import {
   CONTEXT_PANEL_LABELS,
@@ -66,10 +67,7 @@ type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[nu
 /* ── 숫자 포맷 ─────────────────────────────────────────────────────────── */
 
 function toNumber(raw: unknown): number | null {
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
-  if (typeof raw !== "string") return null;
-  const n = Number(raw.replace(/[,\s]/g, ""));
-  return Number.isFinite(n) ? n : null;
+  return toFiniteNumber(raw, { stripWhitespace: true });
 }
 
 /** 백만원 단위 값 → `97조 1,467억`. 재무 요약 칸이 좁아 조/억 2단으로 접는다. */
@@ -103,8 +101,7 @@ function formatUsdRaw(value: number): string {
 }
 
 function formatDate8(raw: string): string {
-  const m = /^(\d{4})(\d{2})(\d{2})$/.exec(raw.trim());
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : raw;
+  return formatYmdDash(raw, raw);
 }
 
 /* ── 1) 기업 개요 ──────────────────────────────────────────────────────── */

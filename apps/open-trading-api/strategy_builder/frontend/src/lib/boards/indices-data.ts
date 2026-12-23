@@ -18,6 +18,7 @@ import { IndexSeriesUnavailable, IndexDataError, dataError, dateEpoch, domesticD
 export type { IndexChartPoint } from "./index-series";
 
 import { usSessionAt } from "@/components/markets/shared/us-session";
+import { toFiniteNumber } from "@/lib/number-parse";
 
 export const TILE_REFRESH_MS = 15_000;
 export const OVERSEAS_TILE_REFRESH_MS = 60_000;
@@ -316,14 +317,7 @@ function asRecord(value: unknown): Row | null {
 }
 
 function toNumber(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string") {
-    const trimmed = value.trim().replaceAll(",", "");
-    if (!trimmed) return null;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
+  return toFiniteNumber(value);
 }
 
 function unwrapEnvelopeData(response: GeneratedApiEnvelope): Row | null {

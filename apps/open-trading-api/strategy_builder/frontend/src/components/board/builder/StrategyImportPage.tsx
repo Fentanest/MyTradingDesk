@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { Eye, EyeOff, FileText, Trash2, Upload } from "@/generated/frontend-shared/ui/icons";
-import { backtestUrl } from "@/generated/frontend-shared/nav/services";
+import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
+import { decodeStrategyHandoffHash, resolvePeerServiceUrl, type PeerLocationLike } from "@/generated/frontend-shared/utils/service-links";
 import { strategyImportError, type StrategyImportError } from "@/generated/frontend-shared/strategy/importError";
 import { builderYamlErrorText } from "@/lib/builder/yamlImporter";
 import { checkStrategyImport } from "@/lib/builder/importCheck";
@@ -59,6 +60,53 @@ export function ImportedStrategyCard({
   </article>;
 }
 
+const subscribeNone = () => () => {};
+
+export function buildBacktestEditorUrl(
+  theme: ThemeName,
+  envOverride?: string,
+  currentLocation?: PeerLocationLike | null,
+): string {
+  return resolvePeerServiceUrl({
+    target: "backtest",
+    path: "/backtest/strategies",
+    query: { theme },
+    envOverride,
+    currentLocation: currentLocation ?? null,
+  });
+}
+
+export type StrategyHandoffState =
+  | { kind: "none" }
+  | { kind: "invalid"; error: string }
+  | { kind: "yaml"; yaml: string };
+
+export function resolveStrategyHandoffHash(hash: string): StrategyHandoffState {
+  const decoded = decodeStrategyHandoffHash(hash);
+  if (decoded === null) return { kind: "none" };
+  if (!decoded.ok) return { kind: "invalid", error: decoded.error };
+  return { kind: "yaml", yaml: decoded.yaml };
+}
+
+function clearStrategyHandoffHash(): void {
+  if (typeof window === "undefined") return;
+  const hash = window.location.hash;
+  if (!hash) return;
+  const body = hash.replace(/^#/, "");
+  const parts = body.split("&");
+  const remaining = parts.filter((part) => {
+    const key = part.split("=", 1)[0];
+    return key !== "bt_yaml" && key !== "bt_import_yaml";
+  });
+  if (remaining.length === parts.length) return;
+  const next = `${window.location.pathname}${window.location.search}${remaining.length ? `#${remaining.join("&")}` : ""}`;
+  try {
+    window.history?.replaceState?.(window.history.state ?? null, "", next);
+  } catch {
+    // URL 정리 실패는 가져오기 흐름을 막지 않는다.
+  }
+}
+
 export function StrategyImportPage() {
   const [theme, toggleTheme] = useDsTheme();
   const [source, setSource] = useState("");
@@ -77,8 +125,14 @@ export function StrategyImportPage() {
   const checkAbortRef = useRef<AbortController | null>(null);
   const [replacement, setReplacement] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const editorUrl = process.env.NEXT_PUBLIC_BACKTEST_URL ? backtestUrl(false) : undefined;
+  const mounted = useSyncExternalStore(subscribeNone, () => true, () => false);
+  const editorUrl = buildBacktestEditorUrl(
+    theme,
+    process.env.NEXT_PUBLIC_BACKTEST_URL,
+    mounted && typeof window !== "undefined" ? window.location : undefined,
+  );
   const locked = busy || checking || Boolean(deletingId);
+  const handoffHandledRef = useRef(false);
   useEffect(() => () => { checkAbortRef.current?.abort(); }, []);
   useEffect(() => {
     let cancelled = false;
@@ -117,16 +171,18 @@ export function StrategyImportPage() {
     if (locked) return;
     void acceptFile(event.dataTransfer.files?.[0]);
   }
-  async function check() {
+  async function check(yamlOverride?: string) {
     cancelCheck();
     const seq = checkSeqRef.current;
     const controller = new AbortController();
     checkAbortRef.current = controller;
+    const handoff = typeof yamlOverride === "string";
     setChecked(null); setError(null); setNotice(""); setChecking(true);
     try {
-      const result = await checkStrategyImport(source, controller.signal);
+      const result = await checkStrategyImport(handoff ? yamlOverride : source, controller.signal);
       if (seq !== checkSeqRef.current) return;
       setChecked(result);
+      if (handoff) setNotice("백테스트에서 전달된 전략을 자동으로 검사했습니다. 내용을 확인한 뒤 전략 가져오기를 눌러주세요.");
     } catch (err) {
       if (seq !== checkSeqRef.current) return;
       const message = err instanceof Error ? err.message : "";
@@ -136,6 +192,26 @@ export function StrategyImportPage() {
       if (seq === checkSeqRef.current) { setChecking(false); checkAbortRef.current = null; }
     }
   }
+  useEffect(() => {
+    if (handoffHandledRef.current) return;
+    handoffHandledRef.current = true;
+    if (typeof window === "undefined" || !window.location.hash) return;
+    const handoff = resolveStrategyHandoffHash(window.location.hash);
+    if (handoff.kind === "none") return;
+    if (handoff.kind === "invalid") {
+      setError({ message: handoff.error });
+      setNotice("");
+      setChecked(null);
+      clearStrategyHandoffHash();
+      return;
+    }
+    setSource(handoff.yaml);
+    setChecked(null);
+    setError(null);
+    void check(handoff.yaml);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function receive() {
     if (!checked || busy) return;
     setBusy(true); setError(null); setNotice("");
@@ -145,6 +221,7 @@ export function StrategyImportPage() {
       const stored = await loadConfirmedStrategies();
       setItems(stored); setConfirmed(true);
       setNotice("가져오기 완료 · 보관된 전략을 확인했습니다.");
+      clearStrategyHandoffHash();
       setChecked(null); setReplacement("");
     } catch (err) {
       setError({ message: screenText(err instanceof Error ? err.message : "", "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요.") });
@@ -183,7 +260,7 @@ export function StrategyImportPage() {
     <section className="ds-card ds-stack" style={{ padding: 24, gap: 16 }}>
       <h1 className="ds-prose-h2">전략 가져오기</h1>
       <p>전략 작성과 수정은 백테스트에서 합니다. 완성한 YAML을 가져온 뒤 워치봇에서 실행값을 설정해주세요.</p>
-      {editorUrl ? <div className="ds-builder-import-actions"><a className="ds-btn ds-btn--secondary" href={editorUrl} target="_blank" rel="noreferrer">백테스트 전략 편집기 열기</a></div> : <p>백테스트 주소를 설정하면 전략 편집기로 연결할 수 있습니다.</p>}
+      <div className="ds-builder-import-actions"><a className="ds-btn ds-btn--secondary" href={editorUrl} target="_blank" rel="noreferrer">백테스트 전략 편집기 열기</a></div>
       <div className="ds-field">
         <span className="ds-label">YAML 파일</span>
         <div
@@ -220,7 +297,7 @@ export function StrategyImportPage() {
       </div>
       <label className="ds-field">YAML 붙여넣기<textarea className="ds-input" aria-label="YAML 붙여넣기" value={source} disabled={locked} onChange={event => changeSource(event.target.value)} rows={10} spellCheck={false} style={{ width: "100%", minWidth: 0, padding: 12, fontFamily: "monospace", background: "var(--ds-surface)", color: "var(--ds-ink)", border: "1px solid var(--ds-hairline-strong)", borderRadius: 8 }} /></label>
       <div className="ds-builder-import-actions">
-        <button className="ds-btn ds-btn--primary" disabled={!source.trim() || locked} onClick={check}>YAML 검사</button>
+        <button className="ds-btn ds-btn--primary" disabled={!source.trim() || locked} onClick={() => void check()}>YAML 검사</button>
       </div>
       {error && <div role="alert" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
         <p>{error.message}</p>

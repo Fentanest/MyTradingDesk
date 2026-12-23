@@ -3,6 +3,10 @@
 import { screenText } from "@/lib/api/client";
 import { useState, useCallback, useEffect } from "react";
 import {
+  STRATEGY_TIMEFRAME_OPTIONS,
+  normalizeStrategyTimeframe,
+} from "@/generated/frontend-shared/strategy/strategy-timeframes";
+import {
   listStrategies,
   listStrategyTemplates,
   executeStrategy,
@@ -37,31 +41,14 @@ interface UseStrategyExecutorResult {
   clearSignals: () => void;
 }
 
-function normalizeStrategyTimeframe(
+function resolveRecommendedTimeframe(
   timeframe: string | undefined,
 ): CanonicalStrategyTimeframe | undefined {
   if (!timeframe) return undefined;
-  const canonicalValues: CanonicalStrategyTimeframe[] = [
-    "1m",
-    "3m",
-    "5m",
-    "10m",
-    "15m",
-    "30m",
-    "60m",
-    "120m",
-    "240m",
-    "1d",
-    "1w",
-    "1mo",
-    "1y",
-  ];
-
-  if (canonicalValues.includes(timeframe as CanonicalStrategyTimeframe)) {
-    return timeframe as CanonicalStrategyTimeframe;
+  if (timeframe !== "daily" && !STRATEGY_TIMEFRAME_OPTIONS.some((option) => option.value === timeframe)) {
+    return undefined;
   }
-  if (timeframe === "daily") return "1d";
-  return undefined;
+  return normalizeStrategyTimeframe(timeframe);
 }
 
 export function useStrategyExecutor(): UseStrategyExecutorResult {
@@ -114,8 +101,8 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
             category: templateMeta.category || strategy.category,
             tags: templateMeta.tags || [],
             recommended_timeframe:
-              normalizeStrategyTimeframe(templateMeta.recommended_timeframe) ??
-              normalizeStrategyTimeframe(strategy.recommended_timeframe),
+              resolveRecommendedTimeframe(templateMeta.recommended_timeframe) ??
+              resolveRecommendedTimeframe(strategy.recommended_timeframe),
             watchbot_defaults:
               templateMeta.watchbot_defaults || strategy.watchbot_defaults,
             risk_defaults: templateMeta.risk_defaults || strategy.risk_defaults,

@@ -7,20 +7,20 @@
  * 마지막 unavailable 응답과 사유는 그대로 화면에 전달한다.
  */
 
+import { abortError, onAbort as onAbortSignal } from "@/lib/abort-signal";
+
+
 type FundamentalsAwareEnvelope = {
   status: string;
   data?: { fundamentals_unavailable?: boolean };
 };
+
 
 type RetryOptions = {
   delays?: readonly number[];
   signal?: AbortSignal;
   wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
 };
-
-function abortError(): Error {
-  return Object.assign(new Error("요청이 취소되었습니다"), { name: "AbortError" });
-}
 
 async function waitForBackoff(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw abortError();
@@ -30,10 +30,8 @@ async function waitForBackoff(delayMs: number, signal?: AbortSignal): Promise<vo
       clearTimeout(timer);
       reject(abortError());
     };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (signal) {
-      setTimeout(() => signal.removeEventListener("abort", onAbort), delayMs);
-    }
+    const detach = onAbortSignal(signal, onAbort);
+    if (signal) setTimeout(detach, delayMs);
   });
 }
 

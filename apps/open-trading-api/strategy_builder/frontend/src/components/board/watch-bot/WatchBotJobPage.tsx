@@ -1,5 +1,6 @@
 "use client";
 import { WatchBotBrokerStopProtection } from "./WatchBotBrokerStopProtection";
+import { WatchBotMetric as Metric } from "./WatchBotMetric";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { formatCycleLatencyMs, watchBotErrorText, watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
@@ -65,23 +66,6 @@ type PendingDryAction = {
   label: string;
 };
 
-function Metric({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div className="ds-stat">
-      <span className="ds-stat-label">{label}</span>
-      <strong className="ds-data-md">{value}</strong>
-      {hint ? <span className="ds-caption">{hint}</span> : null}
-    </div>
-  );
-}
 
 function Overview({
   job,

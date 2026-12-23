@@ -17,6 +17,7 @@
  */
 
 import { screenText } from "@/lib/api/client";
+import { formatYmdDash } from "@/lib/markets/shared/desk-format";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface LiveBoardState<T> {
@@ -230,9 +231,7 @@ export function formatSyncTime(at: Date | null): string {
 
 /** "20260731" / "2026-07-31" → "2026-07-31". 형식이 다르면 원문 유지. */
 export function formatYmd(v: string | null | undefined): string {
-  if (!v) return "—";
-  if (/^\d{8}$/.test(v)) return `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`;
-  return v;
+  return formatYmdDash(v);
 }
 
 /** "20260731" → "07-31" (브리핑 접수일 열처럼 짧게). */

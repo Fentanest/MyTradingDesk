@@ -1,10 +1,8 @@
 import { apiGet, getStoredTradeMode, getStoredUserId, getWsBase } from "./client";
+import { safeRandomUUID } from "@/lib/random-uuid";
 
 function createRealtimeClientId() {
-  if (typeof globalThis !== "undefined" && globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") {
-    return globalThis.crypto.randomUUID();
-  }
-  return `rt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `rt-${safeRandomUUID()}`;
 }
 
 export interface RealtimeMessage {
