@@ -157,6 +157,32 @@ export function runStrategyHandoffEffect(
   return "yaml";
 }
 
+export function StrategyImportWarnings({ warnings }: { warnings: readonly string[] }) {
+  if (warnings.length === 0) return null;
+  return (
+    <div
+      role="status"
+      data-testid="strategy-import-warnings"
+      className="ds-alert ds-alert--warning"
+      style={{
+        border: "1px solid var(--ds-warning)",
+        borderRadius: 8,
+        padding: "10px 12px",
+        display: "flex",
+        flexDirection: "column",
+        gap: 6,
+      }}
+    >
+      <strong>주의사항 ({warnings.length}건)</strong>
+      <ul style={{ margin: 0, paddingLeft: 18 }}>
+        {warnings.map((warning, index) => (
+          <li key={index}>{warning}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function StrategyImportPage() {
   const [theme, toggleTheme] = useDsTheme();
   const [source, setSource] = useState("");
@@ -361,7 +387,7 @@ export function StrategyImportPage() {
       {checked && <section aria-label="검사 결과" className="ds-stack" style={{ gap: 12 }}>
         <h2 className="ds-prose-title">검사 통과 · {checked.state.metadata.name}</h2>
         <p>지표 {checked.state.indicators.length}개 · {checked.state.signalTimeframe || "1d"}</p>
-        {checked.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+        <StrategyImportWarnings warnings={checked.warnings} />
         <label>보관 방식 <select className="ds-select" aria-label="보관 방식" value={replacement} onChange={e => setReplacement(e.target.value)} disabled={busy}>
           <option value="">새 전략으로 추가</option>
           {items.map(item => <option key={item.id} value={item.id}>{item.name} 교체</option>)}

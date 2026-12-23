@@ -9,6 +9,7 @@ import type { StoredStrategy } from "@/types/builder";
 import {
   ImportedStrategyCard,
   StrategyImportPage,
+  StrategyImportWarnings,
   buildBacktestEditorUrl,
   clearStrategyHandoffHash,
   resolveStrategyHandoffHash,
@@ -384,4 +385,30 @@ test("D575 P3 무효 핸드오프 해시는 오류를 알리고 theme·bt_yaml�
   } finally {
     mock.restore();
   }
+});
+
+test("D575 P1-1/P2-3 검사 경고는 강조 박스에 모든 항목을 누락 없이 표시하고 빈 경고는 숨긴다", () => {
+  const warnings = [
+    "MINUTE_REPRODUCIBILITY: 분봉 워치봇에서 재현하지 못하는 지표가 포함되어 있습니다.",
+    "direction 파라미터는 분봉에서 지원되지 않습니다.",
+    "시간대 보호 지표는 장중 분봉에서만 동작합니다.",
+  ];
+  const html = renderToStaticMarkup(createElement(StrategyImportWarnings, { warnings }));
+  assert.match(html, /data-testid="strategy-import-warnings"/);
+  assert.match(html, /role="status"/);
+  assert.match(html, /ds-alert--warning/);
+  assert.match(html, /주의사항 \(3건\)/);
+  for (const warning of warnings) {
+    assert.ok(html.includes(warning), `missing warning: ${warning}`);
+  }
+
+  const empty = renderToStaticMarkup(createElement(StrategyImportWarnings, { warnings: [] }));
+  assert.equal(empty, "");
+  assert.ok(!empty.includes("strategy-import-warnings"));
+});
+
+test("D575 P1-1/P2-3 StrategyImportPage 는 checked.warnings 를 StrategyImportWarnings 로 렌더한다", () => {
+  const pageSource = readFileSync(new URL("./StrategyImportPage.tsx", import.meta.url), "utf8");
+  assert.match(pageSource, /<StrategyImportWarnings warnings=\{checked\.warnings\} \/>/);
+  assert.ok(!pageSource.includes("checked.warnings.map"));
 });
