@@ -20,6 +20,8 @@ import json
 import os
 from pathlib import Path
 
+from mtd_shared.atomic_io import write_json_atomic
+
 from cli.models import AnalystType, AssetType
 from cli.utils import _llm_provider_table, filter_analysts_for_asset_type
 from tradingagents.llm_clients.model_catalog import get_model_options
@@ -51,10 +53,8 @@ def save_last_run(selections: dict) -> None:
     kept["analysts"] = [getattr(a, "value", a) for a in kept.get("analysts", [])] or None
     kept = {k: v for k, v in kept.items() if v is not None}
     try:
-        _PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temp = _PREFS_PATH.with_suffix(".tmp")
-        temp.write_text(json.dumps(kept, indent=2), encoding="utf-8")
-        os.replace(temp, _PREFS_PATH)  # a concurrent run reads one file or the other
+        # a concurrent run reads one file or the other
+        write_json_atomic(_PREFS_PATH, kept, indent=2)
     except OSError:
         return
 

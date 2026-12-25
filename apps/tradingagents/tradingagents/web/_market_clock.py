@@ -32,53 +32,20 @@ UTC 라 09:00 KST 이전 국장 분석일자가 하루 **뒤처졌고**, 증상�
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from mtd_shared.market_clock import (
+    DEFAULT_ZONE_KEY,
+    MARKET_ZONES,
+    market_now,
+    market_today,
+    market_today_iso,
+    market_zone,
+)
 
-# `market_profile` 값 → 그 시장의 벽시계 존.
-MARKET_ZONES = {
-    "kr": ZoneInfo("Asia/Seoul"),
-    "us": ZoneInfo("America/New_York"),
-}
-
-# `auto` 이거나 모르는 값일 때의 축.
-#
-# **국장을 고른 이유**: 이 기본값은 폼의 날짜 입력 `max` 로도 쓰인다(`8507514f`).
-# KST 날짜는 ET 날짜보다 **결코 뒤처지지 않으므로**(KST 가 13~14시간 앞선다) max 로
-# 두면 두 시장의 유효한 날짜를 모두 고를 수 있다. 반대로 ET 를 max 로 두면 국장
-# 사용자가 오늘을 아예 선택하지 못한다 — 그게 `8507514f` 가 겪은 증상이다.
-DEFAULT_ZONE_KEY = "kr"
-
-
-def market_zone(market_profile: str | None) -> ZoneInfo:
-    """`market_profile`("kr" / "us" / "auto" / None)에 맞는 벽시계 존."""
-    key = (market_profile or "").strip().lower()
-    return MARKET_ZONES.get(key, MARKET_ZONES[DEFAULT_ZONE_KEY])
-
-
-def market_now(market_profile: str | None) -> datetime:
-    """그 시장 벽시계의 현재 시각(tz-aware)."""
-    return datetime.now(market_zone(market_profile))
-
-
-def market_today(market_profile: str | None) -> date:
-    """그 시장 벽시계의 오늘 날짜."""
-    return market_now(market_profile).date()
-
-
-def market_today_iso(market_profile: str | None, *, now: datetime | None = None) -> str:
-    """그 시장 벽시계의 오늘을 `YYYY-MM-DD` 로. `analysis_date` 형식이다.
-
-    `now` 는 **tz-aware** 여야 한다. 주면 그 순간을 시장 존으로 환산하고, 없으면
-    실시계를 쓴다.
-
-    **왜 주입을 받나**: 호출부(`runtime_submit`)가 `now_fn` 으로 시계를 주입받는
-    구조인데, 여기서 실시계를 직접 읽으면 그 계약이 깨진다. 실제로 한 번 깼다 —
-    가짜 시계(2026-05-30)를 주입한 테스트가 실날짜(2026-08-19)를 받아
-    "미래 날짜" 로 거부됐다. 시계는 **한 군데서만** 들어와야 한다.
-    """
-    if now is None:
-        return market_today(market_profile).isoformat()
-    if now.tzinfo is None:
-        raise ValueError("market_today_iso(now=...) 는 tz-aware 여야 한다 — naive 는 존이 없다")
-    return now.astimezone(market_zone(market_profile)).date().isoformat()
+__all__ = [
+    "DEFAULT_ZONE_KEY",
+    "MARKET_ZONES",
+    "market_now",
+    "market_today",
+    "market_today_iso",
+    "market_zone",
+]

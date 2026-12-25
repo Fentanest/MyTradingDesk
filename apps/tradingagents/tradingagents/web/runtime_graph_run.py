@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import os
 from typing import Any, Callable, Dict, Mapping, Tuple
 
-from .runtime_model import RunCancelledError
+from mtd_shared.env import env_bool
+
 from tradingagents.source_progress import (
     analysis_started_message,
     collection_result_messages,
     collection_started_message,
 )
+
+from .runtime_model import RunCancelledError
 
 
 class ContextBundleUnavailableError(RuntimeError):
@@ -25,8 +27,7 @@ class ContextBundleUnavailableError(RuntimeError):
 
 def allow_empty_context_bundle() -> bool:
     """`TRADINGAGENTS_ALLOW_EMPTY_BUNDLE=1` 일 때만 빈 번들 실행을 허용한다."""
-    raw = (os.environ.get("TRADINGAGENTS_ALLOW_EMPTY_BUNDLE") or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return env_bool("TRADINGAGENTS_ALLOW_EMPTY_BUNDLE")
 
 
 def configure_graph_market_context(

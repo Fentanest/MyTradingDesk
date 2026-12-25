@@ -27,6 +27,8 @@ from typing import Any, Callable, Iterator, Mapping
 from zoneinfo import ZoneInfo
 
 import requests
+from mtd_shared.market_clock import iso_utc
+from mtd_shared.market_clock import utc_now as _utc_now
 
 from tradingagents.credential_observability import record_credential_observation
 from tradingagents.runtime_state import tradingagents_state_dir
@@ -56,10 +58,6 @@ ALLOWED_NON_PRICE_FUNCTIONS = frozenset(
 )
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         raise ValueError("Alpha Vantage ledger timestamps must be timezone-aware")
@@ -67,7 +65,7 @@ def _as_utc(value: datetime) -> datetime:
 
 
 def _iso_utc(value: datetime) -> str:
-    return _as_utc(value).isoformat().replace("+00:00", "Z")
+    return iso_utc(_as_utc(value), drop_microseconds=False)
 
 
 def alpha_vantage_ledger_path() -> Path:

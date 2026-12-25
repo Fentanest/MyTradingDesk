@@ -7,20 +7,23 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import time
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Callable
+
+from mtd_shared.atomic_io import fsync_directory as _fsync_directory
+from mtd_shared.market_clock import iso_utc as _iso_utc
+from mtd_shared.market_clock import utc_now as _utc_now
 
 from service.config import get_settings
 
 from .source_cache import source_response_cache
-
 
 SCHEMA_VERSION = 1
 FAST_TTL_SECONDS = 15 * 60
@@ -55,15 +58,6 @@ class FinnhubRawResponse:
     endpoint: str
     normalized_params: dict[str, Any]
     stale: bool = False
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _iso_utc(value: datetime) -> str:
-    current = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    return current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _parse_iso_utc(value: Any) -> datetime | None:
@@ -126,14 +120,6 @@ def cache_path(endpoint: str, params: dict[str, Any]) -> Path:
     request_hash = hashlib.sha256(material.encode("utf-8")).hexdigest()
     endpoint_slug = re.sub(r"[^a-zA-Z0-9._-]+", "__", endpoint.strip("/")) or "root"
     return Path(get_settings().data_root) / "raw" / "finnhub" / endpoint_slug / f"{request_hash}.json"
-
-
-def _fsync_directory(directory: Path) -> None:
-    descriptor = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def _write_atomic(path: Path, response: FinnhubRawResponse) -> None:

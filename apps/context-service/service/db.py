@@ -18,6 +18,8 @@ import threading
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
+from mtd_shared.dates import parse_ymd_date
+
 from .config import get_settings
 
 logger = logging.getLogger("context-service.db")
@@ -133,19 +135,7 @@ def _normalize_key(value: str, *, upper: bool = False) -> str:
 
 
 def _parse_date(value: Any) -> date | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, date) and not isinstance(value, datetime):
-        return value
-    text = str(value).strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%d", "%Y%m%d"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
+    return parse_ymd_date(value)
 
 
 def _parse_ts(value: Any, *, end_boundary: bool = False) -> datetime:

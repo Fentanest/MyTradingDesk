@@ -9,8 +9,6 @@ that browser-style request path is unavailable.
 
 from __future__ import annotations
 
-import contextlib
-import html
 import http.client
 import json
 import logging
@@ -19,7 +17,17 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from .date_window import coverage_gap, in_window
+from mtd_shared.dates import filter_window
+from mtd_shared.us_stocktwits_core import (
+    StocktwitsHTTPError,
+    format_stocktwits_fetch_error,
+    render_stocktwits_messages,
+    stocktwits_message_body,
+    stocktwits_message_created_at,
+    stocktwits_symbol,
+)
+
+from .date_window import coverage_gap
 from .symbol_utils import crypto_base
 
 logger = logging.getLogger(__name__)
@@ -40,34 +48,24 @@ _REQUEST_HEADERS = {
 _CURL_CFFI_IMPERSONATE = "chrome136"
 
 
-class StocktwitsHTTPError(RuntimeError):
-    def __init__(self, code: int):
-        super().__init__(f"HTTP {code}")
-        self.code = code
-
-
 def _created_at(message) -> datetime | None:
     """Parse a message's ISO 8601 ``created_at``; None when missing or malformed."""
-    raw = message.get("created_at")
-    if not raw:
-        return None
-    with contextlib.suppress(ValueError, TypeError):
-        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    return None
+    return stocktwits_message_created_at(message)
 
 
 def _body(message) -> str:
     """The message text; the API serves it HTML-escaped (``&amp;``, ``&#39;``)."""
-    return html.unescape(message.get("body") or "")
+    return stocktwits_message_body(message)
 
 
 def _within_window(messages, start_date, end_date):
     """Trim messages to the requested half-open analysis date window."""
-    if not (start_date and end_date):
-        return messages
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-    return [m for m in messages if in_window(_created_at(m), start_dt, end_dt)]
+    return filter_window(
+        messages,
+        start_date,
+        end_date,
+        published_at=_created_at,
+    )
 
 
 def fetch_stocktwits_payload(ticker: str, timeout: float = 10.0) -> dict[str, Any]:
@@ -108,8 +106,7 @@ def _stocktwits_symbol(ticker: str) -> str:
     crypto symbol resolves to its base plus ``.X``; other symbols pass through
     upper-cased.
     """
-    base = crypto_base(ticker)
-    return f"{base}.X" if base else ticker.strip().upper()
+    return stocktwits_symbol(ticker, crypto_base=crypto_base)
 
 
 def fetch_stocktwits_messages(
@@ -140,39 +137,7 @@ def fetch_stocktwits_messages(
             )
         return f"<no StockTwits messages found for ${ticker.upper()}>"
 
-    lines = []
-    bullish = bearish = unlabeled = 0
-    for m in messages[:limit]:
-        created = m.get("created_at", "")
-        user = (m.get("user") or {}).get("username", "?")
-        entities = m.get("entities") or {}
-        sentiment_obj = entities.get("sentiment") or {}
-        sentiment = sentiment_obj.get("basic") if isinstance(sentiment_obj, dict) else None
-        body = _body(m).replace("\n", " ").strip()
-        if len(body) > 280:
-            body = body[:280] + "…"
-
-        if sentiment == "Bullish":
-            bullish += 1
-            tag = "Bullish"
-        elif sentiment == "Bearish":
-            bearish += 1
-            tag = "Bearish"
-        else:
-            unlabeled += 1
-            tag = "no-label"
-        lines.append(f"[{created} · @{user} · {tag}] {body}")
-
-    total = bullish + bearish + unlabeled
-    bull_pct = round(100 * bullish / total) if total else 0
-    bear_pct = round(100 * bearish / total) if total else 0
-    summary = (
-        f"Bullish: {bullish} ({bull_pct}%) · "
-        f"Bearish: {bearish} ({bear_pct}%) · "
-        f"Unlabeled: {unlabeled} · "
-        f"Total: {total} most-recent messages"
-    )
-    return summary + "\n\n" + "\n".join(lines)
+    return render_stocktwits_messages(messages[:limit], raw=True)
 
 
 def _fetch_payload_via_curl_cffi(url: str, timeout: float) -> dict[str, Any]:
@@ -209,11 +174,4 @@ def _fetch_payload_via_urllib(url: str, timeout: float) -> dict[str, Any]:
 
 
 def _format_stocktwits_fetch_error(exc: Exception) -> str:
-    if isinstance(exc, StocktwitsHTTPError) and exc.code == 403:
-        return (
-            "<stocktwits unavailable: public Stocktwits stream is currently "
-            "protected by Cloudflare for this network path>"
-        )
-    if isinstance(exc, StocktwitsHTTPError):
-        return f"<stocktwits unavailable: HTTP {exc.code}>"
-    return f"<stocktwits unavailable: {type(exc).__name__}>"
+    return format_stocktwits_fetch_error(exc, stream_name="Stocktwits")

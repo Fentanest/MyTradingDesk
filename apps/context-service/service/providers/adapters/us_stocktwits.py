@@ -14,6 +14,14 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from mtd_shared.us_stocktwits_core import (
+    StocktwitsHTTPError,
+    format_stocktwits_fetch_error,
+    message_record,
+    render_stocktwits_messages,
+    stocktwits_symbol,
+)
+
 from . import _clock, us_social_store
 from .us_symbols import crypto_base
 
@@ -33,12 +41,6 @@ _REQUEST_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9,ko;q=0.8",
 }
 _CURL_CFFI_IMPERSONATE = "chrome136"
-
-
-class StocktwitsHTTPError(RuntimeError):
-    def __init__(self, code: int):
-        super().__init__(f"HTTP {code}")
-        self.code = code
 
 
 def fetch_stocktwits_payload(ticker: str, timeout: float = 10.0) -> dict[str, Any]:
@@ -129,56 +131,14 @@ def fetch_stocktwits_messages(
 
 
 def _message_record(message: dict) -> dict:
-    created = message.get("created_at", "")
-    user = message.get("user")
-    username = user.get("username") if isinstance(user, dict) else None
-    entities = message.get("entities")
-    sentiment_obj = entities.get("sentiment") if isinstance(entities, dict) else None
-    sentiment = sentiment_obj.get("basic") if isinstance(sentiment_obj, dict) else None
-    body = message.get("body")
-    message_id = message.get("id")
-    return {
-        "record_id": message_id if type(message_id) in (int, str) else "",
-        "created_utc": us_social_store.parse_published_timestamp(created),
-        "created_at": created if isinstance(created, str) else "",
-        "user": username if isinstance(username, str) else "?",
-        "sentiment": sentiment if isinstance(sentiment, str) else None,
-        "body": body if isinstance(body, str) else "",
-    }
+    return message_record(
+        message,
+        parse_timestamp=us_social_store.parse_published_timestamp,
+    )
 
 
 def _render_messages(messages: list[dict], *, timed: bool = False) -> str:
-    lines: list[str] = []
-    bullish = bearish = unlabeled = 0
-    for message in messages:
-        created = message["published_at"] if timed else message["created_at"]
-        user = message.get("user", "?")
-        sentiment = message.get("sentiment")
-        body = message["body"].replace("\n", " ").strip()
-        if len(body) > 280:
-            body = body[:280] + "…"
-
-        if sentiment == "Bullish":
-            bullish += 1
-            tag = "Bullish"
-        elif sentiment == "Bearish":
-            bearish += 1
-            tag = "Bearish"
-        else:
-            unlabeled += 1
-            tag = "no-label"
-        lines.append(f"[{created} · @{user} · {tag}] {body}")
-
-    total = bullish + bearish + unlabeled
-    bull_pct = round(100 * bullish / total) if total else 0
-    bear_pct = round(100 * bearish / total) if total else 0
-    summary = (
-        f"Bullish: {bullish} ({bull_pct}%) · "
-        f"Bearish: {bearish} ({bear_pct}%) · "
-        f"Unlabeled: {unlabeled} · "
-        f"Total: {total} most-recent messages"
-    )
-    return summary + "\n\n" + "\n".join(lines)
+    return render_stocktwits_messages(messages, timed=timed)
 
 
 def _stocktwits_symbol(ticker: str) -> str:
@@ -189,8 +149,7 @@ def _stocktwits_symbol(ticker: str) -> str:
     upper-cased, which keeps dashed class shares such as ``BRK-B`` intact.
     """
 
-    base = crypto_base(ticker)
-    return f"{base}.X" if base else ticker.strip().upper()
+    return stocktwits_symbol(ticker, crypto_base=crypto_base)
 
 
 def _fetch_payload_via_curl_cffi(url: str, timeout: float) -> dict[str, Any]:
@@ -229,11 +188,4 @@ def _fetch_payload_via_urllib(url: str, timeout: float) -> dict[str, Any]:
 
 
 def _format_stocktwits_fetch_error(exc: Exception) -> str:
-    if isinstance(exc, StocktwitsHTTPError) and exc.code == 403:
-        return (
-            "<stocktwits unavailable: public StockTwits stream is currently "
-            "protected by Cloudflare for this network path>"
-        )
-    if isinstance(exc, StocktwitsHTTPError):
-        return f"<stocktwits unavailable: HTTP {exc.code}>"
-    return f"<stocktwits unavailable: {type(exc).__name__}>"
+    return format_stocktwits_fetch_error(exc)

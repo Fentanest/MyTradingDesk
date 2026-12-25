@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 
 import pytz
 import requests
+from mtd_shared import fred_core as _fred_core
+from mtd_shared.redaction import redact_api_key as _redact_api_key_core
 
 from .errors import VendorNotConfiguredError
 
@@ -41,53 +43,8 @@ MAX_ROWS = 40
 
 # Curated human-friendly aliases -> FRED series IDs. Anything not listed is used
 # verbatim as a raw FRED series ID, so power users are never limited to this set.
-MACRO_SERIES = {
-    # Policy rate & Treasury yields
-    "fed_funds_rate": "FEDFUNDS",
-    "federal_funds_rate": "FEDFUNDS",
-    "fed_funds": "FEDFUNDS",
-    "2y_treasury": "DGS2",
-    "10y_treasury": "DGS10",
-    "30y_treasury": "DGS30",
-    "10y_2y_spread": "T10Y2Y",
-    "yield_curve": "T10Y2Y",
-    # Inflation
-    "cpi": "CPIAUCSL",
-    "core_cpi": "CPILFESL",
-    "pce": "PCEPI",
-    "core_pce": "PCEPILFE",
-    "inflation_expectations": "T10YIE",
-    # Growth & output
-    "real_gdp": "GDPC1",
-    "gdp": "GDP",
-    "industrial_production": "INDPRO",
-    # Labor
-    "unemployment_rate": "UNRATE",
-    "unemployment": "UNRATE",
-    "nonfarm_payrolls": "PAYEMS",
-    "payrolls": "PAYEMS",
-    "initial_claims": "ICSA",
-    # Money & markets
-    "m2": "M2SL",
-    "money_supply": "M2SL",
-    "vix": "VIXCLS",
-    "dollar_index": "DTWEXBGS",
-    # Sentiment & housing
-    "consumer_sentiment": "UMCSENT",
-    "housing_starts": "HOUST",
-    "retail_sales": "RSAFS",
-    # Euro area (for non-US tickers such as Euronext .PA): FRED mirrors the ECB
-    # policy rates, Eurostat HICP and GDP, and OECD long-term government yields,
-    # so the same vintage pinning keeps euro-area data point-in-time.
-    "ecb_deposit_rate": "ECBDFR",
-    "ecb_main_refi_rate": "ECBMRRFR",
-    "euro_hicp": "CP0000EZ19M086NEST",
-    "euro_core_hicp": "00XEFDEZ19M086NEST",
-    "euro_real_gdp": "CLVMNACSCAB1GQEA19",
-    "germany_10y": "IRLTLT01DEM156N",
-    "france_10y": "IRLTLT01FRM156N",
-    "eur_usd": "DEXUSEU",
-}
+MACRO_SERIES = _fred_core.MACRO_SERIES
+FredRequestError = _fred_core.FredRequestError
 
 
 class FredNotConfiguredError(VendorNotConfiguredError):
@@ -99,13 +56,8 @@ class FredNotConfiguredError(VendorNotConfiguredError):
     """
 
 
-class FredRequestError(RuntimeError):
-    """FRED request failure without the credential-bearing request URL."""
-
-
 def _redact_api_key(value: object, api_key: str) -> str:
-    message = str(value)
-    return message.replace(api_key, "[REDACTED]") if api_key else message
+    return _redact_api_key_core(value, api_key)
 
 
 def get_api_key() -> str:
@@ -127,19 +79,7 @@ def _resolve_series_id(indicator: str) -> str:
     "bank of japan rate"). FRED IDs are short and alphanumeric, so this rejects
     it up front with guidance rather than letting it 400 the API.
     """
-    key = indicator.strip().lower().replace(" ", "_").replace("-", "_")
-    if key in MACRO_SERIES:
-        return MACRO_SERIES[key]
-    candidate = indicator.strip().upper()
-    # FRED series IDs never contain whitespace and are short; reject anything
-    # else (a descriptive phrase the LLM passed) rather than 400ing the API.
-    if not candidate or len(candidate) > 30 or any(c.isspace() for c in candidate):
-        raise ValueError(
-            f"'{indicator}' is not a known macro alias or a valid FRED series ID. "
-            f"Use an alias (e.g. 'cpi', 'unemployment', '10y_treasury') or a raw "
-            f"FRED series ID (e.g. 'CPIAUCSL')."
-        )
-    return candidate
+    return _fred_core.resolve_series_id(indicator, include_guidance=True)
 
 
 def _fred_today() -> str:
@@ -255,53 +195,15 @@ def get_macro_data(
         },
     ).get("observations", [])
 
-    # FRED encodes a missing observation as ".".
-    points = [
-        (o["date"], o["value"])
-        for o in observations
-        if o.get("value") not in (".", None, "")
-    ]
-
-    header = (
-        f"## FRED: {title} ({series_id})\n"
-        f"- Units: {units}\n"
-        f"- Frequency: {frequency}"
-        f"{f' ({seasonal})' if seasonal else ''}\n"
-        f"- Window: {start_date} to {curr_date}\n"
+    return _fred_core.format_fred_macro_report(
+        series_id=series_id,
+        title=title,
+        units=units,
+        frequency=frequency,
+        seasonal=seasonal,
+        start_date=start_date,
+        curr_date=curr_date,
+        pit=pit,
+        observations=observations,
+        max_rows=MAX_ROWS,
     )
-
-    if not points:
-        return header + (
-            f"\nNo observations for {series_id} in this window at the {pit} "
-            f"vintage. The series may report less frequently than the window "
-            f"(try a longer look_back_days), or have no vintage published by "
-            f"then (unpublished as of {pit}, or before ALFRED coverage begins)."
-        )
-
-    first_date, first_val = points[0]
-    last_date, last_val = points[-1]
-    try:
-        delta = float(last_val) - float(first_val)
-        base = float(first_val)
-        pct = f" ({delta / base * 100:+.2f}%)" if base != 0 else ""
-        summary = (
-            f"\n**Latest:** {last_val} ({last_date}) | "
-            f"**Change from {first_date} to {last_date}:** {delta:+.2f}{pct}, "
-            f"from {first_val}\n"
-        )
-    except ValueError:
-        summary = f"\n**Latest:** {last_val} ({last_date})\n"
-
-    shown = points
-    note = ""
-    if len(points) > MAX_ROWS:
-        shown = points[-MAX_ROWS:]
-        note = f"\n_(showing the most recent {MAX_ROWS} of {len(points)} observations)_\n"
-
-    table = (
-        "\n| Date | Value |\n| --- | --- |\n"
-        + "\n".join(f"| {d} | {v} |" for d, v in shown)
-        + "\n"
-    )
-
-    return header + summary + note + table

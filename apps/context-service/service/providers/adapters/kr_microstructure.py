@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -12,12 +11,22 @@ from typing import Any
 import pandas as pd
 import requests
 import yfinance as yf
+from mtd_shared.microstructure_core import (
+    compute_options_chain_summary,
+    format_kr_broker_and_flow,
+    format_options_chain_analysis,
+)
+from mtd_shared.url_utils import normalize_open_trading_api_base_url
+from mtd_shared.yfinance_utils import flatten_columns as _flatten_columns
+from mtd_shared.yfinance_utils import safe_scalar as _safe_scalar
 
 from ..common import first_present_value as _first_present_value
 from ._clock import KST, kst_now
 from .common_yfinance import safe_float as _safe_float
 from .common_yfinance import safe_int as _safe_int
 from .common_yfinance import yf_retry
+
+_ = (_flatten_columns, _safe_float, _safe_int)
 from .kr_krx import get_derivatives_daily_snapshot_krx
 from .kr_web_common import DEFAULT_HEADERS, fetch_text, stock_code_from_ticker
 
@@ -26,12 +35,7 @@ from .kr_web_common import DEFAULT_HEADERS, fetch_text, stock_code_from_ticker
 # ---------------------------------------------------------------------------
 
 def _normalize_open_trading_api_base_url(value: str) -> str:
-    url = (value or "").strip().rstrip("/")
-    if not url:
-        return ""
-    if re.search(r"/api$", url):
-        return url
-    return f"{url}/api"
+    return normalize_open_trading_api_base_url(value)
 
 
 _OPEN_TRADING_API_BASE_URL = ""
@@ -48,31 +52,6 @@ _KR_ORDERBOOK_TIMEOUT_SECONDS = 4.0
 _KR_BROKER_FLOW_TIMEOUT_SECONDS = 2.5
 _KR_SHORT_LOAN_TIMEOUT_SECONDS = 4.0
 _KR_FUTUREOPTION_TIMEOUT_SECONDS = 4.0
-
-
-# Cross-service NOTE: _safe_scalar, _flatten_columns,
-# _normalize_open_trading_api_base_url have identical implementations in
-# tradingagents/dataflows/advanced_market_data.py. _safe_int/_safe_float are
-# aliases of this service boundary's common_yfinance helpers. Keep only the
-# remaining intentional cross-service forks in sync when modifying.
-def _safe_scalar(value: Any) -> str:
-    if value is None:
-        return "-"
-    if isinstance(value, float):
-        if pd.isna(value):
-            return "-"
-        return f"{value}"
-    return str(value)
-
-
-def _flatten_columns(df: pd.DataFrame) -> list[str]:
-    flattened: list[str] = []
-    for col in df.columns:
-        if isinstance(col, tuple):
-            flattened.append(" ".join(str(part) for part in col if part and str(part) != "nan").strip())
-        else:
-            flattened.append(str(col).strip())
-    return flattened
 
 
 def _get_open_trading_api_kr_orderbook(ticker: str, max_retries: int = 3) -> dict[str, Any] | None:
@@ -359,51 +338,21 @@ def get_options_chain_analysis(ticker: str, curr_date: str | None = None, *, exp
     if not expiries:
         return f"<options chain unavailable: no listed options found for {ticker}>"
 
-    lines = [f"## Options chain analysis for {ticker}", ""]
-    parsed = 0
+    summaries: list[tuple[str, dict[str, Any]]] = []
     for expiry in expiries[:expiries_limit]:
         try:
-            chain = yf_retry(lambda: ticker_obj.option_chain(expiry), max_retries=0)
+            chain = yf_retry(
+                lambda expiry=expiry: ticker_obj.option_chain(expiry),
+                max_retries=0,
+            )
         except Exception:
             continue
         calls = chain.calls.copy()
         puts = chain.puts.copy()
         if calls.empty and puts.empty:
             continue
-
-        call_oi = int(calls.get("openInterest", pd.Series(dtype=float)).fillna(0).sum()) if not calls.empty else 0
-        put_oi = int(puts.get("openInterest", pd.Series(dtype=float)).fillna(0).sum()) if not puts.empty else 0
-        call_vol = int(calls.get("volume", pd.Series(dtype=float)).fillna(0).sum()) if not calls.empty else 0
-        put_vol = int(puts.get("volume", pd.Series(dtype=float)).fillna(0).sum()) if not puts.empty else 0
-        pcr = round((put_oi / call_oi), 3) if call_oi else "-"
-
-        lines.append(f"### Expiry {expiry}")
-        lines.append(f"- Call OI / Put OI: {call_oi} / {put_oi}")
-        lines.append(f"- Call volume / Put volume: {call_vol} / {put_vol}")
-        lines.append(f"- Put-call OI ratio: {pcr}")
-
-        if not calls.empty:
-            top_calls = calls.sort_values(["openInterest", "volume"], ascending=False).head(3)
-            lines.append("- Top call strikes by OI:")
-            for _, row in top_calls.iterrows():
-                lines.append(
-                    f"  - strike={_safe_scalar(row.get('strike'))}, oi={_safe_scalar(row.get('openInterest'))}, "
-                    f"vol={_safe_scalar(row.get('volume'))}, iv={_safe_scalar(row.get('impliedVolatility'))}"
-                )
-        if not puts.empty:
-            top_puts = puts.sort_values(["openInterest", "volume"], ascending=False).head(3)
-            lines.append("- Top put strikes by OI:")
-            for _, row in top_puts.iterrows():
-                lines.append(
-                    f"  - strike={_safe_scalar(row.get('strike'))}, oi={_safe_scalar(row.get('openInterest'))}, "
-                    f"vol={_safe_scalar(row.get('volume'))}, iv={_safe_scalar(row.get('impliedVolatility'))}"
-                )
-        lines.append("")
-        parsed += 1
-
-    if parsed == 0:
-        return f"<options chain unavailable: option expiries exist but could not be parsed for {ticker}>"
-    return "\n".join(lines).strip()
+        summaries.append((expiry, compute_options_chain_summary(calls, puts)))
+    return format_options_chain_analysis(ticker, summaries)
 
 
 def _format_kr_broker_and_flow(ticker: str) -> str:
@@ -420,51 +369,7 @@ def _format_kr_broker_and_flow(ticker: str) -> str:
     except Exception as exc:
         return f"<institutional / broker flow unavailable: {type(exc).__name__}>"
 
-    broker_table = None
-    history_table = None
-    for table in tables:
-        flattened = _flatten_columns(table)
-        if any("매도상위" in col for col in flattened) and any("매수상위" in col for col in flattened):
-            broker_table = table.copy()
-        if any("기관" in col for col in flattened) and any("외국인" in col for col in flattened):
-            history_table = table.copy()
-
-    lines = [f"## Korean institutional / broker flow for {ticker}", ""]
-    if broker_table is not None:
-        broker_table.columns = _flatten_columns(broker_table)
-        broker_rows = broker_table.dropna(how="all").head(8)
-        lines.append("### Broker ranking snapshot")
-        for _, row in broker_rows.iterrows():
-            sell_broker = _safe_scalar(row.get("매도상위"))
-            buy_broker = _safe_scalar(row.get("매수상위"))
-            if sell_broker == "-" and buy_broker == "-":
-                continue
-            lines.append(
-                f"- Sell top: {sell_broker} ({_safe_scalar(row.get('거래량'))}) | "
-                f"Buy top: {buy_broker} ({_safe_scalar(row.get('거래량.1'))})"
-            )
-        lines.append("")
-
-    if history_table is not None:
-        history_table.columns = _flatten_columns(history_table)
-        history_rows = history_table.dropna(how="all").head(5)
-        lines.append("### Foreign / institution history")
-        for _, row in history_rows.iterrows():
-            date = _safe_scalar(row.get("날짜 날짜"))
-            close = _safe_scalar(row.get("종가 종가"))
-            inst = _safe_scalar(row.get("기관 순매매량"))
-            foreign = _safe_scalar(row.get("외국인 순매매량"))
-            holding = _safe_scalar(row.get("외국인 보유율"))
-            if date == "-":
-                continue
-            lines.append(
-                f"- {date}: close={close}, institution net={inst}, foreign net={foreign}, foreign holding={holding}"
-            )
-        lines.append("")
-
-    if len(lines) == 2:
-        return f"<institutional / broker flow unavailable: no parseable Naver investor tables found for {ticker}>"
-    return "\n".join(lines).strip()
+    return format_kr_broker_and_flow(ticker, tables)
 
 
 def get_institutional_broker_flow(ticker: str, curr_date: str | None = None) -> str:

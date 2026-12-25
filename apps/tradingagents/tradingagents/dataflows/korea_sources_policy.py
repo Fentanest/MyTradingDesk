@@ -1,9 +1,18 @@
 from __future__ import annotations
 
-from typing import Any, Callable
-from urllib.parse import urljoin
-import re
+from collections.abc import Callable
+from typing import Any
 from xml.etree import ElementTree
+
+from mtd_shared.kr_policy_core import (
+    format_bok_ecos_key_statistics,
+    format_bok_monetary_policy_updates,
+    format_korean_policy_feeds,
+    format_ministry_press_releases,
+    parse_bok_ecos_statistics,
+    parse_bok_monetary_policy_items,
+    parse_ministry_rss_items,
+)
 
 
 def _fetch_xml_root(
@@ -18,35 +27,47 @@ def _fetch_xml_root(
     return ElementTree.fromstring(text.encode("utf-8"))
 
 
+def _fetch_ministry_press_releases(
+    *,
+    ministry: str,
+    urls: tuple[str, ...],
+    method: str,
+    limit: int,
+    fetch_text: Callable[..., str],
+) -> str:
+    root = None
+    last_exc: Exception | None = None
+    for url in urls:
+        try:
+            root = _fetch_xml_root(
+                url,
+                method=method,
+                verify=False,
+                fetch_text=fetch_text,
+            )
+            break
+        except Exception as exc:
+            last_exc = exc
+    if root is None:
+        return f"<{ministry} official feed unavailable: {type(last_exc).__name__ if last_exc else 'UnknownError'}>"
+
+    items = parse_ministry_rss_items(root)
+    return format_ministry_press_releases(items, ministry=ministry, limit=limit)
+
+
 def fetch_mofe_press_releases(
     *,
     limit: int = 5,
     fetch_text: Callable[..., str],
     mofe_press_rss_urls: tuple[str, ...],
 ) -> str:
-    root = None
-    last_exc: Exception | None = None
-    for url in mofe_press_rss_urls:
-        try:
-            root = _fetch_xml_root(url, verify=False, fetch_text=fetch_text)
-            break
-        except Exception as exc:
-            last_exc = exc
-    if root is None:
-        return f"<MOFE official feed unavailable: {type(last_exc).__name__ if last_exc else 'UnknownError'}>"
-
-    items = root.findall(".//item")
-    if not items:
-        return "<MOFE official feed returned no items>"
-
-    lines = ["## Ministry of Economy and Finance official feed", ""]
-    for item in items[:limit]:
-        lines.append(f"### {item.findtext('title', default='No title')}")
-        lines.append(f"- Published: {item.findtext('pubDate', default='?')}")
-        lines.append(f"- Author: {item.findtext('author', default='?')}")
-        lines.append(f"- Link: {item.findtext('link', default='')}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return _fetch_ministry_press_releases(
+        ministry="MOFE",
+        urls=mofe_press_rss_urls,
+        method="GET",
+        limit=limit,
+        fetch_text=fetch_text,
+    )
 
 
 def fetch_motie_press_releases(
@@ -55,29 +76,13 @@ def fetch_motie_press_releases(
     fetch_text: Callable[..., str],
     motie_press_rss_urls: tuple[str, ...],
 ) -> str:
-    root = None
-    last_exc: Exception | None = None
-    for url in motie_press_rss_urls:
-        try:
-            root = _fetch_xml_root(url, method="POST", verify=False, fetch_text=fetch_text)
-            break
-        except Exception as exc:
-            last_exc = exc
-    if root is None:
-        return f"<MOTIE official feed unavailable: {type(last_exc).__name__ if last_exc else 'UnknownError'}>"
-
-    items = root.findall(".//item")
-    if not items:
-        return "<MOTIE official feed returned no items>"
-
-    lines = ["## Ministry of Trade, Industry and Energy official feed", ""]
-    for item in items[:limit]:
-        lines.append(f"### {item.findtext('title', default='No title')}")
-        lines.append(f"- Published: {item.findtext('pubDate', default='?')}")
-        lines.append(f"- Author: {item.findtext('author', default='?')}")
-        lines.append(f"- Link: {item.findtext('link', default='')}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return _fetch_ministry_press_releases(
+        ministry="MOTIE",
+        urls=motie_press_rss_urls,
+        method="POST",
+        limit=limit,
+        fetch_text=fetch_text,
+    )
 
 
 def fetch_bok_monetary_policy_updates(
@@ -92,27 +97,8 @@ def fetch_bok_monetary_policy_updates(
     except Exception as exc:
         return f"<Bank of Korea official feed unavailable: {type(exc).__name__}>"
 
-    matches = re.findall(
-        r"<a href='(/portal/bbs/B0000169/view\.do\?[^']+)'[^>]*class=\"i-goView\">(.*?)</a>",
-        html_text,
-        flags=re.S,
-    )
-    if not matches:
-        return "<Bank of Korea official feed returned no parsed items>"
-
-    lines = ["## Bank of Korea official monetary-policy feed", ""]
-    seen: set[str] = set()
-    for href, raw_title in matches:
-        title = normalize_text(raw_title)
-        if title in seen:
-            continue
-        seen.add(title)
-        lines.append(f"### {title}")
-        lines.append(f"- Link: {urljoin('https://www.bok.or.kr', href.replace('&amp;', '&'))}")
-        lines.append("")
-        if len(seen) >= limit:
-            break
-    return "\n".join(lines).strip()
+    items = parse_bok_monetary_policy_items(html_text, normalize_text=normalize_text)
+    return format_bok_monetary_policy_updates(items, limit=limit)
 
 
 def fetch_bok_ecos_key_statistics(
@@ -137,18 +123,8 @@ def fetch_bok_ecos_key_statistics(
     except Exception as exc:
         return f"<BOK ECOS unavailable: {type(exc).__name__}>"
 
-    rows = ((payload or {}).get("KeyStatisticList") or {}).get("row") or []
-    if not rows:
-        return "<BOK ECOS returned no key statistics>"
-
-    lines = ["## Bank of Korea ECOS key statistics", ""]
-    for row in rows[:limit]:
-        lines.append(
-            f"- {row.get('CLASS_NAME')} | {row.get('KEYSTAT_NAME')}: "
-            f"{row.get('DATA_VALUE')} {row.get('UNIT_NAME')} "
-            f"(cycle: {row.get('CYCLE')})"
-        )
-    return "\n".join(lines).strip()
+    rows = parse_bok_ecos_statistics(payload)
+    return format_bok_ecos_key_statistics(rows, limit=limit)
 
 
 def fetch_korean_policy_feeds(
@@ -167,4 +143,4 @@ def fetch_korean_policy_feeds(
         fetch_mofe_press_releases(limit=limit_per_source),
         fetch_motie_press_releases(limit=limit_per_source),
     ]
-    return "\n\n".join(section for section in sections if section).strip()
+    return format_korean_policy_feeds(sections)

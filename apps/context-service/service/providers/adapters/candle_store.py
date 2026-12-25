@@ -6,21 +6,30 @@ backfill requests; unhealthy/unverified history raises with the cache status.
 
 from __future__ import annotations
 
-import math
 import os
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
+from mtd_shared.candle_store import (
+    CandleStoreDataError,
+    CandleStoreError,
+    CandleStoreKey,
+    as_of_cutoff,
+    parse_and_validate_history_bars,
+    static_cache_key,
+)
+from mtd_shared.candle_store import (
+    coerce_date as _coerce_date,
+)
+from mtd_shared.market_clock import ET, KST
+
+_ = (ET, KST)
 
 from ...domestic_stock_code import domestic_code_from_ticker
-
-KST = ZoneInfo("Asia/Seoul")
-ET = ZoneInfo("America/New_York")
 
 _SYMBOLS: dict[str, tuple[str, str, str]] = {
     "^KS11": ("index_kr", "krx", "001"),
@@ -28,22 +37,6 @@ _SYMBOLS: dict[str, tuple[str, str, str]] = {
     "^GSPC": ("index_us", "us", "SPI@SPX"),
     "^SOX": ("index_us", "us", "USI@SOXX"),
 }
-
-
-class CandleStoreError(RuntimeError):
-    """Base error for checked core history-cache reads."""
-
-
-class CandleStoreDataError(CandleStoreError):
-    """A cache response or request component is invalid."""
-
-
-@dataclass(frozen=True)
-class CandleStoreKey:
-    asset: str
-    market: str
-    symbol: str
-    timeframe: str = "D"
 
 
 @dataclass(frozen=True)
@@ -106,9 +99,7 @@ class ContextCandleStore:
             raise CandleStoreDataError("candle-store start_date is after end_date")
         key = map_daily_key(symbol)
         cache_key = self._cache_key(key, start, end)
-        zone = ET if key.market == "us" else KST
-        cutoff = datetime.combine(end + timedelta(days=1), time.min, zone)
-        as_of = min(datetime.now(UTC), cutoff).astimezone(UTC).isoformat()
+        as_of = as_of_cutoff(key.market, end)
         try:
             response = self.session.post(
                 f"{self.core_engine_url}/api/history-cache",
@@ -129,29 +120,12 @@ class ContextCandleStore:
             raise CandleStoreRangeError(key, start, end, str(health), payload.get("reason") or "not verified")
         if payload.get("key") != cache_key or not isinstance(payload.get("bars"), list):
             raise CandleStoreDataError("history-cache health=unverified: key/bars mismatch")
-        rows = []
-        previous_ts = None
-        try:
-            for bar in payload["bars"]:
-                candle = bar["candle"]
-                ts = candle["ts"]
-                values = [float(candle[name]) for name in ("open", "high", "low", "close", "volume")]
-                if not isinstance(ts, int) or ts <= 0 or previous_ts is not None and ts <= previous_ts:
-                    raise ValueError("timestamp_not_strictly_increasing")
-                if bar["state"] not in ("Closed", "Forming") or not all(math.isfinite(v) for v in values):
-                    raise ValueError("invalid state/non-finite OHLCV")
-                opened, high, low, close, volume = values
-                if (min(opened, high, low, close) <= 0 or volume < 0
-                    or low > min(opened, close) or max(opened, close) > high):
-                    raise ValueError("OHLCV integrity violation")
-                previous_ts = ts
-                instant = datetime.fromtimestamp(ts, UTC)
-                if key.timeframe not in {"D", "W", "M", "Y"}:
-                    instant = instant.astimezone(zone)
-                if start <= instant.date() <= end:
-                    rows.append((instant, *values))
-        except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise CandleStoreDataError("history-cache health=unverified: malformed bars") from exc
+        rows = parse_and_validate_history_bars(
+            payload["bars"],
+            key=key,
+            start_date=start,
+            end_date=end,
+        )
         if not rows:
             raise CandleStoreRangeError(key, start, end, "provider_not_provided", "no bars in requested range")
         frame = pd.DataFrame(rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"])
@@ -161,21 +135,15 @@ class ContextCandleStore:
         return frame.set_index("Date", drop=False)
 
     def _cache_key(self, key: CandleStoreKey, start: date, end: date) -> dict[str, Any]:
-        symbol = key.symbol
-        if key.market == "krx":
-            axis = "J"
-            if key.asset == "index_kr":
-                symbol = {"001": "0001", "301": "1001", "101": "2001"}.get(symbol, symbol)
-                if symbol not in {"0001", "1001", "2001"}:
-                    raise CandleStoreRangeError(key, start, end, "provider_not_provided", "unsupported core index")
-        elif key.asset == "index_us":
-            if symbol not in {"SPI@SPX", "NAS@IXIC", "DJI@DJI", "USI@SOXX"}:
-                raise CandleStoreRangeError(key, start, end, "provider_not_provided", "unsupported core index")
-            if key.timeframe == "Y":
-                raise CandleStoreRangeError(key, start, end, "provider_not_provided", "LS t3518 has no annual bars")
-            axis = symbol.split("@", 1)[0]
-        else:
+        def _range_error(reason: str) -> CandleStoreRangeError:
+            return CandleStoreRangeError(
+                key, start, end, "provider_not_provided", reason
+            )
+
+        us_axis: str | None = None
+        if key.market != "krx" and key.asset != "index_us":
             # Metadata only: never fetch history through the gateway or guess NAS.
+            symbol = key.symbol
             base = (os.getenv("OPEN_TRADING_API_BASE_URL") or
                     os.getenv("OPEN_TRADING_API_DOCKER_BASE_URL") or "http://api-gateway:2997").rstrip("/")
             if base.endswith("/api"):
@@ -191,21 +159,14 @@ class ContextCandleStore:
                         if item.get("symbol") == symbol and item.get("exchange") in {"NAS", "NYS", "AMS"}}
                 if len(axes) != 1:
                     raise ValueError("unknown or ambiguous listing exchange")
-                axis = axes.pop()
+                us_axis = axes.pop()
             except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise CandleStoreRangeError(key, start, end, "unverified", "listing exchange unavailable") from exc
-        return {"market": "us" if key.market == "us" else "kr", "axis": axis,
-                "symbol": symbol, "timeframe": key.timeframe,
-                "adjusted": key.asset.startswith("index_") or key.timeframe in {"D", "W", "M", "Y"},
-                "session": "regular" if key.market == "us" else "J"}
-
-
-def _coerce_date(value: str | date) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    return date.fromisoformat(value)
+        return static_cache_key(
+            key,
+            error=_range_error,
+            us_axis=us_axis,
+        )
 
 
 __all__ = [

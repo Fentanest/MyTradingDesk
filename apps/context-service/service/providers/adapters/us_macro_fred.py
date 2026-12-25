@@ -1,9 +1,8 @@
 """FRED(미국 연준 경제지표) 계산용 시계열 페처.
 
-``apps/tradingagents/tradingagents/dataflows/fred.py`` 의 **쌍둥이 복제본**이다.
-두 서비스는 별도 컨테이너로 돌고 패키지를 공유하지 않으므로 ``adapters/us_symbols.py``
-와 같은 의도적인 소규모 복제이며, 한쪽의 별칭 표(``MACRO_SERIES``)나 엔드포인트가
-바뀌면 **양쪽을 함께 갱신**해야 한다.
+TradingAgents 의 ``dataflows/fred.py`` 와 순수 카탈로그·관측치 파싱·포맷팅은
+``mtd_shared.fred_core`` 를 공유한다. HTTP 전송·자격증명 읽기·키 마스킹은
+각 서비스 어댑터에 남는다.
 
 다른 점은 반환값 하나다. TradingAgents 쪽은 애널리스트에게 바로 보여줄 마크다운을
 만들지만, 여기서는 상관·베타를 **코드가 계산**해야 하므로 ``(날짜, 값)`` 시퀀스를
@@ -15,13 +14,14 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 import logging
 import os
-from typing import Iterable, Sequence
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
+from mtd_shared import fred_core as _fred_core
+from mtd_shared.redaction import redact_api_key as _redact_api_key_core
 
 logger = logging.getLogger(__name__)
 
@@ -35,66 +35,13 @@ DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_WORKERS = 4
 
 # 사람이 읽는 별칭 -> FRED 시리즈 ID. 표에 없는 값은 원본 시리즈 ID 로 그대로 통과시킨다.
-# (tradingagents/dataflows/fred.py 의 MACRO_SERIES 와 동일하게 유지할 것.)
-MACRO_SERIES = {
-    # 정책금리 & 국채 금리
-    "fed_funds_rate": "FEDFUNDS",
-    "federal_funds_rate": "FEDFUNDS",
-    "fed_funds": "FEDFUNDS",
-    "2y_treasury": "DGS2",
-    "10y_treasury": "DGS10",
-    "30y_treasury": "DGS30",
-    "10y_2y_spread": "T10Y2Y",
-    "yield_curve": "T10Y2Y",
-    # 물가
-    "cpi": "CPIAUCSL",
-    "core_cpi": "CPILFESL",
-    "pce": "PCEPI",
-    "core_pce": "PCEPILFE",
-    "inflation_expectations": "T10YIE",
-    # 성장 & 생산
-    "real_gdp": "GDPC1",
-    "gdp": "GDP",
-    "industrial_production": "INDPRO",
-    # 고용
-    "unemployment_rate": "UNRATE",
-    "unemployment": "UNRATE",
-    "nonfarm_payrolls": "PAYEMS",
-    "payrolls": "PAYEMS",
-    "initial_claims": "ICSA",
-    # 통화 & 시장
-    "m2": "M2SL",
-    "money_supply": "M2SL",
-    "vix": "VIXCLS",
-    "dollar_index": "DTWEXBGS",
-    # 심리 & 주택
-    "consumer_sentiment": "UMCSENT",
-    "housing_starts": "HOUST",
-    "retail_sales": "RSAFS",
-}
-
-
-@dataclass(frozen=True)
-class FredSeries:
-    """한 FRED 시리즈의 관측치. 실패해도 예외 대신 ``error`` 로 표현한다."""
-
-    alias: str
-    series_id: str
-    points: tuple[tuple[str, float], ...] = ()
-    error: str | None = None
-
-    @property
-    def ok(self) -> bool:
-        return bool(self.points)
-
-
-class FredRequestError(RuntimeError):
-    """FRED 요청 실패를 비밀정보 없는 형태로 상위 계층에 전달한다."""
+MACRO_SERIES = _fred_core.MACRO_SERIES
+FredSeries = _fred_core.FredSeries
+FredRequestError = _fred_core.FredRequestError
 
 
 def _redact_api_key(value: object, api_key: str) -> str:
-    message = str(value)
-    return message.replace(api_key, "[REDACTED]") if api_key else message
+    return _redact_api_key_core(value, api_key)
 
 
 def fred_api_key() -> str | None:
@@ -108,13 +55,7 @@ def resolve_series_id(indicator: str) -> str:
 
     별칭도 아니고 그럴듯한 시리즈 ID 도 아니면(예: 서술형 문장) ``ValueError``.
     """
-    key = str(indicator or "").strip().lower().replace(" ", "_").replace("-", "_")
-    if key in MACRO_SERIES:
-        return MACRO_SERIES[key]
-    candidate = str(indicator or "").strip().upper()
-    if not candidate or len(candidate) > 30 or any(c.isspace() for c in candidate):
-        raise ValueError(f"'{indicator}' is not a known macro alias or a valid FRED series ID")
-    return candidate
+    return _fred_core.resolve_series_id(indicator)
 
 
 def request_observations(
@@ -203,23 +144,10 @@ def fetch_fred_series(
             error=f"{type(exc).__name__}",
         )
 
-    points: list[tuple[str, float]] = []
-    for observation in observations:
-        raw_value = observation.get("value")
-        # FRED 는 결측을 "." 으로 표기한다.
-        if raw_value in (".", None, ""):
-            continue
-        try:
-            value = float(raw_value)
-        except (TypeError, ValueError):
-            continue
-        observation_date = str(observation.get("date") or "").strip()
-        if not observation_date:
-            continue
-        # 룩어헤드 2차 방어: 응답이 기준일을 넘어가면(캐시/프록시 이상) 여기서 잘라낸다.
-        if observation_end and observation_date > observation_end:
-            continue
-        points.append((observation_date, value))
+    points = _fred_core.parse_fred_observation_points(
+        observations,
+        observation_end=observation_end,
+    )
 
     if not points:
         return FredSeries(
@@ -227,7 +155,6 @@ def fetch_fred_series(
             series_id=series_id,
             error="no observations in window",
         )
-    points.sort(key=lambda item: item[0])
     return FredSeries(alias=str(indicator), series_id=series_id, points=tuple(points))
 
 
@@ -284,7 +211,4 @@ def fetch_fred_series_map(
 
 
 def _safe_series_id(indicator: str) -> str:
-    try:
-        return resolve_series_id(indicator)
-    except ValueError:
-        return str(indicator)
+    return _fred_core.safe_series_id(indicator)

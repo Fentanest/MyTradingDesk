@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 from typing import Any, Callable
+
+from mtd_shared.dates import seven_days_back
 
 from ..domestic_stock_code import domestic_code_from_ticker
 from .bundle_builder import (
@@ -91,7 +92,7 @@ def _derive_kr_company_name(
 
 
 def _seven_days_back(analysis_date: str) -> str:
-    return (datetime.strptime(analysis_date, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+    return seven_days_back(analysis_date)
 
 
 def _resolve_company_query(

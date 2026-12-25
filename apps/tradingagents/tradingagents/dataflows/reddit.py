@@ -27,10 +27,11 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from mtd_shared.dates import parse_ymd_datetime, within_window
 from mtd_shared.http_retry import parse_retry_after_seconds
 from mtd_shared.text_utils import strip_html
 
-from .date_window import coverage_gap, in_window
+from .date_window import coverage_gap
 from .symbol_utils import crypto_base
 
 logger = logging.getLogger(__name__)
@@ -44,9 +45,13 @@ def _within_window(posts, start_date, end_date):
     """
     if not (start_date and end_date):
         return posts
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-    return [p for p in posts if in_window(_posted_at(p), start_dt, end_dt)]
+    start_dt = parse_ymd_datetime(start_date)
+    end_dt = parse_ymd_datetime(end_date)
+    if start_dt is None or end_dt is None:
+        return posts
+    return [
+        p for p in posts if within_window(_posted_at(p), start_dt, end_dt)
+    ]
 
 
 def _posted_at(post) -> datetime | None:
