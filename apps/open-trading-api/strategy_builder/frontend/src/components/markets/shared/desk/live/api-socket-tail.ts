@@ -1,3 +1,4 @@
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import type { DeskCandle } from "../types";
 import type { DeskLiveSample } from "./forming-render";
@@ -5,9 +6,8 @@ import type { DeskLiveSample } from "./forming-render";
 /** Split socket OHLCV from the minutes or native buckets owned by the API. */
 export function socketTail(chart: OverseasDeskChart, symbol: string, timeframe: string, held: DeskCandle | null, sample: DeskLiveSample, base?: DeskCandle): DeskCandle | null {
   const ts = sample.tradeTs;
-  const match = /^(\d+)m$/.exec(timeframe);
-  const minutes = match ? Number(match[1]) : 0;
-  if (!Number.isSafeInteger(minutes) || minutes < 1 ||
+  const minutes = (timeframe.endsWith("m") ? parseMinuteInterval(timeframe) : null) ?? 0;
+  if (minutes < 1 ||
       chart.symbol !== symbol || sample.code !== symbol ||
       sample.requestGeneration !== chart.requestGeneration || ts == null || !Number.isSafeInteger(ts) ||
       !Number.isFinite(sample.price) || sample.price <= 0 ||

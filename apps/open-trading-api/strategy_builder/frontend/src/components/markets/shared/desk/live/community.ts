@@ -33,6 +33,7 @@
  */
 
 import type { ContextPanelMeta } from "@/lib/api/context";
+import { hostnameFromOrigin } from "@/lib/url-host";
 import type { DeskCommunity, DeskCommunityPost, DeskCommunitySource } from "../types";
 import {
   formatIsoClock,
@@ -122,14 +123,6 @@ function holdingLabel(raw: string | undefined): string | undefined {
   if (/^sold$/i.test(text)) return "매도함";
   if (/^watching$/i.test(text)) return "관심";
   return text;
-}
-
-function hostOf(link: string): string {
-  try {
-    return new URL(link).hostname;
-  } catch {
-    return "";
-  }
 }
 
 /** 정렬용 보조 필드가 붙은 글 — 화면 계약(`DeskCommunityPost`)으로 내보내기 전에 뗀다. */
@@ -258,7 +251,7 @@ function buildKrSources(
   if (totalParsed === 0) {
     for (const spec of KR_SOURCES) {
       const posts = entries
-        .filter((e) => spec.host.test(hostOf((e.link ?? "").trim())))
+        .filter((e) => spec.host.test(hostnameFromOrigin((e.link ?? "").trim())))
         .map<SortedPost>((e) => ({
           sortAt: parsePanelTime(e.published_at) ?? -1,
           title: decodeEntities((e.title ?? "").trim()),

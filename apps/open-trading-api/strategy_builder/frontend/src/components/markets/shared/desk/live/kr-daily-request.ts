@@ -1,7 +1,8 @@
 import { getDailyLiveCandles, type SessionQuoteMarket } from "@/lib/api/market";
+import { KR_SESSION_TO_VENUE } from "@/lib/api/session-authority";
 import { registerWebSessionCache, webSessionGeneration } from "@/lib/api/web-session";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
-import { KR_MARKET_VENUE, krAnswerIdentity, krNotePollFailure, krResponseBoot, nextKrDisplaySeq } from "./kr-daily-display";
+import { krAnswerIdentity, krNotePollFailure, krResponseBoot, nextKrDisplaySeq } from "./kr-daily-display";
 
 type Read = {
   /** displaySeq: send number of this request (after-hours display order). */
@@ -39,7 +40,7 @@ export async function sharedKrDailyRequest(
         getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal })).then(response => {
         // AC6: an answer naming another stock, axis or period is not this request's answer: none of
         // its rows is shown (a KRX daily chart never draws an NXT or weekly close).
-        const identity = krAnswerIdentity(response, code, KR_MARKET_VENUE[market], period);
+        const identity = krAnswerIdentity(response, code, KR_SESSION_TO_VENUE[market], period);
         if (identity === "other") throw new Error("일봉 응답 확인 실패");
         if (!after) return { ...response, displaySeq };
         // No stock_code (an older gateway): the official rows stand, no after-hours display.

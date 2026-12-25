@@ -1,5 +1,6 @@
 import type { PortfolioPageData, PortfolioPageValuation } from "@/lib/api/portfolio";
 import type { DecimalMetric, NativeTotal } from "@/lib/api/portfolio-contract";
+import { groupThousands } from "@/lib/number-parse";
 
 const brokerNames: Record<string, string> = { kis: "한국투자증권", kiwoom: "키움증권", ls: "LS증권", toss: "토스증권" };
 
@@ -10,7 +11,7 @@ export function decimalText(value: string | null | undefined, digits = 2): strin
  const negative = value.startsWith("-"), [whole, fraction = ""] = (negative ? value.slice(1) : value).split(".");
  const scale = BigInt(10) ** BigInt(digits); let units = BigInt(whole) * scale + BigInt((fraction.slice(0, digits) + "0".repeat(digits)).slice(0, digits) || "0");
  if (Number(fraction[digits] ?? "0") >= 5) units += BigInt(1);
- const integer = (units / scale).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+ const integer = groupThousands((units / scale).toString());
  const tail = digits ? (units % scale).toString().padStart(digits, "0").replace(/0+$/, "") : "";
  return `${negative && units !== BigInt(0) ? "-" : ""}${integer}${tail ? `.${tail}` : ""}`;
 }

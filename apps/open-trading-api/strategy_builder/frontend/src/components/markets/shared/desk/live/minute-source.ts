@@ -7,6 +7,7 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import type { DeskLiveContext } from "./types";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 import { randomUUID } from "@/lib/random-uuid";
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 
 const FRESH_MS = 55_000; // Reuse the current 60s poll; an older US prefix needs a connected tail check.
 type Source = { market: "kr"; value: MinuteCandlesResponse } | {
@@ -130,7 +131,7 @@ export function getChartCacheSettings(signal?: AbortSignal) {
 type ChartCacheKey = { market: "kr" | "us"; symbol: string; axis: string; session: string; timeframe: string; adjusted: boolean };
 
 export function chartCacheKey(market: "kr" | "us", code: string, exchange: string | undefined, session: string, timeframe: string): ChartCacheKey | null {
-  const minute = /^\d+m$/.test(timeframe);
+  const minute = timeframe.endsWith("m") && parseMinuteInterval(timeframe) !== null;
   if (!minute && !["D", "W", "M", "Y"].includes(timeframe)) return null;
   if (market === "kr") {
     const symbol = normalizeDomesticStockCode(code);

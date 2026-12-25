@@ -20,6 +20,7 @@ import { subscribePageVisible } from "@/generated/frontend-shared/hooks/use-page
 import {
   SessionAuthorityLifetime,
   advanceDisplayAuthority,
+  krDeskSessionForExchange,
   receiveDisplaySessionAuthority,
   sessionAuthorityRefreshDue,
   type ActiveSession,
@@ -145,11 +146,6 @@ function usAuthoritySessionId(value: ActiveSession | null | undefined): string |
   return value === "daytime" || value === "premarket" || value === "regular" || value === "after"
     ? usSessionDeskId(value)
     : null;
-}
-
-/** KR desk tab ids are exchange axes; the selected tab owns one exchange. */
-function krAuthoritySessionId(exchange: AuthorityExchange | null): "J" | "NX" | "UN" | null {
-  return exchange === "KRX" ? "J" : exchange === "NXT" ? "NX" : exchange === "UN" ? "UN" : null;
 }
 
 function matchProductInfo(market: string, selected: string, info?: DeskProductInfo | null): DeskProductInfo | null {
@@ -341,7 +337,7 @@ export function useDeskController(
   const liveSessionId = authority?.state === "open"
     ? market === "us"
       ? usAuthoritySessionId(authority.active_session)
-      : krAuthoritySessionId(authorityExchange)
+      : krDeskSessionForExchange(authorityExchange)
     : null;
   const session = market === "us" && rules.requiresSessionAuthority ? liveSessionId ?? "" : selectedSession;
 

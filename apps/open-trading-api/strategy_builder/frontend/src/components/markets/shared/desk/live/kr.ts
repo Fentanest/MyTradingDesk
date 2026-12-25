@@ -30,6 +30,7 @@ import { AUCTION_CAPABILITY, decodeAuction } from "./auction";
  */
 
 
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import { KR_RULES } from "./market-rules";
 import {
   createAgentFetcher,
@@ -43,7 +44,7 @@ import {
   pendingDeskOrderStatus,
 } from "./domain-factories";
 import { getSymbolByCode } from "@/lib/api/symbols";
-import { ApiError, getStoredExecutionBroker, screenText } from "@/lib/api/client";
+import { ApiError, getStoredExecutionBroker, screenErrorMessage, screenText } from "@/lib/api/client";
 import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
@@ -628,27 +629,27 @@ async function fetchMinuteCandleSeries(code: string, session: DeskLiveSession, m
 
 async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const code = normalizeDomesticStockCode(ctx.code);
-  const minuteMatch = /^(\d+)m$/.exec(ctx.timeframe);
+  const minuteInterval = ctx.timeframe.endsWith("m") ? parseMinuteInterval(ctx.timeframe) : null;
 
-  if (minuteMatch) {
+  if (minuteInterval !== null) {
     const { candles, officialCandles, indicators, usedMarket, note, authority, aftermarketSupport, persistenceCoverage, acquisition } = await fetchMinuteCandleSeries(
       code,
       ctx.session,
-      Number(minuteMatch[1]),
+      minuteInterval,
       ctx.candleLimit,
       ctx.signal,
       ctx.minuteStartedAt,
       ctx.minuteAcquisition,
       ctx,
     );
-    if (acquisition?.state === "partial" && !candles.length) return partialMinutePatch(acquisition, Number(minuteMatch[1]), usedMarket, time => {
+    if (acquisition?.state === "partial" && !candles.length) return partialMinutePatch(acquisition, minuteInterval, usedMarket, time => {
       const date = new Date(time*1000), state = describeMarketStatus(date);
       if (!(usedMarket === "J" ? state.regularOpen : usedMarket === "NX" ? state.nxtOpen : state.executionOpen)) return null;
       return `${formatKstYmd(date)}:${state.label}`;
     });
     return buildChartSeriesPatch({ candles, authority, persistenceCoverage }, {
       axis: usedMarket,
-      indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),
+      indicators: indicators ?? projectChartIndicators(candles, candles, minuteInterval),
       overlay: { officialCandles, rsSeries: [], rsNote: "분봉 RS 미지원", aftermarketSupport },
       liveBarPolicy: "server_authority",
       partialNote: [note, fallbackNote(ctx.session, usedMarket)]
@@ -1036,7 +1037,7 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         // 세션이 끝났으면 아래 시계열 단계로 가지 않고 바깥 catch 에서 멈춘다.
         checkFlowSignal(ctx.signal);
         if (!chain.live()) throw error;
-        const reason = screenText(error instanceof Error ? error.message : "", "조회 실패");
+        const reason = screenErrorMessage(error, "조회 실패");
         flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
         notes.push(flow.marketInvestorUnavailableReason);
       }

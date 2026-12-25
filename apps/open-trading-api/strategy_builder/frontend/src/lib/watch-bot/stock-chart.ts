@@ -1,6 +1,7 @@
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import type { WatchBotFill } from "@/types/watch-bot";
 import { zonedParts as readZonedParts } from "@/generated/frontend-shared/utils/zoned-time";
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 
 /** Display inputs only; these never change the job's evaluation/order scope. */
 export const WATCH_BOT_CHART_INPUTS = {
@@ -24,8 +25,8 @@ export function normalizeWatchBotChartPeriod(timeframe?: string | null): WatchBo
   if (lower === "1w" || lower === "w" || lower === "week") return "W";
   if (lower === "1mo" || lower === "month") return "M";
   if (lower === "1h") return "60m";
-  const minutes = /^(\d+)m$/.exec(lower);
-  if (minutes && (WATCH_BOT_CHART_PERIODS as readonly string[]).includes(`${minutes[1]}m`)) return `${minutes[1]}m` as WatchBotChartPeriod;
+  const minutes = parseMinuteInterval(lower);
+  if (minutes && (WATCH_BOT_CHART_PERIODS as readonly string[]).includes(`${minutes}m`)) return `${minutes}m` as WatchBotChartPeriod;
   return "D";
 }
 

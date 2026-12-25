@@ -1,11 +1,12 @@
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import type { DeskLiveQuoteFrame, DeskLiveTick } from "./types";
 
 /** Fold a compatible batch for chart paths that accept batch OHLCV. */
 function foldTick(frames: DeskLiveQuoteFrame[], timeframe: string, requestGeneration: string | null): DeskLiveTick | null {
   if (frames.length === 0) return null;
   const last = frames[frames.length - 1];
-  const minutes = /^(\d+)m$/.exec(timeframe)?.[1];
-  const span = minutes ? Number(minutes) * 60 : 0;
+  const minutes = timeframe.endsWith("m") ? parseMinuteInterval(timeframe) : null;
+  const span = minutes ? minutes * 60 : 0;
   const tickSecond = (frame: DeskLiveQuoteFrame) => frame.tradeTs ?? Math.floor(frame.ts / 1000);
   const bucket = span > 0 ? Math.floor(tickSecond(last) / span) : null;
   const compatible = frames.filter(frame =>
@@ -33,7 +34,7 @@ export function chartTicksForBatch(
   frames: DeskLiveQuoteFrame[], timeframe: string, requestGeneration: string | null,
   individualTrades: boolean,
 ): DeskLiveTick[] {
-  if (individualTrades && (timeframe === "D" || /^\d+m$/.test(timeframe))) {
+  if (individualTrades && (timeframe === "D" || (timeframe.endsWith("m") && parseMinuteInterval(timeframe) !== null))) {
     return frames.flatMap(frame => {
       const tick = foldTick([frame], timeframe, requestGeneration);
       return tick ? [tick] : [];

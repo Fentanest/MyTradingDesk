@@ -3,7 +3,11 @@ import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import type { AuthorityExchange, SessionAuthority } from "@/lib/api/session-authority";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
-import { screenText } from "@/lib/api/client";
+import type { ContextPanelMeta } from "@/lib/api/context";
+import { screenErrorMessage } from "@/lib/api/client";
+
+export type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[number];
+export type HistoryRow = HistoryGroup["series"][number];
 /**
  * 데스크 라이브 어댑터 계약 — **국장/미장 공용화의 핵심.**
  *
@@ -95,9 +99,11 @@ export type DeskLiveSession = string;
  */
 export type DeskLiveAxis = "J" | "NX" | "UN" | "daytime" | "premarket" | "regular" | "after";
 
+export type QuoteAxisState = "open" | "closed";
+
 export type QuoteAxisContext = {
   axis: DeskLiveAxis | null;
-  state: "open" | "closed" | null;
+  state: QuoteAxisState | null;
   tradingDate: string | null;
 };
 
@@ -1000,5 +1006,5 @@ export function nowTimeLabel(): string {
 
 /** 화면 문구 — 영문 원문(브라우저·서버 예외)은 옮기지 않고 fallback 을 쓴다. */
 export function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? screenText(error.message, fallback) : fallback;
+  return screenErrorMessage(error, fallback);
 }

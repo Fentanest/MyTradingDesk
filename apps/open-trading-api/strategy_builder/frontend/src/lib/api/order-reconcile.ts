@@ -132,6 +132,13 @@ export type ReconcileCloseBody = {
   filled?: string;
 };
 
+/** Editable form state corresponding to ReconcileCloseBody (all text inputs present). */
+export type ReconcileCloseForm = Omit<ReconcileCloseBody, "order_no" | "quantity" | "filled"> & {
+  order_no: string;
+  quantity: string;
+  filled: string;
+};
+
 export type AdminReconcileRunBody = {
   provider: string;
   profile: string;
@@ -148,6 +155,12 @@ export type ReconcileResumeBody = {
   connection_key?: string;
   generation: number;
   reason: string;
+};
+
+/** Editable form state corresponding to ReconcileResumeBody. */
+export type ReconcileResumeForm = Omit<ReconcileResumeBody, "scope_key" | "connection_key"> & {
+  scope_key: string;
+  connection_key: string;
 };
 
 function marketQuery(market: ReconcileMarket): string {

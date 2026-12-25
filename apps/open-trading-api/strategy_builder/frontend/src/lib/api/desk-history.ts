@@ -1,12 +1,13 @@
 /** Bounded, user-requested chart history. No writes or background backfill. */
 import { apiGet, type ApiRequestOptions } from "./client";
 import { getOverseasLsChart } from "./overseas-market";
+import { krVenueForSession } from "./session-authority";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
-import { KR_MARKET_VENUE, krAnswerIdentity, krGatewayStockCode, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krAnswerIdentity, krGatewayStockCode, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
 import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
@@ -59,7 +60,7 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
     throw new Error("과거 시세 조회 실패");
   }
   const input = minute && "minute_display" in response ? response.minute_display : undefined;
-  const expected = KR_MARKET_VENUE[args.session];
+  const expected = krVenueForSession(args.session);
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
   // AC6: a daily page naming another stock or period is not this page: none of its rows is used.
   const identity = minute ? null : krAnswerIdentity(response as DailyLiveCandlesResponse, args.code, expected, args.timeframe);

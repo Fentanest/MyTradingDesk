@@ -91,11 +91,14 @@ function isRawResponseBody(text: string): boolean {
   }
 }
 
+/** Leading protocol tag such as `[ORDER_REJECTED] ` in server messages. */
+export const BRACKET_TAG_PATTERN = /\[[A-Z][A-Z0-9_-]*\]\s*/g;
+
 /** Korean screen text, or null when only a fallback can be shown. */
 export function koreanOnlyText(message: string | null | undefined): string | null {
   if (isRawResponseBody(message ?? "")) return null;
   const text = (message ?? "")
-    .replace(/\[[A-Z][A-Z0-9_-]*\]\s*/g, "")
+    .replace(BRACKET_TAG_PATTERN, "")
     .replace(/수수료 미확인/g, "수수료 계산 불가")
     .replace(/\(?\s*HTTP\s*\d{3}\s*\)?/g, "").trim()
     // 밑줄이 든 계약 사유 코드 머리말(「CODE_X: path: 설명」)만 지운다. AAPL:·NXT: 는 남긴다.
@@ -126,6 +129,19 @@ function isRawTail(tail: string): boolean {
 
 export function screenText(message: string | null | undefined, fallback: string): string {
   return koreanOnlyText(message) ?? fallback;
+}
+
+/** Extract an Error message and screen it; non-Error causes use the fallback. */
+export function screenErrorMessage(error: unknown, fallback: string): string {
+  return screenText(error instanceof Error ? error.message : "", fallback);
+}
+
+/** Unwrap a successful API envelope or throw its screened message with fallback. */
+export function requireData<T>(response: ApiResponse<T>, fallback: string): T {
+  if (response.status !== "success" || !response.data) {
+    throw new Error(screenText(response.message, fallback));
+  }
+  return response.data;
 }
 
 export function getStoredTradeMode(): string | null {

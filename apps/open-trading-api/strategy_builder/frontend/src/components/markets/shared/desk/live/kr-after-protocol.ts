@@ -14,6 +14,7 @@
  */
 import { buildApiUrl } from "@/lib/api/client";
 import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+import { isKrBootId } from "./kr-daily-display";
 
 export type KrAfterDecision = { kind: "unknown" } | { kind: "supported"; boot: string } | { kind: "unsupported" };
 type Outcome = KrAfterDecision | { kind: "failed" };
@@ -62,7 +63,7 @@ async function check(abort: AbortController): Promise<Outcome> {
     if (!res.ok) return { kind: "failed" };
     const body: unknown = await res.json();
     const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
-    if (b.protocol === 2 && typeof b.boot_id === "string" && /^[0-9a-f]{32}$/.test(b.boot_id)) return { kind: "supported", boot: b.boot_id };
+    if (b.protocol === 2 && isKrBootId(b.boot_id)) return { kind: "supported", boot: b.boot_id };
     if (b.protocol === 0 && b.boot_id === undefined) return { kind: "unsupported" };
     return { kind: "failed" };
   } catch {

@@ -6,9 +6,8 @@
  * 않는다. operator bearer와 challenge는 수동 capture에만 사용한다.
  */
 
-import { screenText } from "@/lib/api/client";
 import { decodePortfolioPage, type NativeHolding, type NativeTotal, type PerformanceState } from "./portfolio-contract";
-import { apiGet, apiPost, type ApiResponse } from "./client";
+import { apiGet, apiPost, requireData, screenErrorMessage, type ApiResponse } from "./client";
 
 export type PortfolioPublicPerformance = {
   schema_version: number;
@@ -122,27 +121,22 @@ export type PortfolioCaptureResponse = {
   deduplicated: boolean;
 };
 
-function requireData<T>(response: ApiResponse<T>): T {
-  if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, "포트폴리오 조회 실패"));
-  }
-  return response.data;
-}
+const PORTFOLIO_READ_FALLBACK = "포트폴리오 조회 실패";
 
 export async function getPortfolioPublicPerformance(signal?: AbortSignal): Promise<PortfolioPublicPerformance> {
   return apiGet<PortfolioPublicPerformance>("/api/portfolio/public-performance", { signal });
 }
 
 export async function getPortfolioSnapshots(signal?: AbortSignal): Promise<PortfolioPageData> {
-  return decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal })));
+  return decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>("/api/portfolio/snapshots", { signal }), PORTFOLIO_READ_FALLBACK));
 }
 
 export async function getPortfolioOverview(signal?: AbortSignal): Promise<PortfolioPageData> {
-  return decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal })));
+  return decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>("/api/portfolio/overview", { signal }), PORTFOLIO_READ_FALLBACK));
 }
 
 export async function getPortfolioPerformance(signal?: AbortSignal): Promise<PortfolioPageData> {
-  return decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal })));
+  return decodePortfolioPage(requireData(await apiGet<ApiResponse<unknown>>("/api/portfolio/performance", { signal }), PORTFOLIO_READ_FALLBACK));
 }
 
 export async function capturePortfolioSnapshots(
@@ -154,9 +148,10 @@ export async function capturePortfolioSnapshots(
       "/api/portfolio/snapshots/capture",
       { idempotency_key: idempotencyKey, challenge_id: challengeID },
     ),
+    PORTFOLIO_READ_FALLBACK,
   );
 }
 
 export function portfolioErrorMessage(cause: unknown): string {
-  return screenText(cause instanceof Error ? cause.message : "", "포트폴리오 조회 실패");
+  return screenErrorMessage(cause, PORTFOLIO_READ_FALLBACK);
 }

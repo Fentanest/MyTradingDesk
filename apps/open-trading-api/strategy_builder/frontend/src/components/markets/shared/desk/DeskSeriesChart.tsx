@@ -11,7 +11,7 @@
  */
 
 import { categoricalColor, type ThemeName } from "@/generated/frontend-shared/design/tokens";
-import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
+import { ChartTooltip, chartX, useChartTooltip } from "./useChartTooltip";
 import { formatNumber } from "@/lib/markets/shared/desk-format";
 
 export type DeskSeries = { label: string; values: (number | null)[]; unit: string; failedPeriods?: string[] };
@@ -37,7 +37,7 @@ export function DeskSeriesChart({
   const span = max - min || 1;
 
   const W = 1000;
-  const x = (i: number) => (periods.length <= 1 ? W / 2 : (i / (periods.length - 1)) * W);
+  const x = (i: number) => chartX(i, periods.length, W);
   const y = (v: number) => height - ((v - min) / span) * height;
   const ticks = Array.from({ length: 5 }, (_, i) => min + (span * i) / 4);
 

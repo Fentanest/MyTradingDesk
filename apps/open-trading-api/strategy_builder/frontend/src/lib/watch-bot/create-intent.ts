@@ -1,8 +1,7 @@
 import { safeRandomUUID } from "@/lib/random-uuid";
+import { getSafeSessionStorage, type KeyValueStore } from "@/lib/safe-session-storage";
 import type { WatchBotWorkspaceKind } from "@/lib/watch-bot-profile";
 import type { UpsertWatchBotJobRequest } from "@/types/watch-bot";
-
-type KeyValueStore = Pick<Storage, "getItem" | "setItem">;
 
 const WATCH_BOT_CREATE_STORAGE_KEY = "watch-bot-create-intents";
 const AGENTS_WATCH_JOB_STORAGE_KEY = "agents-watch-job-intents";
@@ -104,7 +103,7 @@ export function agentsWatchJobIntentKey(
 
 export function createIntentKeyStore(
   storageKey: string,
-  getStore: () => KeyValueStore | null = sessionStore,
+  getStore: () => KeyValueStore | null = getSafeSessionStorage,
   makeId: () => string = newCreateIntentId,
 ) {
   const memory = new Map<string, string>();
@@ -175,14 +174,6 @@ export function createIntentKeyStore(
 function safeGetStore(getStore: () => KeyValueStore | null): KeyValueStore | null {
   try {
     return getStore();
-  } catch {
-    return null;
-  }
-}
-
-function sessionStore(): KeyValueStore | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
   } catch {
     return null;
   }

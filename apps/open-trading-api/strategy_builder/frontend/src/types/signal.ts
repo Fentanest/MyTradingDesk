@@ -3,6 +3,9 @@
  */
 
 import type { CanonicalStrategyTimeframe } from "@/generated/frontend-shared/strategy/strategy-timeframes";
+import type { LogEntry } from "@/lib/api/client";
+
+export type { LogEntry };
 
 export type SignalAction = "BUY" | "SELL" | "HOLD" | "ERROR";
 export type { CanonicalStrategyTimeframe };
@@ -153,8 +156,4 @@ export interface ExecuteResponse {
   message?: string;
 }
 
-export interface LogEntry {
-  type: "info" | "success" | "error" | "warning";
-  message: string;
-  timestamp?: string;
-}
+

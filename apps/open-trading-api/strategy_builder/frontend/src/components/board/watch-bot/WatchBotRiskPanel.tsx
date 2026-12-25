@@ -2,6 +2,7 @@
 
 import { Activity, AlertTriangle, ShieldCheck } from "@/generated/frontend-shared/ui/icons";
 import { watchBotAccountMoney } from "./workspace-display";
+import { formatRiskNumber } from "@/lib/watch-bot/format";
 import { riskSourceLabel } from "@/lib/watch-bot/risk";
 import type {
   RiskMetric,
@@ -19,10 +20,6 @@ const SEVERITY_COLOR: Record<RiskSeverity, string> = {
   warn: "var(--ds-warning)",
   trip: "var(--ds-danger)",
 };
-
-function formatNumber(value: number): string {
-  return value.toLocaleString("ko-KR", { maximumFractionDigits: 1 });
-}
 
 function RiskStat({
   label,
@@ -66,7 +63,7 @@ function RiskGauge({ metric }: { metric: RiskMetric }) {
           ) : null}
         </span>
         <strong className="ds-data-sm" style={{ color }}>
-          {formatNumber(metric.value)}/{formatNumber(metric.limit)}
+          {formatRiskNumber(metric.value)}/{formatRiskNumber(metric.limit)}
           {metric.unit}
         </strong>
       </div>
@@ -138,13 +135,13 @@ export function WatchBotRiskPanel({ risk, currency }: WatchBotRiskPanelProps) {
       <div className="ds-grid-2" style={{ marginTop: 12 }}>
         <RiskStat
           label="보유 비중"
-          value={currency === "MIXED" ? "통화별 분리" : exposure.exposurePct == null ? "—" : `${formatNumber(exposure.exposurePct)}%`}
+          value={currency === "MIXED" ? "통화별 분리" : exposure.exposurePct == null ? "—" : `${formatRiskNumber(exposure.exposurePct)}%`}
           detail={`보유 금액 ${watchBotAccountMoney(exposure.position, currency)}`}
           severity={exposureSeverity}
         />
         <RiskStat
           label="최대 집중도"
-          value={currency === "MIXED" ? "통화별 분리" : exposure.concentrationPct == null ? "—" : `${formatNumber(exposure.concentrationPct)}%`}
+          value={currency === "MIXED" ? "통화별 분리" : exposure.concentrationPct == null ? "—" : `${formatRiskNumber(exposure.concentrationPct)}%`}
           detail={`보유 ${exposure.holdings}종목`}
           severity={concentrationSeverity}
         />

@@ -2,7 +2,11 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { parseUsSessionCode } from "@/components/markets/shared/us-session";
 import { formatRoundedKrwNumber } from "@/lib/markets/shared/desk-format";
 import type { SessionAuthority } from "@/lib/api/session-authority";
-import { isUsActiveSession } from "@/lib/api/session-authority";
+import {
+  isUsActiveSession,
+  krDeskSessionForVenue,
+  krExchangeForSession,
+} from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
 import type {
   DeskLiveAxis,
@@ -68,12 +72,6 @@ function usQuoteAxisContext(
   return { axis: null, state: null, tradingDate: null };
 }
 
-function krLastKnownAxis(quoteAxis: string): DeskLiveAxis | null {
-  return quoteAxis === "krx" ? "J"
-    : quoteAxis === "nxt" ? "NX"
-      : quoteAxis === "unified" ? "UN" : null;
-}
-
 function usLastKnownAxis(quoteAxis: string): DeskLiveAxis | null {
   return quoteAxis === "daytime" || quoteAxis === "premarket" ||
     quoteAxis === "regular" || quoteAxis === "after"
@@ -85,7 +83,7 @@ const noInitialSession = () => "";
 // The KR desk owns one server authority per selected tab: J→KRX, NX→NXT,
 // UN→UN. The exchange is a server session vocabulary, never a wall-clock guess.
 const krAuthorityExchange: DeskMarketRules["authorityExchange"] = (_selected, _selectedExchange, session) =>
-  session === "J" ? "KRX" : session === "NX" ? "NXT" : session === "UN" ? "UN" : null;
+  krExchangeForSession(session);
 // NAS transports the common calendar only before selection. A selected symbol
 // must keep its list exchange; an unknown exchange cannot use that fallback.
 const usAuthorityExchange: DeskMarketRules["authorityExchange"] = (selected, selectedExchange) =>
@@ -102,7 +100,7 @@ export const KR_RULES: DeskMarketRules = {
   timeZone: "Asia/Seoul",
   expectedAxis: krExpectedAxis,
   quoteAxisContext: krQuoteAxisContext,
-  lastKnownAxis: krLastKnownAxis,
+  lastKnownAxis: krDeskSessionForVenue,
   frameScope: "all",
   reopenClosedAxisOnNewDay: true,
   historySession: sameSession,

@@ -29,6 +29,7 @@
  *    목록 하단으로 보낸다.
  */
 
+import { hostnameFromOrigin } from "@/lib/url-host";
 import type { DeskNewsItem } from "../types";
 import {
   decodeEntities,
@@ -46,11 +47,7 @@ const MAX_HEADLINES = 30;
 
 /** 링크 호스트 — `source` 가 비었을 때만 쓰는 폴백 라벨. */
 function hostLabel(link: string): string {
-  try {
-    return new URL(link).hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
+  return hostnameFromOrigin(link).replace(/^www\./, "");
 }
 
 export async function fetchContextHeadlines(

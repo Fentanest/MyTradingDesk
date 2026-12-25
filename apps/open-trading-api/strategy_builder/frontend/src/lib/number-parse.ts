@@ -20,6 +20,11 @@ export function toFiniteNumber(
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** Group an integer digit string with comma thousands separators. */
+export function groupThousands(integer: string): string {
+  return integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 /** 파싱 실패·빈 값은 fallback(기본 0)으로 반환한다. */
 export function toNumber(
   value: unknown,

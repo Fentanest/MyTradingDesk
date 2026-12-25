@@ -146,6 +146,20 @@ export function inferDeskProductType(
   return market === "kr" ? inferDomesticDeskProductType(code) : undefined;
 }
 
+/** Shared landing initialization for the KR/US desk route wrappers. */
+export function resolveDeskLandingProduct(
+  market: "kr" | "us",
+  code: string,
+  productTypeQuery: string,
+): { initialCode: string; initialProductType: DeskProductType | undefined } {
+  if (market === "kr") {
+    const initialProductType = inferDomesticDeskProductType(code, productTypeQuery);
+    return { initialProductType, initialCode: normalizeDeskDomesticSymbol(code, initialProductType) };
+  }
+  const initialProductType = inferDeskProductType("us", code, productTypeQuery);
+  return { initialProductType, initialCode: normalizeDeskOverseasSymbol(code, initialProductType) };
+}
+
 /** 미장 종목코드 정규화 — 주식(`AAPL`·`BRK.B`)과 해외선물(`6EZ26`·`CUSN23`) 모두 대문자 영숫자·`.`·`-` 1~16자. */
 const OVERSEAS_SYMBOL = /^[0-9A-Z][0-9A-Z.-]{0,15}$/;
 export function normalizeDeskOverseasSymbol(

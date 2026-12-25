@@ -33,6 +33,11 @@ export function formatCount(value?: number | null, emptyLabel = "-"): string {
   return value.toLocaleString("ko-KR");
 }
 
+/** 리스크 지표 값/한도 — 소수 한 자리까지, 천단위 구분. */
+export function formatRiskNumber(value: number): string {
+  return value.toLocaleString("ko-KR", { maximumFractionDigits: 1 });
+}
+
 /** 원화 금액 — "1,234,567원". (구 formatMoney) */
 export function formatKrw(value?: number | null, emptyLabel = "-"): string {
   if (isEmptyNumber(value)) return emptyLabel;

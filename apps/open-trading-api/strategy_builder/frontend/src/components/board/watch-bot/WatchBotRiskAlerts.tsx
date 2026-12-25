@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { AlertTriangle, Bell, BellOff, BellRing, X } from "@/generated/frontend-shared/ui/icons";
 import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+import { formatRiskNumber } from "@/lib/watch-bot/format";
 import {
   type JobRisk,
   type RiskMetric,
@@ -77,10 +78,6 @@ function collectLines(
   );
 }
 
-function formatNumber(value: number): string {
-  return value.toLocaleString("ko-KR", { maximumFractionDigits: 1 });
-}
-
 export function NotificationControl({
   permission,
   onEnable,
@@ -149,7 +146,7 @@ function AlertRow({
         <strong>{line.jobName}</strong>
         <span className="ds-caption">· {line.metric.label}</span>
         <span className="ds-num" style={{ color, fontWeight: 700 }}>
-          {formatNumber(line.metric.value)}/{formatNumber(line.metric.limit)}
+          {formatRiskNumber(line.metric.value)}/{formatRiskNumber(line.metric.limit)}
           {line.metric.unit}
           {tone === "trip"
             ? " 초과"

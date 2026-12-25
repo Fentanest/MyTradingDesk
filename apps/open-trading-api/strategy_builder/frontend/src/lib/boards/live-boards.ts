@@ -16,7 +16,7 @@
  *   전부에 공통 적용된다(indices 프리뷰가 쓰는 패턴과 동일).
  */
 
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage } from "@/lib/api/client";
 import { formatYmdDash } from "@/lib/markets/shared/desk-format";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -109,7 +109,7 @@ export function useLiveBoard<T>({
       delay = typeof iv === "function" ? iv(res) : iv;
     } catch (e) {
       if (!aliveRef.current || seq !== seqRef.current) return null;
-      setOutcome({ key: runKey, ok: false, error: screenText(e instanceof Error ? e.message : "", "조회 실패") });
+      setOutcome({ key: runKey, ok: false, error: screenErrorMessage(e, "조회 실패") });
       delay = retryRef.current;
     }
     setLoading(false);

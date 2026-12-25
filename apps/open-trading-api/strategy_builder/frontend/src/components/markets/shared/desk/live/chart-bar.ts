@@ -7,6 +7,7 @@
  * 캔버스 갱신 경로와 헤더 시/고/저/종 readout 이 **같은 함수**를 쓴다.
  */
 
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import type { DeskCandle } from "../types";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import {
@@ -99,8 +100,7 @@ export function planDeskAllSessionTick(
 
 /** 분봉이면 버킷 분 수, 아니면 null — `DeskChartPanel.deskIntervalMinutes` 와 동일 규약. */
 export function chartIntervalMinutes(timeframe: string): number | null {
-  const m = /^(\d+)m$/.exec(timeframe);
-  return m ? Number(m[1]) : null;
+  return timeframe.endsWith("m") ? parseMinuteInterval(timeframe) : null;
 }
 
 /** 일봉 `time`(거래일 UTC 자정 epoch) → `YYYY-MM-DD`. */

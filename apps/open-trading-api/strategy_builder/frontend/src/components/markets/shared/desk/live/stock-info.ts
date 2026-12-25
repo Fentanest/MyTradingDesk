@@ -48,6 +48,7 @@ import type { ContextPanelMeta, ContextPanelResponse } from "@/lib/api/context";
 import { getDeskProductInfo, type DeskProductInfo } from "@/lib/api/product-info";
 import { formatKrw, formatYmdDash } from "@/lib/markets/shared/desk-format";
 import { toFiniteNumber } from "@/lib/number-parse";
+import { hostnameFromOrigin } from "@/lib/url-host";
 import type { DeskStockInfo } from "../types";
 import {
   CONTEXT_PANEL_LABELS,
@@ -59,10 +60,8 @@ import {
   parsePanelTime,
   type ContextMarket,
 } from "./context-panel";
-import type { DeskDomainPatch } from "./types";
+import type { DeskDomainPatch, HistoryGroup } from "./types";
 import { collectFinancialSourceBadges } from "../DeskFinancialSourceBadges";
-
-type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[number];
 
 /* ── 숫자 포맷 ─────────────────────────────────────────────────────────── */
 
@@ -329,13 +328,7 @@ function disclosureRatioBasis(panel: ContextPanelResponse | null): string {
 const FILING_TITLE_SUFFIX = /\s*\(company:\s*([^,]*),\s*date:\s*(\d{8})\s*,\s*filer:\s*([^)]*)\)\s*$/;
 
 function registryLabel(link: string, fallback: string | undefined): string {
-  const host = (() => {
-    try {
-      return new URL(link).hostname;
-    } catch {
-      return "";
-    }
-  })();
+  const host = hostnameFromOrigin(link);
   if (/dart\.fss\.or\.kr$/i.test(host)) return "DART";
   if (/(^|\.)sec\.gov$/i.test(host)) return "SEC";
   return (fallback ?? "").trim() || host || "—";

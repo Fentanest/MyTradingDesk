@@ -3,7 +3,7 @@
 // F1 A1·B — 소켓 대신 LS·한투 앱키 기준으로 실시간 구독을 보여 준다(사용자 요구 9/23).
 // 키마다 세션 사용/한도, 체결·호가·시장 칸, 종목(봇 사용 표시)과 다른 키로 옮기기.
 // 이동은 게이트웨이가 남은 칸(이동 대기 포함)을 검사하고, 다음 재접속 때 반영된다.
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage } from "@/lib/api/client";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -138,7 +138,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       setData(await getRealtimeKeys());
       setError(null);
     } catch (err) {
-      setError(screenText(err instanceof Error ? err.message : "", "실시간 시세 연결 정보를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요."));
+      setError(screenErrorMessage(err, "실시간 시세 연결 정보를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요."));
     }
   }, []);
 
@@ -195,7 +195,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       setNotice(`${symbol} → ${target ? keyTitle(target) : key || "자동 배정"} 저장했습니다. 몇 초 안에 반영됩니다(옮길 키의 세션이 닫혀 있으면 다음 재접속 때).${orderbookNote}`);
       await load();
     } catch (err) {
-      setNotice(screenText(err instanceof Error ? err.message : "", "이동 실패"));
+      setNotice(screenErrorMessage(err, "이동 실패"));
       await load();
     } finally {
       setBusy(false);
@@ -216,7 +216,7 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
       setNotice(result.status === "ok" ? "피드를 다시 연결했습니다. 이동·해제가 반영됩니다." : `재접속 실패: ${result.error ?? result.status}`);
       await load();
     } catch (err) {
-      setNotice(screenText(err instanceof Error ? err.message : "", "재접속 실패"));
+      setNotice(screenErrorMessage(err, "재접속 실패"));
     } finally {
       setBusy(false);
     }

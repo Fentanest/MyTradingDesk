@@ -7,6 +7,7 @@ import type { PortfolioProjection } from "../../lib/api/pricing";
 import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import { pricingComponentLabel } from "../settings/pricing-display";
 import { decimalDirection, decimalMoney } from "./native-display";
+import { directionClassFor } from "./portfolio-display";
 
 type Projection = PortfolioProjection["projections"][number];
 
@@ -89,10 +90,7 @@ export function normalizedDayChangeDirection(change: number | null | undefined):
 }
 
 export function dayChangeDirectionClass(direction: DayChangeDirection | string | null | undefined): string {
-  if (direction === "up") return "ds-up";
-  if (direction === "down") return "ds-down";
-  if (direction === "flat") return "ds-flat";
-  return "";
+  return directionClassFor(direction);
 }
 
 /** Only the current-price cell consumes day direction. Gross/evaluation and

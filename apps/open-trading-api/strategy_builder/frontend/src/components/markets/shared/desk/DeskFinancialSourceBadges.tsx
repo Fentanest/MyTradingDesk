@@ -10,9 +10,7 @@
  * 아니라 자료 출처에 대한 경고·안내다.
  */
 
-import type { ContextPanelMeta } from "@/lib/api/context";
-
-type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[number];
+import type { HistoryGroup } from "./live/types";
 
 /** 그룹들의 `source_badge`를 trim·중복 제거해 순서대로 모은다. */
 export function collectFinancialSourceBadges(groups: readonly HistoryGroup[] | undefined): string[] {

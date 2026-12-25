@@ -13,7 +13,7 @@ import { builderYamlErrorText } from "@/lib/builder/yamlImporter";
 import { checkStrategyImport } from "@/lib/builder/importCheck";
 import { deleteImportedStrategy } from "@/lib/builder/import-actions";
 import { importedStrategyBadges, strategyYamlPreview } from "@/lib/builder/import-status";
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage, screenText } from "@/lib/api/client";
 import { deleteStrategy, loadConfirmedStrategies, saveStrategy } from "@/lib/builder/storage";
 import type { BuilderState, StoredStrategy } from "@/types/builder";
 
@@ -304,7 +304,7 @@ export function StrategyImportPage() {
       clearStrategyHandoffHash();
       setChecked(null); setReplacement("");
     } catch (err) {
-      setError({ message: screenText(err instanceof Error ? err.message : "", "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요.") });
+      setError({ message: screenErrorMessage(err, "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요.") });
     } finally { setBusy(false); }
   }
   function togglePreview(item: StoredStrategy) {

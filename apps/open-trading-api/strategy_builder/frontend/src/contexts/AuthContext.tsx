@@ -8,7 +8,7 @@
 
 import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import { login as apiLogin, getAuthStatus, switchMode as apiSwitchMode, logout as apiLogout } from "@/lib/api";
-import { REALTIME_USER_ID_STORAGE_KEY, TRADE_MODE_STORAGE_KEY, USER_ID_STORAGE_KEY, screenText } from "@/lib/api/client";
+import { REALTIME_USER_ID_STORAGE_KEY, TRADE_MODE_STORAGE_KEY, USER_ID_STORAGE_KEY, screenErrorMessage, screenText } from "@/lib/api/client";
 import type { AuthStatus, AuthMode } from "@/types/auth";
 
 interface AuthContextValue {
@@ -128,7 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return false;
       }
     } catch (err) {
-      const message = screenText(err instanceof Error ? err.message : "", "인증 실패");
+      const message = screenErrorMessage(err, "인증 실패");
       setError(message);
       return false;
     } finally {
@@ -171,7 +171,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return false;
       }
     } catch (err) {
-      const message = screenText(err instanceof Error ? err.message : "", "모드 전환 실패");
+      const message = screenErrorMessage(err, "모드 전환 실패");
       setError(message);
       return false;
     } finally {
