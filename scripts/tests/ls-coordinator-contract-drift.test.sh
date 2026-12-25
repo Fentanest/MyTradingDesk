@@ -10,6 +10,8 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=lib/test-assert.sh
+source "${REPO_ROOT}/scripts/tests/lib/test-assert.sh"
 SCRIPT="${REPO_ROOT}/apps/open-trading-api/scripts/check-ls-coordinator-contract-drift.sh"
 LOCAL_CONTRACT="${REPO_ROOT}/apps/open-trading-api/contracts/ls-coordinator-shared-contract.json"
 
@@ -24,12 +26,6 @@ fi
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/ls-contract-drift.XXXXXX")"
 trap 'rm -rf "$TMPROOT"' EXIT
-
-PASS=0
-FAIL=0
-
-pass() { PASS=$((PASS + 1)); echo "  ok   - $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [[ $# -gt 1 ]] && printf '         %s\n' "$2"; }
 
 run_script() {
   local out rc
@@ -73,14 +69,26 @@ else
   fail "형제 계약 파일 부재를 건너뛰지 않음" "rc=${RUN_RC} out=${RUN_OUT}"
 fi
 
-# 4. 인자 누락 → 사용법 오류.
+# 3b. 형제 저장소 경로 자체가 없음(단독 포크) → 건너뜀 통과.
+run_script "${TMPROOT}/nonexistent-sibling"
+if [[ "$RUN_RC" -eq 0 && "$RUN_OUT" == *"건너뜀"* ]]; then
+  pass "형제 저장소 경로 부재도 건너뜀(exit 0)"
+else
+  fail "형제 저장소 경로 부재를 건너뛰지 않음" "rc=${RUN_RC} out=${RUN_OUT}"
+fi
+
+# 4. 인자 누락/초과 → 사용법 오류(exit 2).
 run_script
 if [[ "$RUN_RC" -eq 2 ]]; then
   pass "인자 누락은 사용법 오류(exit 2)"
 else
   fail "인자 누락이 exit 2 가 아님" "rc=${RUN_RC} out=${RUN_OUT}"
 fi
+run_script "$same" extra
+if [[ "$RUN_RC" -eq 2 ]]; then
+  pass "인자 초과는 사용법 오류(exit 2)"
+else
+  fail "인자 초과가 exit 2 가 아님" "rc=${RUN_RC} out=${RUN_OUT}"
+fi
 
-echo
-echo "통과 ${PASS} / 실패 ${FAIL}"
-(( FAIL == 0 )) || exit 1
+assert_summary
