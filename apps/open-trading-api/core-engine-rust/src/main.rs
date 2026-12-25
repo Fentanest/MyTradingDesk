@@ -94,7 +94,9 @@ mod param_resolution;
 mod persistence_coverage;
 mod provider_finality;
 mod series_fetch;
+mod domestic_session_contract;
 mod session;
+mod session_authority_core;
 mod session_authority;
 mod session_evaluation;
 mod state;
@@ -105,6 +107,7 @@ mod test_latency;
 mod test_chart_clock;
 mod strategy;
 mod strategy_build;
+mod strategy_runtime_types;
 mod strategy_import_validate;
 // 미장 전종목 명단(KIS NAS/NYS/AMS 마스터) — 국장 `master` 의 미장 대응물.
 mod us_master;
@@ -113,8 +116,11 @@ mod us_session;
 mod us_session_authority;
 // 미장 분봉 ET 격자·chronological 판정. 라우트 모듈 밖의 최하위 공용 시계.
 mod us_minute;
+mod us_minute_core;
 mod wts_calendar;
 mod wts_official_native;
+mod official_calendar_core;
+mod calendar_types;
 // N15-R3-4 freezes the shared F contract before R3-1/2/3/5 wire its consumers.
 mod session_display_candle;
 mod us_chart_lane;

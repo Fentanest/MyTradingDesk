@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::strategy_runtime_types::WatchBotProtection;
+
 pub(super) fn default_strategy_kind() -> String {
     "template".to_string()
 }
@@ -610,37 +612,6 @@ pub struct WatchBotJobRuntime {
     /// breakers. Persisted so a restart cannot reset the breaker.
     #[serde(default)]
     pub order_attempts: Vec<WatchBotOrderAttempt>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WatchBotProtection {
-    #[serde(default = "default_protection_status")]
-    pub protection_status: String,
-    #[serde(default)]
-    pub since: Option<String>,
-    #[serde(default)]
-    pub last_fresh_quote_at: Option<String>,
-    /// Milliseconds since the last observed quote; null when no timestamp exists.
-    #[serde(default)]
-    pub quote_age: Option<i64>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-fn default_protection_status() -> String {
-    "degraded".into()
-}
-
-impl Default for WatchBotProtection {
-    fn default() -> Self {
-        Self {
-            protection_status: default_protection_status(),
-            since: None,
-            last_fresh_quote_at: None,
-            quote_age: None,
-            reason: Some("quote_not_observed".into()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -74,14 +74,6 @@
       "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
     },
     {
-      "file": "src/history_cache/segments.rs",
-      "symbol": "id",
-      "code": "dead_code",
-      "owner": "총괄",
-      "purpose": "판정 대기 — 총괄. 축출 스캔 Candidate의 저장 식별자. 기존 읽기 제거 이력이 확인되지 않았다.",
-      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
-    },
-    {
       "file": "src/ls_rest.rs",
       "symbol": "fetch_overseas_minute_tail, fetch_overseas_daily_chart, fetch_overseas_daily_chart_inner",
       "code": "dead_code",
@@ -160,6 +152,174 @@
       "owner": "C1/N23",
       "purpose": "Contract.rules: contracts/order-response-contract.json rules는 공용 판정 불변식의 required schema 필드다. Contract::parse/부팅 검증(main.rs)에서 strict 역직렬화되므로 결정 의미·계약 형식 불변을 위해 유지한다.",
       "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/graph_runtime/expression.rs",
+      "symbol": "eval_to_bool",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/interpreter.rs",
+      "symbol": "chart_indicator_lines",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/interpreter.rs",
+      "symbol": "evaluate_graph_plan_for_event_with_session_context",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/interpreter.rs",
+      "symbol": "evaluate_graph_plan_with_session_context",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/model.rs",
+      "symbol": "collect_forming_series_refs",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/model.rs",
+      "symbol": "collect_historical_closed_series_refs",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/model.rs",
+      "symbol": "condition_input_series_refs",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/graph_runtime/state.rs",
+      "symbol": "full_exit_is_loss",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/history_cache/after_window.rs",
+      "symbol": "read",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/history_cache/display_acquisition.rs",
+      "symbol": "persist_received",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/kis_rest.rs",
+      "symbol": "submit_cancel",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/kis_rest.rs",
+      "symbol": "submit_registered_stop_order, submit_cancel_with_input_window",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/n18_order_guard.rs",
+      "symbol": "dependent_stop_cancel",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/parser.rs",
+      "symbol": "to_yaml_str",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/parser_normalization.rs",
+      "symbol": "STOP_LOSS_BASIS_DEFAULT",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/watch_bot/account_equity.rs",
+      "symbol": "is_confirmed",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/watch_bot/broker_stop.rs",
+      "symbol": "ratchet",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/watch_bot/broker_stop_w3.rs",
+      "symbol": "derive_broker_stop_trigger",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/watch_bot/gateway_reconcile.rs",
+      "symbol": "register, result",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/watch_bot/order_outcome.rs",
+      "symbol": "native",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
+    },
+    {
+      "file": "src/watch_bot/portfolio_risk.rs",
+      "symbol": "from_config",
+      "code": "dead_code",
+      "owner": "D577 W3-RUST-CROSS",
+      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
+      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
     }
   ]
 }

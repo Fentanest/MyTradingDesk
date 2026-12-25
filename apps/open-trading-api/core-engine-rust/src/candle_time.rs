@@ -236,7 +236,7 @@ pub fn bucket_final_trading_day(date: NaiveDate, period: &str) -> NaiveDate {
 /// KRX/NXT trade Mon–Fri; weekends roll back to Friday. Holiday-agnostic — a period
 /// bar is already finalized by its last calendar weekday, so fetching on that day
 /// (even a holiday) returns the final W/M/Y bar.
-fn last_weekday_of_month(date: NaiveDate) -> NaiveDate {
+pub(crate) fn last_weekday_of_month(date: NaiveDate) -> NaiveDate {
     let first_next = if date.month() == 12 {
         NaiveDate::from_ymd_opt(date.year() + 1, 1, 1)
     } else {
