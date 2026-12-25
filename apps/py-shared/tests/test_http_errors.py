@@ -3,6 +3,8 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
 from mtd_shared.http_errors import (
     HTTP_ERROR_CODES,
     _message_from_details,
@@ -11,7 +13,6 @@ from mtd_shared.http_errors import (
     error_response,
     install_error_handlers,
 )
-from pydantic import BaseModel
 
 
 def test_http_error_codes_cover_all_contract_statuses() -> None:
@@ -115,3 +116,50 @@ def test_install_error_handlers_normalizes_validation_http_and_unhandled() -> No
         "message": "internal server error",
         "details": {"type": "RuntimeError"},
     }
+
+
+def test_default_status_message_resolver_and_handler_hooks() -> None:
+    from mtd_shared.http_errors import _default_status_message
+
+    assert _default_status_message(422) == "request validation failed"
+    assert _default_status_message(599) == "HTTP 599"
+    assert error_payload(
+        418,
+        None,
+        default_message_resolver=lambda status: f"custom {status}",
+    )["message"] == "custom 418"
+
+    class Payload(BaseModel):
+        value: int
+
+    app = FastAPI()
+    seen = []
+
+    def details_fn(_errors):
+        return [{"loc": ["body", "payload"], "msg": "custom detail"}]
+
+    install_error_handlers(
+        app,
+        validation_details_fn=details_fn,
+        validation_message_fn=lambda _details: "custom validation message",
+        on_validation_error=seen.append,
+        unhandled_message="custom failure",
+    )
+
+    @app.post("/validate")
+    def validate(payload: Payload) -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.get("/failure")
+    def failure() -> None:
+        raise RuntimeError("boom")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    validation = client.post("/validate", json={})
+    assert validation.status_code == 422
+    assert validation.json()["message"] == "custom validation message"
+    assert validation.json()["details"] == [
+        {"loc": ["body", "payload"], "msg": "custom detail"}
+    ]
+    assert seen == [validation.json()["details"]]
+    assert client.get("/failure").json()["message"] == "custom failure"

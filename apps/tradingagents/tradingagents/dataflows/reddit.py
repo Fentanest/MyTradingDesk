@@ -16,11 +16,9 @@ raising, so callers never special-case missing data.
 
 from __future__ import annotations
 
-import html
 import http.client
 import logging
 import random
-import re
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
@@ -28,6 +26,9 @@ from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from mtd_shared.http_retry import parse_retry_after_seconds
+from mtd_shared.text_utils import strip_html
 
 from .date_window import coverage_gap, in_window
 from .symbol_utils import crypto_base
@@ -109,13 +110,7 @@ def _iso_to_timestamp(iso_str: str | None) -> float | None:
 
 def _strip_html(content: str) -> str:
     """Reduce the HTML body Reddit embeds in an Atom entry to plain text."""
-    if not content:
-        return ""
-    # Reddit wraps the real selftext between SC_OFF / SC_ON markers.
-    if "<!-- SC_OFF -->" in content and "<!-- SC_ON -->" in content:
-        content = content.split("<!-- SC_OFF -->")[1].split("<!-- SC_ON -->")[0]
-    text = re.sub(r"<[^>]+>", " ", content)
-    return " ".join(html.unescape(text).split())
+    return strip_html(content)
 
 
 # Headerless-429 backoff when Reddit gives no Retry-After. Measured against
@@ -142,11 +137,7 @@ def _retry_after_seconds(exc: HTTPError) -> float | None:
     Returns ``None`` only when the header is absent or unparseable; a valid
     ``Retry-After: 0`` returns ``0.0`` (retry at once), not ``None``.
     """
-    try:
-        val = exc.headers.get("Retry-After") if getattr(exc, "headers", None) else None
-        return min(float(val), 60.0) if val is not None else None
-    except (ValueError, TypeError, AttributeError):
-        return None
+    return parse_retry_after_seconds(exc, cap_seconds=60.0)
 
 
 # Reddit search feeds are small (a page of results); cap the read so a

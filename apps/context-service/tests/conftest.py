@@ -31,16 +31,28 @@
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import os
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+
+if importlib.util.find_spec("mtd_shared") is None:
+    _py_shared = Path(__file__).resolve().parents[2] / "py-shared"
+    if (_py_shared / "mtd_shared").is_dir():
+        sys.path.insert(0, str(_py_shared))
+
+_TESTS_DIR = Path(__file__).resolve().parent
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
 
 # 테스트 결과에 영향을 주는 호스트 설정. 임시 DATA_ROOT 등은 보존한다.
 _ISOLATED_ENV_PREFIXES = (

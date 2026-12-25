@@ -3,9 +3,14 @@ a blanked feed and not an unbounded retry loop."""
 
 from __future__ import annotations
 
-from service.providers.adapters import us_reddit
+from us_reddit_test_support import (
+    atom_response,
+    http_error,
+    patch_urlopen,
+    record_sleeps,
+)
 
-from us_reddit_test_support import atom_response, http_error, patch_urlopen, record_sleeps
+from service.providers.adapters import us_reddit
 
 
 def test_429_backs_off_once_then_retries_successfully(monkeypatch):
@@ -44,6 +49,16 @@ def test_garbage_retry_after_falls_back_to_the_default_backoff(monkeypatch):
     us_reddit._fetch_subreddit_rss("NVDA", "stocks", 5, 5.0)
 
     assert slept == [5.0]
+
+
+def test_retry_after_zero_is_honoured_not_treated_as_absent(monkeypatch):
+    slept = record_sleeps(monkeypatch)
+    patch_urlopen(monkeypatch, http_error(429, retry_after="0"), atom_response())
+
+    assert us_reddit._retry_after_seconds(http_error(429, retry_after="0")) == 0.0
+    us_reddit._fetch_subreddit_rss("NVDA", "stocks", 5, 5.0)
+
+    assert slept == [0.0]
 
 
 def test_second_429_gives_up_cleanly_without_a_third_request(monkeypatch):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
@@ -30,14 +31,7 @@ def error_code(status: int) -> str:
     return HTTP_ERROR_CODES.get(status, "http_error")
 
 
-def _message_from_details(details: Any, status: int) -> str:
-    if isinstance(details, str) and details.strip():
-        return details.strip()
-    if isinstance(details, dict):
-        for key in ("message", "detail", "error"):
-            value = details.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
+def _default_status_message(status: int) -> str:
     if status == 422:
         return "request validation failed"
     try:
@@ -46,16 +40,39 @@ def _message_from_details(details: Any, status: int) -> str:
         return f"HTTP {status}"
 
 
+def _message_from_details(
+    details: Any,
+    status: int,
+    *,
+    default_message_resolver: Callable[[int], str] | None = None,
+) -> str:
+    if isinstance(details, str) and details.strip():
+        return details.strip()
+    if isinstance(details, dict):
+        for key in ("message", "detail", "error"):
+            value = details.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    resolver = default_message_resolver or _default_status_message
+    return resolver(status)
+
+
 def error_payload(
     status: int,
     details: Any = None,
     *,
     message: str | None = None,
     code: str | None = None,
+    default_message_resolver: Callable[[int], str] | None = None,
 ) -> dict[str, Any]:
     return {
         "code": code or error_code(status),
-        "message": message or _message_from_details(details, status),
+        "message": message
+        or _message_from_details(
+            details,
+            status,
+            default_message_resolver=default_message_resolver,
+        ),
         "details": details,
     }
 
@@ -66,17 +83,43 @@ def error_response(
     *,
     message: str | None = None,
     code: str | None = None,
+    default_message_resolver: Callable[[int], str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status,
-        content=error_payload(status, details, message=message, code=code),
+        content=error_payload(
+            status,
+            details,
+            message=message,
+            code=code,
+            default_message_resolver=default_message_resolver,
+        ),
     )
 
 
-def install_error_handlers(app: FastAPI) -> None:
+def install_error_handlers(
+    app: FastAPI,
+    *,
+    validation_details_fn: Callable[[list[dict[str, Any]]], Any] | None = None,
+    validation_message_fn: Callable[[Any], str] | None = None,
+    on_validation_error: Callable[[Any], None] | None = None,
+    unhandled_message: str = "internal server error",
+) -> None:
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(_, exc: RequestValidationError) -> JSONResponse:
-        return error_response(422, exc.errors())
+        details = (
+            validation_details_fn(exc.errors())
+            if validation_details_fn is not None
+            else exc.errors()
+        )
+        if on_validation_error is not None:
+            on_validation_error(details)
+        message = (
+            validation_message_fn(details)
+            if validation_message_fn is not None
+            else None
+        )
+        return error_response(422, details, message=message)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(_, exc: StarletteHTTPException) -> JSONResponse:
@@ -87,5 +130,5 @@ def install_error_handlers(app: FastAPI) -> None:
         return error_response(
             500,
             {"type": type(exc).__name__},
-            message="internal server error",
+            message=unhandled_message,
         )
