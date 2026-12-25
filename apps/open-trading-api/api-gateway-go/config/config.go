@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	profilex "github.com/fentanest/mytradingdesk/pkg/svckit/profile"
 	"github.com/joho/godotenv"
 )
 
@@ -253,10 +254,7 @@ func (c *Config) ConfiguredProviders() []ProviderProfiles {
 // normalizeExecutionProfile은 비실전 입력을 빈 값으로 남겨 호출부가 거부하게 한다.
 // paper/vps를 prod로 바꾸면 모의 의도의 요청이 실계좌로 향하므로 금지한다.
 func normalizeExecutionProfile(profile string) string {
-	if strings.EqualFold(strings.TrimSpace(profile), "prod") {
-		return "prod"
-	}
-	return ""
+	return profilex.Normalize(profile)
 }
 
 var (

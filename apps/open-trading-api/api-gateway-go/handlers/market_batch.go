@@ -70,7 +70,7 @@ func marketBatchPrices(d *Deps) fiber.Handler {
 				return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+routeErr.Error())
 			}
 			if quotes, err := route.quotes(c.Context(), d.MarketData); err == nil && route.servesTrades() {
-				now := lastKnownNow(d)
+				now := clockNow(d)
 				books := map[string]marketdata.Orderbook{}
 				if fetched, obErr := route.books(c.Context(), d.MarketData); obErr == nil {
 					books = fetched
@@ -265,7 +265,7 @@ func marketBatchLastKnownPrices(c *fiber.Ctx, d *Deps, codes []string, marketRaw
 	lookupContext, cancel := context.WithTimeout(c.UserContext(), 8*time.Second)
 	defer cancel()
 	lookupContext = context.WithValue(lookupContext, lastKnownClosingReadsKey{}, &lastKnownClosingReads{codes: codes, records: map[int64]map[string]map[string]marketdata.LastKnownRecord{}, errors: map[int64]error{}})
-	now := lastKnownNow(d)
+	now := clockNow(d)
 	out := make([]lastKnownPriceDTO, len(codes))
 	var wg sync.WaitGroup
 	for i, code := range codes {

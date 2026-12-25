@@ -54,12 +54,10 @@ func lsBalance(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func lsHoldings(c *fiber.Ctx, d *Deps, profile string) error {
-	holdings, _, err := lsBalanceRead(c, d, profile)
-	if err != nil {
-		logBrokerReadFailure("ls", "t0424", err)
-		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
-	}
-	return c.JSON(successEnvelope("t0424", holdings))
+	return serveDomesticHoldings(c, "ls", "t0424", func() ([]fiber.Map, error) {
+		holdings, _, err := lsBalanceRead(c, d, profile)
+		return holdings, err
+	})
 }
 
 // lsBalanceRead fetches t0424 and normalizes it; a malformed row is a read failure.
@@ -576,7 +574,9 @@ func lsExtractOrderID(raw map[string]any, block string) string {
 // lsBroker implements AccountBroker over the existing LS adapter funcs.
 // LS open-API has no broker-resident stop TR (CSPAT00601 = limit/market only),
 // so BrokerResidentStop is false → D2 소프트스톱으로 처리.
-type lsBroker struct{}
+type lsBroker struct {
+	overseasProductBrokerBase
+}
 
 func (lsBroker) Name() string { return "ls" }
 
@@ -615,20 +615,6 @@ func (lsBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
 }
 func (lsBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPrice int) error {
 	return lsBuyable(c, d, profile, code, requestPrice)
-}
-
-func (b lsBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.Name(), product, operation)
-	}
-	return handleOverseasBrokerOrder(c, d, b, operation)
-}
-
-func (b lsBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.Name(), product, operation)
-	}
-	return handleOverseasBrokerAccount(c, d, b, operation)
 }
 
 // ValidateResolution is LS's adapter-specific precondition, before any read.

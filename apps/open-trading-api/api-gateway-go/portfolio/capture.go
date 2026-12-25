@@ -44,11 +44,11 @@ func (s *Store) captureRoot() string { return filepath.Join(filepath.Dir(s.root)
 func (s *Store) capturePath(broker, ref, date string) string {
 	return filepath.Join(s.captureRoot(), broker, ref, date+".json")
 }
-func (s *Store) captureLock() (*os.File, error) {
-	if e := os.MkdirAll(s.captureRoot(), 0750); e != nil {
+func lockCaptureWriter(dir string) (*os.File, error) {
+	if e := os.MkdirAll(dir, 0750); e != nil {
 		return nil, e
 	}
-	f, e := os.OpenFile(filepath.Join(s.captureRoot(), ".writer.lock"), os.O_CREATE|os.O_RDWR, 0640)
+	f, e := os.OpenFile(filepath.Join(dir, ".writer.lock"), os.O_CREATE|os.O_RDWR, 0640)
 	if e != nil {
 		return nil, e
 	}
@@ -57,6 +57,10 @@ func (s *Store) captureLock() (*os.File, error) {
 		return nil, e
 	}
 	return f, nil
+}
+
+func (s *Store) captureLock() (*os.File, error) {
+	return lockCaptureWriter(s.captureRoot())
 }
 func unlockCapture(f *os.File) { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }
 func readCapture(path string) (CaptureIntent, error) {

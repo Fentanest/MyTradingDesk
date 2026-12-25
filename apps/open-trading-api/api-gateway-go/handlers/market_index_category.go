@@ -174,7 +174,7 @@ func lsIndexCatalogForRoot(categories []any, root string) []any {
 }
 
 func indexCategoryUnavailable(c *fiber.Ctx, reason string) error {
-	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+	return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{
 		"rt_cd":               "1",
 		"msg_cd":              "LS_UNAVAILABLE",
 		"msg1":                reason,
@@ -187,7 +187,7 @@ func indexCategoryUnavailable(c *fiber.Ctx, reason string) error {
 }
 
 func indexCategoryQuoteUnavailable(c *fiber.Ctx, reason string) error {
-	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+	return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{
 		"rt_cd":              "1",
 		"msg_cd":             "LS_UNAVAILABLE",
 		"msg1":               reason,

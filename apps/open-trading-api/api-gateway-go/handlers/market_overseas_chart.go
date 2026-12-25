@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	symintern "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/symnorm"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
 	"log"
 	"net/http"
@@ -293,21 +294,11 @@ const overseasChartExchangeAuto = "auto"
 // 미지정을 그대로 흘려보내면 코어엔진이 유니버스 매니페스트(LS 콜 0)로 축을 해석하고,
 // 그것도 없으면 반대 축 1회 재조회 + `exchange_source` 고지까지 한다.
 func normalizeOverseasChartExchange(raw string) string {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "81", "NYS", "NYSE", "AMS", "AMEX", "ARCA", "US-NYSE", "US-AMEX":
-		return "81"
-	case "82", "NAS", "NASD", "NASDAQ", "US-NASDAQ":
-		return "82"
-	default:
-		// 빈 값도, 해석 못 한 별칭도 여기다 — 둘 다 "우리는 모른다"이고,
-		// 모르는 것을 나스닥이라고 단정하는 것이 애초의 버그였다.
-		return ""
-	}
+	return symintern.NormalizeOverseasChartExchange(raw)
 }
 
 func normalizeDeskChartExchange(raw string) (string, bool) {
-	value := strings.ToUpper(strings.TrimSpace(raw))
-	return value, value == "NAS" || value == "NYS" || value == "AMS"
+	return symintern.NormalizeDeskChartExchange(raw)
 }
 
 func normalizeOverseasIncludeToday(raw string) string {

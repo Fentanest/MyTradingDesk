@@ -123,7 +123,7 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 			lookupContext, cancel := context.WithTimeout(c.Context(), 8*time.Second)
 			defer cancel()
 			lookupContext = context.WithValue(lookupContext, lastKnownClosingReadsKey{}, &lastKnownClosingReads{codes: []string{code}, records: map[int64]map[string]map[string]marketdata.LastKnownRecord{}, errors: map[int64]error{}})
-			value := selectLastKnownPrice(lookupContext, d, "kr", axis, code, live, lastKnownNow(d))
+			value := selectLastKnownPrice(lookupContext, d, "kr", axis, code, live, clockNow(d))
 			failed = failed || value.QueryFailed
 			value.QueryFailed = failed
 			if failed && value.Price == nil {
@@ -162,7 +162,7 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 		// 전일 스냅샷을 오늘 시세로 내보내지 않는다 — md:last TTL 이 26h 라
 		// 다음 거래일 개장 시점에 전일 값이 살아 있다(경계는 TTL 이 아니라
 		// payload date, ls-market-feed/redisbus.go snapshotKeyTTL 주석).
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(now) {
 			return marketDataUnavailable(c, lsPriceSeedTRID, code, "LS price snapshot is missing or stale")
 		}
@@ -360,7 +360,7 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 			return marketDataUnavailable(c.Status(502), lsOrderbookSeedTRID, code, "LS orderbook snapshot is unavailable: "+err.Error())
 		}
 		book := books[code]
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		if !book.Present || !book.FromTradingDay(now) {
 			return marketDataUnavailable(c, lsOrderbookSeedTRID, code, "LS orderbook snapshot is missing or stale")
 		}

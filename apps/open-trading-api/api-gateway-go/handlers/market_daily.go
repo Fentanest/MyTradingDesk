@@ -69,14 +69,7 @@ func dailyStoreNegativeKey(code, market, period, from, to string, limit int) str
 }
 
 func normalizeDailyChartLimit(raw string) int {
-	limit, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || limit <= 0 {
-		return 0
-	}
-	if limit > 200000 {
-		return 200000
-	}
-	return limit
+	return parseBoundedLimit(raw, 200000)
 }
 
 func dailyStoreNegativeActive(key string) bool {
@@ -214,7 +207,7 @@ func marketDailyChart(d *Deps) fiber.Handler {
 		}
 		limit := normalizeDailyChartLimit(c.Query("limit", ""))
 
-		r, fetchError := fetchChartCache(d, code, venueForMarket(market), normalizeDailyPeriod(period), from, to, adjusted == "0", lastKnownNow(d))
+		r, fetchError := fetchChartCache(d, code, venueForMarket(market), normalizeDailyPeriod(period), from, to, adjusted == "0", clockNow(d))
 		rows := make([]any, 0, len(r.Bars))
 		for i := len(r.Bars) - 1; i >= 0; i-- {
 			b := r.Bars[i]

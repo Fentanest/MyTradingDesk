@@ -47,6 +47,16 @@ type GenerationAdmission interface {
 	AdmitGenerationMutation(generationID, surface, oldRef string, payload json.RawMessage, fn func() error) error
 }
 
+// generationAdmissionBinding is embedded by Store; callers lock store.mu.
+type generationAdmissionBinding struct {
+	admission    GenerationAdmission
+	generationID string
+}
+
+func (b *generationAdmissionBinding) bind(admission GenerationAdmission, generationID string) {
+	b.admission, b.generationID = admission, generationID
+}
+
 type generationMutation struct {
 	Action  string            `json:"action"`
 	Broker  string            `json:"broker"`
@@ -91,12 +101,11 @@ type Store struct {
 	contract      *Contract
 	now           func() time.Time
 	fingerprint   string
-	generationID  string
 	keySelector   string
 	writesLocked  bool
 	mu            sync.Mutex
 	knownAccounts map[string]string
-	admission     GenerationAdmission
+	generationAdmissionBinding
 }
 
 func NewStore(dataRoot string, contract *Contract, accountRefKey []byte, now func() time.Time) (*Store, error) {
@@ -117,8 +126,9 @@ func NewStoreForGeneration(dataRoot string, contract *Contract, accountRefKey []
 	}
 	store := &Store{
 		root: filepath.Join(dataRoot, "settings"), contract: contract, now: now,
-		fingerprint: pricingKeyFingerprint(accountRefKey), generationID: strings.TrimSpace(generationID),
-		keySelector: strings.TrimSpace(keySelector), knownAccounts: map[string]string{},
+		fingerprint:                pricingKeyFingerprint(accountRefKey),
+		generationAdmissionBinding: generationAdmissionBinding{generationID: strings.TrimSpace(generationID)},
+		keySelector:                strings.TrimSpace(keySelector), knownAccounts: map[string]string{},
 	}
 	if (store.generationID == "") != (store.keySelector == "") {
 		return nil, fmt.Errorf("pricing generation id and key selector must be provided together")
@@ -145,7 +155,7 @@ func (store *Store) KeyFingerprint() string { return store.fingerprint }
 func (store *Store) BindGenerationAdmission(admission GenerationAdmission, generationID string) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	store.admission, store.generationID = admission, strings.TrimSpace(generationID)
+	store.generationAdmissionBinding.bind(admission, strings.TrimSpace(generationID))
 }
 
 func (store *Store) loadOrCreateFingerprint() error {

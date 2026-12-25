@@ -34,7 +34,7 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 				return nil, orderguard.InputUnavailable()
 			}
 			w := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: bounds.Reason}
-			if err := w.CheckInput(n18Now(d)); err != nil {
+			if err := w.CheckInput(clockNow(d)); err != nil {
 				return nil, err
 			}
 			return orderguard.WithExecutionWindow(c.UserContext(), w), nil
@@ -45,11 +45,11 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 		return nil, orderguard.SessionUnavailable()
 	}
 	if bounded && bounds.Reason == orderguard.DecisionInput {
-		if err := bounds.checkDecision(n18Now(d)); err != nil {
+		if err := bounds.checkDecision(clockNow(d)); err != nil {
 			return nil, err
 		}
 	}
-	w, err := d.OrderAuthority.executionWindow(provider, market, venue, kind, op, n18Now(d))
+	w, err := d.OrderAuthority.executionWindow(provider, market, venue, kind, op, clockNow(d))
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 		} else {
 			return nil, orderguard.InputUnavailable()
 		}
-		if err := w.Check(n18Now(d)); err != nil {
+		if err := w.Check(clockNow(d)); err != nil {
 			return nil, err
 		}
 	}

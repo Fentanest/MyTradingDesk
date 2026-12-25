@@ -27,6 +27,17 @@ type GenerationAdmission interface {
 	CheckGeneration(generationID string) error
 }
 
+// generationAdmissionBinding is embedded by portfolio stores that hold a
+// caller-supplied generation admission. Callers lock their own mutex.
+type generationAdmissionBinding struct {
+	admission    GenerationAdmission
+	generationID string
+}
+
+func (b *generationAdmissionBinding) bind(admission GenerationAdmission, generationID string) {
+	b.admission, b.generationID = admission, generationID
+}
+
 type LegacySnapshotAlias struct {
 	Broker      string `json:"broker"`
 	LogicalRef  string `json:"logical_ref"`

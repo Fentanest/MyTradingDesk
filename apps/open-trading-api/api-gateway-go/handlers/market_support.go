@@ -1,12 +1,14 @@
 package handlers
 
 import (
-	"fmt"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 )
 
 func previousBusinessDateKST(now time.Time) time.Time {
@@ -72,80 +74,22 @@ const domesticShortCodePattern = `[0-9][0-9A-Z]{5}`
 var domesticShortCode = regexp.MustCompile(`^` + domesticShortCodePattern + `$`)
 
 func normalizeDomesticStockCode(code string) string {
-	code = strings.TrimSpace(code)
-	// Check ASCII before uppercasing so a Unicode letter cannot alias an ASCII code.
-	for _, r := range code {
-		if !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
-			return ""
-		}
-	}
-	code = strings.ToUpper(code)
-	if withoutPrefix, prefixed := strings.CutPrefix(code, "A"); prefixed && domesticShortCode.MatchString(withoutPrefix) {
-		return withoutPrefix
-	}
-	code = normalizeStockCode(code)
-	if !domesticShortCode.MatchString(code) {
-		return ""
-	}
-	return code
+	return symnorm.NormalizeDomesticStockCode(code)
 }
 
 // KIS and LS also take the documented Q-prefixed ETN order identifier.
-var domesticETNOrderCode = regexp.MustCompile(`^[Qq][0-9]{6}$`)
-
 func normalizeDomesticOrderCode(code string) string {
-	code = strings.TrimSpace(code)
-	if domesticETNOrderCode.MatchString(code) {
-		return strings.ToUpper(code)
-	}
-	return normalizeDomesticStockCode(code)
+	return symnorm.NormalizeDomesticOrderCode(code)
 }
 
 func validDomesticOrderCode(provider, raw string) bool {
-	code := normalizeDomesticOrderCode(raw)
-	return code != "" && (code[0] != 'Q' || provider == "kis" || provider == "ls")
+	return symnorm.ValidDomesticOrderCode(provider, raw)
 }
 
 // normalizeStockCode strips the domestic A prefix only when its suffix is numeric.
 // Unconditional stripping was rejected because it corrupts US tickers such as AMZN.
 func normalizeStockCode(code string) string {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	if code == "" {
-		return ""
-	}
-	allDigits := func(value string) bool {
-		if value == "" {
-			return false
-		}
-		for _, r := range value {
-			if r < '0' || r > '9' {
-				return false
-			}
-		}
-		return true
-	}
-	if withoutPrefix := strings.TrimPrefix(code, "A"); allDigits(withoutPrefix) {
-		code = withoutPrefix
-	}
-	if !allDigits(code) {
-		return code
-	}
-	if len(code) < 6 {
-		code = strings.Repeat("0", 6-len(code)) + code
-	}
-	if len(code) > 6 {
-		return ""
-	}
-	return code
-}
-
-func firstNonEmpty(row map[string]any, keys ...string) string {
-	for _, key := range keys {
-		if value := asString(row[key]); value != "" {
-			return value
-		}
-	}
-	return ""
+	return symnorm.NormalizeStockCode(code)
 }
 
 // parseInt64Optional — 결측(누락·빈 문자열·숫자 아님)은 nil 로 돌려 0 과 구분한다.
@@ -195,24 +139,12 @@ func parseIntOptional(value any) any {
 
 // requiredInt — 정수 필드가 반드시 있어야 하는 행(수량·주문 가격). 결측이면 오류.
 func requiredInt(row map[string]any, key string) (int, error) {
-	parsed, ok := parseIntOptional(row[key]).(int)
-	if !ok {
-		return 0, fmt.Errorf("required number %s is missing or invalid", key)
-	}
-	return parsed, nil
+	return convutil.RequiredInt(row, key)
 }
 
 // requiredInts reads several required integer fields in order.
 func requiredInts(row map[string]any, keys ...string) ([]int, error) {
-	out := make([]int, len(keys))
-	for index, key := range keys {
-		parsed, err := requiredInt(row, key)
-		if err != nil {
-			return nil, err
-		}
-		out[index] = parsed
-	}
-	return out, nil
+	return convutil.RequiredInts(row, keys...)
 }
 
 func parseMillionKRW(value any) int64 {
@@ -220,27 +152,11 @@ func parseMillionKRW(value any) int64 {
 }
 
 func parseInt64Loose(value any) int64 {
-	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
-	if text == "" {
-		return 0
-	}
-	parsed, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
-		return 0
-	}
-	return parsed
+	return convutil.ParseInt64String(value)
 }
 
 func parseFloat64Loose(value any) float64 {
-	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
-	if text == "" {
-		return 0
-	}
-	parsed, err := strconv.ParseFloat(text, 64)
-	if err != nil {
-		return 0
-	}
-	return math.Round(parsed*100) / 100
+	return convutil.ParseFloat64Rounded(value)
 }
 
 func clampInt(value, minValue, maxValue int) int {
@@ -251,4 +167,33 @@ func clampInt(value, minValue, maxValue int) int {
 		return maxValue
 	}
 	return value
+}
+
+// parseBoundedLimit reads a positive integer query limit capped at maxValue.
+// Blank, non-positive, or invalid values mean "no limit" (0).
+func parseBoundedLimit(raw string, maxValue int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	if n > maxValue {
+		return maxValue
+	}
+	return n
+}
+
+// domesticSessionAxis maps a domestic session/venue token to the label for a
+// specific axis vocabulary, preserving each caller's fallback and ignoring
+// values it does not recognize.
+func domesticSessionAxis(value, regular, nxt, unified, fallback string) string {
+	switch value {
+	case "regular":
+		return regular
+	case "nxt":
+		return nxt
+	case "unified":
+		return unified
+	default:
+		return fallback
+	}
 }

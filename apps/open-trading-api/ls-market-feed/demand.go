@@ -33,6 +33,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 )
 
 const (
@@ -154,20 +156,7 @@ type domesticWatchlistFile struct {
 // normalizeDomesticCode accepts the watchlist form "A005930" and the plain
 // 6-digit code. Anything else is rejected rather than guessed.
 func normalizeDomesticCode(raw string) string {
-	code := strings.ToUpper(strings.TrimSpace(raw))
-	if len(code) == 7 && code[0] == 'A' {
-		code = code[1:]
-	}
-	// KRX short codes are six characters and start with a digit (005930, 0088M0).
-	if len(code) != 6 || code[0] < '0' || code[0] > '9' {
-		return ""
-	}
-	for _, r := range code {
-		if (r < '0' || r > '9') && (r < 'A' || r > 'Z') {
-			return ""
-		}
-	}
-	return code
+	return symnorm.NormalizeDomesticCode(raw)
 }
 
 // LoadDomesticWatchlistCodes reads every watchlist file's "domestic" list.

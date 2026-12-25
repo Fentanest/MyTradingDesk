@@ -38,6 +38,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
@@ -1036,15 +1037,7 @@ func validKISHour(v string) bool   { _, err := time.Parse("150405", v); return e
 func validKISVIHour(v string) bool { return len(v) == 6 && v != "000000" && validKISHour(v) }
 
 func validKRCode(v string) bool {
-	if len(v) != 6 {
-		return false
-	}
-	for _, c := range v {
-		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
-			return false
-		}
-	}
-	return true
+	return symnorm.ValidKRCode(v)
 }
 
 // classifyKISVICode below maps a VI record's MKSC_SHRN_ISCD to the six-character

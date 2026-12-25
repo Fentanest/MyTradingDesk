@@ -300,12 +300,12 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			}
 		}()
 		if r.command.Operation != orderguard.Cancel {
-			if err := r.command.ExecutionWindow.Check(n18Now(d)); err != nil {
+			if err := r.command.ExecutionWindow.Check(clockNow(d)); err != nil {
 				var denial *orderguard.Denial
 				if !errors.As(err, &denial) {
 					return n18Error(ctx, err)
 				}
-				result := orderguard.Result{ID: r.command.ID, Phase: "admission_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message, CompletedAt: n18Now(d).UTC().Format(time.RFC3339Nano)}
+				result := orderguard.Result{ID: r.command.ID, Phase: "admission_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message, CompletedAt: clockNow(d).UTC().Format(time.RFC3339Nano)}
 				if c.bindings.SaveResult(result) != nil {
 					c.bindings.Halt()
 					return n18Unavailable(ctx)

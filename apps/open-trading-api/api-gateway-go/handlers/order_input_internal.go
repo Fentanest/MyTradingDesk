@@ -250,7 +250,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			control.halt()
 		}
 	}
-	cleanup(n18Now(d).Unix())
+	cleanup(clockNow(d).Unix())
 	app.Post("/internal/watch-bot/order", func(c *fiber.Ctx) error {
 		raw := append([]byte(nil), c.Body()...)
 		if len(raw) > orderguard.MaxCommandBytes || d.FillStream == nil || len(d.FillStream.key) < 32 {
@@ -267,7 +267,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if control.root == "" {
 			return inputUnknown(c, 503, "order_input_evidence_unavailable")
 		}
-		now := n18Now(d).Unix()
+		now := clockNow(d).Unix()
 		cleanup(now)
 		path := filepath.Join(control.root, orderguard.Digest([]byte(envelope.RequestID))+".json")
 		digest := orderguard.Digest(raw)
@@ -305,7 +305,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		}
 		var stopScope string
 		finish := func() error {
-			record.RetainThrough = n18Now(d).Unix()
+			record.RetainThrough = clockNow(d).Unix()
 			for _, until := range []int64{envelope.IssuedAt + orderInputFreshnessSeconds, envelope.SessionEnd, envelope.InputEnd} {
 				if until > record.RetainThrough {
 					record.RetainThrough = until
@@ -336,7 +336,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		bounds := trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason}
 		switch envelope.Reason {
 		case orderguard.DecisionInput:
-			if err := bounds.checkDecision(n18Now(d)); err != nil {
+			if err := bounds.checkDecision(clockNow(d)); err != nil {
 				var denial *orderguard.Denial
 				if errors.As(err, &denial) {
 					return reject(denial.Code, denial.Message)
@@ -359,7 +359,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		}
 		state := &orderguard.SubmissionState{}
 		if envelope.OperationID != "" {
-			scope, err := stops.verifyEnvelope(envelope, n18Now(d))
+			scope, err := stops.verifyEnvelope(envelope, clockNow(d))
 			if err != nil {
 				return reject("stop_registration_unverified", "보호 주문의 등록 근거를 확인할 수 없어 전송하지 않았습니다")
 			}
@@ -372,7 +372,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 				if !stopAccountMatches(d, owner) {
 					return orderguard.InputUnavailable()
 				}
-				return stops.claimAttempt(envelope.OperationID, stopScope, n18Now(d))
+				return stops.claimAttempt(envelope.OperationID, stopScope, clockNow(d))
 			}
 			c.Locals(stopEvidenceKey{}, stopEgress{stops, envelope.OperationID, stopScope})
 		}

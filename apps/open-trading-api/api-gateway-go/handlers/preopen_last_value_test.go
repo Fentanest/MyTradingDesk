@@ -235,7 +235,7 @@ func TestPreopenE2EGateway(t *testing.T) {
 			d = &copy
 		}
 		if c.Query("fixture_case") == "r2-closed" {
-			at := lastKnownNow(d)
+			at := clockNow(d)
 			d = intradayDeps(t, staleCore.URL, at)
 			local := at.In(kstZone)
 			ownedAt := time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, kstZone)
@@ -246,7 +246,7 @@ func TestPreopenE2EGateway(t *testing.T) {
 			d.LastKnownQuotes = n14BWriteRecords(t, own, current)
 		}
 		if c.Query("fixture_case") == "us-reference" {
-			at := lastKnownNow(d)
+			at := clockNow(d)
 			d = preopenDeps(t, "us", basisCore.URL)
 			d.OrderAuthority = &OrderAuthority{Now: func() time.Time { return at }, Calendar: n6Calendar{state: map[string]string{"regular": "KnownOpen"}}}
 			record := n14BRecord("us", "AAPL", "daytime", "2026-11-11", "2026-11-12T01:01:00Z", 356.01)

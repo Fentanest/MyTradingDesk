@@ -758,7 +758,7 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	if code == "" {
 		return errJSON(c, 400, "today requires a valid KR short code")
 	}
-	now := lastKnownNow(d)
+	now := clockNow(d)
 	todayDate := now.In(kstZone).Format("20060102")
 	queryDate := todayDate
 	priorTradingDate := closedTodayPreviousKRTradingDate(d, session, now)

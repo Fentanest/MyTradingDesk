@@ -62,12 +62,10 @@ func tossBalance(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func tossHoldings(c *fiber.Ctx, d *Deps, profile string) error {
-	holdings, _, _, err := tossAccountRead(c, d, profile)
-	if err != nil {
-		logBrokerReadFailure("toss", "TOSS-HOLDINGS", err)
-		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
-	}
-	return c.JSON(successEnvelope("TOSS-HOLDINGS", holdings))
+	return serveDomesticHoldings(c, "toss", "TOSS-HOLDINGS", func() ([]fiber.Map, error) {
+		holdings, _, _, err := tossAccountRead(c, d, profile)
+		return holdings, err
+	})
 }
 
 func tossBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPrice int) error {
@@ -104,30 +102,10 @@ func tossBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPric
 }
 
 func tossPending(c *fiber.Ctx, d *Deps, profile string) error {
-	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "toss", normalizeExecutionProfile(profile))
-	scope := executionScopeMode(executionTradeMode(c, d), "toss", profile)
-	if entry, ok := loadFreshMarketCache(cacheKey); ok {
-		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}))
-	}
-	orders, raw, err := tossFetchOpenOrders(c, d, profile)
-	if err != nil {
-		logBrokerReadFailure("toss", "TOSS-ORDERS-OPEN", err)
-		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
-			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
-			return c.Status(fiber.StatusBadGateway).JSON(stale)
-		}
-		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
-	}
-	_ = raw
-	out := successEnvelope("TOSS-ORDERS-OPEN", fiber.Map{
-		"orders":      orders,
-		"total_count": len(orders),
+	return serveDomesticPendingOrders(c, d, "toss", "TOSS-ORDERS-OPEN", profile, func() ([]fiber.Map, error) {
+		orders, _, err := tossFetchOpenOrders(c, d, profile)
+		return orders, err
 	})
-	out = mergeOptimisticPending(user(c), scope, out, reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
-	storeMarketCache(cacheKey, "TOSS-ORDERS-OPEN", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
-	return c.JSON(cloneMarketPayload(out))
 }
 
 func tossOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
@@ -650,7 +628,9 @@ func tossClientOrderID(c *fiber.Ctx) string {
 // tossBroker implements AccountBroker over the existing Toss adapter funcs.
 // 일반 주문은 LIMIT/MARKET만(세션은 토스 서버가 처리). 증권사 손절은 조건주문
 // (POST /api/v1/conditional-orders, 국내는 KRX 정규장 한정)으로 toss_stop.go 가 맡는다.
-type tossBroker struct{}
+type tossBroker struct {
+	overseasProductBrokerBase
+}
 
 func (tossBroker) Name() string { return "toss" }
 
@@ -661,7 +641,7 @@ func (tossBroker) Capabilities() BrokerCapabilities {
 func (tossBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
 	if req.IsBrokerStop {
 		// Conditional order (SINGLE/LIMIT SELL), KRX regular session only.
-		return brokerBodyResult(executeTossConditionalStop(c, d, profile, "kr", "", n18Now(d).In(kstZone).Format("2006-01-02"), req))
+		return brokerBodyResult(executeTossConditionalStop(c, d, profile, "kr", "", clockNow(d).In(kstZone).Format("2006-01-02"), req))
 	}
 	return brokerBodyResult(executeTossOrder(c, d, profile, req))
 }
@@ -694,18 +674,4 @@ func (tossBroker) Holdings(c *fiber.Ctx, d *Deps, profile string) error {
 }
 func (tossBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPrice int) error {
 	return tossBuyable(c, d, profile, code, requestPrice)
-}
-
-func (b tossBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.Name(), product, operation)
-	}
-	return handleOverseasBrokerOrder(c, d, b, operation)
-}
-
-func (b tossBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.Name(), product, operation)
-	}
-	return handleOverseasBrokerAccount(c, d, b, operation)
 }

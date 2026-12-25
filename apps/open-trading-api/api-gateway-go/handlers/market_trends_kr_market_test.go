@@ -9,7 +9,7 @@ import (
 
 func TestDomesticTrendExchangeFromMasterNeverGuessesKospi(t *testing.T) {
 	root := t.TempDir()
-	store := &symbolStore{root: root}
+	store := newSymbolStore(root)
 	raw, _ := json.Marshal([]Symbol{
 		{Code: "005930", Name: "삼성전자", Market: "KOSPI"},
 		{Code: "247540", Name: "에코프로비엠", Market: "KOSDAQ"},
@@ -80,7 +80,7 @@ func TestTrendEntriesShareDedupOrderAndPreserveWire(t *testing.T) {
 
 func TestDomesticTrendWatchlistVerificationUsesCurrentCatalog(t *testing.T) {
 	root := t.TempDir()
-	store := &symbolStore{root: root}
+	store := newSymbolStore(root)
 	raw, err := json.Marshal([]Symbol{
 		{Code: "000050", Name: "경방"},
 		{Code: "A0005D0", Name: "SOL 전고체배터리&실리콘음극재"},

@@ -254,23 +254,17 @@ type Config struct {
 	VIProbeDateKey string
 }
 
-func csv(v string) []string {
+func parseCSV(raw string, upper bool) []string {
 	out := []string{}
-	for _, p := range strings.Split(v, ",") {
-		p = strings.ToLower(strings.TrimSpace(p))
-		if p != "" {
-			out = append(out, p)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if upper {
+			part = strings.ToUpper(part)
+		} else {
+			part = strings.ToLower(part)
 		}
-	}
-	return out
-}
-
-func csvUpper(v string) []string {
-	out := []string{}
-	for _, p := range strings.Split(v, ",") {
-		p = strings.ToUpper(strings.TrimSpace(p))
-		if p != "" {
-			out = append(out, p)
+		if part != "" {
+			out = append(out, part)
 		}
 	}
 	return out
@@ -288,8 +282,8 @@ func LoadConfig() Config {
 	cfg := Config{
 		WSURL:                 envx.Default("LS_PROD_WS_URL", "wss://openapi.ls-sec.co.kr:9443/websocket"),
 		RedisURL:              envx.Default("REDIS_URL", "redis://redis:6379/0"),
-		Markets:               csv(envx.Default("LS_FEED_MARKETS", "kospi,kosdaq")),
-		Subscribe:             csv(envx.Default("LS_FEED_SUBSCRIBE", "trade,quote")),
+		Markets:               parseCSV(envx.Default("LS_FEED_MARKETS", "kospi,kosdaq"), false),
+		Subscribe:             parseCSV(envx.Default("LS_FEED_SUBSCRIBE", "trade,quote"), false),
 		WatchlistRoot:         envx.Default("LS_FEED_WATCHLIST_ROOT", "/app/data/shared/market-trends/watchlists"),
 		WatchlistPollSec:      envx.Int("LS_FEED_WATCHLIST_POLL_SECONDS", 15),
 		BotDemandPath:         envx.Default("LS_FEED_BOT_DEMAND_PATH", defaultBotDemandPath),
@@ -298,7 +292,7 @@ func LoadConfig() Config {
 		AuctionIndication:     auctionIndicationEnabled(envx.Default("FEED_AUCTION_INDICATION", "")),
 		OverseasUniverse:      strings.ToLower(strings.TrimSpace(envx.Default("LS_FEED_OVERSEAS_UNIVERSE", "manifest"))),
 		DataRoot:              envx.Default("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us"),
-		OverseasSecurityTypes: csvUpper(envx.Default("LS_FEED_OVERSEAS_SECURITY_TYPES", "2,3")),
+		OverseasSecurityTypes: parseCSV(envx.Default("LS_FEED_OVERSEAS_SECURITY_TYPES", "2,3"), true),
 		// Default domestic axis for the legacy Redis mirror and v1 demand.
 		// Explicit registrations select their own KRX, NXT or unified TR.
 		FeedMode:          strings.ToLower(strings.TrimSpace(envx.Default("LS_FEED_MARKET_MODE", "unified"))),

@@ -243,7 +243,7 @@ func marketAuctionIndication(d *Deps) fiber.Handler {
 		if requested := strings.TrimSpace(c.Query("market")); requested != "" {
 			venue = venueForMarket(requested)
 		}
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		if auctionEnabled() {
 			noteDeskAuctionDemand(d, codes, venue, now)
 		}

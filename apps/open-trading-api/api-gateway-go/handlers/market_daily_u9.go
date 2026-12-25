@@ -494,7 +494,7 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, from string
 	// The range judgment and an open date's as_of use one instant taken under the lock,
 	// so their order is the lock order: a request that read its clock earlier cannot move
 	// a date back into range after a later request judged it out.
-	now := lastKnownNow(d)
+	now := clockNow(d)
 	for i := first; i < len(bars); i++ {
 		date := bars[i].Date
 		day, err := time.ParseInLocation("20060102", date, kstZone)

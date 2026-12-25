@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/redis/go-redis/v9"
 )
@@ -304,34 +305,11 @@ func snapshotJSON(snap map[string]string) string {
 }
 
 func toInt(v any) int64 {
-	s := toStr(v)
-	if s == "" {
-		return 0
-	}
-	// LS quantities/prices are integer strings; tolerate stray decimals.
-	if i := indexByte(s, '.'); i >= 0 {
-		s = s[:i]
-	}
-	n, _ := strconv.ParseInt(s, 10, 64)
-	return n
+	return convutil.ParseInt64Truncated(v)
 }
 
 func toFloat(v any) float64 {
-	s := strings.TrimSpace(toStr(v))
-	if s == "" {
-		return 0
-	}
-	n, _ := strconv.ParseFloat(s, 64)
-	return n
-}
-
-func indexByte(s string, b byte) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] == b {
-			return i
-		}
-	}
-	return -1
+	return convutil.ParseFloat64Any(v)
 }
 
 // firstInt returns the first present/non-empty field among names, as int.

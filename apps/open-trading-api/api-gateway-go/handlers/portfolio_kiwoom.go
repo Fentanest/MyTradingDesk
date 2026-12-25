@@ -14,10 +14,10 @@ package handlers
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
@@ -146,12 +146,7 @@ func kiwoomLedgerTime(date, clock string) time.Time {
 }
 
 func kiwoomLedgerNumber(value any) float64 {
-	raw := strings.ReplaceAll(strings.TrimSpace(fmt.Sprintf("%v", value)), ",", "")
-	if raw == "" || raw == "<nil>" {
-		return 0
-	}
-	parsed, _ := strconv.ParseFloat(raw, 64)
-	return parsed
+	return convutil.LooseNumber(value)
 }
 
 func absFloat(value float64) float64 {

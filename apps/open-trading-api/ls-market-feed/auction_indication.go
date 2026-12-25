@@ -31,7 +31,7 @@ func auctionIndicationSubscriptionFor(symbol Symbol, mode string) (Sub, bool) {
 		// The local NYS specification has no example proving the N prefix.
 		return Sub{}, false
 	case "unified":
-		return Sub{TrCd: auctionUnifiedTr, TrKey: pad10("U" + code)}, true
+		return Sub{TrCd: auctionUnifiedTr, TrKey: padRight("U"+code, 10)}, true
 	default:
 		if symbol.Market == "kospi" {
 			return Sub{TrCd: auctionKOSPITr, TrKey: code}, true

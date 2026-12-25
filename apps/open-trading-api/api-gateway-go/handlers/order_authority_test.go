@@ -534,7 +534,7 @@ func TestN6VerifiedKrxRuleProjectionOpensMondayCapability(t *testing.T) {
 func attachTrustedInputFixture(app *fiber.App, d *Deps) {
 	app.Use(func(c *fiber.Ctx) error {
 		if c.Get("X-Unit-Trusted-Input") == "yes" && strings.HasSuffix(c.Path(), "/execute-prepared") {
-			end := n18Now(d).Add(24 * time.Hour).Unix()
+			end := clockNow(d).Add(24 * time.Hour).Unix()
 			c.Locals(orderInputKey{}, trustedInputBounds{SessionEnd: end, InputEnd: end, Reason: "decision_input"})
 		}
 		return c.Next()

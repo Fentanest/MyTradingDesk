@@ -240,7 +240,7 @@ func readStopEvidence(c *fiber.Ctx, d *Deps, contract reconcile.Contract, scope 
 	if scope.Provider == "toss" {
 		profile = "toss_conditional"
 	}
-	evidence := stopEvidence{Scope: key, Selector: contract.Profiles[profile].Selector, QueryVenue: venue, ReceivedAt: n18Now(d)}
+	evidence := stopEvidence{Scope: key, Selector: contract.Profiles[profile].Selector, QueryVenue: venue, ReceivedAt: clockNow(d)}
 	if len(native) == 0 && err == nil {
 		err = errors.New("stop query has no pages")
 	}
@@ -1059,7 +1059,7 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 		}
 	}
 	observation := assembleStopObservation(contract, scope, record, evidence)
-	now := n18Now(d)
+	now := clockNow(d)
 	if d.OrderAuthority != nil && stopTradingDate(scope, now) == scope.TradingDate {
 		kind := scope.spec().OrderTypeCode
 		_, err := d.OrderAuthority.executionWindow(scope.Provider, scope.Market, venue, kind, orderguard.New, now)
@@ -1271,7 +1271,7 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 			(cmd.TradingDate != "" && cmd.TradingDate != scope.TradingDate) {
 			return inputUnknown(c, 403, "stop_input_scope_mismatch")
 		}
-		now := n18Now(d)
+		now := clockNow(d)
 		switch cmd.Endpoint {
 		case "preflight":
 			if stopTradingDate(scope, now) != scope.TradingDate {
@@ -1519,7 +1519,7 @@ func (s stopLedger) forwardRegisteredStop(c *fiber.Ctx, d *Deps, scope stopScope
 	if err != nil || compareErr != nil || !same {
 		return inputUnknown(c, 409, "stop_registration_unverified")
 	}
-	now := n18Now(d)
+	now := clockNow(d)
 	envelope := orderInputEnvelope{Version: 1, RequestID: request.OperationID, OperationID: request.OperationID,
 		IssuedAt: now.Unix(), Market: scope.Market, Provider: scope.Provider, Profile: scope.Profile,
 		UserID: scope.User, Reason: request.Purpose}

@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
+	symintern "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/symnorm"
 	"math"
 	"net/http"
 	"net/url"
@@ -168,7 +170,7 @@ func RegisterOverseasBrokerCapabilities(g fiber.Router, d *Deps) {
 	})
 }
 
-func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, route string) error {
+func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker overseasProductBrokerIdentity, route string) error {
 	if rejectDisabledLiveOrder(c, liveOrderDryRun(c, true)) {
 		return nil
 	}
@@ -617,7 +619,7 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 	}, nil
 }
 
-func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, operation string) error {
+func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker interface{ Name() string }, operation string) error {
 	profile := executionProfile(c, d)
 	var payload fiber.Map
 	var err error
@@ -1321,12 +1323,7 @@ func kisOrderRow(orderDate, orderNo, original, symbol, name, side, qty, filled, 
 }
 
 func mapString(raw map[string]any, keys ...string) string {
-	for _, key := range keys {
-		if raw != nil && hasValue(raw[key]) {
-			return strings.TrimSpace(asString(raw[key]))
-		}
-	}
-	return ""
+	return convutil.MapString(raw, keys...)
 }
 
 func mapBool(raw map[string]any, key string) bool {
@@ -1345,9 +1342,7 @@ func mapBool(raw map[string]any, key string) bool {
 }
 
 func overseasLooseFloat(value string) float64 {
-	cleaned := strings.ReplaceAll(strings.TrimSpace(value), ",", "")
-	parsed, _ := strconv.ParseFloat(cleaned, 64)
-	return parsed
+	return convutil.LooseFloat64(value)
 }
 
 // Toss balances distinguish an unavailable amount from a successfully parsed zero.
@@ -1362,29 +1357,11 @@ func tossBalanceNumber(values ...string) (float64, bool) {
 }
 
 func kiwoomOverseasExchange(value string) (string, error) {
-	switch strings.ToUpper(strings.TrimSpace(value)) {
-	case "NAS", "NASD", "NASDAQ", "BAQ", "ND":
-		return "ND", nil
-	case "NYS", "NYSE", "BAY", "NY":
-		return "NY", nil
-	case "AMS", "AMEX", "BAA", "NA":
-		return "NA", nil
-	default:
-		return "", fmt.Errorf("unsupported Kiwoom overseas exchange %q", value)
-	}
+	return symintern.KiwoomOverseasExchange(value)
 }
 
 func lsOverseasMarket(value string) (string, error) {
-	switch strings.ToUpper(strings.TrimSpace(value)) {
-	case "NAS", "NASD", "NASDAQ", "BAQ", "ND", "82":
-		return "82", nil
-	case "NYS", "NYSE", "BAY", "NY", "81":
-		return "81", nil
-	case "AMS", "AMEX", "BAA", "NA":
-		return "", fmt.Errorf("LS official OpenAPI does not document an AMEX OrdMktCode")
-	default:
-		return "", fmt.Errorf("unsupported LS overseas exchange %q", value)
-	}
+	return symintern.LSOverseasMarket(value)
 }
 
 // kiwoomExchangeNameCode maps the Kiwoom balance/unfilled `stex_nm` (거래소명) to
@@ -1395,15 +1372,7 @@ func lsOverseasMarket(value string) (string, error) {
 // NASDAQ / NYSE / AMEX are recognized; anything else is unknown ("") and the
 // screens show 거래소 미확인. Nothing is guessed (real accounts).
 func kiwoomExchangeNameCode(value string) string {
-	switch strings.ToUpper(strings.TrimSpace(value)) {
-	case "NASDAQ":
-		return "NAS"
-	case "NYSE":
-		return "NYS"
-	case "AMEX":
-		return "AMS"
-	}
-	return ""
+	return symintern.KiwoomExchangeNameCode(value)
 }
 
 // lsMarketExchange maps the LS COSOQ00201 `FcurrMktCode` (외화시장코드). The field
@@ -1414,10 +1383,7 @@ func kiwoomExchangeNameCode(value string) string {
 // (:7556), so 81 cannot separate NYSE from AMEX: only 82 is recognized (NAS);
 // 81 and anything else is unknown ("").
 func lsMarketExchange(value string) string {
-	if strings.TrimSpace(value) == "82" {
-		return "NAS"
-	}
-	return ""
+	return symintern.LSMarketExchange(value)
 }
 
 // overseasAmount reads the first present amount; ok=false means unknown, not 0.
@@ -1476,7 +1442,7 @@ func verifyKiwoomUSStopEgress(stop stopEgress, call overseasPreparedCall) error 
 // tossUSExpireDate is the US trading day (YYYY-MM-DD) of the current session; a
 // daytime order after 20:00 ET belongs to the next trading day.
 func tossUSExpireDate(d *Deps) string {
-	return ussession.At(n18Now(d)).TradingDate
+	return ussession.At(clockNow(d)).TradingDate
 }
 
 func placeTossStopOverseas(c *fiber.Ctx, d *Deps, profile string, call overseasPreparedCall) (fiber.Map, error) {

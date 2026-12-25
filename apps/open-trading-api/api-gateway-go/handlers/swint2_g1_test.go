@@ -120,7 +120,7 @@ func TestSWINT2MarketDisplayUnknownValuesStayNull(t *testing.T) {
 
 func TestSWINT2DomesticSymbolListReportsSeedAndStale(t *testing.T) {
 	root := t.TempDir()
-	store := &symbolStore{root: root}
+	store := newSymbolStore(root)
 	if _, err := store.load(); err != nil {
 		t.Fatal(err)
 	}

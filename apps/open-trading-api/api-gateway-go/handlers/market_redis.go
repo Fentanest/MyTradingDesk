@@ -460,7 +460,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 				}
 			}
 			readStates := func() {
-				now := lastKnownNow(d)
+				now := clockNow(d)
 				for _, code := range codes {
 					if orderbook {
 						book := route.streamBook(initialBooks[code])
@@ -498,10 +498,10 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 			var auctionTick <-chan time.Time
 			var resetAuctionTimer func(time.Duration)
 			emitter := auctionEmitter{}
-			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, route.venue, lastKnownNow(d))) }
+			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, route.venue, clockNow(d))) }
 			auctions := orderbook && !internal && route.market != "us" && auctionEnabled()
 			if auctions {
-				noteDeskAuctionDemand(d, codes, route.venue, lastKnownNow(d))
+				noteDeskAuctionDemand(d, codes, route.venue, clockNow(d))
 				var stopChanges, stopTimer func()
 				auctionChanges, stopChanges = md.AuctionChanges(ctx, route.venue, codes)
 				defer stopChanges()
@@ -509,7 +509,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 					return
 				}
 				session, _ := md.Session(ctx)
-				auctionTick, resetAuctionTimer, stopTimer = newAuctionWakeTimer(auctionWakeDelay(session, route.venue, lastKnownNow(d)))
+				auctionTick, resetAuctionTimer, stopTimer = newAuctionWakeTimer(auctionWakeDelay(session, route.venue, clockNow(d)))
 				defer stopTimer()
 			}
 			var seq uint64
@@ -574,7 +574,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 						return
 					}
 					session, _ := md.Session(ctx)
-					resetAuctionTimer(auctionWakeDelay(session, route.venue, lastKnownNow(d)))
+					resetAuctionTimer(auctionWakeDelay(session, route.venue, clockNow(d)))
 				case <-s.Heartbeat:
 					krxSession = krxQuoteSession{}
 					status, incarnation, err := md.RealtimeBusStatus(ctx)
@@ -591,7 +591,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 						lease.update(d, time.Now(), false)
 					}
 					if auctions {
-						noteDeskAuctionDemand(d, codes, route.venue, lastKnownNow(d))
+						noteDeskAuctionDemand(d, codes, route.venue, clockNow(d))
 					}
 					readStates()
 					addRealtimeStates(meta, codes, states)
@@ -665,7 +665,7 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		// 전일 값이 그대로 살아 있는데, 이 엔드포인트는 KIS 폴백이 없어 그대로
 		// 내보내면 데스크가 어제 종가를 오늘 실시간으로 그린다. 종전 TTL(1h)에서
 		// 자연 만료로 없던 것과 같은 상태를 명시적으로 만든다.
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		out := make([]marketdata.Quote, 0, len(codes))
 		states := make(map[string]realtimeState, len(codes))
 		for _, code := range codes {
@@ -720,7 +720,7 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		out := make([]marketdata.Orderbook, 0, len(codes))
 		states := make(map[string]realtimeState, len(codes))
 		for _, code := range codes {

@@ -87,7 +87,7 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 		return body
 	}
 
-	message := strings.TrimSpace(firstNonEmpty(payload, "message", "detail", "error"))
+	message := strings.TrimSpace(firstNonEmptyFromMap(payload, "message", "detail", "error"))
 	if message == "" {
 		message = "unknown mutation error"
 	}
@@ -95,7 +95,7 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 	// trusted internal contracts. HTTP status and human prose are not evidence.
 	var normalizedPayload fiber.Map
 	if sent, ok := payload["sent"].(bool); ok && !sent {
-		normalizedPayload = fiber.Map{"status": "error", "message": message, "error_code": firstNonEmpty(payload, "error_code"), "retryable": false}
+		normalizedPayload = fiber.Map{"status": "error", "message": message, "error_code": firstNonEmptyFromMap(payload, "error_code"), "retryable": false}
 		if normalizedPayload["error_code"] == "" {
 			normalizedPayload["error_code"] = "invalid_request"
 		}

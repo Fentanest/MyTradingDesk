@@ -216,7 +216,7 @@ func indexRootQuoteToKISOutput(payload map[string]any, expectedUpcode string, no
 }
 
 func indexRootQuoteUnavailable(c *fiber.Ctx, reason string) error {
-	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+	return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{
 		"rt_cd": "1", "msg_cd": "LS_UNAVAILABLE", "msg1": reason,
 		"source": "kis-FHPUP02100000", "output": []any{}, "live_quote": nil,
 		"unavailable": true, "unavailable_reason": reason,
