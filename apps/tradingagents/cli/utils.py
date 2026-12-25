@@ -6,6 +6,9 @@ from rich.console import Console
 from cli.models import AnalystType, AssetType
 from tradingagents.llm_clients.api_key_env import get_api_key_env
 from tradingagents.llm_clients.model_catalog import get_model_options
+from tradingagents.tickers import CRYPTO_SUFFIXES as CRYPTO_SUFFIXES
+from tradingagents.tickers import is_crypto_ticker
+from tradingagents.tickers import normalize_ticker_symbol as _normalize_ticker_symbol
 
 console = Console()
 
@@ -17,9 +20,6 @@ ANALYST_ORDER = [
     ("News Analyst", AnalystType.NEWS),
     ("Fundamentals Analyst", AnalystType.FUNDAMENTALS),
 ]
-
-CRYPTO_SUFFIXES = ("-USD", "-USDT", "-USDC", "-BTC", "-ETH")
-
 
 def is_valid_ticker_input(value: str) -> bool:
     """Whether a ticker entry names a symbol the run can use.
@@ -70,24 +70,18 @@ def get_ticker() -> str:
 def normalize_ticker_symbol(ticker: str) -> str:
     """Resolve user input to its canonical Yahoo symbol (single source of truth).
 
-    Delegates to the data layer's ``normalize_symbol`` so the symbol the CLI
-    passes through the pipeline is exactly the one the data path will price
-    (e.g. ``BTCUSD`` -> ``BTC-USD``, ``XAUUSD`` -> ``GC=F``). Falls back to the
-    plain upper-case if the data layer is unavailable.
+    Delegates to ``tradingagents.tickers.normalize_ticker_symbol`` so the CLI
+    and web runtime resolve symbols identically (e.g. ``BTCUSD`` -> ``BTC-USD``,
+    ``XAUUSD`` -> ``GC=F``), falling back to plain upper-casing when the data
+    layer is unavailable.
     """
-    try:
-        from tradingagents.dataflows.symbol_utils import normalize_symbol
-
-        return normalize_symbol(ticker)
-    except Exception:
-        return ticker.strip().upper()
+    return _normalize_ticker_symbol(ticker)
 
 
 def detect_asset_type(ticker: str) -> AssetType:
     """Classify on the canonical symbol so e.g. BTCUSD and BTC-USDT both read as
     crypto (#981/#982), matching what the data path will actually fetch."""
-    canonical = normalize_ticker_symbol(ticker)
-    if canonical.endswith(CRYPTO_SUFFIXES):
+    if is_crypto_ticker(ticker):
         return AssetType.CRYPTO
     return AssetType.STOCK
 

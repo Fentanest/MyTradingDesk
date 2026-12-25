@@ -42,6 +42,7 @@ from mtd_shared.opendart_core import (
     report_code_from_name,
     select_relevant_paragraphs,
 )
+from mtd_shared.symbols import stock_code_from_ticker
 
 from tradingagents.credential_observability import record_credential_observation
 
@@ -83,8 +84,7 @@ def _api_key() -> str | None:
 
 
 def _stock_code_from_ticker(ticker: str) -> str | None:
-    base = (ticker or "").strip().upper().split(".", 1)[0]
-    return base if len(base) == 6 and base.isdigit() else None
+    return stock_code_from_ticker(ticker)
 
 
 def _cache_path() -> Path:

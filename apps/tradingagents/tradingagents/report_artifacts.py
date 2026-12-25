@@ -1,20 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
 import re
+from datetime import datetime
 
-
-# Same charset as ``dataflows.utils.safe_ticker_component``: letters, digits,
-# dot, dash, underscore-free, caret (``^GSPC``), equals (``GC=F``,
-# ``EURUSD=X``) and plus (``XAUUSD+``). ``=`` and ``+`` are ordinary filename
-# characters on Linux and inside Docker volumes and need no quoting in a path,
-# so the ticker is embedded verbatim — the same ticker always produces the same
-# filename and the name still parses back to it. Excluding them made every
-# report write raise for the futures/forex symbols the CLI accepts
-# (``is_valid_ticker_input`` passes ``=``) and ``normalize_symbol`` produces.
-# Anything outside this set — separators, whitespace, ``..`` — stays rejected
-# so a ticker can never escape its results directory.
-_TICKER_PATH_RE = re.compile(r"^[A-Za-z0-9._\-\^=+]+$")
+from mtd_shared.symbols import safe_ticker_component
 
 
 def _coerce_datetime(value: datetime | str | None) -> datetime | None:
@@ -53,17 +42,7 @@ def report_label_slug(value: str) -> str:
 
 
 def _safe_ticker_component(value: str, *, max_len: int = 32) -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"ticker must be a non-empty string, got {value!r}")
-    if len(value) > max_len:
-        raise ValueError(f"ticker exceeds {max_len} chars: {value!r}")
-    if not _TICKER_PATH_RE.fullmatch(value):
-        raise ValueError(
-            f"ticker contains characters not allowed in a filesystem path: {value!r}"
-        )
-    if set(value) == {"."}:
-        raise ValueError(f"ticker cannot consist solely of dots: {value!r}")
-    return value
+    return safe_ticker_component(value, max_len=max_len)
 
 
 def report_artifact_prefix(ticker: str, created_at: datetime | str | None = None) -> str:

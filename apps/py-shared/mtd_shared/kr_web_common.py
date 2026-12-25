@@ -15,6 +15,8 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
+from .symbols import stock_code_from_ticker
+
 NAVER_MOBILE_NEWS_URL = "https://n.news.naver.com/mnews/article/{office_id}/{article_id}"
 
 
@@ -32,11 +34,6 @@ def truncate_text(value: str, limit: int = 900) -> str:
     if len(text) <= limit:
         return text
     return text[: max(limit - 3, 0)].rstrip() + "..."
-
-
-def stock_code_from_ticker(ticker: str) -> str | None:
-    base = (ticker or "").strip().upper().split(".", 1)[0]
-    return base if len(base) == 6 and base.isdigit() else None
 
 
 def safe_date(raw: str) -> str:

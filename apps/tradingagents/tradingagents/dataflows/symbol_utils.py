@@ -25,6 +25,8 @@ from __future__ import annotations
 import logging
 import re
 
+from mtd_shared.symbols import crypto_base
+
 # NoMarketDataError lives in the vendor-error taxonomy (errors.py); re-exported
 # here for the many call sites that import it alongside normalize_symbol.
 from .errors import NoMarketDataError as NoMarketDataError
@@ -41,11 +43,6 @@ _FOREX_CURRENCIES = frozenset(
         "CNY", "CNH", "HKD", "SGD", "SEK", "NOK", "DKK", "PLN",
         "MXN", "ZAR", "TRY", "INR", "KRW", "BRL", "RUB", "THB",
     }
-)
-
-# Crypto bases that brokers quote against USD without a separator.
-_CRYPTO_BASES = frozenset(
-    {"BTC", "ETH", "SOL", "XRP", "ADA", "DOGE", "LTC", "BCH", "DOT", "AVAX", "LINK"}
 )
 
 # Explicit aliases for instruments whose broker symbol does not map to a
@@ -77,28 +74,6 @@ _YAHOO_SAFE = re.compile(r"^[A-Za-z0-9._\-\^=]+$")
 # HKEX codes as Yahoo spells them: the number zero-padded to 4 digits (#957).
 _HK_CODE = re.compile(r"^(\d{1,5})\.HK$")
 _SHANGHAI_SH = re.compile(r"^(\d{6})\.SH$")
-
-
-# Crypto quote currencies that all map to Yahoo's USD pair. Yahoo lists only
-# ``<BASE>-USD`` (not the USDT/USDC stablecoin pairs), so a broker symbol quoted
-# in any of these resolves to ``-USD`` (#982). Longest first so ``USDT``/``USDC``
-# match before the ``USD`` substring.
-_CRYPTO_QUOTES = ("USDT", "USDC", "USD")
-
-
-def crypto_base(raw: str) -> str | None:
-    """Return the crypto base (e.g. ``BTC``) for a known USD/USDT/USDC-quoted
-    crypto symbol in any form the pipeline may hold — ``BTC-USD``, ``BTCUSD``,
-    ``BTC-USDT`` — or None for non-crypto symbols. Purely syntactic.
-    """
-    if not isinstance(raw, str):
-        return None
-    compact = raw.strip().upper().rstrip("+").replace("-", "")
-    for quote in _CRYPTO_QUOTES:
-        if compact.endswith(quote):
-            base = compact[: -len(quote)]
-            return base if base in _CRYPTO_BASES else None
-    return None
 
 
 def _normalize_crypto(s: str) -> str | None:

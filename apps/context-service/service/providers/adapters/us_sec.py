@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import html
 import json
 import logging
 import math
@@ -27,7 +26,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
-from bs4 import BeautifulSoup
+from mtd_shared import sec_xbrl_core
+from mtd_shared.disclosure_notes import (
+    SEC_FILING_PRIORITY_KEYWORDS,
+    extract_sec_note_sections,
+    is_sec_note_heading,
+    is_sec_stop_heading,
+    looks_like_sec_heading,
+    score_sec_paragraph,
+)
 
 from service.config import get_settings
 from service.source_maintenance import SourceMaintenanceBlocked, source_maintenance
@@ -84,72 +91,9 @@ _SEC_RECOVERY_COOLDOWN_OVERRIDE: ContextVar[bool] = ContextVar(
     default=False,
 )
 
-_US_EXCHANGE_SUFFIXES = (".NS", ".BO", ".T", ".HK", ".L", ".TO", ".AX", ".KS", ".KQ")
-_FILING_PRIORITY_KEYWORDS = (
-    "revenue",
-    "margin",
-    "guidance",
-    "demand",
-    "inventory",
-    "lease",
-    "debt",
-    "liquidity",
-    "cash flow",
-    "impairment",
-    "restructuring",
-    "contingenc",
-    "litigation",
-    "tax",
-    "goodwill",
-    "segment",
-    "concentration",
-    "related party",
-    "share-based",
-    "stock-based",
-    "credit",
-    "covenant",
-    "capital expenditure",
-    "backlog",
-    "supply",
-)
-
-_SEC_STATEMENT_LINE_ITEMS = {
-    "Income statement": [
-        ("Revenue", ("RevenueFromContractWithCustomerExcludingAssessedTax", "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet", "Revenues")),
-        ("Cost of revenue", ("CostOfGoodsSold", "CostOfSales", "CostOfRevenue", "CostOfGoodsAndServicesSold")),
-        ("Gross profit", ("GrossProfit",)),
-        ("Research and development", ("ResearchAndDevelopmentExpense",)),
-        ("Selling, general and administrative", ("SellingGeneralAndAdministrativeExpense",)),
-        ("Operating expenses", ("OperatingExpenses",)),
-        ("Operating income", ("OperatingIncomeLoss",)),
-        ("Pre-tax income", ("IncomeBeforeTaxExpenseBenefit", "PretaxIncomeLoss")),
-        ("Net income", ("NetIncomeLoss", "ProfitLoss")),
-        ("Diluted EPS", ("EarningsPerShareDiluted",)),
-    ],
-    "Balance sheet": [
-        ("Cash and equivalents", ("CashAndCashEquivalentsAtCarryingValue",)),
-        ("Short-term investments", ("ShortTermInvestments", "AvailableForSaleSecuritiesCurrent", "MarketableSecuritiesCurrent")),
-        ("Accounts receivable", ("AccountsReceivableNetCurrent",)),
-        ("Inventory", ("InventoryNet",)),
-        ("Current assets", ("AssetsCurrent",)),
-        ("Property, plant and equipment", ("PropertyPlantAndEquipmentNet",)),
-        ("Goodwill", ("Goodwill",)),
-        ("Total assets", ("Assets",)),
-        ("Accounts payable", ("AccountsPayableCurrent",)),
-        ("Current liabilities", ("LiabilitiesCurrent",)),
-        ("Long-term debt", ("LongTermDebtNoncurrent", "LongTermDebt")),
-        ("Total liabilities", ("Liabilities",)),
-        ("Stockholders' equity", ("StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")),
-    ],
-    "Cash flow statement": [
-        ("Operating cash flow", ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations")),
-        ("Capital expenditures", ("PaymentsToAcquirePropertyPlantAndEquipment", "CapitalExpendituresIncurredButNotYetPaid")),
-        ("Investing cash flow", ("NetCashProvidedByUsedInInvestingActivities", "NetCashProvidedByUsedInInvestingActivitiesContinuingOperations")),
-        ("Financing cash flow", ("NetCashProvidedByUsedInFinancingActivities", "NetCashProvidedByUsedInFinancingActivitiesContinuingOperations")),
-        ("Depreciation and amortization", ("DepreciationDepletionAndAmortization", "Depreciation", "DepreciationAmortizationAndAccretionNet")),
-        ("Dividends paid", ("PaymentsOfDividends", "Dividends")),
-    ],
-}
+_US_EXCHANGE_SUFFIXES = sec_xbrl_core.US_EXCHANGE_SUFFIXES
+_FILING_PRIORITY_KEYWORDS = SEC_FILING_PRIORITY_KEYWORDS
+_SEC_STATEMENT_LINE_ITEMS = sec_xbrl_core.SEC_STATEMENT_LINE_ITEMS
 
 
 class SecConfigurationError(RuntimeError):
@@ -1216,77 +1160,15 @@ def _request_submissions(cik: str, *, force_refresh: bool = False) -> dict[str, 
 
 
 def _normalize_us_ticker(ticker: str) -> str:
-    normalized = (ticker or "").strip().upper()
-    if any(normalized.endswith(suffix) for suffix in _US_EXCHANGE_SUFFIXES):
-        normalized = normalized.split(".", 1)[0]
-    else:
-        normalized = normalized.replace(".", "-")
-    return normalized
+    return sec_xbrl_core.normalize_us_ticker(ticker)
 
 
 def _parse_date(raw: str) -> datetime | None:
-    value = (raw or "").strip()
-    if not value:
-        return None
-    for fmt in ("%Y-%m-%d", "%Y%m%d"):
-        try:
-            return datetime.strptime(value, fmt)
-        except ValueError:
-            continue
-    return None
+    return sec_xbrl_core.parse_sec_date(raw)
 
 
 def _parse_company_ticker_map(payload: Any) -> dict[str, dict[str, Any]]:
-    mapping: dict[str, dict[str, Any]] = {}
-    if (
-        isinstance(payload, dict)
-        and isinstance(payload.get("fields"), list)
-        and isinstance(payload.get("data"), list)
-    ):
-        fields = [str(field).strip().lower() for field in payload["fields"]]
-        try:
-            cik_index = fields.index("cik")
-            ticker_index = fields.index("ticker")
-        except ValueError:
-            return {}
-        name_index = fields.index("name") if "name" in fields else None
-        for row in payload["data"]:
-            if not isinstance(row, list) or max(cik_index, ticker_index) >= len(row):
-                continue
-            ticker = str(row[ticker_index] or "").strip().upper()
-            cik = str(row[cik_index] or "").strip()
-            if not ticker or not cik.isdigit():
-                continue
-            title = (
-                str(row[name_index] or "").strip()
-                if name_index is not None and name_index < len(row)
-                else ""
-            )
-            mapping[ticker] = {
-                "ticker": ticker,
-                "title": title or ticker,
-                "cik": cik.zfill(10),
-            }
-        return mapping
-    if isinstance(payload, dict):
-        entries: Iterable[Any] = payload.values()
-    elif isinstance(payload, list):
-        entries = payload
-    else:
-        entries = ()
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        ticker = str(entry.get("ticker") or "").strip().upper()
-        cik = str(entry.get("cik_str") or "").strip()
-        if not ticker or not cik:
-            continue
-        mapping[ticker] = {
-            "ticker": ticker,
-            "title": entry.get("title") or ticker,
-            "cik": cik.zfill(10),
-        }
-    return mapping
+    return sec_xbrl_core.parse_company_ticker_map(payload)
 
 
 def diagnose_company_ticker_map_request() -> dict[str, Any]:
@@ -1359,16 +1241,7 @@ def _resolve_company_meta(ticker: str, *, raise_on_failure: bool = False) -> dic
 
 
 def _recent_filing_rows(submissions_payload: dict[str, Any]) -> list[dict[str, Any]]:
-    recent = ((submissions_payload or {}).get("filings") or {}).get("recent") or {}
-    if not recent:
-        return []
-    column_names = list(recent.keys())
-    total = len(recent.get("accessionNumber") or [])
-    rows: list[dict[str, Any]] = []
-    for idx in range(total):
-        row = {column: (recent.get(column) or [None] * total)[idx] for column in column_names}
-        rows.append(row)
-    return rows
+    return sec_xbrl_core.recent_filing_rows(submissions_payload)
 
 
 def _find_latest_filing(
@@ -1384,182 +1257,84 @@ def _find_latest_filing(
     except Exception as exc:
         logger.warning("SEC submissions fetch failed for %s: %s", ticker, exc)
         return None
-
-    prefixes = tuple(prefix.upper() for prefix in form_prefixes)
-    cutoff = _parse_date(curr_date) if curr_date else None
-    candidates: list[dict[str, Any]] = []
-    for row in _recent_filing_rows(payload):
-        form = str(row.get("form") or "").upper()
-        if not form.startswith(prefixes):
-            continue
-        filing_date = _parse_date(str(row.get("filingDate") or ""))
-        if cutoff and filing_date and filing_date > cutoff:
-            continue
-        row["_company_meta"] = company_meta
-        candidates.append(row)
-    candidates.sort(
-        key=lambda row: (
-            row.get("filingDate") or "",
-            row.get("acceptanceDateTime") or "",
-            row.get("accessionNumber") or "",
-        ),
-        reverse=True,
+    return sec_xbrl_core.find_latest_filing(
+        payload,
+        form_prefixes,
+        company_meta,
+        curr_date,
+        parse_date=_parse_date,
     )
-    return candidates[0] if candidates else None
 
 
 def _filing_document_url(filing_row: dict[str, Any]) -> str | None:
-    company_meta = filing_row.get("_company_meta") or {}
-    cik = str(company_meta.get("cik") or "").lstrip("0")
-    accession = str(filing_row.get("accessionNumber") or "")
-    primary_document = str(filing_row.get("primaryDocument") or "")
-    if not cik or not accession or not primary_document:
+    path = sec_xbrl_core.filing_document_path(filing_row)
+    if not path:
         return None
-    accession_no_dashes = accession.replace("-", "")
-    return f"{_SEC_ARCHIVES_BASE}/{cik}/{accession_no_dashes}/{primary_document}"
+    return f"{_SEC_ARCHIVES_BASE}/{path}"
 
 
 def _clean_text(text: str) -> str:
-    normalized = html.unescape(text or "")
-    normalized = re.sub(r"\s+", " ", normalized)
-    return normalized.strip()
+    return sec_xbrl_core.clean_sec_text(text)
 
 
 def _looks_like_heading(text: str, tag_name: str) -> bool:
-    upper = text.upper()
-    if tag_name in {"h1", "h2", "h3", "h4", "h5", "h6"}:
-        return True
-    if len(text) > 180:
-        return False
-    return any(
-        [
-            bool(re.match(r"^(ITEM|PART)\s+[0-9A-Z]", upper)),
-            bool(re.match(r"^NOTE\s+[0-9A-Z]", upper)),
-            "NOTES TO CONSOLIDATED" in upper,
-            "MANAGEMENT'S DISCUSSION" in upper,
-            "QUANTITATIVE AND QUALITATIVE DISCLOSURES" in upper,
-            "RISK FACTORS" in upper,
-        ]
+    return looks_like_sec_heading(
+        text,
+        tag_name,
+        include_disclosure_markers=True,
+        uppercase_heading_only=False,
     )
 
 
 def _score_paragraph(text: str, heading: str = "") -> int:
-    haystack = f"{heading} {text}".lower()
-    score = 0
-    for keyword in _FILING_PRIORITY_KEYWORDS:
-        if keyword in haystack:
-            score += 4
-    if len(text) > 220:
-        score += 1
-    if any(ch.isdigit() for ch in text):
-        score += 1
-    return score
+    return score_sec_paragraph(text, heading)
 
 
 def _ordered_blocks_from_html(html_text: str) -> list[dict[str, str]]:
-    soup = BeautifulSoup(html_text, "html.parser")
-    for tag in soup(["script", "style", "noscript", "svg", "img", "table"]):
-        tag.decompose()
-
-    blocks: list[dict[str, str]] = []
-    for element in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "p", "li"]):
-        text = _clean_text(element.get_text(" ", strip=True))
-        if len(text) < 30:
-            continue
-        kind = "heading" if _looks_like_heading(text, element.name) else "paragraph"
-        blocks.append({"kind": kind, "text": text})
-    return blocks
+    return sec_xbrl_core.ordered_blocks_from_html(
+        html_text,
+        parser="html.parser",
+        decompose_tags=("script", "style", "noscript", "svg", "img", "table"),
+        block_tags=("h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "p", "li"),
+        min_text_length=30,
+        dedupe=False,
+        include_disclosure_markers=True,
+        uppercase_heading_only=False,
+        heading_predicate=_looks_like_heading,
+        clean_text=_clean_text,
+    )
 
 
 def _is_note_heading(text: str) -> bool:
-    upper = text.upper()
-    return bool(re.match(r"^NOTE\s+[0-9A-Z]", upper)) or "NOTES TO CONSOLIDATED" in upper
+    return is_sec_note_heading(text)
 
 
 def _is_stop_heading(text: str) -> bool:
-    upper = text.upper()
-    return bool(re.match(r"^(ITEM|PART)\s+[0-9A-Z]", upper)) or "MANAGEMENT'S DISCUSSION" in upper
+    return is_sec_stop_heading(text)
 
 
 def _extract_note_sections(blocks: list[dict[str, str]]) -> dict[str, list[str]]:
-    sections: dict[str, list[str]] = {}
-    notes_started = False
-    current_heading: str | None = None
-
-    for block in blocks:
-        text = block["text"]
-        if block["kind"] == "heading":
-            if _is_note_heading(text):
-                notes_started = True
-                current_heading = text
-                sections.setdefault(current_heading, [])
-                continue
-            if notes_started:
-                if _is_stop_heading(text):
-                    break
-                if len(text) <= 180:
-                    current_heading = text
-                    sections.setdefault(current_heading, [])
-                    continue
-        elif notes_started and current_heading and len(text) >= 60:
-            sections[current_heading].append(text)
-
-    if sections:
-        return sections
-
-    fallback_paragraphs = [
-        block["text"]
-        for block in blocks
-        if block["kind"] == "paragraph" and _score_paragraph(block["text"]) >= 10
-    ]
-    if fallback_paragraphs:
-        return {"Unlabeled filing note-like disclosures": fallback_paragraphs}
-    return {}
+    return extract_sec_note_sections(
+        blocks,
+        is_note_heading=_is_note_heading,
+        is_stop_heading=_is_stop_heading,
+        score_paragraph=_score_paragraph,
+    )
 
 
 def _fiscal_period_rank(value: str) -> int:
-    return {"FY": 5, "Q4": 4, "Q3": 3, "Q2": 2, "Q1": 1}.get((value or "").strip().upper(), 0)
+    return sec_xbrl_core.fiscal_period_rank(value)
 
 
 def _companyfacts_rows(payload: dict[str, Any], concept_names: Iterable[str]) -> list[dict[str, Any]]:
-    facts = (payload or {}).get("facts") or {}
-    taxonomies = [facts.get("us-gaap") or {}, facts.get("dei") or {}]
-    rows: list[dict[str, Any]] = []
-    for taxonomy_name, taxonomy in (("us-gaap", taxonomies[0]), ("dei", taxonomies[1])):
-        if not isinstance(taxonomy, dict):
-            continue
-        for concept_name in concept_names:
-            concept_payload = taxonomy.get(concept_name) or {}
-            units = concept_payload.get("units") or {}
-            if not isinstance(units, dict):
-                continue
-            for unit_name, entries in units.items():
-                if not isinstance(entries, list):
-                    continue
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    row = dict(entry)
-                    row["_taxonomy"] = taxonomy_name
-                    row["_concept"] = concept_name
-                    row["_unit"] = str(unit_name)
-                    rows.append(row)
-    return rows
+    return sec_xbrl_core.companyfacts_rows(payload, concept_names)
 
 
 def _fact_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
-    end_date = _parse_date(str(row.get("end") or "")) or datetime.min
-    filed_date = _parse_date(str(row.get("filed") or "")) or datetime.min
-    try:
-        fiscal_year = int(row.get("fy") or 0)
-    except Exception:
-        fiscal_year = 0
-    return (
-        1 if not str(row.get("frame") or "").strip() else 0,
-        fiscal_year,
-        _fiscal_period_rank(str(row.get("fp") or "")),
-        end_date,
-        filed_date,
+    return sec_xbrl_core.fact_sort_key(
+        row,
+        parse_date=_parse_date,
+        period_rank=_fiscal_period_rank,
     )
 
 
@@ -1568,88 +1343,26 @@ def _select_filing_fact_row(
     filing: dict[str, Any],
     curr_date: str | None = None,
 ) -> dict[str, Any] | None:
-    if not rows:
-        return None
-    target_accn = str(filing.get("accessionNumber") or "").strip()
-    target_form = str(filing.get("form") or "").strip().upper()
-    target_filed = str(filing.get("filingDate") or "").strip()
-    cutoff = _parse_date(curr_date) if curr_date else None
-
-    eligible: list[dict[str, Any]] = []
-    for row in rows:
-        form = str(row.get("form") or "").strip().upper()
-        if form not in {"10-Q", "10-K"}:
-            continue
-        filed_date = _parse_date(str(row.get("filed") or ""))
-        if cutoff and filed_date and filed_date > cutoff:
-            continue
-        eligible.append(row)
-
-    exact_accn = [row for row in eligible if target_accn and str(row.get("accn") or "").strip() == target_accn]
-    same_filed = [
-        row
-        for row in eligible
-        if target_filed
-        and str(row.get("filed") or "").strip() == target_filed
-        and str(row.get("form") or "").strip().upper() == target_form
-    ]
-    same_form = [row for row in eligible if target_form and str(row.get("form") or "").strip().upper() == target_form]
-    pool = exact_accn or same_filed or same_form or eligible
-    if not pool:
-        return None
-    return sorted(pool, key=_fact_sort_key, reverse=True)[0]
+    return sec_xbrl_core.select_filing_fact_row(
+        rows,
+        filing,
+        curr_date,
+        parse_date=_parse_date,
+        sort_key=_fact_sort_key,
+    )
 
 
 def _select_previous_fact_row(rows: list[dict[str, Any]], current_row: dict[str, Any]) -> dict[str, Any] | None:
-    current_end = _parse_date(str(current_row.get("end") or ""))
-    current_filed = _parse_date(str(current_row.get("filed") or ""))
-    current_form = str(current_row.get("form") or "").strip().upper()
-    current_unit = str(current_row.get("_unit") or "").strip()
-    current_concept = str(current_row.get("_concept") or "").strip()
-
-    candidates: list[dict[str, Any]] = []
-    for row in rows:
-        if row is current_row:
-            continue
-        if str(row.get("_concept") or "").strip() != current_concept:
-            continue
-        if str(row.get("_unit") or "").strip() != current_unit:
-            continue
-        form = str(row.get("form") or "").strip().upper()
-        if form not in {"10-Q", "10-K"}:
-            continue
-        end_date = _parse_date(str(row.get("end") or ""))
-        filed_date = _parse_date(str(row.get("filed") or ""))
-        if current_end and end_date and end_date >= current_end:
-            continue
-        if current_filed and filed_date and filed_date >= current_filed:
-            continue
-        candidates.append(row)
-
-    same_form = [row for row in candidates if str(row.get("form") or "").strip().upper() == current_form]
-    pool = same_form or candidates
-    if not pool:
-        return None
-    return sorted(pool, key=_fact_sort_key, reverse=True)[0]
+    return sec_xbrl_core.select_previous_fact_row(
+        rows,
+        current_row,
+        parse_date=_parse_date,
+        sort_key=_fact_sort_key,
+    )
 
 
 def _format_fact_value(value: Any, unit: str) -> str:
-    try:
-        numeric = float(value)
-    except Exception:
-        return str(value) if value not in (None, "") else "-"
-    normalized_unit = (unit or "").strip().lower()
-    if normalized_unit.startswith("usd"):
-        if "/shares" in normalized_unit:
-            return f"${numeric:,.2f}/share"
-        if numeric.is_integer():
-            return f"${int(numeric):,}"
-        return f"${numeric:,.2f}"
-    if normalized_unit == "shares":
-        return f"{numeric:,.0f} shares"
-    if numeric.is_integer():
-        return f"{int(numeric):,} {unit}".strip()
-    return f"{numeric:,.2f} {unit}".strip()
+    return sec_xbrl_core.format_fact_value(value, unit)
 
 
 def get_official_filing_body(
@@ -1671,28 +1384,16 @@ def get_official_filing_body(
         logger.warning("SEC filing body download failed for %s: %s", ticker, exc)
         return f"<SEC filing body unavailable: {type(exc).__name__}>"
 
-    blocks = _ordered_blocks_from_html(filing_html)
-    headings = [block["text"] for block in blocks if block["kind"] == "heading"][:max_headings]
-    paragraphs = [block["text"] for block in blocks if block["kind"] == "paragraph"]
-    scored = sorted(paragraphs, key=lambda text: (_score_paragraph(text), len(text)), reverse=True)
-    selected_paragraphs = scored[:max_paragraphs]
-
-    lines = [
-        f"## Official SEC filing body snapshot for {ticker}",
-        f"- Form: {filing.get('form') or '?'}",
-        f"- Filing date: {filing.get('filingDate') or '?'}",
-        f"- Accession no: {filing.get('accessionNumber') or '?'}",
-        f"- Source: {document_url}",
-        "",
-        "### Headings discovered",
-    ]
-    for heading in headings:
-        lines.append(f"- {heading}")
-    lines.append("")
-    lines.append("### Prioritized body paragraphs")
-    for paragraph in selected_paragraphs:
-        lines.append(f"- {paragraph}")
-    return "\n".join(lines).strip()
+    return sec_xbrl_core.format_filing_body_snapshot(
+        ticker,
+        filing,
+        document_url,
+        filing_html,
+        max_headings=max_headings,
+        max_paragraphs=max_paragraphs,
+        ordered_blocks_fn=_ordered_blocks_from_html,
+        score_paragraph_fn=_score_paragraph,
+    )
 
 
 def _sha256_file(path: Path) -> str | None:
@@ -1923,41 +1624,20 @@ def get_official_note_sections(
         logger.warning("SEC filing note download failed for %s: %s", ticker, exc)
         return f"<SEC note-section analysis unavailable: {type(exc).__name__}>"
 
-    sections = _extract_note_sections(_ordered_blocks_from_html(filing_html))
-    if not sections:
+    rendered = sec_xbrl_core.format_note_section_analysis(
+        ticker,
+        filing,
+        document_url,
+        filing_html,
+        max_sections=max_sections,
+        max_paragraphs=max_paragraphs,
+        ordered_blocks_fn=_ordered_blocks_from_html,
+        extract_note_sections_fn=_extract_note_sections,
+        score_paragraph_fn=_score_paragraph,
+    )
+    if rendered is None:
         return f"<SEC note-section analysis unavailable: no note-like sections detected in the latest filing for {ticker}>"
-
-    scored_rows: list[tuple[int, str, str]] = []
-    for heading, paragraphs in sections.items():
-        for paragraph in paragraphs:
-            scored_rows.append((_score_paragraph(paragraph, heading), heading, paragraph))
-    scored_rows.sort(key=lambda item: (item[0], len(item[2])), reverse=True)
-
-    lines = [
-        f"## Dedicated SEC 10-Q / 10-K note-section analysis for {ticker}",
-        f"- Form: {filing.get('form') or '?'}",
-        f"- Filing date: {filing.get('filingDate') or '?'}",
-        f"- Accession no: {filing.get('accessionNumber') or '?'}",
-        f"- Source: {document_url}",
-        f"- Note sections identified: {len(sections)}",
-        f"- Note paragraphs collected: {sum(len(value) for value in sections.values())}",
-        "",
-        "### Identified note headings",
-    ]
-    for heading in list(sections.keys())[:max_sections]:
-        lines.append(f"- {heading}")
-    lines.append("")
-    lines.append("### Prioritized note paragraphs")
-    for score, heading, paragraph in scored_rows[:max_paragraphs]:
-        lines.append(f"- [score={score}] {heading}: {paragraph}")
-    lines.append("")
-    lines.append("### Section coverage map")
-    for heading in list(sections.keys())[:max_sections]:
-        lines.append(f"#### {heading}")
-        for paragraph in sections[heading][:2]:
-            lines.append(f"- {paragraph}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return rendered
 
 
 def get_financial_statement_details_sec(
@@ -1979,45 +1659,20 @@ def get_financial_statement_details_sec(
         logger.warning("SEC companyfacts download failed for %s: %s", ticker, exc)
         return f"<SEC XBRL financial statements unavailable: {type(exc).__name__}>"
 
-    section_lines: dict[str, list[str]] = {}
-    matched_count = 0
-    for section_name, items in _SEC_STATEMENT_LINE_ITEMS.items():
-        rendered_rows: list[str] = []
-        for label, concept_names in items:
-            rows = _companyfacts_rows(companyfacts_payload, concept_names)
-            current_row = _select_filing_fact_row(rows, filing, curr_date)
-            if not current_row:
-                continue
-            previous_row = _select_previous_fact_row(rows, current_row)
-            matched_count += 1
-            current_value = _format_fact_value(current_row.get("val"), str(current_row.get("_unit") or ""))
-            current_end = current_row.get("end") or "?"
-            concept_name = f"{current_row.get('_taxonomy')}:{current_row.get('_concept')}"
-            line = f"- {label} = {current_value} (concept: {concept_name}, period end: {current_end}"
-            if previous_row:
-                previous_value = _format_fact_value(previous_row.get("val"), str(previous_row.get("_unit") or ""))
-                previous_end = previous_row.get("end") or "?"
-                line += f", prev: {previous_value} @ {previous_end}"
-            line += ")"
-            rendered_rows.append(line)
-        if rendered_rows:
-            section_lines[section_name] = rendered_rows[:max_lines_per_section]
-
-    if not section_lines:
+    rendered = sec_xbrl_core.format_financial_statement_details(
+        ticker,
+        company_meta,
+        filing,
+        companyfacts_payload,
+        curr_date=curr_date,
+        max_lines_per_section=max_lines_per_section,
+        source_url=companyfacts_url,
+        statement_line_items=_SEC_STATEMENT_LINE_ITEMS,
+        companyfacts_rows_fn=_companyfacts_rows,
+        select_filing_fact_row_fn=_select_filing_fact_row,
+        select_previous_fact_row_fn=_select_previous_fact_row,
+        format_fact_value_fn=_format_fact_value,
+    )
+    if rendered is None:
         return f"<SEC XBRL financial statements unavailable: no matched statement concepts found for {ticker}>"
-
-    lines = [
-        f"## Official SEC XBRL detailed financial statements for {ticker}",
-        f"- Company: {company_meta.get('title') or ticker}",
-        f"- Filing form: {filing.get('form') or '?'}",
-        f"- Filing date: {filing.get('filingDate') or '?'}",
-        f"- Accession no: {filing.get('accessionNumber') or '?'}",
-        f"- Source: {companyfacts_url}",
-        f"- Matched line items: {matched_count}",
-        "",
-    ]
-    for section_name, rendered_rows in section_lines.items():
-        lines.append(f"### {section_name}")
-        lines.extend(rendered_rows)
-        lines.append("")
-    return "\n".join(lines).strip()
+    return rendered
