@@ -376,7 +376,7 @@ func isChartOperation(operation string) bool {
 }
 
 func marketDataError(c *fiber.Ctx, status int, code, message string) error {
-	return c.Status(status).JSON(fiber.Map{"error": fiber.Map{"code": code, "message": message}})
+	return writeJSONStatus(c, status, fiber.Map{"error": fiber.Map{"code": code, "message": message}})
 }
 
 func normalizeMarketDataKey(value string) string {

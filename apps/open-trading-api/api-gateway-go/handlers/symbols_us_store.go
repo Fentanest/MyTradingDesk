@@ -9,11 +9,7 @@ package handlers
 // ⚠ `active` 필드는 "실시간 구독 중인가"라서 종목 존재 판정에 쓰지 말 것.
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 )
 
 // usSymbol is one row of data/us-symbols.json (core-engine us_master collector).
@@ -29,63 +25,31 @@ type usSymbol struct {
 }
 
 type usSymbolStore struct {
-	root        string
-	mu          sync.RWMutex
-	cache       []usSymbol
-	cachedMtime int64
+	*diskJSONCatalog[usSymbol]
 }
 
 func newUSSymbolStore(root string) *usSymbolStore {
-	return &usSymbolStore{root: root}
-}
-
-func (s *usSymbolStore) path() string {
-	root := s.root
-	if root == "" {
-		root = "/app/data"
-	}
-	return filepath.Join(root, "shared", "catalog", "us", "symbols.json")
+	c := newDiskJSONCatalog(root, "shared/catalog/us/symbols.json", func(list []usSymbol) []usSymbol {
+		out := make([]usSymbol, 0, len(list))
+		for _, row := range list {
+			symbol := strings.ToUpper(strings.TrimSpace(row.Symbol))
+			if symbol == "" {
+				continue
+			}
+			row.Symbol = symbol
+			row.Exchange = strings.ToUpper(strings.TrimSpace(row.Exchange))
+			out = append(out, row)
+		}
+		return out
+	})
+	c.keepCacheOnMissing = true
+	return &usSymbolStore{diskJSONCatalog: c}
 }
 
 // load returns the cached US master, reloading when the file mtime changed.
-// A missing/unreadable master is not an error: the universe is simply empty.
+// A missing/unreadable master is not an error: the universe is simply empty
+// (or the previous cache is kept on a missing file).
 func (s *usSymbolStore) load() []usSymbol {
-	path := s.path()
-	info, statErr := os.Stat(path)
-
-	s.mu.RLock()
-	cachedMtime := s.cachedMtime
-	cached := s.cache
-	s.mu.RUnlock()
-
-	if statErr == nil && info.ModTime().UnixNano() == cachedMtime && len(cached) > 0 {
-		return cached
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if statErr != nil {
-		return s.cache
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return s.cache
-	}
-	var list []usSymbol
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return s.cache
-	}
-	out := make([]usSymbol, 0, len(list))
-	for _, row := range list {
-		symbol := strings.ToUpper(strings.TrimSpace(row.Symbol))
-		if symbol == "" {
-			continue
-		}
-		row.Symbol = symbol
-		row.Exchange = strings.ToUpper(strings.TrimSpace(row.Exchange))
-		out = append(out, row)
-	}
-	s.cache = out
-	s.cachedMtime = info.ModTime().UnixNano()
-	return out
+	rows, _ := s.diskJSONCatalog.load()
+	return rows
 }

@@ -39,7 +39,7 @@ type LastKnownRecord struct {
 	Payload        map[string]string `json:"payload"`
 }
 
-func (r LastKnownRecord) key() string {
+func (r LastKnownRecord) Key() string {
 	return strings.Join([]string{r.AssetKind, r.Market, r.Symbol, r.QuoteAxis, r.RecordKind}, "\x00")
 }
 
@@ -121,12 +121,12 @@ func (r *LastKnownReader) reloadLocked() error {
 			fp.journalSize >= r.fingerprint.journalSize && files[1] != nil
 		next := map[string]LastKnownRecord{}
 		accept := func(record LastKnownRecord) error {
-			key := record.key()
+			key := record.Key()
 			current, ok := next[key]
 			if !ok && incremental {
 				current, ok = r.records[key]
 			}
-			if !ok || lastKnownReaderRecordAfter(record, current) {
+			if !ok || LastKnownRecordAfter(record, current) {
 				next[key] = record
 			}
 			if len(next) > lastKnownMaxKeys {
@@ -247,7 +247,7 @@ func readLastKnownReaderSnapshot(path string, info os.FileInfo, offset int64, pr
 	return sum, last[0] == '\n', nil
 }
 
-func lastKnownReaderRecordAfter(candidate, current LastKnownRecord) bool {
+func LastKnownRecordAfter(candidate, current LastKnownRecord) bool {
 	if candidate.QuotedAt != nil && current.QuotedAt != nil {
 		candidateTime, candidateErr := time.Parse(time.RFC3339Nano, *candidate.QuotedAt)
 		currentTime, currentErr := time.Parse(time.RFC3339Nano, *current.QuotedAt)

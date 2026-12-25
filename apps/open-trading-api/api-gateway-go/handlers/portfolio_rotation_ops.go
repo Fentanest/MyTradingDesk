@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sliceutil"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
 )
@@ -183,10 +184,7 @@ func equalPortfolioSnapshot(left, right portfoliomodel.Snapshot) bool {
 }
 
 func equalFloatPointer(left, right *float64) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
+	return sliceutil.PtrEqual(left, right)
 }
 
 func verifyRotationLegacyV1(sourceRoot, candidateRoot string, source, candidate *portfoliomodel.Store, newByOld map[string]string) (bool, string, error) {

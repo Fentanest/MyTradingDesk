@@ -48,7 +48,7 @@ func TestSWP13F3AuthorizedTradePersistsOnlyAcceptedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	if !reflect.DeepEqual(restored.latest[saved.key()], saved) {
+	if !reflect.DeepEqual(restored.latest[saved.Key()], saved) {
 		t.Fatal("retired frame changed last value or restart changed date/time/source")
 	}
 }
@@ -212,7 +212,7 @@ func TestSWP13F3KRDeskFullKISProducesAndKeepsLastBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Close()
-	if !reflect.DeepEqual(restored.latest[saved.key()], saved) {
+	if !reflect.DeepEqual(restored.latest[saved.Key()], saved) {
 		t.Fatal("desk close/restart lost last book")
 	}
 }

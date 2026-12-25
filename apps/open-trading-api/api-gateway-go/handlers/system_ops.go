@@ -12,8 +12,6 @@ package handlers
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -21,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sanitize"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -282,19 +282,11 @@ func callOwnerCredentialValidation(ctx context.Context, baseURL, path string) er
 }
 
 func sanitizeResultClass(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" || len(value) > 64 || !operatorSafePart.MatchString(value) {
-		return "validation_failure"
-	}
-	return value
+	return sanitize.ResultClass(value)
 }
 
 func newOperatorRequestID() (string, error) {
-	value := make([]byte, 16)
-	if _, err := rand.Read(value); err != nil {
-		return "", err
-	}
-	return "op-" + hex.EncodeToString(value), nil
+	return randid.Prefixed("op-", 16)
 }
 
 func writeOperatorReplay(c *fiber.Ctx, replay *OperatorIdempotencyReplay) error {
@@ -312,13 +304,13 @@ func writeOperatorReplay(c *fiber.Ctx, replay *OperatorIdempotencyReplay) error 
 }
 
 func operatorError(c *fiber.Ctx, status int, code, category, message string, resumable bool) error {
-	return c.Status(status).JSON(fiber.Map{"error": operatorUpstreamError{
+	return writeJSONStatus(c, status, fiber.Map{"error": operatorUpstreamError{
 		Code: code, Category: category, Message: message, Resumable: resumable,
 	}})
 }
 
 func operatorErrorWithRequest(c *fiber.Ctx, status int, code, category, message string, resumable bool, requestID string) error {
-	return c.Status(status).JSON(fiber.Map{
+	return writeJSONStatus(c, status, fiber.Map{
 		"error":      operatorUpstreamError{Code: code, Category: category, Message: message, Resumable: resumable},
 		"request_id": requestID,
 	})

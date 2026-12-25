@@ -1,8 +1,7 @@
 package handlers
 
 import (
-	"strings"
-
+	profilex "github.com/fentanest/mytradingdesk/pkg/svckit/profile"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -181,10 +180,7 @@ func authResponse(d *Deps, userID, mode string, authenticated bool, expiresAt, m
 }
 
 func normalizeAuthMode(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), "prod") {
-		return "prod"
-	}
-	return ""
+	return profilex.Normalize(mode)
 }
 
 func modeDisplay(mode string) string {

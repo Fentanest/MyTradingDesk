@@ -91,7 +91,7 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	lookupContext, cancel := context.WithTimeout(c.Context(), 8*time.Second)
 	defer cancel()
 	lookupContext = context.WithValue(lookupContext, lastKnownClosingReadsKey{}, &lastKnownClosingReads{codes: codes, records: map[int64]map[string]map[string]marketdata.LastKnownRecord{}, errors: map[int64]error{}})
-	now := lastKnownNow(d)
+	now := clockNow(d)
 	// Existing source cadences are display metadata, never order settings.
 	if poll := c.QueryInt("display_poll_ms"); poll > 0 && poll <= int(time.Hour/time.Millisecond) {
 		lookupContext = context.WithValue(lookupContext, lastKnownSnapshotPollKey{}, time.Duration(poll)*time.Millisecond)
@@ -140,13 +140,6 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	result := fiber.Map{"source": "ls-last-known", "market": market, "quote_axis": axis, "quotes": out, "query_failed": readError}
 	addRealtimeStates(result, codes, states)
 	return c.JSON(result)
-}
-
-func lastKnownNow(d *Deps) time.Time {
-	if d != nil && d.OrderAuthority != nil {
-		return d.OrderAuthority.now()
-	}
-	return time.Now().UTC()
 }
 
 type lastKnownDomesticSessionContract struct {
@@ -702,7 +695,7 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	if view, ok := lastKnownBookView(live, market, axis); ok && live.Code == code && validLastKnownBook(view) {
 		observed := time.UnixMilli(view.RecvTs).UTC().Format(time.RFC3339Nano)
 		priceDate := formatLastKnownDate(view.Date)
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		if view.RecvTs > 0 && priceDate != "" {
 			if lastKnownStaleUSOrderbookDate(d, market, priceDate, now) {
 				out.StaleReason = "last_known_stale_orderbook"
@@ -734,7 +727,7 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	if !ok || !validLastKnownBook(view) {
 		return out
 	}
-	if lastKnownStaleUSOrderbook(d, record, lastKnownNow(d)) {
+	if lastKnownStaleUSOrderbook(d, record, clockNow(d)) {
 		if !out.Present {
 			out.StaleReason = "last_known_stale_orderbook"
 			if err != nil {
@@ -783,7 +776,7 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps, closedBooks *closedBo
 		failed = err != nil
 	}
 	stored, storeErr := lastKnownRequestRecords(d, market, codes, []string{axis}, "orderbook")
-	now := lastKnownNow(d)
+	now := clockNow(d)
 	var closed lastKnownClosedSession
 	if market == "kr" && d != nil {
 		closed, _ = lastKnownClosedSessionAt(d, market, axis, now)

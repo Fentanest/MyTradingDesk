@@ -33,7 +33,7 @@ func TestLoadUSManifestSymbols(t *testing.T) {
 		t.Fatalf("want 3 symbols, got %d", len(got))
 	}
 	// tr_key 는 exchcd(2자) + 티커를 18자로 패딩한다(GSC/GSH 요청 명세).
-	if got[0].RealtimeKey != pad18("82AAPL") {
+	if got[0].RealtimeKey != padRight("82AAPL", 18) {
 		t.Fatalf("AAPL tr_key = %q", got[0].RealtimeKey)
 	}
 	if got[0].TradeTR != overseasTradeTR || got[0].QuoteTR != overseasQuoteTR {

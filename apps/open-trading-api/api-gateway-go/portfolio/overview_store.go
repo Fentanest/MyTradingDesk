@@ -27,10 +27,9 @@ type OverviewCache struct {
 }
 
 type OverviewStore struct {
-	root         string
-	mu           sync.Mutex
-	admission    GenerationAdmission
-	generationID string
+	root string
+	mu   sync.Mutex
+	generationAdmissionBinding
 }
 
 func NewOverviewStore(dataRoot string) *OverviewStore {
@@ -40,7 +39,7 @@ func NewOverviewStore(dataRoot string) *OverviewStore {
 func (s *OverviewStore) BindGenerationAdmission(admission GenerationAdmission, generationID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.admission, s.generationID = admission, generationID
+	s.generationAdmissionBinding.bind(admission, generationID)
 }
 
 func (s *OverviewStore) Write(cache OverviewCache) error {

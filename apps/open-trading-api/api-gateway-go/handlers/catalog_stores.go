@@ -26,7 +26,7 @@ func sharedCatalogStores(root string) *catalogStores {
 		return stores.(*catalogStores)
 	}
 	stores, _ := catalogStoreRegistry.LoadOrStore(root, &catalogStores{
-		kr:      &symbolStore{root: root},
+		kr:      newSymbolStore(root),
 		us:      newUSSymbolStore(root),
 		krBonds: newKRBondStore(root),
 		krFO:    newKRFOStore(root),

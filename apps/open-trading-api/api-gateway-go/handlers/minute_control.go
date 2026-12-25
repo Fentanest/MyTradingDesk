@@ -4,8 +4,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -62,11 +62,11 @@ var minuteRegistry = struct {
 }
 
 func minuteID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	id, err := randid.Hex(16)
+	if err != nil {
 		return ""
 	}
-	return hex.EncodeToString(b)
+	return id
 }
 func minuteKey(c minuteWire) string { return c.OwnerID + ":" + c.RequestID }
 func (e *minuteEntry) stop()        { e.cancel(); e.mu.Lock(); e.closed = true; e.mu.Unlock() }
@@ -250,10 +250,8 @@ func cancelMinute(d *Deps) fiber.Handler {
 			return errJSON(c, 400, "invalid cancel")
 		}
 		body, _ := json.Marshal(fields)
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
 		var q minuteInput
-		if decoder.Decode(&q) != nil || len(fields) != len(minuteFields) {
+		if jsonx.DecodeStrict(body, &q) != nil || len(fields) != len(minuteFields) {
 			return errJSON(c, 400, "invalid cancel")
 		}
 		e, err := minuteRegister(d.WebSessions, session, q, true)

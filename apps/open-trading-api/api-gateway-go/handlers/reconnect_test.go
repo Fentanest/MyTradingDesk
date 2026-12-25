@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 type fakeBroker struct {
@@ -69,7 +71,7 @@ func TestParseHHMM(t *testing.T) {
 		{"", 0, 0, false},
 	}
 	for _, c := range cases {
-		hh, mm, ok := parseHHMM(c.in)
+		hh, mm, ok := svckst.ParseHHMM(c.in)
 		if ok != c.ok || (ok && (hh != c.hh || mm != c.mm)) {
 			t.Fatalf("parseHHMM(%q)=(%d,%d,%v) want (%d,%d,%v)", c.in, hh, mm, ok, c.hh, c.mm, c.ok)
 		}

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 )
 
 // 2026/2027 표 주석: 조기 core 종료 13:00/late 종료 17:00은 현행 달력 각주,
@@ -917,10 +919,7 @@ func (s *WTSCalendar) legacyPublish(collector *MarketCalendarService, now time.T
 	return writeCalendarBytesAtomicMode(s.path(), append(raw, '\n'), 0o644)
 }
 func wtsOptionalClock(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
+	return wireutil.StringValue(p)
 }
 
 func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string]string, holidays map[string]holidayObservation, now time.Time) (wtsCalendarDocument, error) {

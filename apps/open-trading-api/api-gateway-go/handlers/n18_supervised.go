@@ -4,10 +4,10 @@ package handlers
 // Remote egress preparation freezes credentials before approval. General order
 // routes never consult this controller, so no global armed state exists.
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
 	"github.com/gofiber/fiber/v2"
 	"net/http"
 	"os"
@@ -42,12 +42,12 @@ func ConfigureN18(d *Deps) {
 	if path == "" {
 		path = "/run/secrets/ls_coordinator_api_gateway"
 	}
-	key, e := os.ReadFile(path)
-	if e != nil || len(bytes.TrimSpace(key)) < 32 {
+	key, e := hmacauth.LoadSecretFile(path)
+	if e != nil {
 		c.failure = "internal_auth_unavailable"
 		return
 	}
-	c.key = bytes.TrimSpace(key)
+	c.key = key
 	clock := orderguard.NewClock()
 	c.issuer, e = orderguard.NewIssuer(orderguard.DefaultPolicy(), clock)
 	if e != nil {
@@ -300,12 +300,12 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			}
 		}()
 		if r.command.Operation != orderguard.Cancel {
-			if err := r.command.ExecutionWindow.Check(n18Now(d)); err != nil {
+			if err := r.command.ExecutionWindow.Check(clockNow(d)); err != nil {
 				var denial *orderguard.Denial
 				if !errors.As(err, &denial) {
 					return n18Error(ctx, err)
 				}
-				result := orderguard.Result{ID: r.command.ID, Phase: "admission_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message, CompletedAt: n18Now(d).UTC().Format(time.RFC3339Nano)}
+				result := orderguard.Result{ID: r.command.ID, Phase: "admission_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message, CompletedAt: clockNow(d).UTC().Format(time.RFC3339Nano)}
 				if c.bindings.SaveResult(result) != nil {
 					c.bindings.Halt()
 					return n18Unavailable(ctx)

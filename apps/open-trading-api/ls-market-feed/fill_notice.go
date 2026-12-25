@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"log"
 	"regexp"
@@ -12,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 )
 
 // LS account-notice TRs (F2-18). Every entry is an account registration:
@@ -316,12 +316,12 @@ func (s *Shard) hasNotices() bool { return s != nil && s.notice != nil }
 func (s *Shard) hasLSAccountNotices() bool { return s.hasNotices() && s.notice.provider == providerLS }
 
 func newNoticeSessionID() string {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
+	id, err := randid.Hex(16)
+	if err != nil {
 		// A session without a distinct identity cannot be replayed safely.
 		panic("notice session identity unavailable")
 	}
-	return hex.EncodeToString(raw[:])
+	return id
 }
 
 func (n *noticeSession) expectedTRs() []string {

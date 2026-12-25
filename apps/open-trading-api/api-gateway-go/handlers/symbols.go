@@ -18,6 +18,7 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/gofiber/fiber/v2"
+	symintern "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/symnorm"
 )
 
 // RegisterSymbols wires /api/symbols/* endpoints.
@@ -638,17 +639,10 @@ func lsG3104ConfirmsSymbolAbsent(raw map[string]any, err error) bool {
 // separators, "..", unknown countries) is rejected before any cache path,
 // refresh entry or LS call is built from it.
 func parseOverseasNatcode(raw string) (string, bool) {
-	natcode := strings.ToUpper(strings.TrimSpace(raw))
-	if natcode == "" {
-		natcode = "US"
-	}
-	if !isValidOverseasNatcode(natcode) {
-		return "", false
-	}
-	return natcode, true
+	return symintern.ParseOverseasNatcode(raw)
 }
 
-func isValidOverseasNatcode(natcode string) bool { return natcode == "US" }
+func isValidOverseasNatcode(natcode string) bool { return symintern.IsValidOverseasNatcode(natcode) }
 
 func isValidOverseasExgubun(exgubun string) bool {
 	return exgubun == "0" || exgubun == "1" || exgubun == "2"
@@ -1234,14 +1228,7 @@ type Symbol struct {
 }
 
 func normalizeExchange(market string) string {
-	switch strings.ToLower(strings.TrimSpace(market)) {
-	case "kosdaq":
-		return "kosdaq"
-	case "kospi":
-		return "kospi"
-	default:
-		return ""
-	}
+	return symintern.NormalizeKRExchange(market)
 }
 
 func exchangeName(exchange string) string {
@@ -1287,16 +1274,17 @@ func countExchanges(list []Symbol) (int, int) {
 }
 
 type symbolStore struct {
-	root        string
-	mu          sync.RWMutex
-	cache       []Symbol
-	cachedMtime int64
-	updatedAt   string
+	*diskJSONCatalog[Symbol]
+	updatedAt string
 	// listState: "complete" (master file read), "stale" (file unreadable, previous
 	// list kept) or "seed" (no master yet, five-symbol seed). fetchedAt is the master
 	// file time of the list actually served.
 	listState string
 	fetchedAt time.Time
+}
+
+func newSymbolStore(root string) *symbolStore {
+	return &symbolStore{diskJSONCatalog: newDiskJSONCatalog[Symbol](root, "shared/catalog/kr/symbols.json", nil)}
 }
 
 // searchState reports the served list state for the search response.
@@ -1308,14 +1296,6 @@ func (s *symbolStore) searchState() fiber.Map {
 		out["master_fetched_at"] = s.fetchedAt.UTC().Format(time.RFC3339)
 	}
 	return out
-}
-
-func (s *symbolStore) path() string {
-	root := s.root
-	if root == "" {
-		root = "/app/data"
-	}
-	return filepath.Join(root, "shared", "catalog", "kr", "symbols.json")
 }
 
 // load returns the cached symbol list, reloading from disk if the file mtime
@@ -1362,15 +1342,11 @@ func (s *symbolStore) load() ([]Symbol, error) {
 		return seed, nil
 	}
 
-	raw, err := os.ReadFile(path)
+	list, mtime, err := s.readRows(path, info)
 	if err != nil {
 		return nil, err
 	}
-	var list []Symbol
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return nil, err
-	}
-	s.cachedMtime = info.ModTime().UnixNano()
+	s.cachedMtime = mtime
 	s.updatedAt = info.ModTime().Format("2006-01-02 15:04:05")
 	s.listState, s.fetchedAt = "complete", info.ModTime()
 	s.cache = list
@@ -1694,16 +1670,7 @@ func searchKRWithProductType(c *fiber.Ctx, stores *catalogStores, rawProductType
 }
 
 func normalizeUSCatalogExchange(raw string) string {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "NASD", "NAS", "NASDAQ":
-		return "NAS"
-	case "NYSE", "NYS":
-		return "NYS"
-	case "AMEX", "AMS":
-		return "AMS"
-	default:
-		return strings.ToUpper(strings.TrimSpace(raw))
-	}
+	return symintern.NormalizeUSCatalogExchange(raw)
 }
 
 type typedUSOverseasSymbol struct {

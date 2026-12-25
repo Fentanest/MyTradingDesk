@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +17,7 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/redis/go-redis/v9"
 )
@@ -181,26 +180,15 @@ func newWriterAuthorityRedisClient(rdb *redis.Client) *redis.Client {
 	options := *rdb.Options()
 	options.MaxRetries = -1
 	options.ContextTimeoutEnabled = true
-	return redis.NewClient(&options)
+	return marketdata.NewRedisClientFromOptions(&options)
 }
 
 func newAuthorityNamespace() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(value[:]), nil
+	return randid.Hex(16)
 }
 
 func newAuthorityUUID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	raw[6] = (raw[6] & 0x0f) | 0x40
-	raw[8] = (raw[8] & 0x3f) | 0x80
-	encoded := hex.EncodeToString(raw[:])
-	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32], nil
+	return randid.UUIDv4()
 }
 
 func authorityFileOwner(path string) (uid, gid int, err error) {

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 func n16c1aSession(date string) SessionState {
@@ -1137,7 +1139,7 @@ func TestN16C1A_InitialShardFailureMarksOwnerSocketAbsentOnce(t *testing.T) {
 			failuresAfterSecond = c.Health([]string{"001"})["observation_failures"].(uint64)
 		}
 		if attempts < 3 {
-			return &coordinatorHTTPError{Path: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity}
+			return &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{Op: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity}}
 		}
 		return &coordinatorConfigError{message: "synthetic structural failure"}
 	}, time.Millisecond, time.Millisecond)

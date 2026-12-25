@@ -29,11 +29,7 @@ const auctionTTL = marketdata.AuctionTTL
 var auctionBootID = newProcessBootID()
 var auctionActivationSequence atomic.Uint64
 
-type auctionWindow struct {
-	Phase string    `json:"phase"`
-	Start time.Time `json:"start"`
-	End   time.Time `json:"end"`
-}
+type auctionWindow = marketdata.AuctionWindow
 
 func auctionCurrentWindow(session SessionState, venue string, now time.Time) (auctionWindow, bool) {
 	if session.CalendarState != "KnownOpen" || session.MarketTradingDate != kst.DateYYYYMMDD(now) {

@@ -5,8 +5,6 @@ package portfolio
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 )
 
 const generationManifestFilename = "account-ref-generation-manifest.json"
@@ -26,6 +25,17 @@ type GenerationAdmission interface {
 	AdmitGeneration(generationID string, fn func() error) error
 	AdmitGenerationMutation(generationID, surface, oldRef string, payload json.RawMessage, fn func() error) error
 	CheckGeneration(generationID string) error
+}
+
+// generationAdmissionBinding is embedded by portfolio stores that hold a
+// caller-supplied generation admission. Callers lock their own mutex.
+type generationAdmissionBinding struct {
+	admission    GenerationAdmission
+	generationID string
+}
+
+func (b *generationAdmissionBinding) bind(admission GenerationAdmission, generationID string) {
+	b.admission, b.generationID = admission, generationID
 }
 
 type LegacySnapshotAlias struct {
@@ -480,8 +490,7 @@ func writeIndentedJSON(path string, value any, mode os.FileMode) error {
 }
 
 func digestBytes(raw []byte) string {
-	digest := sha256.Sum256(raw)
-	return "sha256:" + hex.EncodeToString(digest[:])
+	return "sha256:" + hashutil.SHA256Hex(raw)
 }
 
 // ReadLegacyV1 resolves a logical alias through the generation manifest, then

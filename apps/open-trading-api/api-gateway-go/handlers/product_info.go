@@ -15,6 +15,7 @@ import (
 	"time"
 
 	kstpkg "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -473,10 +474,7 @@ func rejectUnsupportedOrderProduct(d *Deps, market, rawCode string) error {
 }
 
 func dataRootOf(d *Deps) string {
-	if d == nil {
-		return ""
-	}
-	return d.DataRoot
+	return stringField(d, func(p *Deps) string { return p.DataRoot })
 }
 
 func fillKISDeskProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoResponse, product string, taxFacts bool) bool {
@@ -813,15 +811,7 @@ func mapBondTradingStatus(code string) string {
 }
 
 func validDomesticFOSymbol(symbol string) bool {
-	if len(symbol) < 6 || len(symbol) > 9 {
-		return false
-	}
-	for _, r := range symbol {
-		if (r < '0' || r > '9') && (r < 'A' || r > 'Z') {
-			return false
-		}
-	}
-	return true
+	return symnorm.ValidDomesticFOSymbol(symbol)
 }
 
 func inferDomesticFOSubtypeFromCode(symbol string) string {
@@ -1134,248 +1124,143 @@ func fillKISDomesticFOProductInfo(ctx context.Context, d *Deps, info *DeskProduc
 }
 
 func snapshotName(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.Name
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.Name })
 }
 
 func snapshotLastPrice(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.LastPrice
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.LastPrice })
 }
 
 func snapshotChange(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.Change
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.Change })
 }
 
 func snapshotChangeRate(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.ChangeRate
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.ChangeRate })
 }
 
 func snapshotPrevClose(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.PrevClose
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.PrevClose })
 }
 
 func snapshotVolume(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.Volume
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.Volume })
 }
 
 func snapshotBasis(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.Basis
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.Basis })
 }
 
 func snapshotOpenInterest(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.OpenInterest
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.OpenInterest })
 }
 
 func snapshotSettlementPrice(s *NormalizedSnapshot) string {
-	if s == nil {
-		return ""
-	}
-	return s.SettlementPrice
+	return stringField(s, func(p *NormalizedSnapshot) string { return p.SettlementPrice })
 }
 
 func instrumentName(i *NormalizedInstrument) string {
-	if i == nil {
-		return ""
-	}
-	return i.Name
+	return stringField(i, func(p *NormalizedInstrument) string { return p.Name })
 }
 
 func instrumentIssuer(i *NormalizedInstrument) string {
-	if i == nil {
-		return ""
-	}
-	return i.Issuer
+	return stringField(i, func(p *NormalizedInstrument) string { return p.Issuer })
 }
 
 func instrumentListedDate(i *NormalizedInstrument) string {
-	if i == nil {
-		return ""
-	}
-	return i.ListedDate
+	return stringField(i, func(p *NormalizedInstrument) string { return p.ListedDate })
 }
 
 func instrumentMaturityDate(i *NormalizedInstrument) string {
-	if i == nil {
-		return ""
-	}
-	return i.MaturityDate
+	return stringField(i, func(p *NormalizedInstrument) string { return p.MaturityDate })
 }
 
 func instrumentStatus(i *NormalizedInstrument) string {
-	if i == nil {
-		return ""
-	}
-	return i.Status
+	return stringField(i, func(p *NormalizedInstrument) string { return p.Status })
 }
 
 func bondYield(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.Yield
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.Yield })
 }
 
 func bondCouponRate(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.CouponRate
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.CouponRate })
 }
 
 func bondFaceValue(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.FaceValue
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.FaceValue })
 }
 
 func bondIssueDate(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.IssueDate
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.IssueDate })
 }
 
 func bondCategoryName(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.CategoryName
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.CategoryName })
 }
 
 func bondInterestMethod(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.InterestPaymentMethod
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.InterestPaymentMethod })
 }
 
 func bondRedemptionMethod(b *NormalizedBondMetrics) string {
-	if b == nil {
-		return ""
-	}
-	return b.RedemptionMethod
+	return stringField(b, func(p *NormalizedBondMetrics) string { return p.RedemptionMethod })
 }
 
 func contractUnderlying(c *NormalizedDerivativeContract) string {
-	if c == nil {
-		return ""
-	}
-	return c.Underlying
+	return stringField(c, func(p *NormalizedDerivativeContract) string { return p.Underlying })
 }
 
 func contractOptionType(c *NormalizedDerivativeContract) string {
-	if c == nil {
-		return ""
-	}
-	return c.OptionType
+	return stringField(c, func(p *NormalizedDerivativeContract) string { return p.OptionType })
 }
 
 func contractStrike(c *NormalizedDerivativeContract) string {
-	if c == nil {
-		return ""
-	}
-	return c.Strike
+	return stringField(c, func(p *NormalizedDerivativeContract) string { return p.Strike })
 }
 
 func contractLastTrade(c *NormalizedDerivativeContract) string {
-	if c == nil {
-		return ""
-	}
-	return c.LastTrade
+	return stringField(c, func(p *NormalizedDerivativeContract) string { return p.LastTrade })
 }
 
 func contractMultiplier(c *NormalizedDerivativeContract) string {
-	if c == nil {
-		return ""
-	}
-	return c.Multiplier
+	return stringField(c, func(p *NormalizedDerivativeContract) string { return p.Multiplier })
 }
 
 func contractTickSize(c *NormalizedDerivativeContract) string {
-	if c == nil {
-		return ""
-	}
-	return c.TickSize
+	return stringField(c, func(p *NormalizedDerivativeContract) string { return p.TickSize })
 }
 
 func derivativeUnderlying(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.Underlying
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.Underlying })
 }
 
 func derivativeTheoreticalPrice(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.TheoreticalPrice
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.TheoreticalPrice })
 }
 
 func derivativeIV(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.ImpliedVolatility
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.ImpliedVolatility })
 }
 
 func derivativeDelta(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.Delta
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.Delta })
 }
 
 func derivativeGamma(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.Gamma
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.Gamma })
 }
 
 func derivativeTheta(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.Theta
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.Theta })
 }
 
 func derivativeVega(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.Vega
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.Vega })
 }
 
 func derivativeRho(dm *NormalizedDerivativeMetrics) string {
-	if dm == nil {
-		return ""
-	}
-	return dm.Rho
+	return stringField(dm, func(p *NormalizedDerivativeMetrics) string { return p.Rho })
 }
 
 // deskProductNow is the clock for ELW remaining-day math; tests replace it.
@@ -1629,11 +1514,15 @@ func fillKISELWProductInfo(ctx context.Context, d *Deps, info *DeskProductInfoRe
 	return len(failed) == 0
 }
 
-func derivativeField(dm *NormalizedDerivativeMetrics, pick func(*NormalizedDerivativeMetrics) string) string {
-	if dm == nil {
+func stringField[T any](value *T, pick func(*T) string) string {
+	if value == nil {
 		return ""
 	}
-	return pick(dm)
+	return pick(value)
+}
+
+func derivativeField(dm *NormalizedDerivativeMetrics, pick func(*NormalizedDerivativeMetrics) string) string {
+	return stringField(dm, pick)
 }
 
 func derivativeUnderlyingPrice(dm *NormalizedDerivativeMetrics) string {

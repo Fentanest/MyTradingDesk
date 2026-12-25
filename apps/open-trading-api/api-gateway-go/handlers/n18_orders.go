@@ -21,25 +21,25 @@ func rejectGTPStopConflict(intent string, stopPrice int, useBrokerStop bool) err
 }
 
 func gtpStopConflictJSON(c *fiber.Ctx) error {
-	return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+	return writeJSONStatus(c, fiber.StatusBadRequest, fiber.Map{
 		"status": "error", "blocked": true, "code": gtpStopConflictCode,
 		"message": "GTP 주문과 브로커 스톱을 동시에 지정할 수 없습니다.", "sent": false,
 	})
 }
 
-func n18Now(d *Deps) time.Time {
+func clockNow(d *Deps) time.Time {
 	if d != nil && d.OrderAuthority != nil {
 		return d.OrderAuthority.now()
 	}
 	return time.Now().UTC()
 }
 func n18Check(d *Deps, operation orderguard.Operation) error {
-	return orderguard.DefaultPolicy().Check(n18Now(d), orderguard.Domestic, operation)
+	return orderguard.DefaultPolicy().Check(clockNow(d), orderguard.Domestic, operation)
 }
 func n18Error(c *fiber.Ctx, err error) error {
 	var denial *orderguard.Denial
 	if errors.As(err, &denial) {
-		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{"status": "error", "blocked": true, "code": denial.Code, "message": denial.Message, "policy_revision": denial.PolicyRevision, "sent": false})
+		return writeJSONStatus(c, fiber.StatusUnprocessableEntity, fiber.Map{"status": "error", "blocked": true, "code": denial.Code, "message": denial.Message, "policy_revision": denial.PolicyRevision, "sent": false})
 	}
 	return errJSON(c, 400, "주문 요청을 확인할 수 없어 전송하지 않았습니다")
 }

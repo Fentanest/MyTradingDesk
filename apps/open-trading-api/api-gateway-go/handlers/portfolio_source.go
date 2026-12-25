@@ -31,7 +31,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
 	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
@@ -755,10 +757,7 @@ func optionalPortfolioDate(value any) (*string, bool) {
 }
 
 func optionalStringValue(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
+	return wireutil.StringValue(value)
 }
 
 func portfolioKISUSDCash(raw map[string]any) (float64, bool) {
@@ -1198,32 +1197,35 @@ func portfolioOverseasHoldings(rows []map[string]any) []portfoliomodel.Holding {
 	return out
 }
 
-func portfolioKiwoomOverseasHoldings(raw map[string]any) []portfoliomodel.Holding {
-	rows := firstArrayObjectsByKeys(raw, "result_list")
+func portfolioMappedOverseasHoldings(raw map[string]any, blockKey string, mapRow func(map[string]any) map[string]any) []portfoliomodel.Holding {
+	rows := firstArrayObjectsByKeys(raw, blockKey)
 	mapped := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		mapped = append(mapped, map[string]any{
-			"ovrs_pdno": mapString(row, "stk_cd"), "ovrs_cblc_qty": mapString(row, "poss_qty", "qty"),
-			"pchs_avg_pric": mapString(row, "frgn_stk_book_uv"), "now_pric2": mapString(row, "now_pric"),
-			"ovrs_stck_evlu_amt": mapString(row, "evlt_amt"), "frcr_evlu_pfls_amt": mapString(row, "pl_amt"),
-			"ovrs_excg_cd": kiwoomExchangeNameCode(mapString(row, "stex_nm")), "tr_crcy_cd": mapString(row, "crnc_code"),
-		})
+		mapped = append(mapped, mapRow(row))
 	}
 	return portfolioOverseasHoldings(mapped)
 }
 
+func portfolioKiwoomOverseasHoldings(raw map[string]any) []portfoliomodel.Holding {
+	return portfolioMappedOverseasHoldings(raw, "result_list", func(row map[string]any) map[string]any {
+		return map[string]any{
+			"ovrs_pdno": mapString(row, "stk_cd"), "ovrs_cblc_qty": mapString(row, "poss_qty", "qty"),
+			"pchs_avg_pric": mapString(row, "frgn_stk_book_uv"), "now_pric2": mapString(row, "now_pric"),
+			"ovrs_stck_evlu_amt": mapString(row, "evlt_amt"), "frcr_evlu_pfls_amt": mapString(row, "pl_amt"),
+			"ovrs_excg_cd": kiwoomExchangeNameCode(mapString(row, "stex_nm")), "tr_crcy_cd": mapString(row, "crnc_code"),
+		}
+	})
+}
+
 func portfolioLSOverseasHoldings(raw map[string]any) []portfoliomodel.Holding {
-	rows := firstArrayObjectsByKeys(raw, "COSOQ00201OutBlock4")
-	mapped := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		mapped = append(mapped, map[string]any{
+	return portfolioMappedOverseasHoldings(raw, "COSOQ00201OutBlock4", func(row map[string]any) map[string]any {
+		return map[string]any{
 			"ovrs_pdno": mapString(row, "ShtnIsuNo"), "ovrs_cblc_qty": mapString(row, "AstkBalQty"),
 			"pchs_avg_pric": mapString(row, "FcstckUprc"), "now_pric2": mapString(row, "OvrsScrtsCurpri"),
 			"ovrs_stck_evlu_amt": mapString(row, "FcurrEvalAmt"), "frcr_evlu_pfls_amt": mapString(row, "FcurrEvalPnlAmt"),
 			"ovrs_excg_cd": lsMarketExchange(mapString(row, "FcurrMktCode")), "tr_crcy_cd": mapString(row, "CrcyCode"),
-		})
-	}
-	return portfolioOverseasHoldings(mapped)
+		}
+	})
 }
 
 func portfolioTossHolding(row map[string]any, observedAt time.Time) portfoliomodel.Holding {
@@ -1363,12 +1365,7 @@ func normalizePortfolioCatalogSymbol(symbol Symbol) (string, string) {
 }
 
 func portfolioNumber(value any) float64 {
-	raw := strings.ReplaceAll(strings.TrimSpace(fmt.Sprintf("%v", value)), ",", "")
-	if raw == "" || raw == "<nil>" {
-		return 0
-	}
-	parsed, _ := strconv.ParseFloat(raw, 64)
-	return parsed
+	return convutil.LooseNumber(value)
 }
 
 func portfolioRequiredNumber(row map[string]any, keys ...string) (float64, bool) {

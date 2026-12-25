@@ -206,3 +206,75 @@ func (b unavailableBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerPro
 func (b unavailableBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
 	return unsupportedProduct(c, b.provider, product, operation)
 }
+
+// overseasProductBrokerBase implements ProductBroker for brokers whose product
+// surface is limited to overseas stocks. The outer broker embeds it with its
+// provider name initialized by brokerFor.
+type overseasProductBrokerBase struct {
+	provider string
+}
+
+func (b overseasProductBrokerBase) Name() string { return b.provider }
+
+func (b overseasProductBrokerBase) Capabilities() BrokerCapabilities {
+	return BrokerCapabilities{}
+}
+
+type overseasProductBrokerIdentity interface {
+	Name() string
+	Capabilities() BrokerCapabilities
+}
+
+func (b overseasProductBrokerBase) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+	if product != OverseasStock {
+		return unsupportedProduct(c, b.provider, product, operation)
+	}
+	return handleOverseasBrokerOrder(c, d, b, operation)
+}
+
+func (b overseasProductBrokerBase) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+	if product != OverseasStock {
+		return unsupportedProduct(c, b.provider, product, operation)
+	}
+	return handleOverseasBrokerAccount(c, d, b, operation)
+}
+
+// serveDomesticPendingOrders owns the shared cache/merge/stale/error envelope
+// for Kiwoom and Toss domestic pending-order reads.
+func serveDomesticPendingOrders(c *fiber.Ctx, d *Deps, provider, trID, profile string, fetch func() ([]fiber.Map, error)) error {
+	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), provider, normalizeExecutionProfile(profile))
+	scope := executionScopeMode(executionTradeMode(c, d), provider, profile)
+	mergeContext := reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}
+	if entry, ok := loadFreshMarketCache(cacheKey); ok {
+		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), mergeContext))
+	}
+	orders, err := fetch()
+	if err != nil {
+		logBrokerReadFailure(provider, trID, err)
+		if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), mergeContext)
+			stale["stale"] = true
+			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
+			return c.Status(fiber.StatusBadGateway).JSON(stale)
+		}
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+	}
+	out := successEnvelope(trID, fiber.Map{
+		"orders":      orders,
+		"total_count": len(orders),
+	})
+	out = mergeOptimisticPending(user(c), scope, out, mergeContext)
+	storeMarketCache(cacheKey, trID, out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
+	return c.JSON(cloneMarketPayload(out))
+}
+
+// serveDomesticHoldings owns the shared error/success envelope for Kiwoom,
+// LS, and Toss domestic holdings reads.
+func serveDomesticHoldings(c *fiber.Ctx, provider, trID string, fetch func() ([]fiber.Map, error)) error {
+	holdings, err := fetch()
+	if err != nil {
+		logBrokerReadFailure(provider, trID, err)
+		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+	}
+	return c.JSON(successEnvelope(trID, holdings))
+}

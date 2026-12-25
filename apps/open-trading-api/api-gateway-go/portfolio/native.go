@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 )
 
 type DecimalMetric struct {
@@ -98,15 +100,8 @@ func ExactDecimal(v *big.Rat) string {
 	}
 	return s
 }
-func metricAt(at time.Time) *string {
-	if at.IsZero() {
-		return nil
-	}
-	s := at.UTC().Format(time.RFC3339Nano)
-	return &s
-}
 func AmountMetric(v *big.Rat, status, basis string, at time.Time) DecimalMetric {
-	m := DecimalMetric{Status: status, Basis: basis, AsOf: metricAt(at)}
+	m := DecimalMetric{Status: status, Basis: basis, AsOf: wireutil.RFC3339NanoPtr(at)}
 	// A non-nil partial value is a verified subtotal, never an unknown zero.
 	if (status == "available" || status == "partial") && v != nil {
 		s := ExactDecimal(v)
@@ -119,7 +114,7 @@ func AmountMetric(v *big.Rat, status, basis string, at time.Time) DecimalMetric 
 	return m
 }
 func ReturnMetric(profit, purchase *big.Rat, status, basis string, at time.Time) PercentMetric {
-	m := PercentMetric{Status: status, Basis: basis, AsOf: metricAt(at)}
+	m := PercentMetric{Status: status, Basis: basis, AsOf: wireutil.RFC3339NanoPtr(at)}
 	// Callers must establish identical contributor scopes for profit and purchase.
 	if (status == "available" || status == "partial") && profit != nil && purchase != nil && purchase.Sign() > 0 {
 		s := new(big.Rat).Mul(new(big.Rat).Quo(profit, purchase), big.NewRat(100, 1)).FloatString(12)

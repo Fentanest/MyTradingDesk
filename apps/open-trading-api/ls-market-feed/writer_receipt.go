@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 )
 
 // The public writer receipt is evidence about N17 decisions, not a second
@@ -547,33 +546,29 @@ func (a *WriterAuthority) recordWithRevision(record func(*n17ReceiptPublisher, u
 	}
 }
 
-func (a *WriterAuthority) recordOwnerAllocation(receipt WriterReceipt) {
+func (a *WriterAuthority) recordOwnerChange(receipt WriterReceipt, kind string, outcome WriterCommitOutcome, after func(*n17ReceiptPublisher, uint64)) {
 	a.recordWithRevision(func(p *n17ReceiptPublisher, revision uint64) {
 		p.syncLedger(a.ledger)
 		p.appendEvent("change", revision, n17ReceiptChange{
-			PublicationRevision: revision, Kind: "allocate", OwnerID: receipt.OwnerID,
-			ActivationOutcome: WriterAccepted, At: p.now().UTC().Format(time.RFC3339Nano),
+			PublicationRevision: revision, Kind: kind, OwnerID: receipt.OwnerID,
+			ActivationOutcome: outcome, At: p.now().UTC().Format(time.RFC3339Nano),
 		})
+		if after != nil {
+			after(p, revision)
+		}
 	})
+}
+
+func (a *WriterAuthority) recordOwnerAllocation(receipt WriterReceipt) {
+	a.recordOwnerChange(receipt, "allocate", WriterAccepted, nil)
 }
 
 func (a *WriterAuthority) recordOwnerBinding(receipt WriterReceipt, _ writerOwnerBinding) {
-	a.recordWithRevision(func(p *n17ReceiptPublisher, revision uint64) {
-		p.syncLedger(a.ledger)
-		p.appendEvent("change", revision, n17ReceiptChange{
-			PublicationRevision: revision, Kind: "bind", OwnerID: receipt.OwnerID,
-			ActivationOutcome: WriterAccepted, At: p.now().UTC().Format(time.RFC3339Nano),
-		})
-	})
+	a.recordOwnerChange(receipt, "bind", WriterAccepted, nil)
 }
 
 func (a *WriterAuthority) recordActivation(receipt WriterReceipt, outcome WriterCommitOutcome) {
-	a.recordWithRevision(func(p *n17ReceiptPublisher, revision uint64) {
-		p.syncLedger(a.ledger)
-		p.appendEvent("change", revision, n17ReceiptChange{
-			PublicationRevision: revision, Kind: "activate", OwnerID: receipt.OwnerID,
-			ActivationOutcome: outcome, At: p.now().UTC().Format(time.RFC3339Nano),
-		})
+	a.recordOwnerChange(receipt, "activate", outcome, func(p *n17ReceiptPublisher, revision uint64) {
 		if outcome != WriterAccepted {
 			p.appendEvent("failure", revision, n17ReceiptFailure{
 				OwnerID: receipt.OwnerID, Sink: receipt.Sink, Stage: "activation", Outcome: outcome,
@@ -584,13 +579,7 @@ func (a *WriterAuthority) recordActivation(receipt WriterReceipt, outcome Writer
 }
 
 func (a *WriterAuthority) recordRetirement(receipt WriterReceipt, outcome WriterCommitOutcome) {
-	a.recordWithRevision(func(p *n17ReceiptPublisher, revision uint64) {
-		p.syncLedger(a.ledger)
-		p.appendEvent("change", revision, n17ReceiptChange{
-			PublicationRevision: revision, Kind: "retire", OwnerID: receipt.OwnerID,
-			ActivationOutcome: outcome, At: p.now().UTC().Format(time.RFC3339Nano),
-		})
-	})
+	a.recordOwnerChange(receipt, "retire", outcome, nil)
 }
 
 // dropPublishedOwner removes a never-activated owner from the receipt owner
@@ -607,13 +596,7 @@ func (a *WriterAuthority) dropPublishedOwner(ownerID string) {
 }
 
 func (a *WriterAuthority) recordInvalidation(receipt WriterReceipt) {
-	a.recordWithRevision(func(p *n17ReceiptPublisher, revision uint64) {
-		p.syncLedger(a.ledger)
-		p.appendEvent("change", revision, n17ReceiptChange{
-			PublicationRevision: revision, Kind: "invalidate", OwnerID: receipt.OwnerID,
-			ActivationOutcome: WriterAccepted, At: p.now().UTC().Format(time.RFC3339Nano),
-		})
-	})
+	a.recordOwnerChange(receipt, "invalidate", WriterAccepted, nil)
 }
 
 func (a *WriterAuthority) RecordTickFailure(receipt WriterReceipt, bucket int64, outcome WriterCommitOutcome) {
@@ -985,8 +968,7 @@ func (p *n17ReceiptPublisher) atomicReplace(name string, raw []byte, prefix stri
 }
 
 func receiptDigest(raw []byte) string {
-	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:])
+	return hashutil.SHA256Hex(raw)
 }
 
 func (p *n17ReceiptPublisher) envelopeFor(body []byte, now time.Time) n17ReceiptEnvelope {

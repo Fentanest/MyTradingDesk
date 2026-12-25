@@ -21,8 +21,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
+	profilex "github.com/fentanest/mytradingdesk/pkg/svckit/profile"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
@@ -46,12 +48,8 @@ type Client struct {
 	cfg          *config.Config
 	http         *http.Client
 	mu           sync.Mutex
-	tokenMu      sync.Mutex // One token issue per cold cache; a new issue revokes its predecessor.
-	cache        brokerauth.TokenCache
-	account      cachedAccount
-
-	observerMu sync.RWMutex
-	observer   func(logicalCredential, operationClass, resultClass string)
+	brokerauth.ClientBase
+	account cachedAccount
 
 	// MARKET_INDICATOR_CHART is a separate 5 TPS provider group. Only the
 	// ingestion method below touches this lock; account/order traffic keeps its
@@ -93,33 +91,19 @@ func NewClientWithTokenCache(cfg *config.Config, cacheDir string) *Client {
 		OrderGuard:       orderguard.NewGate(),
 		cfg:              cfg,
 		http:             &http.Client{Timeout: 20 * time.Second, Transport: netdial.IPv4Transport()},
-		cache:            brokerauth.NewTokenCache(cacheDir, "toss-prod.json"),
+		ClientBase:       brokerauth.NewClientBase("toss", cacheDir, "toss-prod.json"),
 		rateNext:         make(map[string]time.Time),
 		rateBlockedUntil: make(map[string]time.Time),
 		rateObserved:     make(map[string]RateLimitObservation),
 	}
 }
 
-func (c *Client) SetCredentialObserver(observer func(logicalCredential, operationClass, resultClass string)) {
-	c.observerMu.Lock()
-	defer c.observerMu.Unlock()
-	c.observer = observer
-}
-
 func (c *Client) observeCredential(profile, operationClass, resultClass string) {
-	c.observerMu.RLock()
-	observer := c.observer
-	c.observerMu.RUnlock()
-	if observer != nil {
-		observer("toss:"+normalizeProfile(profile), operationClass, resultClass)
-	}
+	c.ClientBase.ObserveCredentialForProfile(profile, operationClass, resultClass)
 }
 
 func normalizeProfile(profile string) string {
-	if strings.EqualFold(strings.TrimSpace(profile), "prod") {
-		return "prod"
-	}
-	return ""
+	return profilex.Normalize(profile)
 }
 
 func (c *Client) Available(profile string) bool {
@@ -133,34 +117,20 @@ func (c *Client) Available(profile string) bool {
 // Reconnect forces a brand-new OAuth token for the profile, discarding any cached
 // one. Used by the daily pre-open broker reconnect.
 func (c *Client) Reconnect(ctx context.Context, profile string) error {
-	if c == nil || c.cfg == nil {
+	if c == nil {
 		return fmt.Errorf("config not loaded")
 	}
-	p := normalizeProfile(profile)
-	if p == "" {
-		return fmt.Errorf("toss profile %q is disabled; only prod is accepted", profile)
-	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	if err := c.cache.Reset(); err != nil {
-		return err
-	}
-	_, err := c.tokenLocked(ctx, p)
-	return err
+	return c.ClientBase.Reconnect(ctx, profile, "toss", c.cfg != nil, c.tokenLocked)
 }
 
 func (c *Client) token(ctx context.Context, profile string) (string, error) {
-	profile = normalizeProfile(profile)
-	if profile == "" {
-		return "", fmt.Errorf("toss paper profile is disabled; only prod is accepted")
-	}
-	if c == nil || c.cfg == nil {
+	if c == nil {
+		if profilex.Normalize(profile) == "" {
+			return "", fmt.Errorf("toss paper profile is disabled; only prod is accepted")
+		}
 		return "", fmt.Errorf("config not loaded")
 	}
-
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	return c.tokenLocked(ctx, profile)
+	return c.ClientBase.TokenFor(ctx, profile, "toss", c.cfg != nil, c.tokenLocked)
 }
 
 func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error) {
@@ -168,7 +138,7 @@ func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if token, err := c.cache.Load(clientID, clientSecret); token != "" || err != nil {
+	if token, err := c.Cache.Load(clientID, clientSecret); token != "" || err != nil {
 		return token, err
 	}
 	baseURL := strings.TrimRight(c.cfg.TossBaseURLFor(profile), "/")
@@ -214,7 +184,7 @@ func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error
 		expiresIn = 24 * 60 * 60
 	}
 	c.observeCredential(profile, "token", "success")
-	if err := c.cache.Store(clientID, clientSecret, tokenValue, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
+	if err := c.Cache.Store(clientID, clientSecret, tokenValue, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
 		return "", err
 	}
 	return tokenValue, nil
@@ -230,12 +200,7 @@ func tossTokenRevoked(payload []byte) bool {
 }
 
 func (c *Client) invalidateTokenIf(profile, token string) error {
-	if normalizeProfile(profile) != "prod" {
-		return nil
-	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	return c.cache.InvalidateIf(token)
+	return c.ClientBase.InvalidateTokenIf(profile, token)
 }
 
 // CachedAccountRef returns the non-secret account scope from the cached
@@ -661,39 +626,6 @@ func retryAfter(header http.Header, now time.Time) time.Duration {
 	return time.Second
 }
 
-func looseString(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return strings.TrimSpace(typed)
-	case fmt.Stringer:
-		return strings.TrimSpace(typed.String())
-	case float64:
-		if typed == float64(int64(typed)) {
-			return strconv.FormatInt(int64(typed), 10)
-		}
-		return strconv.FormatFloat(typed, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(typed)
-	case int64:
-		return strconv.FormatInt(typed, 10)
-	default:
-		return ""
-	}
-}
+func looseString(value any) string { return convutil.LooseString(value) }
 
-func looseInt(value any) int64 {
-	switch typed := value.(type) {
-	case float64:
-		return int64(typed)
-	case int:
-		return int64(typed)
-	case int64:
-		return typed
-	case string:
-		cleaned := strings.ReplaceAll(strings.TrimSpace(typed), ",", "")
-		parsed, _ := strconv.ParseInt(cleaned, 10, 64)
-		return parsed
-	default:
-		return 0
-	}
-}
+func looseInt(value any) int64 { return convutil.LooseInt64(value) }

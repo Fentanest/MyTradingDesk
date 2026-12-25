@@ -34,8 +34,7 @@ type Store struct {
 	captureFailpoint func(string) error
 	root             string
 	mu               sync.Mutex
-	admission        GenerationAdmission
-	generationID     string
+	generationAdmissionBinding
 }
 
 type SnapshotHistory struct {
@@ -52,7 +51,7 @@ func NewStore(dataRoot string) *Store {
 func (s *Store) BindGenerationAdmission(admission GenerationAdmission, generationID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.admission, s.generationID = admission, strings.TrimSpace(generationID)
+	s.generationAdmissionBinding.bind(admission, strings.TrimSpace(generationID))
 }
 
 func (s *Store) Write(snapshot Snapshot) (Snapshot, bool, error) {

@@ -5,6 +5,8 @@ package orderguard
 import (
 	"bytes"
 	"encoding/json"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/lsproto"
 )
 
 func LSResponseCode(raw []byte) string {
@@ -26,17 +28,7 @@ func LSResponseCode(raw []byte) string {
 	return ""
 }
 func LSSuccessResponseCode(code string) bool {
-	for _, p := range responseContract().Profiles {
-		if p.Provider == "ls" {
-			for _, rule := range p.Codes {
-				if responseHas(rule.Success, code) {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return false
+	return lsproto.ResponseCodeOK(code)
 }
 func LSOrderNumber(raw []byte, tr string) string {
 	in := responseContract().Adapt("ls", "", tr, 200, raw, true)

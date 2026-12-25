@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sanitize"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/credentialstatus"
 )
@@ -413,20 +414,11 @@ func sanitizedCredentialItem(raw map[string]any) map[string]any {
 }
 
 func safeIdentifier(value any) string {
-	text := strings.TrimSpace(asString(value))
-	if len(text) > 128 || !operatorSafePart.MatchString(text) {
-		return ""
-	}
-	return text
+	return sanitize.SafeIdentifier(asString(value))
 }
 
 func sanitizedTimestamp(value any) string {
-	text := strings.TrimSpace(asString(value))
-	parsed, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		return ""
-	}
-	return parsed.UTC().Format(time.RFC3339Nano)
+	return sanitize.Timestamp(asString(value))
 }
 
 func asNonNegativeInt(value any) (int, bool) {

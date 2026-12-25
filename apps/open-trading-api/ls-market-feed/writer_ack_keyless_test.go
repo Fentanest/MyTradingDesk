@@ -17,7 +17,7 @@ func TestWriterAuthorityKeylessAckActivatesOnFirstTradeFrame(t *testing.T) {
 		sym Symbol
 	}{
 		{"US3", Symbol{Shcode: "005930", Market: "kospi"}},
-		{"GSC", Symbol{Shcode: "SOXL", Market: "us-amex", RealtimeKey: pad18("81SOXL"), TradeTR: overseasTradeTR, QuoteTR: overseasQuoteTR}},
+		{"GSC", Symbol{Shcode: "SOXL", Market: "us-amex", RealtimeKey: padRight("81SOXL", 18), TradeTR: overseasTradeTR, QuoteTR: overseasQuoteTR}},
 	} {
 		t.Run(tc.tr, func(t *testing.T) {
 			rdb := testRedis(t)

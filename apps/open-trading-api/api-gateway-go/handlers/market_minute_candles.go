@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 
@@ -138,7 +139,7 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 	return fetchStoreMinuteCandlesContext(context.Background(), d, code, venue, period, limit, from, to)
 }
 func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
-	now := lastKnownNow(d)
+	now := clockNow(d)
 	fetchFrom, fetchTo := from, to
 	redirected := false
 	// A confirmed KR holiday has no bars today; initial lookups redirect to the
@@ -343,17 +344,7 @@ func usMinuteCandlesRequested(market string) bool {
 // normalizeUSSymbol: 미장 티커 정규화. normalizeStockCode 도 A 시작 티커를 보존하지만,
 // 미장 전용 길이와 허용 문자 검증을 적용하려고 별도 정규화를 유지한다.
 func normalizeUSSymbol(raw string) string {
-	s := strings.ToUpper(strings.TrimSpace(raw))
-	for _, r := range s {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' {
-			continue
-		}
-		return ""
-	}
-	if len(s) == 0 || len(s) > 12 {
-		return ""
-	}
-	return s
+	return symnorm.NormalizeUSSymbol(raw)
 }
 
 // compactUSDateFilter: from/to를 코어엔진 미장 스토어와 같은 ET 달력일
@@ -406,7 +397,7 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 	}
 
 	storeBars, storeNote, storeAvailable := readUSCacheMinuteCandlesContext(
-		minuteContext(c), d, symbol, c.Query("exchange"), periodTok, session, from, to, c.Query("days"), lastKnownNow(d),
+		minuteContext(c), d, symbol, c.Query("exchange"), periodTok, session, from, to, c.Query("days"), clockNow(d),
 	)
 
 	feedBars := []minuteOutCandle{}

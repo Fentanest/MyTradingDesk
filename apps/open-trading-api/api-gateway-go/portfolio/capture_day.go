@@ -218,18 +218,7 @@ func (s *Store) PrepareCaptureDay(date string, brokers []string, now time.Time) 
 }
 
 func (s *Store) lockCaptureDay() (*os.File, error) {
-	if err := os.MkdirAll(s.dayRoot(), 0750); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(filepath.Join(s.dayRoot(), ".writer.lock"), os.O_CREATE|os.O_RDWR, 0640)
-	if err != nil {
-		return nil, err
-	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		lock.Close()
-		return nil, err
-	}
-	return lock, nil
+	return lockCaptureWriter(s.dayRoot())
 }
 
 func (s *Store) CaptureDay(cache OverviewCache, plan EvaluationPlan, rate ExchangeRate, brokers []string, now time.Time) (CaptureDayResult, error) {

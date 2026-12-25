@@ -77,16 +77,16 @@ func isOverseasMarket(market string) bool {
 func realtimeKey(mode, shcode string) string {
 	switch mode {
 	case "nxt":
-		return pad10("N" + shcode)
+		return padRight("N"+shcode, 10)
 	case "unified":
-		return pad10("U" + shcode)
+		return padRight("U"+shcode, 10)
 	default:
 		return shcode
 	}
 }
 
-func pad10(s string) string {
-	for len(s) < 10 {
+func padRight(s string, width int) string {
+	for len(s) < width {
 		s += " "
 	}
 	return s
@@ -225,13 +225,6 @@ func SubscriptionsFor(s Symbol, kinds []string, mode string) []Sub {
 	return out
 }
 
-func pad18(s string) string {
-	for len(s) < 18 {
-		s += " "
-	}
-	return s
-}
-
 // overseasExchange maps a known exchange spelling to its LS exchcd and market.
 // An empty or unrecognized value is not guessed: ok is false.
 func overseasExchange(input string) (code string, market string, ok bool) {
@@ -282,7 +275,7 @@ func ParseOverseasSymbols(raw []string) []Symbol {
 			Shcode:      symbol,
 			Name:        symbol,
 			Market:      market,
-			RealtimeKey: pad18(key),
+			RealtimeKey: padRight(key, 18),
 			TradeTR:     overseasTradeTR,
 			QuoteTR:     overseasQuoteTR,
 		})

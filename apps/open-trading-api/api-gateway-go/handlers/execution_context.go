@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	profilex "github.com/fentanest/mytradingdesk/pkg/svckit/profile"
 	"github.com/gofiber/fiber/v2"
 	authpkg "github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 )
@@ -43,10 +44,7 @@ func requestedTradeMode(c *fiber.Ctx) (string, bool) {
 // normalizeTradeMode는 내부 값에도 prod만 승인한다. paper/vps를 prod로
 // 바꾸는 호환 동작은 비실전 의도가 실계좌로 향하게 하므로 금지한다.
 func normalizeTradeMode(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), "prod") {
-		return "prod"
-	}
-	return ""
+	return profilex.Normalize(value)
 }
 
 // RejectLegacyTradeMode rejects the retired broker mock-account selector before
@@ -77,10 +75,7 @@ func normalizeExecutionProvider(value string) string {
 }
 
 func normalizeExecutionProfile(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), "paper") || strings.EqualFold(strings.TrimSpace(value), "vps") {
-		return "paper"
-	}
-	return "prod"
+	return profilex.ExecutionProfile(value)
 }
 
 func executionProvider(c *fiber.Ctx, d *Deps) string {

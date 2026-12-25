@@ -1,7 +1,6 @@
 package ls
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +12,12 @@ import (
 	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/lsproto"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
+	profilex "github.com/fentanest/mytradingdesk/pkg/svckit/profile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/retryutil"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
@@ -95,20 +99,17 @@ func NewClient(cfg *config.Config) *Client {
 	if secretPath == "" {
 		secretPath = filepath.Join("/run/secrets", "ls_coordinator_api_gateway")
 	}
-	secret, _ := os.ReadFile(secretPath)
+	secret, _ := hmacauth.LoadSecretFile(secretPath)
 	return &Client{
 		cfg:               cfg,
 		coordinatorURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("LS_COORDINATOR_URL")), "/"),
 		coordinatorHTTP:   &http.Client{Timeout: 5 * time.Minute, Transport: netdial.IPv4Transport()},
-		coordinatorSecret: bytes.TrimSpace(secret),
+		coordinatorSecret: secret,
 	}
 }
 
 func normalizeProfile(profile string) string {
-	if strings.EqualFold(strings.TrimSpace(profile), "prod") {
-		return "prod"
-	}
-	return ""
+	return profilex.Normalize(profile)
 }
 
 func (c *Client) Available(profile string) bool {
@@ -118,7 +119,7 @@ func (c *Client) Available(profile string) bool {
 	if normalizeProfile(profile) != "prod" {
 		return false
 	}
-	if c.coordinatorURL == "" || len(c.coordinatorSecret) < 32 {
+	if c.coordinatorURL == "" || len(c.coordinatorSecret) < hmacauth.MinSecretLength {
 		return false
 	}
 	_, _, err := c.cfg.LSAccountFor(profile)
@@ -267,40 +268,14 @@ func lsRetryDelay(attempt int) time.Duration {
 }
 
 func waitLSRetry(ctx context.Context, attempt int) error {
-	timer := time.NewTimer(lsRetryDelay(attempt))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return retryutil.SleepContext(ctx, lsRetryDelay(attempt))
 }
 
 // lsResponseCodeOK는 LS가 성공/조회완료로 쓰는 rsp_cd를 판별한다.
 // 주문 원문 명세의 국내 접수 완료(00040)와 취소 완료(00156)를 조회 완료
 // 코드와 분리하지 않으면 브로커가 접수한 주문을 실패로 오인하게 된다.
 func lsResponseCodeOK(code string) bool {
-	switch code {
-	case "00000", "00001", "00040", "00136", "00156":
-		return true
-	}
-	return false
+	return lsproto.ResponseCodeOK(code)
 }
 
-func looseString(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return strings.TrimSpace(typed)
-	case fmt.Stringer:
-		return strings.TrimSpace(typed.String())
-	case float64:
-		return fmt.Sprintf("%.0f", typed)
-	case int:
-		return fmt.Sprintf("%d", typed)
-	case int64:
-		return fmt.Sprintf("%d", typed)
-	default:
-		return ""
-	}
-}
+func looseString(value any) string { return convutil.FixedString(value) }

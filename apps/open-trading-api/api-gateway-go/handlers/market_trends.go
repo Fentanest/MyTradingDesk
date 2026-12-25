@@ -18,6 +18,8 @@ import (
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sanitize"
+	symintern "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/symnorm"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 
@@ -389,7 +391,7 @@ type trendSeriesEntry struct {
 }
 
 func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
-	return r.todaySnapshotAt(lastKnownNow(r.deps), userID, tradeMode, market, session, symbolFilter)
+	return r.todaySnapshotAt(clockNow(r.deps), userID, tradeMode, market, session, symbolFilter)
 }
 
 func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
@@ -567,7 +569,7 @@ func (r *MarketTrendRecorder) recordOnce() {
 		return
 	}
 
-	now := lastKnownNow(r.deps)
+	now := clockNow(r.deps)
 	regularOpen, nxtOpen := describeDomesticTrendSessions(now)
 	usSession := overseasTrendSession(now)
 	// 같은 30초 tick에서 prod/paper 또는 여러 사용자 config가 같은 종목 묶음을
@@ -908,7 +910,7 @@ func parseTrendSymbolFilter(raw string) map[string]struct{} {
 func (r *MarketTrendRecorder) normalizeDomestic(entries []DomesticTrendWatchlistEntry) []DomesticTrendWatchlistEntry {
 	var marketOf func(code string) string
 	if r != nil && r.deps != nil {
-		r.symbolsOnce.Do(func() { r.symbols = &symbolStore{root: r.deps.DataRoot} })
+		r.symbolsOnce.Do(func() { r.symbols = newSymbolStore(r.deps.DataRoot) })
 		marketOf = func(code string) string {
 			list, err := r.symbols.load() // mtime 캐시 — 매 호출 파일을 다시 읽지 않는다
 			if err != nil {
@@ -1052,14 +1054,7 @@ func isOverseasDaytimeWindow(now time.Time) bool {
 // overseasDaytimeExchange maps a regular exchange code to the KIS 주간거래 exchange
 // (NYS→BAY, AMS→BAA, NAS→BAQ), matching the live desk's daytime quotes.
 func overseasDaytimeExchange(exchange string) string {
-	switch strings.ToUpper(strings.TrimSpace(exchange)) {
-	case "NYS", "NYSE", "BAY":
-		return "BAY"
-	case "AMS", "AMEX", "BAA":
-		return "BAA"
-	default:
-		return "BAQ"
-	}
+	return symintern.OverseasDaytimeExchange(exchange)
 }
 
 // overseasTrendDate 는 미장 계열 파일의 날짜 키를 고른다.
@@ -1099,12 +1094,7 @@ func convertToTimezone(now time.Time, timezone string) time.Time {
 // 분기 자체가 불필요하다 — 되살리지 말 것.
 
 func sanitizeTrendPathSegment(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return "default"
-	}
-	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "..", "_")
-	return replacer.Replace(trimmed)
+	return sanitize.TrendPathSegment(value)
 }
 
 func writeJSONAtomically(path string, payload any) error {
@@ -1137,14 +1127,7 @@ func formatTrendNumber(value any) string {
 // parseTrendPointLimit 은 `?points=` 를 읽는다. 0/빈 값/해석 불가는 "제한 없음"이다
 // — 잘못된 값 때문에 조용히 곡선이 잘리는 것보다 전량을 주는 쪽이 안전하다.
 func parseTrendPointLimit(raw string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n <= 0 {
-		return 0
-	}
-	if n > marketTrendMaxPoints {
-		return marketTrendMaxPoints
-	}
-	return n
+	return parseBoundedLimit(raw, marketTrendMaxPoints)
 }
 
 // trimTrendSeriesPoints 는 각 계열을 **최근 limit 개**로 자른다. 원본 슬라이스를
@@ -1210,14 +1193,7 @@ var trendSubscriptionEvidence = func(status map[string]string, market, code, ses
 }
 
 func trendDomesticAxis(session string) string {
-	switch session {
-	case "regular":
-		return "krx"
-	case "nxt":
-		return "nxt"
-	default:
-		return "unified"
-	}
+	return domesticSessionAxis(session, "krx", "nxt", "unified", "unified")
 }
 
 // refineWaitingSkips 는 「정상일 수 있는」 사유를 수신기 상태로 확인한다. 상태를 못 읽으면

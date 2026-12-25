@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
-	"math"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 )
@@ -123,33 +123,13 @@ func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPr
 }
 
 func kiwoomPending(c *fiber.Ctx, d *Deps, profile string) error {
-	cacheKey := marketCacheKey("order-pending", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile))
-	scope := executionScopeMode(executionTradeMode(c, d), "kiwoom", profile)
-	if entry, ok := loadFreshMarketCache(cacheKey); ok {
-		return c.JSON(mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"}))
-	}
-	var orders []fiber.Map
-	raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
-	if err == nil {
-		orders, err = kiwoomNormalizePendingOrders(raw)
-	}
-	if err != nil {
-		logBrokerReadFailure("kiwoom", "ka10075", err)
-		if entry, ok := loadStaleMarketCache(cacheKey); ok {
-			stale := mergeOptimisticPending(user(c), scope, cloneMarketPayload(entry.payload), reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
-			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
-			return c.Status(fiber.StatusBadGateway).JSON(stale)
+	return serveDomesticPendingOrders(c, d, "kiwoom", "ka10075", profile, func() ([]fiber.Map, error) {
+		raw, err := kiwoomPendingPages(c.UserContext(), d.Kiwoom, profile)
+		if err != nil {
+			return nil, err
 		}
-		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
-	}
-	out := successEnvelope("ka10075", fiber.Map{
-		"orders":      orders,
-		"total_count": len(orders),
+		return kiwoomNormalizePendingOrders(raw)
 	})
-	out = mergeOptimisticPending(user(c), scope, out, reconcileMergeContext{d, executionProvider(c, d), executionProfile(c, d), "kr"})
-	storeMarketCache(cacheKey, "ka10075", out, pendingOrdersCacheTTL, pendingOrdersCacheStaleTTL)
-	return c.JSON(cloneMarketPayload(out))
 }
 
 func kiwoomOrderHistory(c *fiber.Ctx, d *Deps, profile string) error {
@@ -372,7 +352,9 @@ func applyKiwoomBrokerStop(body map[string]any, req brokerOrderExecuteRequest, o
 }
 
 // kiwoomBroker implements AccountBroker over the existing Kiwoom adapter funcs.
-type kiwoomBroker struct{}
+type kiwoomBroker struct {
+	overseasProductBrokerBase
+}
 
 func (kiwoomBroker) Name() string { return "kiwoom" }
 
@@ -707,7 +689,7 @@ func firstArrayObjectsByKeys(raw map[string]any, keys ...string) []map[string]an
 func mapFirstString(raw map[string]any, keys ...string) string {
 	for _, key := range keys {
 		if value, ok := raw[key]; ok {
-			if text := kiwoomLooseString(value); text != "" {
+			if text := convutil.LooseString(value); text != "" {
 				return text
 			}
 		}
@@ -719,7 +701,7 @@ func mapFirstString(raw map[string]any, keys ...string) string {
 // Missing, blank or non-numeric values stay nil; they are never confirmed as 0.
 func mapFirstOptionalInt(raw map[string]any, keys ...string) any {
 	for _, key := range keys {
-		if value, ok := raw[key]; ok && kiwoomLooseString(value) != "" {
+		if value, ok := raw[key]; ok && convutil.LooseString(value) != "" {
 			return parseIntOptional(value)
 		}
 	}
@@ -728,108 +710,36 @@ func mapFirstOptionalInt(raw map[string]any, keys ...string) any {
 
 func mapFirstOptionalFloat(raw map[string]any, keys ...string) any {
 	for _, key := range keys {
-		if value, ok := raw[key]; ok && kiwoomLooseString(value) != "" {
+		if value, ok := raw[key]; ok && convutil.LooseString(value) != "" {
 			return parseFloat64Optional(value)
 		}
 	}
 	return nil
 }
 
-// mapFirstRequiredInt is for quantities and order prices that decide a row's meaning.
+// mapFirstRequiredInt reads one required aliases group.
 func mapFirstRequiredInt(raw map[string]any, keys ...string) (int, error) {
-	if parsed, ok := mapFirstOptionalInt(raw, keys...).(int); ok {
-		return parsed, nil
+	values, err := convutil.MapFirstRequiredInts(raw, keys)
+	if err != nil {
+		return 0, err
 	}
-	return 0, fmt.Errorf("required number %s is missing or invalid", keys[0])
+	return values[0], nil
 }
 
 // mapFirstRequiredInts reads several required aliases groups in order.
 func mapFirstRequiredInts(raw map[string]any, groups ...[]string) ([]int, error) {
-	out := make([]int, len(groups))
-	for index, keys := range groups {
-		parsed, err := mapFirstRequiredInt(raw, keys...)
-		if err != nil {
-			return nil, err
-		}
-		out[index] = parsed
-	}
-	return out, nil
+	return convutil.MapFirstRequiredInts(raw, groups...)
 }
 
-func kiwoomLooseString(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return strings.TrimSpace(typed)
-	case fmt.Stringer:
-		return strings.TrimSpace(typed.String())
-	case float64:
-		if math.Mod(typed, 1) == 0 {
-			return strconv.FormatInt(int64(typed), 10)
-		}
-		return strconv.FormatFloat(typed, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(typed)
-	case int64:
-		return strconv.FormatInt(typed, 10)
-	default:
-		return ""
-	}
-}
+func kiwoomLooseString(value any) string { return convutil.LooseString(value) }
 
-func kiwoomLooseInt(value any) int64 {
-	switch typed := value.(type) {
-	case float64:
-		return int64(typed)
-	case int:
-		return int64(typed)
-	case int64:
-		return typed
-	case string:
-		cleaned := strings.ReplaceAll(strings.TrimSpace(typed), ",", "")
-		if cleaned == "" {
-			return 0
-		}
-		parsed, _ := strconv.ParseInt(cleaned, 10, 64)
-		return parsed
-	default:
-		return 0
-	}
-}
+func kiwoomLooseInt(value any) int64 { return convutil.LooseInt64(value) }
 
-func kiwoomLooseFloat(value any) float64 {
-	switch typed := value.(type) {
-	case float64:
-		return typed
-	case int:
-		return float64(typed)
-	case int64:
-		return float64(typed)
-	case string:
-		cleaned := strings.ReplaceAll(strings.TrimSpace(typed), ",", "")
-		parsed, _ := strconv.ParseFloat(cleaned, 64)
-		return parsed
-	default:
-		return 0
-	}
-}
+func kiwoomLooseFloat(value any) float64 { return convutil.LooseFloat64(value) }
 
 func mustJSON(value fiber.Map) []byte {
 	encoded, _ := json.Marshal(value)
 	return encoded
-}
-
-func (b kiwoomBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.Name(), product, operation)
-	}
-	return handleOverseasBrokerOrder(c, d, b, operation)
-}
-
-func (b kiwoomBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.Name(), product, operation)
-	}
-	return handleOverseasBrokerAccount(c, d, b, operation)
 }
 
 // kiwoomPagesInProgress reports a paged account query that has not finished yet.

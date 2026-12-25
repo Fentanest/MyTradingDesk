@@ -15,6 +15,7 @@ import (
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -96,14 +97,16 @@ func readInputRecord(path string) (*orderInputRecord, bool, error) {
 	if e != nil || !os.SameFile(before, after) {
 		return nil, true, errors.New("replay evidence changed")
 	}
-	var r orderInputRecord
-	decoder := json.NewDecoder(f)
-	decoder.DisallowUnknownFields()
-	if e = decoder.Decode(&r); e != nil {
+	raw, e := io.ReadAll(io.LimitReader(f, before.Size()+1))
+	if e != nil {
 		return nil, true, e
 	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return nil, true, errors.New("replay evidence trailing data")
+	var r orderInputRecord
+	if e = jsonx.DecodeStrict(raw, &r); e != nil {
+		if errors.Is(e, jsonx.ErrTrailingData) {
+			return nil, true, errors.New("replay evidence trailing data")
+		}
+		return nil, true, e
 	}
 	return &r, true, nil
 }
@@ -225,10 +228,10 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		control.halted.Store(true)
 	} else {
 		control.root = filepath.Join(d.DataRoot, "order-input-replay")
-		if os.MkdirAll(control.root, 0700) != nil {
+		if fsutil.EnsurePrivateDir(control.root, 0o700) != nil {
 			control.halted.Store(true)
 		}
-		if info, e := os.Lstat(control.root); e != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		if info, e := os.Lstat(control.root); e != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 			control.halted.Store(true)
 		}
 		if _, e := os.Stat(filepath.Join(control.root, "HALTED")); e == nil {
@@ -247,7 +250,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			control.halt()
 		}
 	}
-	cleanup(n18Now(d).Unix())
+	cleanup(clockNow(d).Unix())
 	app.Post("/internal/watch-bot/order", func(c *fiber.Ctx) error {
 		raw := append([]byte(nil), c.Body()...)
 		if len(raw) > orderguard.MaxCommandBytes || d.FillStream == nil || len(d.FillStream.key) < 32 {
@@ -264,7 +267,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if control.root == "" {
 			return inputUnknown(c, 503, "order_input_evidence_unavailable")
 		}
-		now := n18Now(d).Unix()
+		now := clockNow(d).Unix()
 		cleanup(now)
 		path := filepath.Join(control.root, orderguard.Digest([]byte(envelope.RequestID))+".json")
 		digest := orderguard.Digest(raw)
@@ -302,7 +305,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		}
 		var stopScope string
 		finish := func() error {
-			record.RetainThrough = n18Now(d).Unix()
+			record.RetainThrough = clockNow(d).Unix()
 			for _, until := range []int64{envelope.IssuedAt + orderInputFreshnessSeconds, envelope.SessionEnd, envelope.InputEnd} {
 				if until > record.RetainThrough {
 					record.RetainThrough = until
@@ -333,7 +336,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		bounds := trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason}
 		switch envelope.Reason {
 		case orderguard.DecisionInput:
-			if err := bounds.checkDecision(n18Now(d)); err != nil {
+			if err := bounds.checkDecision(clockNow(d)); err != nil {
 				var denial *orderguard.Denial
 				if errors.As(err, &denial) {
 					return reject(denial.Code, denial.Message)
@@ -356,7 +359,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		}
 		state := &orderguard.SubmissionState{}
 		if envelope.OperationID != "" {
-			scope, err := stops.verifyEnvelope(envelope, n18Now(d))
+			scope, err := stops.verifyEnvelope(envelope, clockNow(d))
 			if err != nil {
 				return reject("stop_registration_unverified", "보호 주문의 등록 근거를 확인할 수 없어 전송하지 않았습니다")
 			}
@@ -369,7 +372,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 				if !stopAccountMatches(d, owner) {
 					return orderguard.InputUnavailable()
 				}
-				return stops.claimAttempt(envelope.OperationID, stopScope, n18Now(d))
+				return stops.claimAttempt(envelope.OperationID, stopScope, clockNow(d))
 			}
 			c.Locals(stopEvidenceKey{}, stopEgress{stops, envelope.OperationID, stopScope})
 		}

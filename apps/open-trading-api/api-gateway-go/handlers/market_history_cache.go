@@ -94,14 +94,7 @@ type chartCacheContinuity struct {
 }
 
 func chartAxis(venue string) string {
-	switch venue {
-	case "nxt":
-		return "NX"
-	case "unified":
-		return "UN"
-	default:
-		return "J"
-	}
+	return domesticSessionAxis(venue, "J", "NX", "UN", "J")
 }
 func chartDate(raw string, fallback time.Time) (time.Time, error) {
 	if raw == "" {

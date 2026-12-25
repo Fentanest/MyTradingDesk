@@ -17,6 +17,8 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 func TestSWP2F2LSContinuation(t *testing.T) {
@@ -179,7 +181,7 @@ func TestWTS106KISHTTPStatusClassification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output.Reset()
-			logBrokerReadFailure("kis", "TTTC8434R", &kis.StatusError{StatusCode: tc.statusCode, RTCD: "1", MsgCD: tc.msgCD})
+			logBrokerReadFailure("kis", "TTTC8434R", &kis.StatusError{UpstreamStatusError: httperr.UpstreamStatusError{StatusCode: tc.statusCode}, RTCD: "1", MsgCD: tc.msgCD})
 			got := output.String()
 			if strings.Count(got, "\n") != 1 || !strings.Contains(got, "code="+tc.wantCode+" reason="+tc.wantReason) {
 				t.Fatalf("log=%q, want code=%s reason=%s", got, tc.wantCode, tc.wantReason)

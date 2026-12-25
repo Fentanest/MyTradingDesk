@@ -28,8 +28,10 @@ import (
 	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
 
 type Client struct {
@@ -39,8 +41,7 @@ type Client struct {
 	http          *http.Client
 	calendarHTTP  *http.Client
 	metrics       *metricsCollector
-	observerMu    sync.RWMutex
-	observer      func(logicalCredential, operationClass, resultClass string)
+	brokerauth.CredentialObserver
 }
 
 func NewClient(am *auth.Manager) *Client {
@@ -71,23 +72,11 @@ func (c *Client) Metrics() string {
 	return c.metrics.render()
 }
 
-// SetCredentialObserver extends the existing observeCall/observeFailure
-// boundary with the common five-field credential recorder. The observer never
-// receives a path, query, payload, raw error, token, or app key.
-func (c *Client) SetCredentialObserver(observer func(logicalCredential, operationClass, resultClass string)) {
-	c.observerMu.Lock()
-	defer c.observerMu.Unlock()
-	c.observer = observer
-}
-
+// SetCredentialObserver is promoted from the embedded brokerauth.CredentialObserver.
+// observeCredential adds metrics before emitting the shared credential outcome.
 func (c *Client) observeCredential(label, operationClass, resultClass string) {
 	c.metrics.observeCredential(label, operationClass, resultClass)
-	c.observerMu.RLock()
-	observer := c.observer
-	c.observerMu.RUnlock()
-	if observer != nil {
-		observer(label, operationClass, resultClass)
-	}
+	c.CredentialObserver.ObserveCredential(label, operationClass, resultClass)
 }
 
 func (c *Client) ObserveAuthOutbound(observation auth.OutboundObservation) {
@@ -125,12 +114,14 @@ func (e *ReadError) Unwrap() error { return e.err }
 // retained only for safe classification; Error() keeps the established compact
 // text so existing callers and response messages do not change.
 type StatusError struct {
-	StatusCode int
-	RTCD       string
-	MsgCD      string
+	httperr.UpstreamStatusError
+	RTCD  string
+	MsgCD string
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("kis status %d", e.StatusCode) }
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("kis status %d", e.UpstreamStatusError.StatusCode)
+}
 
 func (c *Client) CallWithHeaders(
 	ctx context.Context,
@@ -470,9 +461,13 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return respBody, responseHeaders, &StatusError{
-				StatusCode: resp.StatusCode,
-				RTCD:       rtCD,
-				MsgCD:      strings.TrimSpace(extractMsgCD(respBody)),
+				UpstreamStatusError: httperr.UpstreamStatusError{
+					StatusCode: resp.StatusCode,
+					Body:       string(respBody),
+					Op:         "kis",
+				},
+				RTCD:  rtCD,
+				MsgCD: strings.TrimSpace(extractMsgCD(respBody)),
 			}
 		}
 		if providerErr != nil {

@@ -103,7 +103,7 @@ func marketOverseasOrderbookLS(d *Deps) fiber.Handler {
 		books, bookErr := route.books(c.UserContext(), d.MarketData)
 		quote := quotes[symbol]
 		book := books[symbol]
-		now := lastKnownNow(d)
+		now := clockNow(d)
 		if quoteErr != nil || bookErr != nil || !quote.FromTradingDay(now) || !book.FromTradingDay(now) {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 				"status": "error", "source": "ls-gsc-gsh", "unavailable": true,

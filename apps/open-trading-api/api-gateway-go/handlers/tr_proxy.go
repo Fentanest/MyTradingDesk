@@ -68,7 +68,7 @@ func RequiredQueryParam(names ...string) ParamResolver {
 	}
 }
 
-func ConfiguredAccountParam(names ...string) ParamResolver {
+func configuredAccountParam(names []string, pick func(acct, product string) string, missing string) ParamResolver {
 	return func(c *fiber.Ctx, d *Deps) (string, error) {
 		if value, ok := firstQueryValue(c, names...); ok {
 			return value, nil
@@ -77,29 +77,21 @@ func ConfiguredAccountParam(names ...string) ParamResolver {
 		if cfg == nil {
 			return "", fmt.Errorf("config not loaded")
 		}
-		acct, _ := acctNumbers(cfg, mode(c))
-		if strings.TrimSpace(acct) == "" {
-			return "", fmt.Errorf("account number not configured for mode=%s", mode(c))
+		acct, prod := acctNumbers(cfg, mode(c))
+		value := pick(acct, prod)
+		if strings.TrimSpace(value) == "" {
+			return "", fmt.Errorf("%s for mode=%s", missing, mode(c))
 		}
-		return acct, nil
+		return value, nil
 	}
 }
 
+func ConfiguredAccountParam(names ...string) ParamResolver {
+	return configuredAccountParam(names, func(acct, _ string) string { return acct }, "account number not configured")
+}
+
 func ConfiguredProductParam(names ...string) ParamResolver {
-	return func(c *fiber.Ctx, d *Deps) (string, error) {
-		if value, ok := firstQueryValue(c, names...); ok {
-			return value, nil
-		}
-		cfg := d.Auth.Config()
-		if cfg == nil {
-			return "", fmt.Errorf("config not loaded")
-		}
-		_, prod := acctNumbers(cfg, mode(c))
-		if strings.TrimSpace(prod) == "" {
-			return "", fmt.Errorf("account product code not configured for mode=%s", mode(c))
-		}
-		return prod, nil
-	}
+	return configuredAccountParam(names, func(_, product string) string { return product }, "account product code not configured")
 }
 
 func firstQueryValue(c *fiber.Ctx, names ...string) (string, bool) {

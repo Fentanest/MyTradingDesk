@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -91,16 +92,7 @@ func uitoa(value uint64) string {
 
 // normalizeUSStopSymbol accepts upper-case US tickers (1..16 of A-Z 0-9 . -).
 func normalizeUSStopSymbol(raw string) string {
-	code := strings.ToUpper(strings.TrimSpace(raw))
-	if code == "" || len(code) > 16 {
-		return ""
-	}
-	for _, r := range code {
-		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-') {
-			return ""
-		}
-	}
-	return code
+	return symnorm.NormalizeUSStopSymbol(raw)
 }
 
 // stopTradingDate is the broker business date a stop scope must carry now.

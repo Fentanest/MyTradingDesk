@@ -10,9 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 )
 
 const ResponseAccepted = "accepted"
@@ -151,9 +154,7 @@ func ParseResponseContract(raw []byte) (ResponseContract, error) {
 	if StrictJSON(raw) != nil {
 		return c, errors.New("invalid order response contract JSON")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
+	if err := jsonx.DecodeStrict(raw, &c); err != nil {
 		return c, err
 	}
 	if c.Version != 1 || len(c.Profiles) == 0 {
@@ -199,12 +200,7 @@ func responseContract() ResponseContract {
 	return defaultResponseContract
 }
 func responseHas[T comparable](values []T, v T) bool {
-	for _, x := range values {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, v)
 }
 func responsePathMatches(pattern, path string) bool {
 	a, b := strings.Split(pattern, "/"), strings.Split(path, "/")

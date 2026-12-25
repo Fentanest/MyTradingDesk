@@ -379,40 +379,38 @@ func loadWorkspaceStockFile(path string) (workspaceStockFile, error) {
 	return file, nil
 }
 
-func saveWorkspaceStrategyFile(path string, file workspaceStrategyFile) error {
+func saveWorkspaceJSONFile(path string, file any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	return writeJSONAtomically(path, file)
+}
+
+func saveWorkspaceStrategyFile(path string, file workspaceStrategyFile) error {
+	return saveWorkspaceJSONFile(path, file)
 }
 
 func saveWorkspaceStockFile(path string, file workspaceStockFile) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return writeJSONAtomically(path, file)
+	return saveWorkspaceJSONFile(path, file)
+}
+
+func workspaceStatePath(d *Deps, state string, userID, tradeMode string) string {
+	return filepath.Join(
+		defaultDataRootValue(d.DataRoot),
+		"strategy-builder",
+		"state",
+		state,
+		sanitizeTrendPathSegment(userID),
+		sanitizeTrendPathSegment(tradeMode)+".json",
+	)
 }
 
 func builderCustomStrategiesPath(d *Deps, userID, tradeMode string) string {
-	return filepath.Join(
-		defaultDataRootValue(d.DataRoot),
-		"strategy-builder",
-		"state",
-		"custom-strategies",
-		sanitizeTrendPathSegment(userID),
-		sanitizeTrendPathSegment(tradeMode)+".json",
-	)
+	return workspaceStatePath(d, "custom-strategies", userID, tradeMode)
 }
 
 func builderExecuteStocksPath(d *Deps, userID, tradeMode string) string {
-	return filepath.Join(
-		defaultDataRootValue(d.DataRoot),
-		"strategy-builder",
-		"state",
-		"execute-stocks",
-		sanitizeTrendPathSegment(userID),
-		sanitizeTrendPathSegment(tradeMode)+".json",
-	)
+	return workspaceStatePath(d, "execute-stocks", userID, tradeMode)
 }
 
 func sameWorkspaceStrategy(a, b workspaceStoredStrategy) bool {

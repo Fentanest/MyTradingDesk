@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	symintern "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/symnorm"
 )
 
 const lsSourceTimeout = 30 * time.Second
@@ -80,14 +81,7 @@ func fetchCoreLSPayload(d *Deps, c *fiber.Ctx, path string) (map[string]any, err
 // lsExchangeForKISMarket maps the desk market selector (KIS J/NX/UN) to the LS
 // exchgubun (K/N/U). 세션규칙 12: NX/UN 요청을 J(K)로 강제 downgrade하지 않는다.
 func lsExchangeForKISMarket(market string) string {
-	switch strings.ToUpper(strings.TrimSpace(market)) {
-	case "NX", "NXT", "N":
-		return "N"
-	case "UN", "UNIFIED", "U":
-		return "U"
-	default:
-		return "K"
-	}
+	return symintern.KISMarketToLSExchange(market)
 }
 
 // lsInt64 rounds an LS float JSON number to int64 (LS numeric fields arrive as

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/retryutil"
 )
 
 var buildRevision = "unversioned"
@@ -689,14 +691,7 @@ func (f *Feed) currentInitState() (string, string, string, string) {
 }
 
 func jitteredInitialRetryDelay(delay time.Duration) time.Duration {
-	if delay <= 0 {
-		return delay
-	}
-	window := delay / 5
-	if window <= 0 {
-		return delay
-	}
-	return delay + time.Duration(time.Now().UnixNano()%int64(window+1))
+	return retryutil.JitteredInitialRetryDelay(delay)
 }
 
 // connectInitialShards owns the only cold-start retry loop. 422 from the
@@ -741,15 +736,9 @@ func (f *Feed) connectInitialShards(
 		wait := jitteredInitialRetryDelay(delay)
 		f.nextRetryAt.Store(time.Now().Add(wait).UTC().Format(time.RFC3339Nano))
 		log.Printf("initial shard build blocked; class=%s retry=%d wait=%s", coordinatorErrorClass(err), retry, wait)
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			f.setInitState("stopped", ctx.Err())
-			return ctx.Err()
-		case <-timer.C:
+		if err := retryutil.SleepContext(ctx, wait); err != nil {
+			f.setInitState("stopped", err)
+			return err
 		}
 		if delay < maximumDelay {
 			delay *= 2
@@ -758,20 +747,6 @@ func (f *Feed) connectInitialShards(
 			}
 		}
 	}
-}
-
-// parseHHMM parses a "HH:MM" string into hour/minute, reporting validity.
-func parseHHMM(s string) (int, int, bool) {
-	parts := strings.SplitN(strings.TrimSpace(s), ":", 2)
-	if len(parts) != 2 {
-		return 0, 0, false
-	}
-	hh, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-	mm, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err1 != nil || err2 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
-		return 0, 0, false
-	}
-	return hh, mm, true
 }
 
 // reconnectScheduler fires a full disconnect+reconnect (startShards re-issues the
@@ -784,7 +759,7 @@ func (f *Feed) reconnectScheduler(ctx context.Context) {
 		log.Printf("daily reconnect disabled (LS_FEED_RECONNECT_ENABLED=false)")
 		return
 	}
-	hh, mm, ok := parseHHMM(f.cfg.ReconnectAt)
+	hh, mm, ok := kst.ParseHHMM(f.cfg.ReconnectAt)
 	if !ok {
 		log.Printf("invalid LS_FEED_RECONNECT_AT %q; daily reconnect disabled", f.cfg.ReconnectAt)
 		return

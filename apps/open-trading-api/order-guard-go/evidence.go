@@ -212,11 +212,14 @@ func privateRead(path string, limit int64) ([]byte, error) {
 func (s *EvidenceStore) Boot() string    { return s.boot }
 func (s *EvidenceStore) Available() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.halted }
 func privateDir(path string) error {
-	if err := os.MkdirAll(path, 0700); err != nil {
+	if err := fsutil.EnsurePrivateDir(path, 0o700); err != nil {
+		if errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrNotDirectory) {
+			return errors.New("n18_evidence_permissions")
+		}
 		return errors.New("n18_evidence_unavailable")
 	}
 	info, e := os.Lstat(path)
-	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0700 {
+	if e != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o700 {
 		return errors.New("n18_evidence_permissions")
 	}
 	return fsutil.SyncDir(filepath.Dir(path))

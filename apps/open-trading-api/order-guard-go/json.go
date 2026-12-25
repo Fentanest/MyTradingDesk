@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 )
 
 func StrictJSON(raw []byte) error { return strictJSONKeys(raw, true) }
@@ -81,7 +83,5 @@ func StrictDecode(raw []byte, v any) error {
 	if err := StrictJSON(raw); err != nil {
 		return err
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	return d.Decode(v)
+	return jsonx.DecodeStrict(raw, v)
 }

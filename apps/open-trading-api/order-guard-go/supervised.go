@@ -5,7 +5,6 @@ package orderguard
 // physical transmission; failed/unknown claims are never refunded or retried.
 import (
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +12,9 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 )
 
 const MaxCommandBytes = 64 << 10
@@ -47,11 +49,9 @@ type Command struct {
 	ExecutionWindow  *ExecutionWindow `json:"execution_window,omitempty"`
 }
 
-func Digest(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
+func Digest(raw []byte) string { return hashutil.SHA256Hex(raw) }
 func ID() (string, error) {
-	b := make([]byte, 32)
-	_, e := rand.Read(b)
-	return hex.EncodeToString(b), e
+	return randid.Hex(32)
 }
 func cloneCommand(c Command) Command {
 	if c.ExecutionWindow != nil {

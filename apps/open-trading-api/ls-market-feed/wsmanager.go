@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/retryutil"
 )
 
 type registrationWriteError struct {
@@ -1067,11 +1068,7 @@ func nextReconnectBackoff(previous, connectedFor time.Duration) time.Duration {
 // 차단을 **연장**시킨다. 이날 재접속 카운터가 0 → 36 까지 불어난 것이 그 결과다.
 // 지터를 섞으면 재시도가 시간에 흩어져 차단이 스스로 풀린다.
 func jitteredBackoff(backoff time.Duration) time.Duration {
-	if backoff <= 0 {
-		return 0
-	}
-	half := backoff / 2
-	return half + time.Duration(rand.Int63n(int64(backoff-half)+1))
+	return retryutil.JitteredBackoff(backoff)
 }
 
 func (s *Shard) serve(ctx context.Context) (serveErr error) {

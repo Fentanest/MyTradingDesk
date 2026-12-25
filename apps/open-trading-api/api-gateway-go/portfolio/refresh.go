@@ -34,11 +34,10 @@ type refreshFlight struct {
 }
 
 type RefreshCoordinator struct {
-	service      *Service
-	store        *OverviewStore
-	now          func() time.Time
-	admission    GenerationAdmission
-	generationID string
+	service *Service
+	store   *OverviewStore
+	now     func() time.Time
+	generationAdmissionBinding
 
 	mu      sync.Mutex
 	flights map[RefreshMode]*refreshFlight
@@ -48,7 +47,7 @@ type RefreshCoordinator struct {
 func (c *RefreshCoordinator) BindGenerationAdmission(admission GenerationAdmission, generationID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.admission, c.generationID = admission, generationID
+	c.generationAdmissionBinding.bind(admission, generationID)
 }
 
 func NewRefreshCoordinator(service *Service, store *OverviewStore, now func() time.Time) *RefreshCoordinator {

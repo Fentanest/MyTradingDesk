@@ -113,7 +113,7 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 		var cutoff time.Time
 		var closed bool
 		if market == "kr" && axis == "krx" {
-			regular, cutoff, closed = recentTradesRegularWindow(d, lastKnownNow(d))
+			regular, cutoff, closed = recentTradesRegularWindow(d, clockNow(d))
 			key += "|" + regular.start.Format(time.RFC3339) + "|" + regular.end.Format(time.RFC3339) + "|" + cutoff.Format(time.RFC3339)
 			if closed {
 				key += "|closed"

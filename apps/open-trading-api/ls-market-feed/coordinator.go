@@ -3,9 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +11,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 type coordinatorExecuteResponse struct {
@@ -34,13 +34,11 @@ func (e *universeCatalogError) Unwrap() error { return e.err }
 func (e *coordinatorConfigError) Error() string { return e.message }
 
 type coordinatorHTTPError struct {
-	Path       string
-	StatusCode int
-	Body       string
+	httperr.UpstreamStatusError
 }
 
 func (e *coordinatorHTTPError) Error() string {
-	return fmt.Sprintf("LS coordinator %s status=%d", e.Path, e.StatusCode)
+	return fmt.Sprintf("LS coordinator %s status=%d", e.UpstreamStatusError.Op, e.UpstreamStatusError.StatusCode)
 }
 
 func coordinatorErrorClass(err error) string {
@@ -111,13 +109,9 @@ func coordinatorSecret() ([]byte, error) {
 	if path == "" {
 		path = "/run/secrets/ls_coordinator_market_feed"
 	}
-	secret, err := os.ReadFile(path)
+	secret, err := hmacauth.LoadSecretFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("LS coordinator secret: %w", err)
-	}
-	secret = bytes.TrimSpace(secret)
-	if len(secret) < 32 {
-		return nil, fmt.Errorf("LS coordinator secret is invalid")
 	}
 	return secret, nil
 }
@@ -135,14 +129,12 @@ func coordinatorPost(ctx context.Context, path string, request any, response any
 	if err != nil {
 		return err
 	}
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-LS-Signature", hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-LS-Signature", hmacauth.SignHex(secret, body))
 	resp, err := (&http.Client{Timeout: 45 * time.Second}).Do(req)
 	if err != nil {
 		return err
@@ -150,7 +142,7 @@ func coordinatorPost(ctx context.Context, path string, request any, response any
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &coordinatorHTTPError{Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(payload))}
+		return &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{Op: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(payload))}}
 	}
 	return json.Unmarshal(payload, response)
 }

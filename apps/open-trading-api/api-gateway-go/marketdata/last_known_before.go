@@ -57,7 +57,7 @@ func (r *LastKnownReader) ReadManyBefore(assetKind, market string, symbols, axes
 				return nil
 			}
 			old, ok := out[record.Symbol][record.QuoteAxis]
-			if !ok || lastKnownReaderRecordAfter(record, old) {
+			if !ok || LastKnownRecordAfter(record, old) {
 				out[record.Symbol][record.QuoteAxis] = record
 			}
 			return nil

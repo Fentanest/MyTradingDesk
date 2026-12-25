@@ -5,9 +5,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -15,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -28,11 +26,11 @@ func NewRetainedHistoryReader(coreURL string) *RetainedHistoryReader {
 	if path == "" {
 		path = "/run/secrets/ls_coordinator_api_gateway"
 	}
-	key, err := os.ReadFile(path)
+	key, err := hmacauth.LoadSecretFile(path)
 	if err != nil {
 		return nil
 	}
-	return newRetainedHistoryReader(coreURL, bytes.TrimSpace(key))
+	return newRetainedHistoryReader(coreURL, key)
 }
 func newRetainedHistoryReader(coreURL string, key []byte) *RetainedHistoryReader {
 	if strings.TrimSpace(coreURL) == "" || len(key) < 32 {
@@ -41,10 +39,10 @@ func newRetainedHistoryReader(coreURL string, key []byte) *RetainedHistoryReader
 	return &RetainedHistoryReader{coreURL: strings.TrimRight(coreURL, "/"), key: append([]byte(nil), key...)}
 }
 func retainedSignature(key, body []byte) string {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("wts-retained-observations-v1\n"))
-	mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil))
+	payload := make([]byte, 0, len("wts-retained-observations-v1\n")+len(body))
+	payload = append(payload, "wts-retained-observations-v1\n"...)
+	payload = append(payload, body...)
+	return hmacauth.SignHex(key, payload)
 }
 
 func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time) (chartCacheResponse, bool) {

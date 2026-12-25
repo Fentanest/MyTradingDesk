@@ -155,7 +155,7 @@ func LoadUSManifestSymbols(path string, types map[string]bool) ([]Symbol, error)
 			Shcode:      symbol,
 			Name:        name,
 			Market:      market,
-			RealtimeKey: pad18(exchcd + symbol),
+			RealtimeKey: padRight(exchcd+symbol, 18),
 			TradeTR:     overseasTradeTR,
 			QuoteTR:     overseasQuoteTR,
 		})

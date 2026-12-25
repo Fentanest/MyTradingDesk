@@ -265,13 +265,7 @@ func overseasChartWindowIsSettled(to string, res *overseasChartEngineResponse, n
 }
 
 func clampOverseasChartTTL(d, lo, hi time.Duration) time.Duration {
-	if d < lo {
-		return lo
-	}
-	if d > hi {
-		return hi
-	}
-	return d
+	return time.Duration(clampInt(int(d), int(lo), int(hi)))
 }
 
 // overseasChartLivePlan: 라이브 등급의 TTL(§봉 폭의 1/3 규칙).

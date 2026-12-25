@@ -21,19 +21,19 @@ func reconcileErrorResponse(c *fiber.Ctx, err error) error {
 	var reconcileErr *ReconcileError
 	switch {
 	case errors.As(err, &blocked):
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+		return writeJSONStatus(c, fiber.StatusConflict, fiber.Map{
 			"status": "blocked", "registered": false, "blocked": true, "code": blocked.Code, "message": blocked.Message,
 		})
 	case errors.As(err, &reconcileErr):
-		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
+		return writeJSONStatus(c, fiber.StatusUnprocessableEntity, fiber.Map{
 			"status": "error", "code": reconcileErr.Code, "message": reconcileErr.Message,
 		})
 	case errors.Is(err, ErrReconcileNotFound):
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"status": "error", "code": "reconcile_operation_not_found", "message": "대사 건을 찾을 수 없습니다"})
+		return writeJSONStatus(c, fiber.StatusNotFound, fiber.Map{"status": "error", "code": "reconcile_operation_not_found", "message": "대사 건을 찾을 수 없습니다"})
 	case errors.Is(err, ErrReconcileConflict):
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"status": "error", "resumable": false, "code": "reconcile_generation_mismatch", "message": "그 사이 새 불명·정지가 발생해 재개할 수 없습니다"})
+		return writeJSONStatus(c, fiber.StatusConflict, fiber.Map{"status": "error", "resumable": false, "code": "reconcile_generation_mismatch", "message": "그 사이 새 불명·정지가 발생해 재개할 수 없습니다"})
 	default:
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "code": "reconcile_unavailable", "message": "대사 원장을 사용할 수 없습니다"})
+		return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{"status": "error", "code": "reconcile_unavailable", "message": "대사 원장을 사용할 수 없습니다"})
 	}
 }
 

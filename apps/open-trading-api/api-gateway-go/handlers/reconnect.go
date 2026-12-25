@@ -3,11 +3,10 @@ package handlers
 import (
 	"context"
 	"log"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -35,19 +34,6 @@ func brokerReconnectEnabled() bool {
 
 func brokerReconnectAt() string {
 	return envx.TrimmedDefault("BROKER_RECONNECT_AT", defaultBrokerReconnectAt)
-}
-
-func parseHHMM(s string) (int, int, bool) {
-	parts := strings.SplitN(strings.TrimSpace(s), ":", 2)
-	if len(parts) != 2 {
-		return 0, 0, false
-	}
-	hh, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-	mm, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err1 != nil || err2 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
-		return 0, 0, false
-	}
-	return hh, mm, true
 }
 
 type namedBroker struct {
@@ -100,7 +86,7 @@ func StartBrokerReconnectScheduler(d *Deps) {
 		log.Printf("broker reconnect scheduler disabled (BROKER_RECONNECT_ENABLED=false)")
 		return
 	}
-	hh, mm, ok := parseHHMM(brokerReconnectAt())
+	hh, mm, ok := svckst.ParseHHMM(brokerReconnectAt())
 	if !ok {
 		log.Printf("invalid BROKER_RECONNECT_AT %q; broker reconnect disabled", brokerReconnectAt())
 		return

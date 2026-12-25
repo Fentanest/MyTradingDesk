@@ -286,7 +286,7 @@ func webSessionError(c *fiber.Ctx, status int, code string) error {
 	if message == "" {
 		message = "요청 확인 필요"
 	}
-	return c.Status(status).JSON(httpErrorEnvelope{Code: code, Message: message, Details: nil})
+	return writeErrorEnvelopeWithCode(c, status, code, message, nil)
 }
 
 func (s *WebSessions) sessionID(c *fiber.Ctx) (string, bool, bool) {

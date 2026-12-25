@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -177,10 +178,10 @@ func (capture *candleRequestCapture) append(row candleCaptureRow) {
 	}
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
-	if err := os.MkdirAll(capture.dir, 0o700); err != nil {
+	if err := fsutil.EnsurePrivateDir(capture.dir, 0o700); err != nil {
 		return
 	}
-	if info, err := os.Lstat(capture.dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 {
+	if info, err := os.Lstat(capture.dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return
 	}
 	path := filepath.Join(capture.dir, candleCaptureFile)

@@ -22,6 +22,7 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
+	profilex "github.com/fentanest/mytradingdesk/pkg/svckit/profile"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
@@ -31,10 +32,7 @@ type Client struct {
 	OrderGuard *orderguard.Gate
 	cfg        *config.Config
 	http       *http.Client
-	tokenMu    sync.Mutex // Serialize cache miss → issue → publish; issuing again revokes the old token.
-	cache      brokerauth.TokenCache
-	observerMu sync.RWMutex
-	observer   func(logicalCredential, operationClass, resultClass string)
+	brokerauth.ClientBase
 	accountMu  sync.Mutex // Serialize the notice-68 account group, including retries/pages.
 	rateMu     sync.Mutex
 	globalNext time.Time
@@ -89,30 +87,17 @@ func NewClientWithTokenCache(cfg *config.Config, cacheDir string) *Client {
 	return &Client{
 		OrderGuard: orderguard.NewGate(),
 		cfg:        cfg, http: &http.Client{Timeout: 20 * time.Second, Transport: netdial.IPv4Transport()},
-		cache: brokerauth.NewTokenCache(cacheDir, "kiwoom-prod.json"), groupNext: make(map[string]time.Time),
+		ClientBase: brokerauth.NewClientBase("kiwoom", cacheDir, "kiwoom-prod.json"),
+		groupNext:  make(map[string]time.Time),
 	}
-}
-
-func (c *Client) SetCredentialObserver(observer func(logicalCredential, operationClass, resultClass string)) {
-	c.observerMu.Lock()
-	defer c.observerMu.Unlock()
-	c.observer = observer
 }
 
 func (c *Client) observeCredential(profile, operationClass, resultClass string) {
-	c.observerMu.RLock()
-	observer := c.observer
-	c.observerMu.RUnlock()
-	if observer != nil {
-		observer("kiwoom:"+normalizeProfile(profile), operationClass, resultClass)
-	}
+	c.ClientBase.ObserveCredentialForProfile(profile, operationClass, resultClass)
 }
 
 func normalizeProfile(profile string) string {
-	if strings.EqualFold(strings.TrimSpace(profile), "prod") {
-		return "prod"
-	}
-	return ""
+	return profilex.Normalize(profile)
 }
 
 func (c *Client) Available(profile string) bool {
@@ -127,34 +112,20 @@ func (c *Client) Available(profile string) bool {
 // one. Used by the daily pre-open broker reconnect so the trading day starts on a
 // fresh token instead of a stale/near-expiry cache.
 func (c *Client) Reconnect(ctx context.Context, profile string) error {
-	if c == nil || c.cfg == nil {
+	if c == nil {
 		return fmt.Errorf("config not loaded")
 	}
-	p := normalizeProfile(profile)
-	if p == "" {
-		return fmt.Errorf("kiwoom profile %q is disabled; only prod is accepted", profile)
-	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	if err := c.cache.Reset(); err != nil {
-		return err
-	}
-	_, err := c.tokenLocked(ctx, p)
-	return err
+	return c.ClientBase.Reconnect(ctx, profile, "kiwoom", c.cfg != nil, c.tokenLocked)
 }
 
 func (c *Client) token(ctx context.Context, profile string) (string, error) {
-	profile = normalizeProfile(profile)
-	if profile == "" {
-		return "", fmt.Errorf("kiwoom paper profile is disabled; only prod is accepted")
-	}
-	if c == nil || c.cfg == nil {
+	if c == nil {
+		if profilex.Normalize(profile) == "" {
+			return "", fmt.Errorf("kiwoom paper profile is disabled; only prod is accepted")
+		}
 		return "", fmt.Errorf("config not loaded")
 	}
-
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	return c.tokenLocked(ctx, profile)
+	return c.ClientBase.TokenFor(ctx, profile, "kiwoom", c.cfg != nil, c.tokenLocked)
 }
 
 func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error) {
@@ -162,7 +133,7 @@ func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if token, err := c.cache.Load(appKey, appSecret); token != "" || err != nil {
+	if token, err := c.Cache.Load(appKey, appSecret); token != "" || err != nil {
 		return token, err
 	}
 	baseURL := strings.TrimRight(c.cfg.KiwoomBaseURLFor(profile), "/")
@@ -243,7 +214,7 @@ func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error
 		}
 	}
 	c.observeCredential(profile, "token", "success")
-	if err := c.cache.Store(appKey, appSecret, tokenValue, expiresAt); err != nil {
+	if err := c.Cache.Store(appKey, appSecret, tokenValue, expiresAt); err != nil {
 		return "", err
 	}
 	return tokenValue, nil
@@ -347,12 +318,7 @@ func (c *Client) CallWithContinuation(
 }
 
 func (c *Client) invalidateTokenIf(profile, token string) error {
-	if normalizeProfile(profile) != "prod" {
-		return nil
-	}
-	c.tokenMu.Lock()
-	defer c.tokenMu.Unlock()
-	return c.cache.InvalidateIf(token)
+	return c.ClientBase.InvalidateTokenIf(profile, token)
 }
 
 // A confirmed order rejection is terminal. Refresh prepares the next request,

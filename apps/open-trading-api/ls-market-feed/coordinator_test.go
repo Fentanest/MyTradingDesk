@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 func TestMissingCoordinatorURLFailsClosed(t *testing.T) {
@@ -37,10 +39,10 @@ func TestCoordinatorRetryClassification(t *testing.T) {
 		want  bool
 		class string
 	}{
-		{"coordinator not ready", &coordinatorHTTPError{StatusCode: http.StatusUnprocessableEntity}, true, "coordinator_not_ready"},
-		{"rate limited", &coordinatorHTTPError{StatusCode: http.StatusTooManyRequests}, true, "coordinator_throttled"},
-		{"server error", &coordinatorHTTPError{StatusCode: http.StatusBadGateway}, true, "coordinator_server"},
-		{"unauthorized", &coordinatorHTTPError{StatusCode: http.StatusUnauthorized}, false, "coordinator_rejected"},
+		{"coordinator not ready", &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{StatusCode: http.StatusUnprocessableEntity}}, true, "coordinator_not_ready"},
+		{"rate limited", &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{StatusCode: http.StatusTooManyRequests}}, true, "coordinator_throttled"},
+		{"server error", &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{StatusCode: http.StatusBadGateway}}, true, "coordinator_server"},
+		{"unauthorized", &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{StatusCode: http.StatusUnauthorized}}, false, "coordinator_rejected"},
 		{"missing local config", &coordinatorConfigError{message: "missing"}, false, "configuration"},
 		{"transport timeout", context.DeadlineExceeded, true, "coordinator_timeout"},
 		{"transport", errors.New("dial failed"), true, "coordinator_transport"},
@@ -98,7 +100,7 @@ func TestInitialShardBuildRetriesInSameProcessThenBecomesReady(t *testing.T) {
 	err := f.connectInitialShards(context.Background(), func(context.Context) error {
 		attempts++
 		if attempts < 3 {
-			return &coordinatorHTTPError{Path: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity}
+			return &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{Op: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity}}
 		}
 		return nil
 	}, time.Millisecond, 2*time.Millisecond)
@@ -132,7 +134,7 @@ func TestInitialShardBuildDoesNotRetryStructuralConfig(t *testing.T) {
 }
 
 func TestCoordinatorHTTPErrorDoesNotExposeResponseBody(t *testing.T) {
-	err := &coordinatorHTTPError{Path: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity, Body: "secret response"}
+	err := &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{Op: "/v2/ws-token", StatusCode: http.StatusUnprocessableEntity, Body: "secret response"}}
 	if strings.Contains(err.Error(), err.Body) {
 		t.Fatalf("coordinator error exposed response body: %s", err)
 	}
@@ -153,7 +155,7 @@ func TestInitialShardRetryCancelsPromptly(t *testing.T) {
 			default:
 				close(started)
 			}
-			return &coordinatorHTTPError{StatusCode: http.StatusUnprocessableEntity}
+			return &coordinatorHTTPError{UpstreamStatusError: httperr.UpstreamStatusError{StatusCode: http.StatusUnprocessableEntity}}
 		}, time.Hour, time.Hour)
 	}()
 	<-started

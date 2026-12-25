@@ -1,9 +1,7 @@
 package main
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log"
 	"math"
@@ -15,6 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 )
 
 // N16-A0 conclusion: registration writes, valid frame receipt, and accepted
@@ -232,28 +233,17 @@ func newObservationStoreWithClock(now observationClock) *observationStore {
 var observationBootFallbackCounter atomic.Uint64
 
 func newProcessBootID() string {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		// Diagnostic identity must not stop the feed if OS entropy is unavailable.
-		// Preserve UUID shape and process-instance separation in this rare fallback;
-		// neither this value nor the random UUID is durable writer authority.
-		seed := strconv.FormatInt(time.Now().UnixNano(), 10) + "|" + strconv.Itoa(os.Getpid()) + "|" + strconv.FormatUint(observationBootFallbackCounter.Add(1), 10)
-		digest := sha256.Sum256([]byte(seed))
-		copy(raw[:], digest[:16])
+	if id, err := randid.UUIDv4(); err == nil {
+		return id
 	}
-	raw[6] = (raw[6] & 0x0f) | 0x40
-	raw[8] = (raw[8] & 0x3f) | 0x80
-	buf := make([]byte, 36)
-	hex.Encode(buf[0:8], raw[0:4])
-	buf[8] = '-'
-	hex.Encode(buf[9:13], raw[4:6])
-	buf[13] = '-'
-	hex.Encode(buf[14:18], raw[6:8])
-	buf[18] = '-'
-	hex.Encode(buf[19:23], raw[8:10])
-	buf[23] = '-'
-	hex.Encode(buf[24:36], raw[10:16])
-	return string(buf)
+	// Diagnostic identity must not stop the feed if OS entropy is unavailable.
+	// Preserve UUID shape and process-instance separation in this rare fallback;
+	// neither this value nor the random UUID is durable writer authority.
+	seed := strconv.FormatInt(time.Now().UnixNano(), 10) + "|" + strconv.Itoa(os.Getpid()) + "|" + strconv.FormatUint(observationBootFallbackCounter.Add(1), 10)
+	digest := sha256.Sum256([]byte(seed))
+	var raw [16]byte
+	copy(raw[:], digest[:16])
+	return randid.FormatUUIDv4(raw)
 }
 
 func observationGenerationKey(shardID int, generation uint64) string {
@@ -824,18 +814,11 @@ func (s *observationStore) logFact(ref observationRef, fact string, at time.Time
 }
 
 func wireTime(t time.Time) *string {
-	if t.IsZero() {
-		return nil
-	}
-	v := t.UTC().Format(time.RFC3339Nano)
-	return &v
+	return wireutil.RFC3339NanoPtr(t)
 }
 
 func wireString(v string) *string {
-	if v == "" {
-		return nil
-	}
-	return &v
+	return wireutil.NonEmptyPtr(v)
 }
 
 func observationRecordWire(record *observationRecord) observationWireRecord {

@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 )
 
 type kisProductMarketClient interface {
@@ -309,28 +311,12 @@ func decodeProductMarketDocument(raw []byte) (map[string]any, error) {
 }
 
 func validBondSecuritySymbol(symbol string) bool {
-	if len(symbol) < 10 || len(symbol) > 20 {
-		return false
-	}
-	for _, character := range symbol {
-		if (character < 'A' || character > 'Z') && (character < '0' || character > '9') {
-			return false
-		}
-	}
-	return true
+	return symnorm.ValidBondSecuritySymbol(symbol)
 }
 
 // validELWSymbol accepts the 6-char KRX ELW short code (digits/uppercase letters, e.g. 57JBHH).
 func validELWSymbol(symbol string) bool {
-	if len(symbol) != 6 {
-		return false
-	}
-	for _, character := range symbol {
-		if (character < 'A' || character > 'Z') && (character < '0' || character > '9') {
-			return false
-		}
-	}
-	return true
+	return symnorm.ValidELWSymbol(symbol)
 }
 
 func validBondYieldSymbol(symbol string) bool {

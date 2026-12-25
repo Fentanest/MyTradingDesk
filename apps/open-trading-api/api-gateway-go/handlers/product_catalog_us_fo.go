@@ -5,9 +5,6 @@ package handlers
 // external HTTP calls and zero file writes.
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -34,77 +31,41 @@ type OverseasFOMaster struct {
 }
 
 type usFOStore struct {
-	root        string
-	mu          sync.RWMutex
-	cache       []OverseasFOMaster
-	byCode      map[string]OverseasFOMaster
-	cachedMtime int64
+	*diskJSONCatalog[OverseasFOMaster]
+	indexMu sync.RWMutex
+	byCode  map[string]OverseasFOMaster
 }
 
 func newUSFOStore(root string) *usFOStore {
-	return &usFOStore{root: root}
-}
-
-func (s *usFOStore) path() string {
-	root := s.root
-	if root == "" {
-		root = "/app/data"
-	}
-	return filepath.Join(root, "shared", "catalog", "us", "overseas-fo.json")
-}
-
-// load returns cached overseas futures and whether the catalog file is collected/non-empty.
-// Missing or unreadable files are never an error; a corrupt file keeps the last good cache.
-func (s *usFOStore) load() ([]OverseasFOMaster, bool) {
-	path := s.path()
-	info, statErr := os.Stat(path)
-
-	s.mu.RLock()
-	cachedMtime := s.cachedMtime
-	cached := s.cache
-	s.mu.RUnlock()
-
-	if statErr == nil && info.ModTime().UnixNano() == cachedMtime && len(cached) > 0 {
-		return cached, true
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
-			s.cache = nil
-			s.byCode = nil
-			s.cachedMtime = 0
-			return nil, false
+	s := &usFOStore{}
+	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/us/overseas-fo.json", func(list []OverseasFOMaster) []OverseasFOMaster {
+		out := make([]OverseasFOMaster, 0, len(list))
+		for _, row := range list {
+			symbol := strings.ToUpper(strings.TrimSpace(row.Symbol))
+			if symbol == "" {
+				continue
+			}
+			row.Symbol = symbol
+			row.Name = strings.TrimSpace(row.Name)
+			out = append(out, row)
 		}
-		return s.cache, len(s.cache) > 0
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	var list []OverseasFOMaster
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	out := make([]OverseasFOMaster, 0, len(list))
-	byCode := make(map[string]OverseasFOMaster, len(list))
-	for _, row := range list {
-		symbol := strings.ToUpper(strings.TrimSpace(row.Symbol))
-		if symbol == "" {
-			continue
+		return out
+	})
+	s.diskJSONCatalog.after = func(rows []OverseasFOMaster) {
+		var byCode map[string]OverseasFOMaster
+		if rows != nil {
+			byCode = make(map[string]OverseasFOMaster, len(rows))
+			for _, row := range rows {
+				if _, exists := byCode[row.Symbol]; !exists {
+					byCode[row.Symbol] = row
+				}
+			}
 		}
-		row.Symbol = symbol
-		row.Name = strings.TrimSpace(row.Name)
-		out = append(out, row)
-		if _, exists := byCode[symbol]; !exists {
-			byCode[symbol] = row
-		}
+		s.indexMu.Lock()
+		s.byCode = byCode
+		s.indexMu.Unlock()
 	}
-	s.cache = out
-	s.byCode = byCode
-	s.cachedMtime = info.ModTime().UnixNano()
-	return out, len(out) > 0
+	return s
 }
 
 func (s *usFOStore) find(symbol string) (OverseasFOMaster, bool) {
@@ -115,8 +76,8 @@ func (s *usFOStore) find(symbol string) (OverseasFOMaster, bool) {
 	if _, ok := s.load(); !ok {
 		return OverseasFOMaster{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 	row, found := s.byCode[upper]
 	return row, found
 }

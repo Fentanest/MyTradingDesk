@@ -120,7 +120,7 @@ func callJSONWithAuthMutate(
 		if !ok {
 			return 0, nil, "", orderguard.InputUnavailable()
 		}
-		if err := checkOrderInputBounds(bounds, n18Now(d)); err != nil {
+		if err := checkOrderInputBounds(bounds, clockNow(d)); err != nil {
 			return 0, nil, "", err
 		}
 		if persist := orderguard.SubmissionEvidence(c.UserContext()); persist != nil {
@@ -199,7 +199,7 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 			raw, _ := json.Marshal(preparedPayload)
 			cl, err := orderguard.Classify("kis", "POST", apiURL, realTRID, raw)
 			if err == nil {
-				err = orderguard.DefaultPolicy().Check(n18Now(d), cl.Market, cl.Operation)
+				err = orderguard.DefaultPolicy().Check(clockNow(d), cl.Market, cl.Operation)
 			}
 			if err != nil {
 				return n18Error(c, err)

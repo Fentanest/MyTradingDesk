@@ -40,7 +40,7 @@ func authErrorResponse(broker string, err error) fiber.Map {
 	var unreachable *brokerauth.TransportError
 	var upstreamStatus int
 	if errors.As(err, &rejected) {
-		upstreamStatus = rejected.StatusCode()
+		upstreamStatus = rejected.UpstreamStatusError.StatusCode
 	} else if broker == "kis" {
 		if match := kisAuthUpstreamStatus.FindStringSubmatch(detail); len(match) > 0 {
 			upstreamStatus, _ = strconv.Atoi(match[1])

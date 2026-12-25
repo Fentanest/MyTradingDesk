@@ -5,9 +5,6 @@ package handlers
 // external HTTP calls and zero file writes.
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -37,77 +34,43 @@ type DomesticFOMaster struct {
 }
 
 type krBondStore struct {
-	root        string
-	mu          sync.RWMutex
-	cache       []DomesticBondMaster
-	byCode      map[string]DomesticBondMaster
-	cachedMtime int64
+	*diskJSONCatalog[DomesticBondMaster]
+	indexMu sync.RWMutex
+	byCode  map[string]DomesticBondMaster
 }
 
 func newKRBondStore(root string) *krBondStore {
-	return &krBondStore{root: root}
+	s := &krBondStore{}
+	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/bonds.json", func(list []DomesticBondMaster) []DomesticBondMaster {
+		out := make([]DomesticBondMaster, 0, len(list))
+		for _, row := range list {
+			code := strings.ToUpper(strings.TrimSpace(row.Code))
+			if code == "" {
+				continue
+			}
+			row.Code = code
+			row.Name = strings.TrimSpace(row.Name)
+			out = append(out, row)
+		}
+		return out
+	})
+	s.diskJSONCatalog.after = s.rebuildIndex
+	return s
 }
 
-func (s *krBondStore) path() string {
-	root := s.root
-	if root == "" {
-		root = "/app/data"
-	}
-	return filepath.Join(root, "shared", "catalog", "kr", "bonds.json")
-}
-
-// load returns cached bonds and whether the catalog file is collected/non-empty.
-// Missing or unreadable files are never an error; they report collected=false.
-func (s *krBondStore) load() ([]DomesticBondMaster, bool) {
-	path := s.path()
-	info, statErr := os.Stat(path)
-
-	s.mu.RLock()
-	cachedMtime := s.cachedMtime
-	cached := s.cache
-	s.mu.RUnlock()
-
-	if statErr == nil && info.ModTime().UnixNano() == cachedMtime && len(cached) > 0 {
-		return cached, true
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
-			s.cache = nil
-			s.byCode = nil
-			s.cachedMtime = 0
-			return nil, false
-		}
-		return s.cache, len(s.cache) > 0
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	var list []DomesticBondMaster
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	out := make([]DomesticBondMaster, 0, len(list))
-	byCode := make(map[string]DomesticBondMaster, len(list))
-	for _, row := range list {
-		code := strings.ToUpper(strings.TrimSpace(row.Code))
-		if code == "" {
-			continue
-		}
-		row.Code = code
-		row.Name = strings.TrimSpace(row.Name)
-		out = append(out, row)
-		if _, exists := byCode[code]; !exists {
-			byCode[code] = row
+func (s *krBondStore) rebuildIndex(rows []DomesticBondMaster) {
+	var byCode map[string]DomesticBondMaster
+	if rows != nil {
+		byCode = make(map[string]DomesticBondMaster, len(rows))
+		for _, row := range rows {
+			if _, exists := byCode[row.Code]; !exists {
+				byCode[row.Code] = row
+			}
 		}
 	}
-	s.cache = out
+	s.indexMu.Lock()
 	s.byCode = byCode
-	s.cachedMtime = info.ModTime().UnixNano()
-	return out, len(out) > 0
+	s.indexMu.Unlock()
 }
 
 func (s *krBondStore) find(code string) (DomesticBondMaster, bool) {
@@ -115,97 +78,61 @@ func (s *krBondStore) find(code string) (DomesticBondMaster, bool) {
 	if upper == "" {
 		return DomesticBondMaster{}, false
 	}
-	_, ok := s.load()
-	if !ok {
+	if _, ok := s.load(); !ok {
 		return DomesticBondMaster{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 	row, found := s.byCode[upper]
 	return row, found
 }
 
 type krFOStore struct {
-	root        string
-	mu          sync.RWMutex
-	cache       []DomesticFOMaster
-	byCode      map[string]DomesticFOMaster
-	byStdCode   map[string]DomesticFOMaster
-	cachedMtime int64
+	*diskJSONCatalog[DomesticFOMaster]
+	indexMu   sync.RWMutex
+	byCode    map[string]DomesticFOMaster
+	byStdCode map[string]DomesticFOMaster
 }
 
 func newKRFOStore(root string) *krFOStore {
-	return &krFOStore{root: root}
+	s := &krFOStore{}
+	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/domestic-fo.json", func(list []DomesticFOMaster) []DomesticFOMaster {
+		out := make([]DomesticFOMaster, 0, len(list))
+		for _, row := range list {
+			code := strings.ToUpper(strings.TrimSpace(row.Code))
+			if code == "" {
+				continue
+			}
+			row.Code = code
+			row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
+			row.Name = strings.TrimSpace(row.Name)
+			out = append(out, row)
+		}
+		return out
+	})
+	s.diskJSONCatalog.after = s.rebuildIndex
+	return s
 }
 
-func (s *krFOStore) path() string {
-	root := s.root
-	if root == "" {
-		root = "/app/data"
-	}
-	return filepath.Join(root, "shared", "catalog", "kr", "domestic-fo.json")
-}
-
-// load returns cached domestic FO contracts and whether the catalog file is collected/non-empty.
-func (s *krFOStore) load() ([]DomesticFOMaster, bool) {
-	path := s.path()
-	info, statErr := os.Stat(path)
-
-	s.mu.RLock()
-	cachedMtime := s.cachedMtime
-	cached := s.cache
-	s.mu.RUnlock()
-
-	if statErr == nil && info.ModTime().UnixNano() == cachedMtime && len(cached) > 0 {
-		return cached, true
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
-			s.cache = nil
-			s.byCode = nil
-			s.byStdCode = nil
-			s.cachedMtime = 0
-			return nil, false
-		}
-		return s.cache, len(s.cache) > 0
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	var list []DomesticFOMaster
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	out := make([]DomesticFOMaster, 0, len(list))
-	byCode := make(map[string]DomesticFOMaster, len(list))
-	byStdCode := make(map[string]DomesticFOMaster, len(list))
-	for _, row := range list {
-		code := strings.ToUpper(strings.TrimSpace(row.Code))
-		if code == "" {
-			continue
-		}
-		row.Code = code
-		row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
-		row.Name = strings.TrimSpace(row.Name)
-		out = append(out, row)
-		if _, exists := byCode[code]; !exists {
-			byCode[code] = row
-		}
-		if row.StandardCode != "" {
-			if _, exists := byStdCode[row.StandardCode]; !exists {
-				byStdCode[row.StandardCode] = row
+func (s *krFOStore) rebuildIndex(rows []DomesticFOMaster) {
+	var byCode, byStdCode map[string]DomesticFOMaster
+	if rows != nil {
+		byCode = make(map[string]DomesticFOMaster, len(rows))
+		byStdCode = make(map[string]DomesticFOMaster, len(rows))
+		for _, row := range rows {
+			if _, exists := byCode[row.Code]; !exists {
+				byCode[row.Code] = row
+			}
+			if row.StandardCode != "" {
+				if _, exists := byStdCode[row.StandardCode]; !exists {
+					byStdCode[row.StandardCode] = row
+				}
 			}
 		}
 	}
-	s.cache = out
-	s.byCode = byCode
-	s.byStdCode = byStdCode
-	s.cachedMtime = info.ModTime().UnixNano()
-	return out, len(out) > 0
+	s.indexMu.Lock()
+	s.byCode, s.byStdCode = byCode, byStdCode
+	s.indexMu.Unlock()
 }
 
 func (s *krFOStore) find(code string) (DomesticFOMaster, bool) {
@@ -213,12 +140,11 @@ func (s *krFOStore) find(code string) (DomesticFOMaster, bool) {
 	if upper == "" {
 		return DomesticFOMaster{}, false
 	}
-	_, ok := s.load()
-	if !ok {
+	if _, ok := s.load(); !ok {
 		return DomesticFOMaster{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 	if row, found := s.byCode[upper]; found {
 		return row, true
 	}
@@ -253,90 +179,54 @@ type DomesticELWMaster struct {
 }
 
 type krELWStore struct {
-	root        string
-	mu          sync.RWMutex
-	cache       []DomesticELWMaster
-	byCode      map[string]DomesticELWMaster
-	byStdCode   map[string]DomesticELWMaster
-	cachedMtime int64
+	*diskJSONCatalog[DomesticELWMaster]
+	indexMu   sync.RWMutex
+	byCode    map[string]DomesticELWMaster
+	byStdCode map[string]DomesticELWMaster
 }
 
 func newKRELWStore(root string) *krELWStore {
-	return &krELWStore{root: root}
+	s := &krELWStore{}
+	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/elw.json", func(list []DomesticELWMaster) []DomesticELWMaster {
+		out := make([]DomesticELWMaster, 0, len(list))
+		for _, row := range list {
+			code := strings.ToUpper(strings.TrimSpace(row.Code))
+			if code == "" {
+				continue
+			}
+			row.Code = code
+			row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
+			row.Name = strings.TrimSpace(row.Name)
+			row.IssuerName = strings.TrimSpace(row.IssuerName)
+			row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
+			row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
+			out = append(out, row)
+		}
+		return out
+	})
+	s.diskJSONCatalog.after = s.rebuildIndex
+	return s
 }
 
-func (s *krELWStore) path() string {
-	root := s.root
-	if root == "" {
-		root = "/app/data"
-	}
-	return filepath.Join(root, "shared", "catalog", "kr", "elw.json")
-}
-
-// load returns cached ELW rows and whether elw.json is collected/non-empty.
-// Read-only: no external HTTP and no file writes.
-func (s *krELWStore) load() ([]DomesticELWMaster, bool) {
-	path := s.path()
-	info, statErr := os.Stat(path)
-
-	s.mu.RLock()
-	cachedMtime := s.cachedMtime
-	cached := s.cache
-	s.mu.RUnlock()
-
-	if statErr == nil && info.ModTime().UnixNano() == cachedMtime && len(cached) > 0 {
-		return cached, true
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
-			s.cache = nil
-			s.byCode = nil
-			s.byStdCode = nil
-			s.cachedMtime = 0
-			return nil, false
-		}
-		return s.cache, len(s.cache) > 0
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	var list []DomesticELWMaster
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return s.cache, len(s.cache) > 0
-	}
-	out := make([]DomesticELWMaster, 0, len(list))
-	byCode := make(map[string]DomesticELWMaster, len(list))
-	byStdCode := make(map[string]DomesticELWMaster, len(list))
-	for _, row := range list {
-		code := strings.ToUpper(strings.TrimSpace(row.Code))
-		if code == "" {
-			continue
-		}
-		row.Code = code
-		row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
-		row.Name = strings.TrimSpace(row.Name)
-		row.IssuerName = strings.TrimSpace(row.IssuerName)
-		row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
-		row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
-		out = append(out, row)
-		if _, exists := byCode[code]; !exists {
-			byCode[code] = row
-		}
-		if row.StandardCode != "" {
-			if _, exists := byStdCode[row.StandardCode]; !exists {
-				byStdCode[row.StandardCode] = row
+func (s *krELWStore) rebuildIndex(rows []DomesticELWMaster) {
+	var byCode, byStdCode map[string]DomesticELWMaster
+	if rows != nil {
+		byCode = make(map[string]DomesticELWMaster, len(rows))
+		byStdCode = make(map[string]DomesticELWMaster, len(rows))
+		for _, row := range rows {
+			if _, exists := byCode[row.Code]; !exists {
+				byCode[row.Code] = row
+			}
+			if row.StandardCode != "" {
+				if _, exists := byStdCode[row.StandardCode]; !exists {
+					byStdCode[row.StandardCode] = row
+				}
 			}
 		}
 	}
-	s.cache = out
-	s.byCode = byCode
-	s.byStdCode = byStdCode
-	s.cachedMtime = info.ModTime().UnixNano()
-	return out, len(out) > 0
+	s.indexMu.Lock()
+	s.byCode, s.byStdCode = byCode, byStdCode
+	s.indexMu.Unlock()
 }
 
 func (s *krELWStore) find(code string) (DomesticELWMaster, bool) {
@@ -347,8 +237,8 @@ func (s *krELWStore) find(code string) (DomesticELWMaster, bool) {
 	if _, ok := s.load(); !ok {
 		return DomesticELWMaster{}, false
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
 	if row, found := s.byCode[upper]; found {
 		return row, true
 	}

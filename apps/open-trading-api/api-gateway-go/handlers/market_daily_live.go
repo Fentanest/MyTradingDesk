@@ -98,7 +98,7 @@ func parseDailyLiveLimit(raw string) int {
 }
 
 func fetchDailyLiveCandles(d *Deps, code, venue, period string, limit int, from, to string) ([]dailyLiveCandle, string, string, engineSeriesFacts) {
-	r, fetchError := fetchChartCache(d, code, venue, period, from, to, false, lastKnownNow(d))
+	r, fetchError := fetchChartCache(d, code, venue, period, from, to, false, clockNow(d))
 	out := make([]dailyLiveCandle, 0, len(r.Bars))
 	for _, b := range r.Bars {
 		c := b.Candle
@@ -121,14 +121,7 @@ const (
 )
 
 func expectedDomesticAxis(venue string) string {
-	switch venue {
-	case "nxt":
-		return "N"
-	case "unified":
-		return "U"
-	default:
-		return "K"
-	}
+	return domesticSessionAxis(venue, "K", "N", "U", "K")
 }
 
 // feedStatusCanSeedDaily는 md:last가 살아 있는 exact 축의 스냅샷이라는 최소 증거다.

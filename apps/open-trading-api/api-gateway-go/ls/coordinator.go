@@ -3,9 +3,6 @@ package ls
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
@@ -14,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
 
@@ -52,12 +50,10 @@ type executeV2Response struct {
 }
 
 func (c *Client) sign(body []byte) (string, error) {
-	if len(c.coordinatorSecret) < 32 {
+	if len(c.coordinatorSecret) < hmacauth.MinSecretLength {
 		return "", fmt.Errorf("LS coordinator auth secret is unavailable")
 	}
-	mac := hmac.New(sha256.New, c.coordinatorSecret)
-	_, _ = mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil)), nil
+	return hmacauth.SignHex(c.coordinatorSecret, body), nil
 }
 
 // maxPhysical 이 1 이면 조정기의 증권사 재시도와 이 클라이언트의 조정기 재전송을 모두 끈다(실패는 실패 그대로).
