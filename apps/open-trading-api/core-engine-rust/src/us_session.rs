@@ -1324,7 +1324,7 @@ pub fn full_session_settled_date(now_ts: i64) -> String {
 /// [`us_session::at`] 의 `trading_date` 는 **진행 중** 거래일이라 20:05 배치가 그걸
 /// 쓰면 아직 5분밖에 안 지난 다음 거래일을 적재 대상으로 삼는다. 두 값은 다르고,
 /// 적재기가 원하는 것은 이쪽이다.
-fn last_weekday_on_or_before(mut date: NaiveDate) -> NaiveDate {
+pub(crate) fn last_weekday_on_or_before(mut date: NaiveDate) -> NaiveDate {
     while matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
         date -= Duration::days(1);
     }

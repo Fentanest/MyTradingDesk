@@ -12,6 +12,7 @@
 //! them would silently loosen deserialization even though routing reads mode earlier.
 
 use crate::util::default_dvsn;
+pub use crate::strategy_runtime_types::Side;
 use std::{collections::HashMap, sync::OnceLock};
 
 use anyhow::{Context, Result};
@@ -63,14 +64,6 @@ pub struct Credentials {
     pub app_key: String,
     pub app_sec: String,
     pub access_token: String,
-}
-
-/// Stock order side.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Buy,
-    Sell,
 }
 
 /// Order request as exposed by /api/orders/execute.

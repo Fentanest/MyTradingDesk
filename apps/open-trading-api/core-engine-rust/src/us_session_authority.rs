@@ -19,7 +19,8 @@ use chrono_tz::America::New_York;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub(crate) use crate::session_authority::{Authority, AuthorityState};
+pub(crate) use crate::session_authority_core::{Authority, AuthorityState};
+use crate::session_authority_core::local_epoch;
 
 #[derive(Deserialize)]
 struct AuthorityQuery {
@@ -149,9 +150,9 @@ pub(crate) fn desk_context(
                 let mut joined: Vec<session_authority::Window> = Vec::new();
                 for w in declarations {
                     let code = session_authority::session(&w.code)?;
-                    let start = crate::util::local_epoch(date, w.start, New_York)
+                    let start = local_epoch(date, w.start)
                         .context("ambiguous_or_nonexistent_boundary")?;
-                    let end = crate::util::local_epoch(date, w.end, New_York)
+                    let end = local_epoch(date, w.end)
                         .context("ambiguous_or_nonexistent_boundary")?;
                     if let Some(last) = joined.last_mut() {
                         if last.code == code && last.end == start { last.end = end; continue; }

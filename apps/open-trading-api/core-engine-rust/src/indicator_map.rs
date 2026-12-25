@@ -74,6 +74,12 @@ fn string_param<'a>(params: &'a BTreeMap<String, Value>, name: &str, default: &'
 /// Runtime-native alias → (builder id, builder output). Shared by the resolver and the param validator.
 fn builder_alias(indicator_id: &str) -> Option<(&'static str, &'static str)> {
     match indicator_id {
+        "foreign_net_buy_qty" => Some(("foreign_net_buy", "qty")),
+        "foreign_net_buy_consecutive" => Some(("foreign_net_buy", "consecutive_days")),
+        "inst_net_buy_qty" => Some(("inst_net_buy", "qty")),
+        "inst_net_buy_consecutive" => Some(("inst_net_buy", "consecutive_days")),
+        "retail_net_buy_qty" => Some(("retail_net_buy", "qty")),
+        "retail_net_buy_consecutive" => Some(("retail_net_buy", "consecutive_days")),
         "kvo_signal" => Some(("kvo", "signal")),
         "adx_plus_di" => Some(("adx", "plus_di")),
         "adx_minus_di" => Some(("adx", "minus_di")),

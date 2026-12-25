@@ -98,7 +98,7 @@ pub fn universe_path(data_root: &str) -> PathBuf {
 pub(crate) struct UsMasterCollectQuery {
     /// `If-Modified-Since` 를 건너뛰고 무조건 다시 받는다. 파싱 규칙을 바꿨거나
     /// 카탈로그를 잃었을 때의 탈출구다.
-    force: Option<bool>,
+    pub(crate) force: Option<bool>,
 }
 
 /// POST /api/us-symbols/collect — KIS 미장 마스터(NAS/NYS/AMS) 수집 → 카탈로그

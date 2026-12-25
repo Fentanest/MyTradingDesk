@@ -28,6 +28,7 @@ pub enum DisplayBarKind {
     ProviderUnsettled,
     OwnFeedAggregate,
     QuoteSeed,
+    AfterExtendedRegular,
 }
 
 /// Deliberately uses display `time`, not the storage Candle's `ts`. The UTC
