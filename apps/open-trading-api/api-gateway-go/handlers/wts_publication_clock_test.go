@@ -102,7 +102,7 @@ func TestW1PublicationClockPrecision(t *testing.T) {
 		"refresh_clock": now.UTC().Format(time.RFC3339Nano), "wts_clock": originalClock,
 		"official_generated_at": generation["generated_at"], "candidate_error": candidateError,
 		"corrected_artifact_error": correctedError, "mismatch_count": mismatchCount,
-		"witness": witness, "local_integrity_failures": len(c.localFailures),
+		"witness": witness, "local_integrity_failures": len(c.LocalFailures),
 	}))
 	if correctedErr != nil {
 		t.Fatalf("clock-only diagnostic failed: %v", correctedErr)
@@ -110,7 +110,7 @@ func TestW1PublicationClockPrecision(t *testing.T) {
 	if candidateErr != nil {
 		t.Fatalf("successful refresh must be readable: %v", candidateErr)
 	}
-	if originalClock != now.UTC().Format(time.RFC3339Nano) || mismatchCount != 0 || len(c.localFailures) != 0 {
+	if originalClock != now.UTC().Format(time.RFC3339Nano) || mismatchCount != 0 || len(c.LocalFailures) != 0 {
 		t.Fatal("publication clock must replay every intact official row exactly")
 	}
 	// The original truncated clock must still be rejected, not tolerated.

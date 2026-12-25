@@ -162,18 +162,18 @@ func wtsOfficialBootstrap(root string) (officialObject, error) {
 		}
 		// A newly installed producer replays the same approved raw/catalog before
 		// issuing its own generation. Collection timestamps are not advanced.
-		if len(c.localFailures) > 0 || c.doc["producer_revision"] != wtsOfficialRevision() {
-			f := oc(c.doc["failures"])
-			for k, v := range c.localFailures {
+		if len(c.LocalFailures) > 0 || c.Doc["producer_revision"] != wtsOfficialRevision() {
+			f := oc(c.Doc["failures"])
+			for k, v := range c.LocalFailures {
 				f[k] = v
 			}
-			d, e := wtsOfficialAssemble(root, oo(c.doc["catalog"]), oo(c.doc["sources"]), f, time.Now().UTC().Format(time.RFC3339Nano))
+			d, e := wtsOfficialAssemble(root, oo(c.Doc["catalog"]), oo(c.Doc["sources"]), f, time.Now().UTC().Format(time.RFC3339Nano))
 			if e != nil {
 				return nil, e
 			}
 			return d, wtsOfficialWrite(root, d)
 		}
-		return c.doc, nil
+		return c.Doc, nil
 	}
 	pack := filepath.Join(slotContractDir(), "fixtures/official-calendar")
 	read := func(name string) (officialObject, error) {

@@ -448,7 +448,7 @@ func (s *WTSCalendar) loadSnapshotAt(now time.Time) (*wtsSnapshotCache, error) {
 				return nil, err
 			}
 			expected := wtsOfficialRow(native, e.Venue, e.Date, publishedAt)
-			if len(native.localFailures) == 0 && !oe(row, expected) {
+			if len(native.LocalFailures) == 0 && !oe(row, expected) {
 				return nil, fmt.Errorf("official WTS projection mismatch")
 			}
 			row = wtsOfficialRow(native, e.Venue, e.Date, now)

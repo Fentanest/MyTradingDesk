@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/convutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 )
@@ -252,34 +253,7 @@ func asString(v any) string {
 	}
 }
 
-func asInt(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case float32:
-		return int(x)
-	case json.Number:
-		n, _ := x.Int64()
-		return int(n)
-	case string:
-		s := strings.TrimSpace(strings.ReplaceAll(x, ",", ""))
-		if s == "" {
-			return 0
-		}
-		if strings.Contains(s, ".") {
-			f, _ := strconv.ParseFloat(s, 64)
-			return int(f)
-		}
-		n, _ := strconv.Atoi(s)
-		return n
-	default:
-		return 0
-	}
-}
+func asInt(v any) int { return convutil.AsInt(v) }
 
 func asFloat(v any) float64 {
 	switch x := v.(type) {

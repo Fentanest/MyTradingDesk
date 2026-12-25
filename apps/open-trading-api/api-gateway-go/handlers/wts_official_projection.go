@@ -16,7 +16,7 @@ import (
 func wtsOfficialRow(c *officialCalendar, venue, date string, now time.Time) wtsDay {
 	e := c.ledgerEntry(venue, date, now)
 	e.Proof.SourceRefs = []string{"wts:official-generation", "wts:official-row"}
-	e.Proof.SourceRowHashes = []string{osText(c.doc["generation_sha256"]), oh(e.Proof.Official.Entry)}
+	e.Proof.SourceRowHashes = []string{osText(c.Doc["generation_sha256"]), oh(e.Proof.Official.Entry)}
 	status := "unknown"
 	if e.State == calendarConfirmedOpen || e.State == calendarRuleOpen {
 		status = "open"
@@ -24,7 +24,7 @@ func wtsOfficialRow(c *officialCalendar, venue, date string, now time.Time) wtsD
 		status = "closed"
 	}
 	if e.State == calendarUnverified {
-		e.Proof.ProofID = oh([]any{c.doc["generation_sha256"], venue, date, "unknown"})
+		e.Proof.ProofID = oh([]any{c.Doc["generation_sha256"], venue, date, "unknown"})
 	}
 	if status == "open" && e.Venue == "nxt" && !wtsOfficialOrdinary(e) && len(oa(e.Proof.Official.Entry["windows"])) > 0 {
 		cslot, err := loadSlotContract()
@@ -113,7 +113,7 @@ func wtsReadOfficialGeneration(root, h string) (*officialCalendar, error) {
 	if e != nil {
 		return nil, e
 	}
-	if c.doc["generation_sha256"] != h {
+	if c.Doc["generation_sha256"] != h {
 		return nil, fmt.Errorf("official generation mismatch")
 	}
 	after, err := os.Stat(path)
@@ -147,7 +147,7 @@ func (s *WTSCalendar) applyOfficial(d *wtsCalendarDocument, now time.Time) error
 		}
 	}
 	keys := [][2]string{}
-	for k := range c.entries {
+	for k := range c.Entries {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i][0]+keys[i][1] < keys[j][0]+keys[j][1] })
@@ -156,7 +156,7 @@ func (s *WTSCalendar) applyOfficial(d *wtsCalendarDocument, now time.Time) error
 			rows = append(rows, wtsOfficialRow(c, k[0], k[1], now))
 		}
 	}
-	d.OfficialGeneration = osText(c.doc["generation_sha256"])
+	d.OfficialGeneration = osText(c.Doc["generation_sha256"])
 	d.SchemaVersion = 2
 	// Readers replay these rows at the envelope clock, including subsecond verification times.
 	d.GeneratedAt = now.UTC().Format(time.RFC3339Nano)
@@ -256,7 +256,7 @@ func wtsOfficialReadiness(reader *WTSCalendar) officialObject {
 	}
 	now := time.Now()
 	date := now.In(kstZone).Format("20060102")
-	return officialObject{"status": "ready", "schema_version": 2, "generation_sha256": d.OfficialGeneration, "producer_revision": c.doc["producer_revision"], "coverage": c.doc["coverage"], "last_attempt": c.status["last_attempt"], "last_success": c.status["last_success"], "krx": c.decision("krx", date, now), "nxt": c.decision("nxt", date, now)}
+	return officialObject{"status": "ready", "schema_version": 2, "generation_sha256": d.OfficialGeneration, "producer_revision": c.Doc["producer_revision"], "coverage": c.Doc["coverage"], "last_attempt": c.Status["last_attempt"], "last_success": c.Status["last_success"], "krx": c.decision("krx", date, now), "nxt": c.decision("nxt", date, now)}
 }
 
 func wtsOfficialHealth(e marketCalendarLedgerEntry, now time.Time) officialObject {

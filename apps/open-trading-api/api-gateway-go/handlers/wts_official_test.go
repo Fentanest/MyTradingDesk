@@ -138,7 +138,7 @@ func TestW1PublisherConsumers(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	source := oo(oo(c.doc["sources"])["krx-annual-2026"])
+	source := oo(oo(c.Doc["sources"])["krx-annual-2026"])
 	path := filepath.Join(root, "shared/wts-official/calendar-raw", osText(source["raw_sha256"])+".json")
 	original, _ := os.ReadFile(path)
 	_ = os.WriteFile(path, []byte("damaged"), 0644)
@@ -152,14 +152,14 @@ func TestW1PublisherConsumers(t *testing.T) {
 	if _, e := NewWTSCalendar(root).sessionSnapshot(); e != nil {
 		t.Fatal("compatible different revision rejected", e)
 	}
-	if c.doc["producer_revision"] != "b7-producer-a" || os.Getenv("IMAGE_REVISION") != "b7-reader-b" {
+	if c.Doc["producer_revision"] != "b7-producer-a" || os.Getenv("IMAGE_REVISION") != "b7-reader-b" {
 		t.Fatal("producer/reader provenance changed")
 	}
 	if current, e := os.ReadFile(reader.path()); e != nil || !bytes.Equal(raw, current) {
 		t.Fatal("reader rewrote projection", e)
 	}
 	reissued, e := wtsOfficialBootstrap(root)
-	if e != nil || reissued["producer_revision"] != "b7-reader-b" || !oe(reissued["sources"], c.doc["sources"]) {
+	if e != nil || reissued["producer_revision"] != "b7-reader-b" || !oe(reissued["sources"], c.Doc["sources"]) {
 		t.Fatal("new producer must replay preserved inputs", e)
 	}
 	// Both generations are valid individually; a projection cannot mix them.
@@ -268,7 +268,7 @@ func TestW1C1CollectorCounterexamples(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if c.entries[[2]string{"nxt", "20260102"}]["state"] != "unverified" || c.decision("nxt", "20261015", now)["schedule_admissible"] != true {
+	if c.Entries[[2]string{"nxt", "20260102"}]["state"] != "unverified" || c.decision("nxt", "20261015", now)["schedule_admissible"] != true {
 		t.Fatal("partial scope", result["failures"])
 	}
 	// C1's same rehashed KASI date-change counterexample must be reparsed.

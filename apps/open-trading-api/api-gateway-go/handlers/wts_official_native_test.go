@@ -74,7 +74,7 @@ func TestOfficialGenerationReplayCacheFreshness(t *testing.T) {
 		t.Fatal(e)
 	}
 	cached, e := wtsReadOfficialGeneration(root, generation)
-	if e != nil || !oe(cached.doc, base) {
+	if e != nil || !oe(cached.Doc, base) {
 		t.Fatalf("cached replay differs: %v", e)
 	}
 	key := officialReplayKey("generation", root, slotContractDir(), generation)
@@ -83,7 +83,7 @@ func TestOfficialGenerationReplayCacheFreshness(t *testing.T) {
 	}
 	// A changed input must invalidate the parse (freshness), not return the rows
 	// that were built from the previous bytes.
-	source := oo(oo(cached.doc["sources"])["krx-annual-2026"])
+	source := oo(oo(cached.Doc["sources"])["krx-annual-2026"])
 	rawPath := filepath.Join(archive, "calendar-raw", osText(source["raw_sha256"])+".json")
 	original, e := os.ReadFile(rawPath)
 	if e != nil {
@@ -96,7 +96,7 @@ func TestOfficialGenerationReplayCacheFreshness(t *testing.T) {
 		t.Fatal("stale generation replay returned after input change")
 	}
 	degraded, e := wtsReadOfficialGeneration(root, generation)
-	if e != nil || len(degraded.localFailures) == 0 {
+	if e != nil || len(degraded.LocalFailures) == 0 {
 		t.Fatalf("stale generation admitted: %v", e)
 	}
 	if e := os.WriteFile(rawPath, original, 0644); e != nil {
@@ -107,10 +107,10 @@ func TestOfficialGenerationReplayCacheFreshness(t *testing.T) {
 	next["producer_revision"] = "replay-cache-next"
 	nextGeneration := writeGeneration(next)
 	updated, e := wtsReadOfficialGeneration(root, nextGeneration)
-	if e != nil || updated.doc["generation_sha256"] != nextGeneration || osText(updated.doc["producer_revision"]) != "replay-cache-next" {
+	if e != nil || updated.Doc["generation_sha256"] != nextGeneration || osText(updated.Doc["producer_revision"]) != "replay-cache-next" {
 		t.Fatalf("new generation not replayed: %v", e)
 	}
-	if oe(updated.doc, cached.doc) {
+	if oe(updated.Doc, cached.Doc) {
 		t.Fatal("stale generation returned for a new generation")
 	}
 }
@@ -130,7 +130,7 @@ func TestOfficialCalendarC1Parity(t *testing.T) {
 	}
 	for _, v := range oa(p["cases"]) {
 		v := oo(v)
-		r := c.entries[[2]string{osText(v["venue"]), osText(v["date"])}]
+		r := c.Entries[[2]string{osText(v["venue"]), osText(v["date"])}]
 		for key, want := range oo(v["expected"]) {
 			if !oe(r[key], want) {
 				t.Fatalf("%v %s: %v != %v", v["date"], key, r[key], want)
