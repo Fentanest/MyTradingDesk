@@ -27,6 +27,19 @@ from urllib.parse import urlsplit
 
 import requests
 from mtd_shared import sec_xbrl_core
+from mtd_shared.atomic_io import (
+    cache_path as _atomic_cache_path,
+)
+from mtd_shared.atomic_io import (
+    is_cache_stale as _atomic_is_cache_stale,
+)
+from mtd_shared.atomic_io import (
+    load_cached_json as _load_cached_json,
+)
+from mtd_shared.atomic_io import (
+    write_json_atomic as _shared_write_json_atomic,
+)
+from mtd_shared.dates import parse_ymd_datetime
 from mtd_shared.disclosure_notes import (
     SEC_FILING_PRIORITY_KEYWORDS,
     extract_sec_note_sections,
@@ -35,6 +48,7 @@ from mtd_shared.disclosure_notes import (
     looks_like_sec_heading,
     score_sec_paragraph,
 )
+from mtd_shared.market_clock import utc_now as _utc_now
 
 from service.config import get_settings
 from service.source_maintenance import SourceMaintenanceBlocked, source_maintenance
@@ -525,18 +539,20 @@ def _sec_http_get(url: str, *, headers: dict[str, str], timeout: float) -> Any:
 
 
 def _cache_path() -> Path:
-    cache_dir = Path(get_settings().data_root) / "raw" / "sec"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / "company_tickers.json"
+    return _atomic_cache_path(
+        Path(get_settings().data_root) / "raw" / "sec",
+        "company_tickers.json",
+    )
 
 
 def _sec_ci_cache_path(cik: str, category: str) -> Path:
     normalized = re.sub(r"\D", "", str(cik or "")).zfill(10)
     if not normalized.strip("0"):
         raise ValueError("SEC CIK is required")
-    cache_dir = Path(get_settings().data_root) / "raw" / "sec" / category
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / f"CIK{normalized}.json"
+    return _atomic_cache_path(
+        Path(get_settings().data_root) / "raw" / "sec" / category,
+        f"CIK{normalized}.json",
+    )
 
 
 def _companyfacts_cache_path(cik: str) -> Path:
@@ -548,22 +564,13 @@ def _submissions_cache_path(cik: str) -> Path:
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=True, separators=(",", ":"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        _secure_sec_artifact(temporary)
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    finally:
-        temporary.unlink(missing_ok=True)
+    _shared_write_json_atomic(
+        path,
+        payload,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        before_replace=_secure_sec_artifact,
+    )
 
 
 def _sec_rate_paths(data_root: str | Path | None = None) -> tuple[Path, Path]:
@@ -587,10 +594,6 @@ def _configured_sec_interval_seconds() -> float:
             "SEC_REQUEST_MIN_INTERVAL_SECONDS must be at least 1.0 in production"
         )
     return seconds
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _parse_rate_timestamp(value: Any) -> datetime | None:
@@ -840,14 +843,10 @@ def sec_rate_gate_status(data_root: str | Path | None = None) -> dict[str, Any]:
     }
 
 
-def _is_cache_stale(path: Path, refresh_days: int = _SEC_CACHE_REFRESH_DAYS) -> bool:
-    if not path.exists():
-        return True
-    try:
-        modified = datetime.fromtimestamp(path.stat().st_mtime)
-    except Exception:
-        return True
-    return (datetime.now() - modified).days >= refresh_days
+def _is_cache_stale(
+    path: Path, refresh_days: int = _SEC_CACHE_REFRESH_DAYS
+) -> bool:
+    return _atomic_is_cache_stale(path, refresh_days=refresh_days)
 
 
 def _is_ticker_map_valid(data: Any) -> bool:
@@ -865,10 +864,15 @@ def _load_cached_company_tickers() -> dict[str, dict[str, Any]]:
     path = _cache_path()
     if not path.exists():
         return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        logger.warning("SEC ticker-map cache is unreadable and will be refreshed: %s", exc)
+    unreadable = object()
+    payload = _load_cached_json(
+        path,
+        default=unreadable,
+        on_error=lambda exc: logger.warning(
+            "SEC ticker-map cache is unreadable and will be refreshed: %s", exc
+        ),
+    )
+    if payload is unreadable:
         return {}
     if not _is_ticker_map_valid(payload):
         logger.warning(
@@ -1089,10 +1093,15 @@ def _is_companyfacts_valid(payload: Any, cik: str) -> bool:
 def _load_cached_companyfacts(path: Path, cik: str) -> dict[str, Any]:
     if not path.exists():
         return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        logger.warning("SEC companyfacts cache is unreadable for CIK%s: %s", cik, exc)
+    unreadable = object()
+    payload = _load_cached_json(
+        path,
+        default=unreadable,
+        on_error=lambda exc: logger.warning(
+            "SEC companyfacts cache is unreadable for CIK%s: %s", cik, exc
+        ),
+    )
+    if payload is unreadable:
         return {}
     if not _is_companyfacts_valid(payload, cik):
         logger.warning("SEC companyfacts cache rejected for CIK%s: invalid or mismatched payload", cik)
@@ -1137,12 +1146,9 @@ def _request_submissions(cik: str, *, force_refresh: bool = False) -> dict[str, 
     path = _submissions_cache_path(normalized)
     cached: dict[str, Any] = {}
     if path.exists():
-        try:
-            candidate = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(candidate, dict) and isinstance(candidate.get("filings"), dict):
-                cached = candidate
-        except (OSError, json.JSONDecodeError, TypeError):
-            cached = {}
+        candidate = _load_cached_json(path, default=None)
+        if isinstance(candidate, dict) and isinstance(candidate.get("filings"), dict):
+            cached = candidate
     if cached and not force_refresh and _is_cache_fresh(path, _SEC_SUBMISSIONS_CACHE_TTL_SECONDS):
         return cached
     try:
@@ -1164,7 +1170,7 @@ def _normalize_us_ticker(ticker: str) -> str:
 
 
 def _parse_date(raw: str) -> datetime | None:
-    return sec_xbrl_core.parse_sec_date(raw)
+    return parse_ymd_datetime(raw)
 
 
 def _parse_company_ticker_map(payload: Any) -> dict[str, dict[str, Any]]:

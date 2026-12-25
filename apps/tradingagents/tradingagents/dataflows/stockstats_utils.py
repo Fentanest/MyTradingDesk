@@ -12,6 +12,7 @@ import time
 from typing import Annotated
 
 import pandas as pd
+from mtd_shared.yfinance_utils import yf_retry as _yf_retry
 from stockstats import wrap
 from yfinance.exceptions import YFRateLimitError
 
@@ -64,16 +65,14 @@ def yf_retry(func, max_retries=3, base_delay=2.0):
     retry them internally. This wrapper adds retry logic specifically
     for rate limits. Other exceptions propagate immediately.
     """
-    for attempt in range(max_retries + 1):
-        try:
-            return func()
-        except YFRateLimitError:
-            if attempt < max_retries:
-                delay = base_delay * (2 ** attempt)
-                logger.warning(f"Yahoo Finance rate limited, retrying in {delay:.0f}s (attempt {attempt + 1}/{max_retries})")
-                time.sleep(delay)
-            else:
-                raise
+    return _yf_retry(
+        func,
+        max_retries=max_retries,
+        base_delay=base_delay,
+        sleep_fn=time.sleep,
+        is_rate_limit_fn=lambda exc: isinstance(exc, YFRateLimitError),
+        logger=logger,
+    )
 
 
 def _ensure_date_column(data: pd.DataFrame) -> pd.DataFrame:

@@ -15,6 +15,9 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from mtd_shared.market_clock import iso_utc as _iso_utc
+from mtd_shared.market_clock import utc_now as _utc_now
+
 from ._periodic_scheduler import (
     SnapshotSchedulerBase,
     start_env_gated_scheduler,
@@ -51,15 +54,6 @@ _MIN_VOLUME_24H = Decimal("10")
 # 매일 ET 16:30 관측은 DST 종료일에 다음 관측까지 25시간 걸릴 수 있다.
 # 스케줄러 지연 여유 1시간만 더 허용하고 26시간을 넘긴 값은 공개하지 않는다.
 _MAX_PUBLIC_SNAPSHOT_AGE = timedelta(hours=26)
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _iso_utc(value: datetime) -> str:
-    current = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    return current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _selected_event(result: dict[str, Any]) -> dict[str, Any] | None:

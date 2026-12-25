@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from mtd_shared.env import env_bool
+
 ET = ZoneInfo("America/New_York")
-_TRUTHY_VALUES = {"1", "true", "yes", "on"}
 
 
 def utc_now() -> datetime:
@@ -99,8 +99,7 @@ def start_env_gated_scheduler(
 ) -> Any:
     if current is not None:
         return current
-    enabled = os.getenv(env_var, "true").strip().lower()
-    if enabled not in _TRUTHY_VALUES:
+    if not env_bool(env_var, default=True):
         logger.info(disabled_message)
         return None
     scheduler = factory()

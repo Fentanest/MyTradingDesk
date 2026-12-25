@@ -2,46 +2,51 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from io import BytesIO, StringIO
 import os
 import re
+from datetime import datetime
+from io import BytesIO, StringIO
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
 import yfinance as yf
+from mtd_shared.microstructure_core import (
+    compute_options_chain_summary,
+    extract_pdf_excerpt_text,
+    format_kr_broker_and_flow,
+    format_options_chain_analysis,
+)
+from mtd_shared.yfinance_utils import flatten_columns
+from mtd_shared.yfinance_utils import safe_float as _safe_float
+from mtd_shared.yfinance_utils import safe_int as _safe_int
+from mtd_shared.yfinance_utils import safe_scalar as _safe_scalar
 
+_flatten_columns = flatten_columns
+
+from tradingagents.context_service import fetch_context_bundle
+from tradingagents.dataflows.alpha_vantage_transport import (
+    is_alpha_vantage_rate_limit_payload,
+    send_alpha_vantage_request,
+)
 from tradingagents.dataflows.korea_sources import (
     _DEFAULT_HEADERS,
     _fetch_text,
     _normalize_text,
     _stock_code_from_ticker,
 )
-from tradingagents.dataflows.alpha_vantage_transport import (
-    is_alpha_vantage_rate_limit_payload,
-    send_alpha_vantage_request,
-)
 from tradingagents.dataflows.market_profile import is_korean_market_ticker
-from tradingagents.dataflows.opendart import get_recent_periodic_report_body_dart, get_prioritized_note_sections_dart
+from tradingagents.dataflows.opendart import (
+    get_prioritized_note_sections_dart,
+    get_recent_periodic_report_body_dart,
+)
 from tradingagents.dataflows.sec_sources import (
-    get_latest_sec_filing_body,
     get_latest_sec_10k_10q_note_sections,
+    get_latest_sec_filing_body,
 )
 from tradingagents.dataflows.stockstats_utils import yf_retry
 from tradingagents.dataflows.symbol_utils import normalize_symbol
-from tradingagents.context_service import fetch_context_bundle
-
-
-def _flatten_columns(df: pd.DataFrame) -> List[str]:
-    flattened: List[str] = []
-    for col in df.columns:
-        if isinstance(col, tuple):
-            flattened.append(" ".join(str(part) for part in col if part and str(part) != "nan").strip())
-        else:
-            flattened.append(str(col).strip())
-    return flattened
 
 
 def _candidate_quarters(curr_date: Optional[str], *, count: int = 8) -> List[str]:
@@ -56,20 +61,6 @@ def _candidate_quarters(curr_date: Optional[str], *, count: int = 8) -> List[str
             quarter = 4
             year -= 1
     return labels
-
-
-# Cross-service NOTE: _safe_scalar, _safe_int, _safe_float, _flatten_columns,
-# _normalize_open_trading_api_base_url have identical implementations in
-# context-service/service/providers/adapters/kr_microstructure.py.
-# Keep both in sync when modifying.
-def _safe_scalar(value: Any) -> str:
-    if value is None:
-        return "-"
-    if isinstance(value, float):
-        if pd.isna(value):
-            return "-"
-        return f"{value}"
-    return str(value)
 
 
 def _canonical_yf_symbol(ticker: str) -> str:
@@ -229,43 +220,12 @@ def _extract_pdf_excerpt(url: str, *, pages: int = 2, char_limit: int = 2200) ->
     except Exception as exc:
         return f"<PDF fetch unavailable: {type(exc).__name__}>"
 
-    fragments: List[str] = []
-    for page in reader.pages[:pages]:
-        try:
-            page_text = _normalize_text(page.extract_text() or "")
-        except Exception:
-            continue
-        if page_text:
-            fragments.append(page_text)
-
-    text = "\n".join(fragments).strip()
-    if not text:
-        return "<PDF text extraction returned no readable text>"
-    return text[:char_limit]
-
-
-def _safe_int(value: Any) -> int:
-    if value is None:
-        return 0
-    try:
-        text = str(value).replace(",", "").strip()
-        if not text:
-            return 0
-        return int(float(text))
-    except Exception:
-        return 0
-
-
-def _safe_float(value: Any) -> float:
-    if value is None:
-        return 0.0
-    try:
-        text = str(value).replace(",", "").strip()
-        if not text:
-            return 0.0
-        return float(text)
-    except Exception:
-        return 0.0
+    return extract_pdf_excerpt_text(
+        reader,
+        pages=pages,
+        char_limit=char_limit,
+        normalize=_normalize_text,
+    )
 
 
 def get_options_chain_analysis(ticker: str, curr_date: Optional[str] = None, *, expiries_limit: int = 2) -> str:
@@ -278,8 +238,7 @@ def get_options_chain_analysis(ticker: str, curr_date: Optional[str] = None, *, 
     if not expiries:
         return f"<options chain unavailable: no listed options found for {ticker}>"
 
-    lines = [f"## Options chain analysis for {ticker}", ""]
-    parsed = 0
+    summaries: list[tuple[str, dict[str, Any]]] = []
     for expiry in expiries[:expiries_limit]:
         try:
             chain = yf_retry(lambda expiry=expiry: ticker_obj.option_chain(expiry))
@@ -289,40 +248,8 @@ def get_options_chain_analysis(ticker: str, curr_date: Optional[str] = None, *, 
         puts = chain.puts.copy()
         if calls.empty and puts.empty:
             continue
-
-        call_oi = int(calls.get("openInterest", pd.Series(dtype=float)).fillna(0).sum()) if not calls.empty else 0
-        put_oi = int(puts.get("openInterest", pd.Series(dtype=float)).fillna(0).sum()) if not puts.empty else 0
-        call_vol = int(calls.get("volume", pd.Series(dtype=float)).fillna(0).sum()) if not calls.empty else 0
-        put_vol = int(puts.get("volume", pd.Series(dtype=float)).fillna(0).sum()) if not puts.empty else 0
-        pcr = round((put_oi / call_oi), 3) if call_oi else "-"
-
-        lines.append(f"### Expiry {expiry}")
-        lines.append(f"- Call OI / Put OI: {call_oi} / {put_oi}")
-        lines.append(f"- Call volume / Put volume: {call_vol} / {put_vol}")
-        lines.append(f"- Put-call OI ratio: {pcr}")
-
-        if not calls.empty:
-            top_calls = calls.sort_values(["openInterest", "volume"], ascending=False).head(3)
-            lines.append("- Top call strikes by OI:")
-            for _, row in top_calls.iterrows():
-                lines.append(
-                    f"  - strike={_safe_scalar(row.get('strike'))}, oi={_safe_scalar(row.get('openInterest'))}, "
-                    f"vol={_safe_scalar(row.get('volume'))}, iv={_safe_scalar(row.get('impliedVolatility'))}"
-                )
-        if not puts.empty:
-            top_puts = puts.sort_values(["openInterest", "volume"], ascending=False).head(3)
-            lines.append("- Top put strikes by OI:")
-            for _, row in top_puts.iterrows():
-                lines.append(
-                    f"  - strike={_safe_scalar(row.get('strike'))}, oi={_safe_scalar(row.get('openInterest'))}, "
-                    f"vol={_safe_scalar(row.get('volume'))}, iv={_safe_scalar(row.get('impliedVolatility'))}"
-                )
-        lines.append("")
-        parsed += 1
-
-    if parsed == 0:
-        return f"<options chain unavailable: option expiries exist but could not be parsed for {ticker}>"
-    return "\n".join(lines).strip()
+        summaries.append((expiry, compute_options_chain_summary(calls, puts)))
+    return format_options_chain_analysis(ticker, summaries)
 
 
 def _extract_orderbook_markdown(block: str) -> str:
@@ -412,51 +339,7 @@ def _format_kr_broker_and_flow(ticker: str) -> str:
     except Exception as exc:
         return f"<institutional / broker flow unavailable: {type(exc).__name__}>"
 
-    broker_table = None
-    history_table = None
-    for table in tables:
-        flattened = _flatten_columns(table)
-        if any("매도상위" in col for col in flattened) and any("매수상위" in col for col in flattened):
-            broker_table = table.copy()
-        if any("기관" in col for col in flattened) and any("외국인" in col for col in flattened):
-            history_table = table.copy()
-
-    lines = [f"## Korean institutional / broker flow for {ticker}", ""]
-    if broker_table is not None:
-        broker_table.columns = _flatten_columns(broker_table)
-        broker_rows = broker_table.dropna(how="all").head(8)
-        lines.append("### Broker ranking snapshot")
-        for _, row in broker_rows.iterrows():
-            sell_broker = _safe_scalar(row.get("매도상위"))
-            buy_broker = _safe_scalar(row.get("매수상위"))
-            if sell_broker == "-" and buy_broker == "-":
-                continue
-            lines.append(
-                f"- Sell top: {sell_broker} ({_safe_scalar(row.get('거래량'))}) | "
-                f"Buy top: {buy_broker} ({_safe_scalar(row.get('거래량.1'))})"
-            )
-        lines.append("")
-
-    if history_table is not None:
-        history_table.columns = _flatten_columns(history_table)
-        history_rows = history_table.dropna(how="all").head(5)
-        lines.append("### Foreign / institution history")
-        for _, row in history_rows.iterrows():
-            date = _safe_scalar(row.get("날짜 날짜"))
-            close = _safe_scalar(row.get("종가 종가"))
-            inst = _safe_scalar(row.get("기관 순매매량"))
-            foreign = _safe_scalar(row.get("외국인 순매매량"))
-            holding = _safe_scalar(row.get("외국인 보유율"))
-            if date == "-":
-                continue
-            lines.append(
-                f"- {date}: close={close}, institution net={inst}, foreign net={foreign}, foreign holding={holding}"
-            )
-        lines.append("")
-
-    if len(lines) == 2:
-        return f"<institutional / broker flow unavailable: no parseable Naver investor tables found for {ticker}>"
-    return "\n".join(lines).strip()
+    return format_kr_broker_and_flow(ticker, tables)
 
 
 def _format_us_institutional_and_broker_flow(ticker: str) -> str:

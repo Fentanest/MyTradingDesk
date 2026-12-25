@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import re
-from io import BytesIO
 import time
+from io import BytesIO
 
 import requests
+from mtd_shared.microstructure_core import extract_pdf_excerpt_text
 
 from .kr_official import get_recent_periodic_report_body_dart
 from .kr_web_common import fetch_text, normalize_text, stock_code_from_ticker
-
 
 BROKER_REPORT_TOTAL_BUDGET_SECONDS = 3.5
 BROKER_REPORT_HTML_TIMEOUT_SECONDS = 2.5
@@ -40,19 +40,12 @@ def _extract_pdf_excerpt(
     except Exception as exc:
         return f"<PDF fetch unavailable: {type(exc).__name__}>"
 
-    fragments: list[str] = []
-    for page in reader.pages[:pages]:
-        try:
-            page_text = normalize_text(page.extract_text() or "")
-        except Exception:
-            continue
-        if page_text:
-            fragments.append(page_text)
-
-    text = "\n".join(fragments).strip()
-    if not text:
-        return "<PDF text extraction returned no readable text>"
-    excerpt = text[:char_limit]
+    excerpt = extract_pdf_excerpt_text(
+        reader,
+        pages=pages,
+        char_limit=char_limit,
+        normalize=normalize_text,
+    )
     _PDF_EXCERPT_CACHE[cache_key] = excerpt
     return excerpt
 

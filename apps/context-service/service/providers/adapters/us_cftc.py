@@ -11,7 +11,6 @@ import csv
 import json
 import os
 import threading
-import time
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from io import StringIO
@@ -21,6 +20,9 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
+from mtd_shared.atomic_io import cache_path as _atomic_cache_path
+from mtd_shared.atomic_io import write_json_atomic as _shared_write_json_atomic
+from mtd_shared.dates import parse_date_formats
 from pandas.tseries.holiday import USFederalHolidayCalendar
 from pandas.tseries.offsets import CustomBusinessDay
 
@@ -57,9 +59,10 @@ _CFTC_CACHE_LOCK = threading.Lock()
 
 
 def _cache_path() -> Path:
-    cache_dir = Path(get_settings().data_root) / "raw" / "cftc"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / "tff-futures-only-current.json"
+    return _atomic_cache_path(
+        Path(get_settings().data_root) / "raw" / "cftc",
+        "tff-futures-only-current.json",
+    )
 
 
 def _audit_path() -> Path:
@@ -121,20 +124,12 @@ def _record_cftc_outbound(
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=True, separators=(",", ":"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    finally:
-        temporary.unlink(missing_ok=True)
+    _shared_write_json_atomic(
+        path,
+        payload,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
 
 
 class CFTCPublicationGate(RuntimeError):
@@ -169,18 +164,8 @@ def _parse_int(value: Any) -> int | None:
 
 
 def _parse_date(value: Any) -> str:
-    text = str(value or "").strip()
-    for pattern in ("%m/%d/%Y", "%Y-%m-%d", "%y%m%d"):
-        try:
-            return (
-                datetime.strptime(text, pattern)
-                .replace(tzinfo=UTC)
-                .date()
-                .isoformat()
-            )
-        except ValueError:
-            continue
-    return ""
+    parsed = parse_date_formats(value, ("%m/%d/%Y", "%Y-%m-%d", "%y%m%d"))
+    return parsed.isoformat() if parsed is not None else ""
 
 
 def _normalize_row(row: list[str]) -> dict[str, Any] | None:

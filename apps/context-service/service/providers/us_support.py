@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
 from typing import Any
+
+from mtd_shared.dates import seven_days_back
 
 from .bundle_builder import (
     build_bundle_status,
@@ -20,7 +21,7 @@ def _enrich_us_report_entries(panel: dict[str, Any], *, normalized_ticker: str) 
 
 
 def _seven_days_back(analysis_date: str) -> str:
-    return (datetime.strptime(analysis_date, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+    return seven_days_back(analysis_date)
 
 
 def _resolve_scope_groups(scope: str) -> set[str]:

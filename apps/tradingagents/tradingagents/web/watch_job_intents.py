@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
-import threading
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from mtd_shared.atomic_io import write_json_atomic
 
 from ._runtime_clock import iso_timestamp, utc_now
 
@@ -94,28 +94,13 @@ class WatchJobIntentStore:
                 del self._records[run_id]
 
     def _persist_atomic(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_name(
-            f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        )
-        payload = json.dumps(
+        write_json_atomic(
+            path,
             {"version": 1, "records": self._records},
             ensure_ascii=False,
             indent=2,
             sort_keys=True,
         )
-        try:
-            with tmp_path.open("w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_path, path)
-        finally:
-            if tmp_path.exists():
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
 
     def get(self, run_id: str, client_request_id: str) -> dict[str, Any] | None:
         self._ensure_loaded()

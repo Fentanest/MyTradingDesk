@@ -15,7 +15,6 @@ The renderers focus on:
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from collections.abc import Iterable
@@ -24,6 +23,19 @@ from pathlib import Path
 from typing import Any
 
 from mtd_shared import sec_xbrl_core
+from mtd_shared.atomic_io import (
+    cache_path as _atomic_cache_path,
+)
+from mtd_shared.atomic_io import (
+    is_cache_stale as _atomic_is_cache_stale,
+)
+from mtd_shared.atomic_io import (
+    load_cached_json as _load_cached_json,
+)
+from mtd_shared.atomic_io import (
+    save_cached_json as _save_cached_json,
+)
+from mtd_shared.dates import parse_ymd_datetime
 from mtd_shared.disclosure_notes import (
     SEC_FILING_PRIORITY_KEYWORDS,
     extract_sec_note_sections,
@@ -66,33 +78,24 @@ def _sec_headers() -> dict[str, str]:
 
 
 def _cache_path() -> Path:
-    cache_dir = Path(get_config()["data_cache_dir"]) / "sec"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / "company_tickers.json"
+    return _atomic_cache_path(
+        Path(get_config()["data_cache_dir"]) / "sec",
+        "company_tickers.json",
+    )
 
 
-def _is_cache_stale(path: Path, *, refresh_days: int = _SEC_CACHE_REFRESH_DAYS) -> bool:
-    if not path.exists():
-        return True
-    try:
-        modified = datetime.fromtimestamp(path.stat().st_mtime)
-    except Exception:
-        return True
-    return (datetime.now() - modified).days >= refresh_days
+def _is_cache_stale(
+    path: Path, *, refresh_days: int = _SEC_CACHE_REFRESH_DAYS
+) -> bool:
+    return _atomic_is_cache_stale(path, refresh_days=refresh_days)
 
 
 def _load_cached_company_tickers() -> dict[str, dict[str, Any]]:
-    path = _cache_path()
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return _load_cached_json(_cache_path(), default={})
 
 
 def _save_cached_company_tickers(data: dict[str, dict[str, Any]]) -> None:
-    _cache_path().write_text(json.dumps(data, ensure_ascii=True), encoding="utf-8")
+    _save_cached_json(_cache_path(), data, ensure_ascii=True)
 
 
 def _request_json(url: str) -> dict[str, Any]:
@@ -121,7 +124,7 @@ def _companyfacts_rows(
 
 
 def _parse_date(raw: str) -> datetime | None:
-    return sec_xbrl_core.parse_sec_date(raw)
+    return parse_ymd_datetime(raw)
 
 
 def _fact_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:

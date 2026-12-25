@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from mtd_shared.env import env_bool
 from pydantic import BaseModel, Field
 
 from . import db
@@ -225,8 +226,7 @@ def _sec_ops_token() -> str:
 
 
 def _require_sec_ops(provided: str | None) -> None:
-    required = os.getenv("SEC_OPS_AUTH_REQUIRED", "true").strip().lower()
-    if required in {"0", "false", "no", "off"}:
+    if not env_bool("SEC_OPS_AUTH_REQUIRED", default=True, unknown=True):
         return
     expected = _sec_ops_token()
     if not expected or not secrets.compare_digest(expected, provided or ""):

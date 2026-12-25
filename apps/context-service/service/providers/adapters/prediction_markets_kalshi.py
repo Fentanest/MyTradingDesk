@@ -15,6 +15,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
+from mtd_shared.market_clock import iso_utc as _iso_utc
+from mtd_shared.market_clock import utc_now as _utc_now
 
 from service.config import get_settings
 
@@ -62,15 +64,6 @@ class KalshiError(RuntimeError):
 
 class KalshiTransientError(KalshiError):
     retryable = True
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _iso_utc(value: datetime) -> str:
-    current = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    return current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _request_events(params: dict[str, Any]) -> dict[str, Any]:

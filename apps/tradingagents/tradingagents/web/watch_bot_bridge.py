@@ -31,11 +31,12 @@ ticker / signal)을 읽어 core-engine watch-bot 잡으로 변환·생성한다.
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
 import requests
+from mtd_shared.env import env_str
+from mtd_shared.url_utils import normalize_gateway_base_url
 
 __all__ = [
     "WatchBotBridgeError",
@@ -73,7 +74,9 @@ _WORKSPACE_PATH = {
 
 # 유효 실행 브로커 (frontend types/execution.ts와 동일). 한투(hantu)는 별도 도입 시 추가.
 _VALID_BROKERS = {"kis", "kiwoom", "ls", "toss"}
-_DEFAULT_BROKER = (os.getenv("WATCH_BOT_DEFAULT_BROKER", "kis") or "kis").strip().lower()
+_DEFAULT_BROKER = (
+    env_str("WATCH_BOT_DEFAULT_BROKER", "kis") or "kis"
+).strip().lower()
 
 
 class WatchBotBridgeError(RuntimeError):
@@ -344,17 +347,14 @@ def _normalize_broker(value: Optional[str]) -> str:
 
 def _normalize_gateway_base_url(value: str) -> str:
     """OPEN_TRADING_API_BASE_URL → ``.../api`` 형태로 정규화(advanced_market_data와 동일 규칙)."""
-    url = (value or "").strip().rstrip("/")
-    if not url:
-        return ""
-    if re.search(r"/api$", url):
-        return url
-    return f"{url}/api"
+    return normalize_gateway_base_url(value)
 
 
 def _gateway_base_url(explicit: Optional[str] = None) -> str:
     base = _normalize_gateway_base_url(
-        explicit if explicit is not None else os.getenv("OPEN_TRADING_API_BASE_URL", "")
+        explicit
+        if explicit is not None
+        else env_str("OPEN_TRADING_API_BASE_URL", "")
     )
     if not base:
         raise WatchBotBridgeError(

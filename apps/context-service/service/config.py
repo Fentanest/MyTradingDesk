@@ -11,6 +11,9 @@ import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+from mtd_shared.env import env_bool, env_float, env_int
+
 from .scope_profiles import (
     KrContextScopeProfile,
     UsContextScopeProfile,
@@ -34,21 +37,22 @@ def _repository_data_root() -> str:
 @dataclass(frozen=True)
 class Settings:
     host: str = os.getenv("CONTEXT_SERVICE_HOST", "0.0.0.0")
-    port: int = int(os.getenv("PORT", os.getenv("CONTEXT_SERVICE_PORT", "8003")))
+    port: int = env_int("PORT", env_int("CONTEXT_SERVICE_PORT", 8003))
     data_root: str = _default_data_root()
-    bundle_ttl_seconds: int = int(os.getenv("CONTEXT_SERVICE_BUNDLE_TTL_SECONDS", "900"))
+    bundle_ttl_seconds: int = env_int("CONTEXT_SERVICE_BUNDLE_TTL_SECONDS", 900)
     # fresh build를 몇 번 재시도한 뒤에야 캐시(stale)로 폴백할지. 의도: 항상 새 정보를
     # 긁어다 주되, 데이터 소스 문제로 반복 시도해도 못 얻을 때만 캐시를 준다.
     bundle_build_max_attempts: int = max(
-        1, int(os.getenv("CONTEXT_SERVICE_BUNDLE_BUILD_MAX_ATTEMPTS", "3"))
+        1, env_int("CONTEXT_SERVICE_BUNDLE_BUILD_MAX_ATTEMPTS", 3)
     )
     bundle_build_retry_backoff_seconds: float = max(
-        0.0, float(os.getenv("CONTEXT_SERVICE_BUNDLE_BUILD_RETRY_BACKOFF_SECONDS", "1.5"))
+        0.0,
+        env_float("CONTEXT_SERVICE_BUNDLE_BUILD_RETRY_BACKOFF_SECONDS", 1.5),
     )
     # 클라이언트 180초보다 먼저 서버가 fresh-build 시도를 끝내고 stale/오류를
     # 결정하도록 한다. 재시도와 backoff를 모두 합친 단일 wall-clock 예산이다.
     bundle_build_deadline_seconds: float = max(
-        0.1, float(os.getenv("CONTEXT_SERVICE_BUNDLE_BUILD_DEADLINE_SECONDS", "150"))
+        0.1, env_float("CONTEXT_SERVICE_BUNDLE_BUILD_DEADLINE_SECONDS", 150)
     )
     # Prefer OPEN_TRADING_API_BASE_URL; fall back to DOCKER_BASE_URL for
     # backward-compat when context-service runs in Docker alongside api-gateway.
@@ -64,16 +68,16 @@ class Settings:
     # Background refresher: proactively rebuilds recently-requested bundles before their
     # TTL expires, so the DB always holds the latest revision (new data shows up without
     # waiting for the next user request). Disable with CONTEXT_SERVICE_AUTO_REFRESH=false.
-    auto_refresh_enabled: bool = os.getenv(
-        "CONTEXT_SERVICE_AUTO_REFRESH", "true"
-    ).strip().lower() in {"1", "true", "yes", "on"}
-    refresh_interval_seconds: int = int(
-        os.getenv("CONTEXT_SERVICE_REFRESH_INTERVAL_SECONDS", "120")
+    auto_refresh_enabled: bool = env_bool(
+        "CONTEXT_SERVICE_AUTO_REFRESH", default=True
+    )
+    refresh_interval_seconds: int = env_int(
+        "CONTEXT_SERVICE_REFRESH_INTERVAL_SECONDS", 120
     )
     # Only keep refreshing bundles requested within this window (so the scheduler does not
     # rebuild forever for tickers nobody looks at).
-    refresh_active_window_seconds: int = int(
-        os.getenv("CONTEXT_SERVICE_REFRESH_ACTIVE_WINDOW_SECONDS", "3600")
+    refresh_active_window_seconds: int = env_int(
+        "CONTEXT_SERVICE_REFRESH_ACTIVE_WINDOW_SECONDS", 3600
     )
 
 

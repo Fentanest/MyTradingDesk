@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass, fields, replace
 from typing import Any, get_args, get_origin
 
+from mtd_shared.env import parse_bool
+
 from .providers.context_scope_presets import (
     KR_SCOPE_PROFILE_PRESETS,
     US_SCOPE_PROFILE_PRESETS,
@@ -11,12 +13,7 @@ from .providers.context_scope_presets import (
 
 
 def _parse_bool(raw: str) -> bool:
-    lowered = raw.strip().lower()
-    if lowered in {"1", "true", "yes", "on"}:
-        return True
-    if lowered in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"Unsupported boolean literal: {raw}")
+    return parse_bool(raw)
 
 
 def parse_nonnegative_int(raw: str | None, default: int) -> int:

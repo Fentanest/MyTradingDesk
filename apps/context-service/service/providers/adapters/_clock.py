@@ -33,17 +33,18 @@ adapters 격리 경계를 거슬러 import하지 않는다.
 from __future__ import annotations
 
 from datetime import datetime
-from zoneinfo import ZoneInfo
+
+from mtd_shared import market_clock as _market_clock
 
 # `timezone(timedelta(hours=9))` 가 아니라 IANA 존을 쓴다 — KST 는 현재 고정 오프셋이라
 # 결과가 같지만, 존 이름을 남겨 두면 이 값이 "한국 시간" 이라는 의도가 코드에 남는다.
-KST = ZoneInfo("Asia/Seoul")
-ET = ZoneInfo("America/New_York")
+KST = _market_clock.KST
+ET = _market_clock.ET
 
 
 def kst_now() -> datetime:
     """국장 벽시계의 현재 시각(tz-aware)."""
-    return datetime.now(KST)
+    return _market_clock.kst_now(now_fn=datetime.now)
 
 
 def kst_naive_now() -> datetime:
@@ -57,9 +58,9 @@ def kst_naive_now() -> datetime:
 
 def kst_today_compact() -> str:
     """국장 벽시계 날짜를 `YYYYMMDD` 로. KRX/DART 조회 일자 형식이다."""
-    return kst_now().strftime("%Y%m%d")
+    return _market_clock.kst_today_compact(now_fn=datetime.now)
 
 
 def et_now() -> datetime:
     """미장 벽시계의 현재 시각(tz-aware, DST 반영)."""
-    return datetime.now(ET)
+    return _market_clock.et_now(now_fn=datetime.now)

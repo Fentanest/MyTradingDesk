@@ -8,13 +8,23 @@ and return clear placeholder strings instead of raising.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-from datetime import datetime
 from pathlib import Path
 
 import requests
+from mtd_shared.atomic_io import (
+    cache_path as _atomic_cache_path,
+)
+from mtd_shared.atomic_io import (
+    is_cache_stale as _atomic_is_cache_stale,
+)
+from mtd_shared.atomic_io import (
+    load_cached_json as _load_cached_json,
+)
+from mtd_shared.atomic_io import (
+    save_cached_json as _save_cached_json,
+)
 from mtd_shared.disclosure_notes import (
     extract_opendart_note_sections,
     looks_like_opendart_heading,
@@ -89,36 +99,24 @@ def _stock_code_from_ticker(ticker: str) -> str | None:
 
 
 def _cache_path() -> Path:
-    cache_dir = Path(get_config()["data_cache_dir"]) / "opendart"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / "corp_codes.json"
+    return _atomic_cache_path(
+        Path(get_config()["data_cache_dir"]) / "opendart",
+        "corp_codes.json",
+    )
 
 
-def _is_cache_stale(path: Path, *, refresh_days: int = _CORP_CODE_CACHE_REFRESH_DAYS) -> bool:
-    if not path.exists():
-        return True
-    try:
-        modified = datetime.fromtimestamp(path.stat().st_mtime)
-    except Exception:
-        return True
-    return (datetime.now() - modified).days >= refresh_days
+def _is_cache_stale(
+    path: Path, *, refresh_days: int = _CORP_CODE_CACHE_REFRESH_DAYS
+) -> bool:
+    return _atomic_is_cache_stale(path, refresh_days=refresh_days)
 
 
 def _load_cached_corp_codes() -> dict[str, dict]:
-    path = _cache_path()
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return _load_cached_json(_cache_path(), default={})
 
 
 def _save_cached_corp_codes(data: dict[str, dict]) -> None:
-    _cache_path().write_text(
-        json.dumps(data, ensure_ascii=True),
-        encoding="utf-8",
-    )
+    _save_cached_json(_cache_path(), data, ensure_ascii=True)
 
 
 def _redact_api_key(value: object, params: dict) -> str:

@@ -21,6 +21,8 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import requests
+from mtd_shared.market_clock import iso_utc as _iso_utc
+from mtd_shared.market_clock import utc_now as _utc_now
 
 from service.config import get_settings
 from service.fomc_dissent_observation import fetch_fomc_dissent_analyst_topic
@@ -76,15 +78,6 @@ class _FetchedPages(list[dict[str, Any]]):
     def __init__(self, pages: Iterable[dict[str, Any]], fetched_at: str):
         super().__init__(pages)
         self.fetched_at = fetched_at
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _iso_utc(value: datetime) -> str:
-    current = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    return current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _now(value: datetime | None) -> datetime:

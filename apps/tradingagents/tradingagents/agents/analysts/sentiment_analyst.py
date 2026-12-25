@@ -29,10 +29,9 @@ turn 0. The LLM produces the sentiment report in a single invocation.
 See: https://github.com/TauricResearch/TradingAgents/issues/557
 """
 
-from datetime import datetime, timedelta
-
 from langchain_core.messages import AIMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from mtd_shared.dates import seven_days_back
 
 from tradingagents.agents.schemas import SentimentReport, render_sentiment_report
 from tradingagents.agents.utils.agent_utils import (
@@ -51,7 +50,7 @@ from .sentiment_context import render_sentiment_context
 
 
 def _seven_days_back(trade_date: str) -> str:
-    return (datetime.strptime(trade_date, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
+    return seven_days_back(trade_date)
 
 def create_sentiment_analyst(llm):
     """Create a sentiment analyst node for the trading graph.

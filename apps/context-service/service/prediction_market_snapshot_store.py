@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 from typing import Any
+
+from mtd_shared.atomic_io import fsync_directory as _fsync_directory
 
 from . import db
 from .config import get_settings
@@ -45,14 +47,6 @@ def load_latest_snapshot(topic: str, through_date_et: str) -> dict[str, Any] | N
         if isinstance(payload, dict):
             return payload
     return None
-
-
-def _fsync_directory(directory: Path) -> None:
-    descriptor = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def store_snapshot_file(envelope: dict[str, Any]) -> str:

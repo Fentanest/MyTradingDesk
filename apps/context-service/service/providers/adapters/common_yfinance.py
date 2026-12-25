@@ -8,57 +8,27 @@ Reddit처럼 상태·Retry-After 의미가 다른 백오프는 합치지 않는�
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any, Callable
 
+from mtd_shared.yfinance_utils import safe_float, safe_int
+from mtd_shared.yfinance_utils import yf_retry as _yf_retry
 from yfinance.exceptions import YFRateLimitError
 
 logger = logging.getLogger(__name__)
 
 
-def safe_int(value: Any) -> int:
-    """Comma-tolerant number to int; missing/invalid values become zero."""
-    if value is None:
-        return 0
-    try:
-        text = str(value).replace(",", "").strip()
-        if not text:
-            return 0
-        return int(float(text))
-    except Exception:
-        return 0
-
-
-def safe_float(value: Any) -> float:
-    """Comma-tolerant number to float; missing/invalid values become zero."""
-    if value is None:
-        return 0.0
-    try:
-        text = str(value).replace(",", "").strip()
-        if not text:
-            return 0.0
-        return float(text)
-    except Exception:
-        return 0.0
-
-
 def yf_retry(func: Callable[[], Any], max_retries: int = 3, base_delay: float = 2.0) -> Any:
-    for attempt in range(max_retries + 1):
-        try:
-            return func()
-        except YFRateLimitError:
-            if attempt >= max_retries:
-                raise
-            delay = base_delay * (2**attempt)
-            logger.warning(
-                "Yahoo Finance rate limited, retrying in %.0fs (attempt %s/%s)",
-                delay,
-                attempt + 1,
-                max_retries,
-            )
-            time.sleep(delay)
+    return _yf_retry(
+        func,
+        max_retries=max_retries,
+        base_delay=base_delay,
+        sleep_fn=time.sleep,
+        is_rate_limit_fn=lambda exc: isinstance(exc, YFRateLimitError),
+        logger=logger,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -134,3 +104,12 @@ def extract_article_data(article: dict[str, Any]) -> dict[str, Any]:
         "link": article.get("link", ""),
         "pub_date": None,
     }
+
+
+__all__ = [
+    "extract_article_data",
+    "render_published_at",
+    "safe_float",
+    "safe_int",
+    "yf_retry",
+]

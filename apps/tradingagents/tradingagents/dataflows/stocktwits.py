@@ -17,9 +17,9 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from mtd_shared.dates import filter_window
 from mtd_shared.us_stocktwits_core import (
     StocktwitsHTTPError,
-    filter_stocktwits_messages_window,
     format_stocktwits_fetch_error,
     render_stocktwits_messages,
     stocktwits_message_body,
@@ -60,11 +60,11 @@ def _body(message) -> str:
 
 def _within_window(messages, start_date, end_date):
     """Trim messages to the requested half-open analysis date window."""
-    return filter_stocktwits_messages_window(
+    return filter_window(
         messages,
         start_date,
         end_date,
-        created_at=_created_at,
+        published_at=_created_at,
     )
 
 
