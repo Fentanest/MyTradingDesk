@@ -577,11 +577,10 @@ func (b *RedisBus) AttachWriterAuthority(authority *WriterAuthority) {
 
 // NewRedisBus connects to Redis from a redis:// URL.
 func NewRedisBus(url string) (*RedisBus, error) {
-	opt, err := redis.ParseURL(url)
+	rdb, err := marketdata.NewRedisClientFromURL(url)
 	if err != nil {
 		return nil, err
 	}
-	rdb := redis.NewClient(opt)
 	observations := newObservationStore()
 	return &RedisBus{
 		rdb:          rdb,

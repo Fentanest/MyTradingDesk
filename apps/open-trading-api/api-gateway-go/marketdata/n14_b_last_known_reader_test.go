@@ -61,7 +61,7 @@ func TestLastKnownBatchKeepsOneGenerationAndSeesCompletedWrite(t *testing.T) {
 		t.Fatal(first, err)
 	}
 	// Tripwire on the private validated generation: unchanged files must not be decoded again.
-	key := n14BReaderRecord("krx", "71000").key()
+	key := n14BReaderRecord("krx", "71000").Key()
 	cached := reader.records[key]
 	cached.OriginalMarket = "cached-tripwire"
 	reader.records[key] = cached

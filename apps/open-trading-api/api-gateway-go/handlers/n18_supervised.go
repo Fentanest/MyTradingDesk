@@ -4,10 +4,10 @@ package handlers
 // Remote egress preparation freezes credentials before approval. General order
 // routes never consult this controller, so no global armed state exists.
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
 	"github.com/gofiber/fiber/v2"
 	"net/http"
 	"os"
@@ -42,12 +42,12 @@ func ConfigureN18(d *Deps) {
 	if path == "" {
 		path = "/run/secrets/ls_coordinator_api_gateway"
 	}
-	key, e := os.ReadFile(path)
-	if e != nil || len(bytes.TrimSpace(key)) < 32 {
+	key, e := hmacauth.LoadSecretFile(path)
+	if e != nil {
 		c.failure = "internal_auth_unavailable"
 		return
 	}
-	c.key = bytes.TrimSpace(key)
+	c.key = key
 	clock := orderguard.NewClock()
 	c.issuer, e = orderguard.NewIssuer(orderguard.DefaultPolicy(), clock)
 	if e != nil {

@@ -7,7 +7,6 @@ package portfolio
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 )
 
 var generationIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -291,11 +291,11 @@ func NewGenerationID(now time.Time, keyFingerprint string) (string, error) {
 	if _, err := hex.DecodeString(hexPart[:8]); err != nil {
 		return "", errors.New("invalid key fingerprint for generation id")
 	}
-	nonce := make([]byte, 4)
-	if _, err := rand.Read(nonce); err != nil {
+	nonce, err := randid.Hex(4)
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("gen-%s-%s-%s", now.UTC().Format("20060102T150405Z"), hex.EncodeToString(nonce), strings.ToLower(hexPart[:8])), nil
+	return fmt.Sprintf("gen-%s-%s-%s", now.UTC().Format("20060102T150405Z"), nonce, strings.ToLower(hexPart[:8])), nil
 }
 
 // AcquireRuntimeLockShared lets the running gateway hold a shared lock for its

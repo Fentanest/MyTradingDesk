@@ -15,6 +15,7 @@ import (
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -479,11 +480,11 @@ func stopLedgerAt(root string) stopLedger {
 		return stopLedger{}
 	}
 	root = filepath.Join(root, "order-reconcile")
-	if os.MkdirAll(root, 0700) != nil {
+	if fsutil.EnsurePrivateDir(root, 0o700) != nil {
 		return stopLedger{}
 	}
 	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		return stopLedger{}
 	}
 	return stopLedger{root: root}

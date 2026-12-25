@@ -4,27 +4,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 var safeCodePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 type HTTPError struct {
-	operation string
-	status    int
-	code      string
+	httperr.UpstreamStatusError
+	code string
 }
 
 func NewHTTPError(operation string, status int, payload []byte) *HTTPError {
-	return &HTTPError{operation: operation, status: status, code: ResponseCode(payload)}
+	return &HTTPError{
+		UpstreamStatusError: httperr.UpstreamStatusError{Op: operation, StatusCode: status},
+		code:                ResponseCode(payload),
+	}
 }
 
-func (e *HTTPError) StatusCode() int { return e.status }
+func (e *HTTPError) StatusCode() int { return e.UpstreamStatusError.StatusCode }
 
 func (e *HTTPError) Error() string {
 	if e.code != "" {
-		return fmt.Sprintf("%s: status=%d code=%s", e.operation, e.status, e.code)
+		return fmt.Sprintf("%s: status=%d code=%s", e.UpstreamStatusError.Op, e.UpstreamStatusError.StatusCode, e.code)
 	}
-	return fmt.Sprintf("%s: status=%d", e.operation, e.status)
+	return fmt.Sprintf("%s: status=%d", e.UpstreamStatusError.Op, e.UpstreamStatusError.StatusCode)
 }
 
 func ResponseCode(payload []byte) string {

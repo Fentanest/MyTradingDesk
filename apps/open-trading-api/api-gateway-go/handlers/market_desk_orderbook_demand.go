@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -89,12 +88,11 @@ func deskStreamLease(c *fiber.Ctx, route realtimeRead, orderbook, internal bool)
 	if market != "kr" && market != "us" {
 		return nil
 	}
-	var stream [16]byte
-	if _, err := rand.Read(stream[:]); err != nil {
+	id, err := randid.Hex(16)
+	if err != nil {
 		log.Printf("desk stream ID generation failed: %v", err)
 		return nil
 	}
-	id := hex.EncodeToString(stream[:])
 	if tab == "" {
 		tab = id
 	}

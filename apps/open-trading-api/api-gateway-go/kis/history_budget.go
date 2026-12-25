@@ -15,6 +15,7 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/retryutil"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 )
 
@@ -176,14 +177,7 @@ func (p *historyBudget) nextAt() time.Time {
 }
 
 func waitCollection(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return retryutil.SleepContext(ctx, delay)
 }
 
 // errResend is returned by a connection that would carry a second physical

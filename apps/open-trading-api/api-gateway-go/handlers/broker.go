@@ -348,7 +348,7 @@ func finishOrderExecute(
 			c.Set(fiber.HeaderContentType, res.ContentType)
 		}
 		if statusCode >= fiber.StatusBadRequest {
-			preserveBrokerError(c)
+			c.Locals(preserveBrokerErrorLocal, true)
 		}
 		return c.Status(statusCode).Send(res.Raw)
 	}
@@ -423,7 +423,7 @@ func finishOrderCancel(
 			c.Set(fiber.HeaderContentType, res.ContentType)
 		}
 		if statusCode >= fiber.StatusBadRequest {
-			preserveBrokerError(c)
+			c.Locals(preserveBrokerErrorLocal, true)
 		}
 		return c.Status(statusCode).Send(res.Raw)
 	}

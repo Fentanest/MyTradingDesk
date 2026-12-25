@@ -15,6 +15,7 @@ import (
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -96,14 +97,16 @@ func readInputRecord(path string) (*orderInputRecord, bool, error) {
 	if e != nil || !os.SameFile(before, after) {
 		return nil, true, errors.New("replay evidence changed")
 	}
-	var r orderInputRecord
-	decoder := json.NewDecoder(f)
-	decoder.DisallowUnknownFields()
-	if e = decoder.Decode(&r); e != nil {
+	raw, e := io.ReadAll(io.LimitReader(f, before.Size()+1))
+	if e != nil {
 		return nil, true, e
 	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return nil, true, errors.New("replay evidence trailing data")
+	var r orderInputRecord
+	if e = jsonx.DecodeStrict(raw, &r); e != nil {
+		if errors.Is(e, jsonx.ErrTrailingData) {
+			return nil, true, errors.New("replay evidence trailing data")
+		}
+		return nil, true, e
 	}
 	return &r, true, nil
 }
@@ -225,10 +228,10 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		control.halted.Store(true)
 	} else {
 		control.root = filepath.Join(d.DataRoot, "order-input-replay")
-		if os.MkdirAll(control.root, 0700) != nil {
+		if fsutil.EnsurePrivateDir(control.root, 0o700) != nil {
 			control.halted.Store(true)
 		}
-		if info, e := os.Lstat(control.root); e != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		if info, e := os.Lstat(control.root); e != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 			control.halted.Store(true)
 		}
 		if _, e := os.Stat(filepath.Join(control.root, "HALTED")); e == nil {

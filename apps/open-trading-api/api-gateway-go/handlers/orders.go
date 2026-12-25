@@ -198,7 +198,7 @@ func handleDomesticOrderExecute(c *fiber.Ctx, d *Deps) error {
 			c.Set(fiber.HeaderContentType, contentType)
 		}
 		if statusCode >= fiber.StatusBadRequest {
-			preserveBrokerError(c)
+			c.Locals(preserveBrokerErrorLocal, true)
 		}
 		return c.Status(statusCode).Send(respBody)
 	}
@@ -327,7 +327,7 @@ func handleDomesticOrderCancel(c *fiber.Ctx, d *Deps) error {
 			c.Set(fiber.HeaderContentType, contentType)
 		}
 		if statusCode >= fiber.StatusBadRequest {
-			preserveBrokerError(c)
+			c.Locals(preserveBrokerErrorLocal, true)
 		}
 		return c.Status(statusCode).Send(respBody)
 	}

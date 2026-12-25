@@ -32,6 +32,7 @@ import (
 	"time"
 
 	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
@@ -755,10 +756,7 @@ func optionalPortfolioDate(value any) (*string, bool) {
 }
 
 func optionalStringValue(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
+	return wireutil.StringValue(value)
 }
 
 func portfolioKISUSDCash(raw map[string]any) (float64, bool) {

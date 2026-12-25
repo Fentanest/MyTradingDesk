@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 )
 
 const (
@@ -164,9 +165,7 @@ func (store *Store) loadOrCreateFingerprint() error {
 		return err
 	}
 	var metadata keyFingerprintMetadata
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&metadata); err != nil {
+	if err := jsonx.DecodeStrict(payload, &metadata); err != nil {
 		return fmt.Errorf("pricing key fingerprint metadata: %w", err)
 	}
 	if !strings.HasPrefix(metadata.Fingerprint, "sha256:") && len(metadata.Fingerprint) == 64 {
@@ -584,9 +583,7 @@ func (store *Store) readUnlocked(accountRef string) (Overlay, error) {
 		return Overlay{}, err
 	}
 	var overlay Overlay
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&overlay); err != nil {
+	if err := jsonx.DecodeStrict(payload, &overlay); err != nil {
 		return Overlay{}, fmt.Errorf("pricing overlay decode: %w", err)
 	}
 	if overlay.SchemaVersion != SchemaVersion || overlay.AccountRef != accountRef || !accountRefPattern.MatchString(overlay.AccountRef) {
@@ -801,9 +798,7 @@ func PrepareGeneration(sourceRoot, candidateRoot string, mappings map[string]str
 				return err
 			}
 			var overlay Overlay
-			decoder := json.NewDecoder(bytes.NewReader(raw))
-			decoder.DisallowUnknownFields()
-			if decoder.Decode(&overlay) != nil || overlay.SchemaVersion != SchemaVersion || overlay.AccountRef != parts[0] {
+			if jsonx.DecodeStrict(raw, &overlay) != nil || overlay.SchemaVersion != SchemaVersion || overlay.AccountRef != parts[0] {
 				return fmt.Errorf("pricing overlay identity/schema mismatch")
 			}
 			overlay.AccountRef = newRef

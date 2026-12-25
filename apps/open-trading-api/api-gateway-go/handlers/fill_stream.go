@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"log"
@@ -29,8 +28,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
 	"github.com/gofiber/fiber/v2"
-
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
@@ -122,9 +121,7 @@ func FillStreamCanonical(method, path, rawQuery, timestamp string) string {
 
 // FillStreamSign 은 canonical 의 HMAC-SHA256 을 소문자 hex 로 돌려준다.
 func FillStreamSign(key []byte, method, path, rawQuery, timestamp string) string {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(FillStreamCanonical(method, path, rawQuery, timestamp)))
-	return hex.EncodeToString(mac.Sum(nil))
+	return hex.EncodeToString(hmacauth.ComputeMAC(key, []byte(FillStreamCanonical(method, path, rawQuery, timestamp))))
 }
 
 // verify 는 X-Fill-Timestamp(±60s)·X-Fill-Signature 를 검사한다. 어느 쪽이

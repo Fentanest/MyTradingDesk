@@ -12,14 +12,12 @@ package handlers
 // responses cannot be spliced into a weighted all-account summary.
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"sort"
@@ -28,7 +26,9 @@ import (
 	"time"
 
 	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 	"github.com/gofiber/fiber/v2"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
@@ -462,7 +462,7 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 	}
 	defer release()
 	var request projectionRequest
-	if e := decodeStrictJSON(c.Body(), &request); e != nil {
+	if e := jsonx.DecodeStrict(c.Body(), &request); e != nil {
 		return errJSON(c, 400, "projection request is invalid")
 	}
 	venue, ok := normalizeProjectionVenue(request.VenueAxis)
@@ -612,10 +612,10 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 				result.Projections = append(result.Projections, row)
 				continue
 			}
-			row.QuotedAt = formatOptionalProjectionTime(price.QuotedAt)
+			row.QuotedAt = wireutil.RFC3339NanoPtr(price.QuotedAt)
 			row.PriceDate = price.PriceDate
 			row.Source = price.Source
-			row.ObservedAt = formatOptionalProjectionTime(price.ObservedAt)
+			row.ObservedAt = wireutil.RFC3339NanoPtr(price.ObservedAt)
 			row.Axis = price.Axis
 			if basis == "display" {
 				row.PrevClose, row.DayChangeDirection, row.PrevCloseReason = projectionPreviousClose(ctx, deps, h, price.Axis, price, calculatedAt)
@@ -1041,14 +1041,6 @@ func marketLocationForProjection(market string) *time.Location {
 	return ussession.Location()
 }
 
-func formatOptionalProjectionTime(value time.Time) *string {
-	if value.IsZero() {
-		return nil
-	}
-	formatted := value.UTC().Format(time.RFC3339Nano)
-	return &formatted
-}
-
 // A display price is future when it is stamped after the moment the server read
 // it (readAt), or belongs to a later market date than calculatedAt: cost rows and
 // effective dates are resolved for calculatedAt's market date, so a later date
@@ -1099,7 +1091,7 @@ func mutatePricingSettings(c *fiber.Ctx, deps *Deps, target, action string) erro
 		return operatorError(c, fiber.StatusBadRequest, "invalid_pricing_target", "validation", "pricing target is invalid", false)
 	}
 	var body pricingMutationBody
-	if err := decodeStrictJSON(c.Body(), &body); err != nil {
+	if err := jsonx.DecodeStrict(c.Body(), &body); err != nil {
 		return operatorError(c, fiber.StatusBadRequest, "invalid_pricing_update", "validation", "pricing update is invalid", false)
 	}
 	cache, found := bundle.Refresh.Latest()
@@ -1162,21 +1154,6 @@ func mutatePricingSettings(c *fiber.Ctx, deps *Deps, target, action string) erro
 		"account_ref": accountRef, "overrides": overlay.Overrides, "pricing_profile": overlay.PricingProfile,
 		"pricing_revision": revision, "request_id": requestID, "deduplicated": false,
 	}))
-}
-
-func decodeStrictJSON(payload []byte, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err == nil {
-		return fmt.Errorf("multiple JSON values")
-	} else if err != io.EOF {
-		return err
-	}
-	return nil
 }
 
 func normalizeProjectionVenue(value string) (string, bool) {

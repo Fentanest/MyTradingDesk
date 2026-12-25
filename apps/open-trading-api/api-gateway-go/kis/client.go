@@ -28,6 +28,7 @@ import (
 	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 )
@@ -125,12 +126,14 @@ func (e *ReadError) Unwrap() error { return e.err }
 // retained only for safe classification; Error() keeps the established compact
 // text so existing callers and response messages do not change.
 type StatusError struct {
-	StatusCode int
-	RTCD       string
-	MsgCD      string
+	httperr.UpstreamStatusError
+	RTCD  string
+	MsgCD string
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("kis status %d", e.StatusCode) }
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("kis status %d", e.UpstreamStatusError.StatusCode)
+}
 
 func (c *Client) CallWithHeaders(
 	ctx context.Context,
@@ -470,9 +473,13 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return respBody, responseHeaders, &StatusError{
-				StatusCode: resp.StatusCode,
-				RTCD:       rtCD,
-				MsgCD:      strings.TrimSpace(extractMsgCD(respBody)),
+				UpstreamStatusError: httperr.UpstreamStatusError{
+					StatusCode: resp.StatusCode,
+					Body:       string(respBody),
+					Op:         "kis",
+				},
+				RTCD:  rtCD,
+				MsgCD: strings.TrimSpace(extractMsgCD(respBody)),
 			}
 		}
 		if providerErr != nil {

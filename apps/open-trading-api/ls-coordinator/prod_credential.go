@@ -2,8 +2,6 @@ package main
 
 // WTS owns one PROD credential, its health and checked send boundary.
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 )
 
 // loadProdCredential reads the PROD pair from owner files ls-prod-app/ls-prod-sec
@@ -78,8 +78,7 @@ func readOwnerCredentialFile(path string) (string, bool, error) {
 }
 
 func keyFingerprint(app string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(app)))
-	return hex.EncodeToString(sum[:])[:32]
+	return hashutil.SHA256String(strings.TrimSpace(app))[:32]
 }
 
 type prodCredential struct {

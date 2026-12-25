@@ -406,17 +406,31 @@ type Client struct {
 	rdb *redis.Client
 }
 
+// NewRedisClientFromURL parses a redis:// URL and constructs a Redis client.
+func NewRedisClientFromURL(url string) (*redis.Client, error) {
+	opt, err := redis.ParseURL(url)
+	if err != nil {
+		return nil, err
+	}
+	return redis.NewClient(opt), nil
+}
+
+// NewRedisClientFromOptions constructs a Redis client from options.
+func NewRedisClientFromOptions(options *redis.Options) *redis.Client {
+	return redis.NewClient(options)
+}
+
 // New builds a client from a redis URL (redis://host:port/db). Returns nil,nil
 // when url is empty so callers can treat the bus as optional.
 func New(url string) (*Client, error) {
 	if strings.TrimSpace(url) == "" {
 		return nil, nil
 	}
-	opt, err := redis.ParseURL(url)
+	rdb, err := NewRedisClientFromURL(url)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{rdb: redis.NewClient(opt)}, nil
+	return &Client{rdb: rdb}, nil
 }
 
 func (c *Client) Ping(ctx context.Context) error {

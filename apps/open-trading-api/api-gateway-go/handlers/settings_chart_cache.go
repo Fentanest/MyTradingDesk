@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -61,7 +62,7 @@ func loadChartCachePolicy(path string) (chartCachePolicy, error) {
 		return chartCachePolicy{ReleasePolicy: "close_only"}, nil
 	}
 	if err == nil {
-		err = decodeStrictJSON(body, &policy)
+		err = jsonx.DecodeStrict(body, &policy)
 		if err == nil && !policy.valid() {
 			err = errors.New("invalid saved chart cache policy")
 		}
@@ -133,7 +134,7 @@ func patchChartCacheSettings(d *Deps, path string) fiber.Handler {
 			IdempotencyKey string `json:"idempotency_key"`
 			ChallengeID    string `json:"challenge_id"`
 		}
-		if err := decodeStrictJSON(c.Body(), &body); err != nil || !body.chartCachePolicy.valid() {
+		if err := jsonx.DecodeStrict(c.Body(), &body); err != nil || !body.chartCachePolicy.valid() {
 			return errJSON(c, fiber.StatusBadRequest, "invalid chart cache policy")
 		}
 		binding := OperatorBinding{
@@ -227,7 +228,7 @@ func chartCacheView(d *Deps, operation string) fiber.Handler {
 				Adjusted *bool `json:"adjusted"`
 			} `json:"keys"`
 		}
-		if err := decodeStrictJSON(c.Body(), &body); err != nil || !chartViewID.MatchString(body.ViewID) ||
+		if err := jsonx.DecodeStrict(c.Body(), &body); err != nil || !chartViewID.MatchString(body.ViewID) ||
 			body.Generation == nil || (operation == "attach") != (body.Keys != nil) {
 			return errJSON(c, fiber.StatusBadRequest, "invalid chart cache view")
 		}

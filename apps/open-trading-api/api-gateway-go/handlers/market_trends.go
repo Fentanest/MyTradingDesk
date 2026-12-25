@@ -18,6 +18,7 @@ import (
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sanitize"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 
@@ -1099,12 +1100,7 @@ func convertToTimezone(now time.Time, timezone string) time.Time {
 // 분기 자체가 불필요하다 — 되살리지 말 것.
 
 func sanitizeTrendPathSegment(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return "default"
-	}
-	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "..", "_")
-	return replacer.Replace(trimmed)
+	return sanitize.TrendPathSegment(value)
 }
 
 func writeJSONAtomically(path string, payload any) error {

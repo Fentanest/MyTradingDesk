@@ -16,6 +16,7 @@ import (
 	"time"
 
 	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
@@ -64,9 +65,7 @@ func CandleBatchPolicyFromEnv() *CandleBatchPolicy {
 		return nil
 	}
 	var policy CandleBatchPolicy
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&policy) != nil || !policy.valid() {
+	if jsonx.DecodeStrict([]byte(raw), &policy) != nil || !policy.valid() {
 		return nil
 	}
 	return &policy
@@ -138,9 +137,7 @@ func marketRedisCandleBatch(d *Deps) fiber.Handler {
 			return errJSON(c, fiber.StatusBadRequest, "invalid batch JSON: "+err.Error())
 		}
 		var request candleBatchRequest
-		decoder := json.NewDecoder(bytes.NewReader(body))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil {
+		if err := jsonx.DecodeStrict(body, &request); err != nil {
 			return errJSON(c, fiber.StatusBadRequest, "invalid batch request")
 		}
 		codes, invalid, err := validateCandleBatchRequest(request, policy)

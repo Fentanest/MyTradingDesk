@@ -17,6 +17,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 // The market-data transport ledger rotates by traffic volume. Order idempotency
@@ -149,10 +150,10 @@ func (j *orderJournal) append(event orderJournalEvent) (err error) {
 	}()
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(j.path), 0o750); err != nil {
+	if err := fsutil.EnsurePrivateDir(filepath.Dir(j.path), 0o750); err != nil {
 		return err
 	}
-	if info, err := os.Lstat(j.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if err := fsutil.RejectSymlink(j.path); errors.Is(err, fsutil.ErrSymlink) {
 		return errors.New("order dedupe journal must not be a symlink")
 	}
 	body, err := json.Marshal(event)
@@ -227,8 +228,8 @@ func (j *orderJournal) readLatestLocked() (map[string]orderJournalEvent, error) 
 func (j *orderJournal) restore(contracts map[string]trContract) (map[string]dedupeEntry, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if info, err := os.Lstat(j.path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
+	if _, err := os.Lstat(j.path); err == nil {
+		if fsutil.RejectSymlink(j.path) != nil {
 			return nil, errors.New("order dedupe journal must not be a symlink")
 		}
 		if err := os.Chmod(j.path, 0o640); err != nil {

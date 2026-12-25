@@ -7,11 +7,13 @@ package handlers
 // guessing ordinary hours, and promoting a member-number echo, were rejected.
 import (
 	"encoding/json"
-	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
@@ -71,12 +73,7 @@ func venueOpen(v orderVenueState) bool {
 	return false
 }
 func containsVenue(venues []string, venue string) bool {
-	for _, v := range venues {
-		if v == venue {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(venues, venue)
 }
 
 func (a *OrderAuthority) Capability(provider, profile, market, code, action, intent string) OrderCapability {
@@ -461,11 +458,11 @@ func domesticReservationGuard(d *Deps) fiber.Handler {
 }
 
 func orderContentHash(value any) string {
-	raw, err := json.Marshal(value)
+	digest, err := hashutil.SHA256JSON(value)
 	if err != nil {
 		return ""
 	}
-	return calendarHash(raw)
+	return digest
 }
 
 func hasOrderVenue(raw map[string]any) bool {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -25,11 +27,7 @@ type SessionVenueProjection struct {
 	Reason           string         `json:"reason,omitempty"`
 	OfficialSchedule officialObject `json:"official_schedule,omitempty"`
 }
-type AuctionWindow struct {
-	Phase string    `json:"phase"`
-	Start time.Time `json:"start"`
-	End   time.Time `json:"end"`
-}
+type AuctionWindow = marketdata.AuctionWindow
 
 type MarketSessionProjection struct {
 	AuctionWindows       map[string][]AuctionWindow        `json:"auction_windows,omitempty"`
@@ -72,11 +70,11 @@ type sessionDeclaration struct {
 }
 
 func calendarProjectionDigest(value any) string {
-	raw, err := json.Marshal(value)
+	digest, err := hashutil.SHA256JSON(value)
 	if err != nil {
 		return ""
 	}
-	return calendarHash(raw)
+	return digest
 }
 func confirmationScopeAt(now time.Time, zone *time.Location, boundary int) string {
 	n := now.In(zone)

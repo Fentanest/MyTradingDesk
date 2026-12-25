@@ -21,6 +21,7 @@ import (
 	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
 const (
@@ -33,24 +34,7 @@ const (
 	lastKnownFlushEvery   = time.Second
 )
 
-type lastKnownRecord struct {
-	SchemaVersion  string            `json:"schema_version"`
-	AssetKind      string            `json:"asset_kind"`
-	Market         string            `json:"market"`
-	Symbol         string            `json:"symbol"`
-	QuoteAxis      string            `json:"quote_axis"`
-	RecordKind     string            `json:"record_kind"`
-	OriginalMarket string            `json:"original_market"`
-	PriceDate      string            `json:"price_date"`
-	QuotedAt       *string           `json:"quoted_at"`
-	ObservedAt     string            `json:"observed_at"`
-	DurableAt      string            `json:"durable_at"`
-	Payload        map[string]string `json:"payload"`
-}
-
-func (r lastKnownRecord) key() string {
-	return strings.Join([]string{r.AssetKind, r.Market, r.Symbol, r.QuoteAxis, r.RecordKind}, "\x00")
-}
+type lastKnownRecord = marketdata.LastKnownRecord
 
 type LastKnownWriter struct {
 	root        string
@@ -73,10 +57,12 @@ func OpenLastKnownWriter(root string) (*LastKnownWriter, error) {
 	if root == "." || root == "" {
 		return nil, errors.New("last-known quote directory is required")
 	}
-	if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if err := fsutil.RejectSymlink(root); errors.Is(err, fsutil.ErrSymlink) {
 		return nil, errors.New("last-known quote directory must not be a symlink")
+	} else if err != nil {
+		return nil, err
 	}
-	if err := os.MkdirAll(root, 0o750); err != nil {
+	if err := fsutil.EnsurePrivateDir(root, 0o750); err != nil {
 		return nil, err
 	}
 	w := &LastKnownWriter{root: root, now: time.Now, lastRun: time.Now(), latest: map[string]lastKnownRecord{}, dirty: map[string]lastKnownRecord{}, stop: make(chan struct{}), done: make(chan struct{})}
@@ -106,11 +92,11 @@ func (w *LastKnownWriter) Observe(snap map[string]string) error {
 		if err != nil || len(raw)+1 > lastKnownMaxRecord {
 			return errors.New("last-known quote record exceeds 4 KiB")
 		}
-		key := record.key()
-		if old, ok := w.dirty[key]; ok && !lastKnownRecordAfter(record, old) {
+		key := record.Key()
+		if old, ok := w.dirty[key]; ok && !marketdata.LastKnownRecordAfter(record, old) {
 			continue
 		}
-		if old, ok := w.latest[key]; ok && !lastKnownRecordAfter(record, old) {
+		if old, ok := w.latest[key]; ok && !marketdata.LastKnownRecordAfter(record, old) {
 			continue
 		}
 		if _, exists := w.latest[key]; !exists {
@@ -130,26 +116,6 @@ func (w *LastKnownWriter) Observe(snap map[string]string) error {
 		w.dirty[key], w.dirtyBytes = record, projected
 	}
 	return nil
-}
-
-func lastKnownRecordAfter(candidate, current lastKnownRecord) bool {
-	if candidate.QuotedAt != nil && current.QuotedAt != nil {
-		candidateTime, candidateErr := time.Parse(time.RFC3339Nano, *candidate.QuotedAt)
-		currentTime, currentErr := time.Parse(time.RFC3339Nano, *current.QuotedAt)
-		if candidateErr == nil && currentErr == nil {
-			return !candidateTime.Before(currentTime)
-		}
-	}
-	if candidate.PriceDate != current.PriceDate {
-		return candidate.PriceDate > current.PriceDate
-	}
-	if candidate.QuotedAt != nil && current.QuotedAt == nil {
-		return true
-	}
-	if candidate.QuotedAt == nil && current.QuotedAt != nil {
-		return false
-	}
-	return true
 }
 
 func (w *LastKnownWriter) run() {
@@ -295,7 +261,7 @@ func (w *LastKnownWriter) compact() error {
 		records = append(records, record)
 	}
 	w.mu.Unlock()
-	sort.Slice(records, func(i, j int) bool { return records[i].key() < records[j].key() })
+	sort.Slice(records, func(i, j int) bool { return records[i].Key() < records[j].Key() })
 	var raw []byte
 	for _, record := range records {
 		line, marshalErr := json.Marshal(record)
@@ -329,7 +295,7 @@ func (w *LastKnownWriter) compact() error {
 func (w *LastKnownWriter) restore() error {
 	for _, name := range []string{"checkpoint.jsonl", "journal.jsonl"} {
 		err := readLastKnownFile(filepath.Join(w.root, name), func(record lastKnownRecord) error {
-			w.latest[record.key()] = record
+			w.latest[record.Key()] = record
 			if len(w.latest) > lastKnownMaxKeys {
 				return errors.New("key cap exceeded")
 			}
@@ -347,7 +313,7 @@ func readLastKnownFile(path string, accept func(lastKnownRecord) error) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+	if !info.Mode().IsRegular() || fsutil.RejectSymlink(path) != nil {
 		return errors.New("store file is not regular")
 	}
 	file, err := os.Open(path)
@@ -404,7 +370,7 @@ func validLastKnownRecord(r lastKnownRecord) bool {
 }
 
 func openRegularAppend(path string) (*os.File, error) {
-	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
+	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || fsutil.RejectSymlink(path) != nil) {
 		return nil, errors.New("store file is not regular")
 	}
 	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640)

@@ -13,7 +13,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,8 +30,11 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hmacauth"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/lsproto"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sliceutil"
 )
 
 const brokerHTTPTimeout = 25 * time.Second
@@ -189,15 +191,11 @@ func loadCallerAuthSecrets(spec string) (map[string][]byte, error) {
 		if _, exists := secrets[principal]; exists {
 			return nil, fmt.Errorf("duplicate LS caller auth principal %q", principal)
 		}
-		value, err := os.ReadFile(strings.TrimSpace(parts[1]))
+		secret, err := hmacauth.LoadSecretFile(strings.TrimSpace(parts[1]))
 		if err != nil {
 			return nil, fmt.Errorf("read LS caller auth principal %s: %w", principal, err)
 		}
-		value = bytes.TrimSpace(value)
-		if len(value) < 32 {
-			return nil, fmt.Errorf("LS caller auth principal %s has a short secret", principal)
-		}
-		secrets[principal] = value
+		secrets[principal] = secret
 	}
 	if len(secrets) == 0 {
 		return nil, errors.New("LS caller auth map is empty")
@@ -432,13 +430,7 @@ func (e *Egress) Authenticate(body []byte, signature, caller string) bool {
 	if !ok {
 		return false
 	}
-	provided, err := hex.DecodeString(strings.TrimSpace(signature))
-	if err != nil {
-		return false
-	}
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write(body)
-	return hmac.Equal(mac.Sum(nil), provided)
+	return hmacauth.VerifyHex(secret, body, signature)
 }
 
 func validateExecuteRequest(req ExecuteRequest, contract trContract) error {
@@ -517,10 +509,7 @@ func (e *Egress) nowUTC() time.Time {
 }
 
 func sameExecutionWindow(left, right *ExecutionWindow) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
+	return sliceutil.PtrEqual(left, right)
 }
 
 var repairTRAllowlist = map[string]map[string]struct{}{
@@ -606,17 +595,13 @@ func classifyLSRead(status int, payload []byte, transportErr error) string {
 	var envelope struct {
 		Code string `json:"rsp_cd"`
 	}
-	if json.Unmarshal(payload, &envelope) == nil && envelope.Code != "" && !lsSuccessResponseCode(envelope.Code) {
+	if json.Unmarshal(payload, &envelope) == nil && envelope.Code != "" && !lsproto.ResponseCodeOK(envelope.Code) {
 		return "broker_rejected"
 	}
 	return "success"
 }
 
 func lsInvalidToken(payload []byte) bool { return orderguard.LSResponseCode(payload) == "IGW00121" }
-
-// LS uses endpoint-specific completion codes. In particular, domestic order
-// acceptance and cancellation are not represented by the read-only 00136 code.
-func lsSuccessResponseCode(code string) bool { return orderguard.LSSuccessResponseCode(code) }
 
 const (
 	orderTerminalProjectionVersion = 1

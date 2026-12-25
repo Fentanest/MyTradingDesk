@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 )
 
 // The public writer receipt is evidence about N17 decisions, not a second
@@ -985,8 +984,7 @@ func (p *n17ReceiptPublisher) atomicReplace(name string, raw []byte, prefix stri
 }
 
 func receiptDigest(raw []byte) string {
-	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:])
+	return hashutil.SHA256Hex(raw)
 }
 
 func (p *n17ReceiptPublisher) envelopeFor(body []byte, now time.Time) n17ReceiptEnvelope {

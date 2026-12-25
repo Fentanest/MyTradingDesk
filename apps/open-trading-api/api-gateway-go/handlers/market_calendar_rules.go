@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 )
 
 // Rust's serde_json::Value uses sorted keys and a trailing newline here;
@@ -196,13 +198,5 @@ func (s *MarketCalendarService) readKRXRuleGeneration() (*krxRuleGeneration, err
 }
 
 func validCalendarHash(hash string) bool {
-	if len(hash) != 64 {
-		return false
-	}
-	for _, b := range []byte(hash) {
-		if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') {
-			return false
-		}
-	}
-	return true
+	return hashutil.IsValidSHA256Hex(hash)
 }

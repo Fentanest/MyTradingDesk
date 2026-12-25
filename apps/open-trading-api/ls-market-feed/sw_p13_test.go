@@ -175,7 +175,7 @@ func TestSWP13KISLastValueSurvivesCloseMidnightAndFailedReceive(t *testing.T) {
 			t.Fatal(err)
 		}
 		restored.now = func() time.Time { return tradingDay.Add(time.Duration(hour) * time.Hour) }
-		record := restored.latest[saved.key()]
+		record := restored.latest[saved.Key()]
 		if record.PriceDate != saved.PriceDate || record.ObservedAt != saved.ObservedAt ||
 			record.Payload["price"] != "320000" || record.QuoteAxis != "unified" {
 			t.Fatalf("last value changed after close/date rollover: %+v", record)

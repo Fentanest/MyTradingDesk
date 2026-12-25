@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -19,6 +20,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/jsonx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/sliceutil"
 )
 
 const SchemaVersion = 1
@@ -153,14 +157,19 @@ func LoadFile(path string) (*Contract, error) {
 }
 
 func Load(reader io.Reader) (*Contract, error) {
-	decoder := json.NewDecoder(reader)
-	decoder.DisallowUnknownFields()
-	var contract Contract
-	if err := decoder.Decode(&contract); err != nil {
-		return nil, fmt.Errorf("pricing contract decode: %w", err)
-	}
-	if err := ensureJSONEOF(decoder); err != nil {
+	raw, err := io.ReadAll(reader)
+	if err != nil {
 		return nil, err
+	}
+	var contract Contract
+	if err := jsonx.DecodeStrict(raw, &contract); err != nil {
+		if errors.Is(err, jsonx.ErrTrailingData) {
+			if err.Error() == "multiple JSON values" {
+				return nil, fmt.Errorf("pricing contract contains multiple JSON values")
+			}
+			return nil, fmt.Errorf("pricing contract trailing data: %w", err)
+		}
+		return nil, fmt.Errorf("pricing contract decode: %w", err)
 	}
 	if err := contract.validate(); err != nil {
 		return nil, err
@@ -173,17 +182,6 @@ func Load(reader io.Reader) (*Contract, error) {
 	contract.canonical = canonical
 	contract.revision = hex.EncodeToString(digest[:])
 	return &contract, nil
-}
-
-func ensureJSONEOF(decoder *json.Decoder) error {
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("pricing contract contains multiple JSON values")
-		}
-		return fmt.Errorf("pricing contract trailing data: %w", err)
-	}
-	return nil
 }
 
 func (contract *Contract) Revision() string { return contract.revision }
@@ -502,16 +500,7 @@ func validateDescriptorOverlaps(rows []BrokerCostSourceRow) error {
 }
 
 func intersects(left, right []string) bool {
-	set := make(map[string]struct{}, len(left))
-	for _, value := range left {
-		set[value] = struct{}{}
-	}
-	for _, value := range right {
-		if _, ok := set[value]; ok {
-			return true
-		}
-	}
-	return false
+	return sliceutil.Intersects(left, right)
 }
 
 func canonicalContract(contract Contract) ([]byte, error) {

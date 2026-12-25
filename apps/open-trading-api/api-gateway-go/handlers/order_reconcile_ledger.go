@@ -7,8 +7,6 @@ package handlers
 // Nothing here sends an order or releases a lock automatically.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +22,8 @@ import (
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 )
 
 const (
@@ -260,11 +260,14 @@ func (s *OrderReconcileService) dir(parts ...string) string {
 func (s *OrderReconcileService) ensureDirs() error {
 	for _, name := range []string{"", "operations", "symbol-locks", "connection-halts", "audit"} {
 		path := s.dir(name)
-		if err := os.MkdirAll(path, 0700); err != nil {
+		if err := fsutil.EnsurePrivateDir(path, 0o700); err != nil {
+			if errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrNotDirectory) {
+				return errors.New("order reconcile directory permissions")
+			}
 			return err
 		}
 		info, err := os.Lstat(path)
-		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 			return errors.New("order reconcile directory permissions")
 		}
 	}
@@ -272,8 +275,7 @@ func (s *OrderReconcileService) ensureDirs() error {
 }
 
 func reconcileDigest(raw []byte) string {
-	h := sha256.Sum256(raw)
-	return hex.EncodeToString(h[:])
+	return hashutil.SHA256Hex(raw)
 }
 
 func (s *OrderReconcileService) atomicWrite(path string, raw []byte) error {
@@ -871,11 +873,6 @@ func loadReconcileContract() (reconcile.Contract, error) {
 
 // ReconcileContract exposes the loaded contract for tests and the runner.
 func ReconcileContract() (reconcile.Contract, error) { return loadReconcileContract() }
-
-func sha256Hex(raw []byte) string {
-	h := sha256.Sum256(raw)
-	return hex.EncodeToString(h[:])
-}
 
 func readBounded(path string) ([]byte, error) {
 	info, err := os.Lstat(path)

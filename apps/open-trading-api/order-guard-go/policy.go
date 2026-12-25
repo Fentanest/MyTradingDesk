@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -74,15 +75,7 @@ func ParsePolicy(raw []byte) Policy {
 	return p
 }
 func equalTokens(actual, expected []string) bool {
-	if len(actual) != len(expected) {
-		return false
-	}
-	for i := range actual {
-		if actual[i] != expected[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(actual, expected)
 }
 func LoadPolicy(path string) Policy {
 	raw, err := os.ReadFile(path)

@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
@@ -10,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -47,9 +46,8 @@ func ensureMutationTraceID(c *fiber.Ctx) string {
 }
 
 func generateMutationTraceID() string {
-	buf := make([]byte, 8)
-	if _, err := rand.Read(buf); err == nil {
-		return "mut-" + hex.EncodeToString(buf)
+	if id, err := randid.Prefixed("mut-", 8); err == nil {
+		return id
 	}
 	return fmt.Sprintf("mut-%d", time.Now().UnixNano())
 }

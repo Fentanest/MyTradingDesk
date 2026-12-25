@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/randid"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -138,12 +138,12 @@ const dailyU9Protocol = 2
 var dailyU9BootID = dailyU9NewBootID(rand.Reader)
 
 func dailyU9NewBootID(r io.Reader) string {
-	b := make([]byte, 16)
-	if _, err := io.ReadFull(r, b); err != nil {
+	id, err := randid.HexFrom(r, 16)
+	if err != nil {
 		log.Printf("after-hours display protocol off: boot id: %v", err)
 		return ""
 	}
-	return hex.EncodeToString(b)
+	return id
 }
 
 // dailyU9ResponseMeta marks a krx D daily-candles response, rows or not.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/wireutil"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
@@ -52,12 +53,6 @@ type AuctionDTO struct {
 	ExpectedBidQty *string `json:"expected_bid_qty"`
 }
 
-func auctionString(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
 func auctionDecimal(s string, nonnegative bool) *string {
 	if s == "" {
 		return nil
@@ -80,7 +75,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	out := AuctionDTO{SchemaVersion: 1, Symbol: code, Venue: venue, State: "unavailable"}
 	fail := func(state, reason string) AuctionDTO {
 		out.State = state
-		out.Reason = auctionString(reason)
+		out.Reason = wireutil.NonEmptyPtr(reason)
 		return out
 	}
 	if !enabled {
@@ -103,7 +98,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	if !calendarKnown {
 		out.CalendarDiagnostics = append(out.CalendarDiagnostics, "session_unknown")
 	}
-	out.CalendarState = auctionString(authority.State)
+	out.CalendarState = wireutil.NonEmptyPtr(authority.State)
 	var current *AuctionWindow
 	for _, w := range windows {
 		if !now.Before(w.Start) && now.Before(w.End) {
@@ -120,7 +115,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	if snap.Active == "" {
 		return fail("invalidated", "no_activation")
 	}
-	out.ActivationID = auctionString(snap.Active)
+	out.ActivationID = wireutil.NonEmptyPtr(snap.Active)
 	f := snap.Fields
 	if len(f) == 0 {
 		return fail("stale", "expired")
@@ -142,7 +137,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	default:
 		return fail("ended", "outside_auction")
 	}
-	out.Phase = auctionString(f["phase"])
+	out.Phase = wireutil.NonEmptyPtr(f["phase"])
 	if f["state"] != "available" {
 		switch f["state"] {
 		case "pending", "unconfirmed", "unavailable", "stale", "ended", "invalidated":
@@ -176,7 +171,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 		return fail("unavailable", "invalid_quantity")
 	}
 	out.State = "available"
-	out.SourceTime = auctionString(f["source_time"])
+	out.SourceTime = wireutil.NonEmptyPtr(f["source_time"])
 	out.RecvTs = &recv
 	out.ExpectedPrice = price
 	out.ExpectedVolume = volume
@@ -189,7 +184,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	out.ExpectedBidQty = auctionDecimal(f["expected_bid_qty"], true)
 	// Heartbeats may retain the hash, but cannot refresh the received value.
 	if now.Sub(time.UnixMilli(recv)) > marketdata.AuctionTTL {
-		out.State, out.Reason = "stale", auctionString("expired")
+		out.State, out.Reason = "stale", wireutil.NonEmptyPtr("expired")
 	}
 	// A known schedule describes display state, never deletes observed values.
 	if calendarKnown && current == nil {

@@ -37,7 +37,7 @@ func TestLastKnownTailDecodesOnlyAppendAndPreservesSnapshot(t *testing.T) {
 	r := NewLastKnownReader(root)
 	tailRead(t, r, "krx", "70000")
 	first, _ := r.ReadMany("equity", "kr", []string{"005930"}, []string{"krx"}, "trade")
-	key := n14BReaderRecord("krx", "").key()
+	key := n14BReaderRecord("krx", "").Key()
 	cached := r.records[key]
 	cached.OriginalMarket = "tail-only-tripwire"
 	r.records[key] = cached
