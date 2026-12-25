@@ -6,49 +6,52 @@ from typing import Any
 
 import yfinance as yf
 from langchain_core.messages import HumanMessage, RemoveMessage
+from mtd_shared.krx_ticks import krx_tick_size
+
+# Import tools from separate utility files
+from tradingagents.agents.utils.core_stock_tools import (
+    get_institutional_broker_flow,
+    get_official_exchange_snapshot,
+    get_official_krx_service_data,
+    get_options_chain_analysis,
+    get_realtime_quote_orderbook,
+    get_short_interest_data,
+    get_stock_data,
+    list_official_krx_services,
+)
+from tradingagents.agents.utils.fundamental_data_tools import (
+    get_balance_sheet,
+    get_broker_reports,
+    get_cashflow,
+    get_earnings_call_transcript,
+    get_fundamentals,
+    get_income_statement,
+    get_latest_periodic_report_body,
+    get_official_company_overview,
+    get_official_exchange_listing_info,
+    get_official_filing_body,
+    get_official_financial_statement_details,
+    get_official_note_sections,
+)
+from tradingagents.agents.utils.macro_data_tools import get_macro_indicators
+from tradingagents.agents.utils.market_data_validation_tools import (
+    get_verified_market_snapshot,
+)
+from tradingagents.agents.utils.news_data_tools import (
+    get_global_news,
+    get_insider_transactions,
+    get_korean_domestic_media,
+    get_korean_insider_activity,
+    get_korean_policy_feed,
+    get_news,
+    get_official_disclosures,
+)
+from tradingagents.agents.utils.prediction_markets_tools import get_prediction_markets
+from tradingagents.agents.utils.technical_indicators_tools import get_indicators
 from tradingagents.dataflows.market_profile import (
     infer_market_profile,
     normalize_market_profile,
 )
-
-# Import tools from separate utility files
-from tradingagents.agents.utils.core_stock_tools import (
-    get_stock_data,
-    get_official_exchange_snapshot,
-    list_official_krx_services,
-    get_official_krx_service_data,
-    get_options_chain_analysis,
-    get_realtime_quote_orderbook,
-    get_institutional_broker_flow,
-    get_short_interest_data,
-)
-from tradingagents.agents.utils.fundamental_data_tools import (
-    get_balance_sheet,
-    get_cashflow,
-    get_fundamentals,
-    get_income_statement,
-    get_official_company_overview,
-    get_official_exchange_listing_info,
-    get_official_financial_statement_details,
-    get_latest_periodic_report_body,
-    get_official_filing_body,
-    get_official_note_sections,
-    get_earnings_call_transcript,
-    get_broker_reports,
-)
-from tradingagents.agents.utils.macro_data_tools import get_macro_indicators
-from tradingagents.agents.utils.market_data_validation_tools import get_verified_market_snapshot
-from tradingagents.agents.utils.news_data_tools import (
-    get_global_news,
-    get_insider_transactions,
-    get_news,
-    get_official_disclosures,
-    get_korean_domestic_media,
-    get_korean_policy_feed,
-    get_korean_insider_activity,
-)
-from tradingagents.agents.utils.prediction_markets_tools import get_prediction_markets
-from tradingagents.agents.utils.technical_indicators_tools import get_indicators
 
 # Public surface: the data tools are imported here so agents and the graph
 # import them from one place, plus the instrument/language helpers defined below.
@@ -485,28 +488,16 @@ def extract_reference_price_from_market_report(
     return None
 
 
-def _krx_tick_size(price: float, ticker: str) -> int:
+def _krx_tick_size(price: float, ticker: str = "") -> int:
     """Return the KRX quotation tick for ``price`` (호가가격단위, 2023-01-25~).
 
-    KOSPI and KOSDAQ share the table up to 50,000원; above that KOSDAQ stays at
-    100원 while KOSPI keeps widening. Used only to tell a decision agent what
-    an *executable* price has to be rounded to — nothing here places an order.
+    KOSPI and KOSDAQ share one price-band table since 2023-01-25
+    (``mtd_shared.krx_ticks.krx_tick_size``). ``ticker`` is kept for caller
+    compatibility and does not alter the band. Used only to tell a decision
+    agent what an *executable* price has to be rounded to — nothing here
+    places an order.
     """
-    if price < 2_000:
-        return 1
-    if price < 5_000:
-        return 5
-    if price < 20_000:
-        return 10
-    if price < 50_000:
-        return 50
-    if (ticker or "").strip().upper().endswith(".KQ"):
-        return 100
-    if price < 200_000:
-        return 100
-    if price < 500_000:
-        return 500
-    return 1_000
+    return krx_tick_size(price)
 
 
 def build_price_unit_guardrail(

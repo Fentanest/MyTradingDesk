@@ -63,9 +63,14 @@ class TestKrxTickHint:
     def test_kospi_name_above_500k_gets_the_1000_won_tick(self, kr_guardrail):
         assert "KRX tick for this band (1,000원)" in kr_guardrail
 
-    def test_kosdaq_tick_caps_at_100_won(self):
-        guardrail = build_price_unit_guardrail(KQ_TICKER, "kr", 120_000.0)
-        assert "KRX tick for this band (100원)" in guardrail
+    def test_kosdaq_uses_the_unified_krx_tick_table(self):
+        for price, expected in (
+            (120_000.0, "100원"),
+            (250_000.0, "500원"),
+            (600_000.0, "1,000원"),
+        ):
+            guardrail = build_price_unit_guardrail(KQ_TICKER, "kr", price)
+            assert f"KRX tick for this band ({expected})" in guardrail
 
     def test_mid_priced_kospi_name_gets_its_own_band(self):
         guardrail = build_price_unit_guardrail(KR_TICKER, "kr", 45_000.0)

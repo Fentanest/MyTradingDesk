@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-import html
 import http.client
 import json
 import logging
 import math
 import os
-import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -24,6 +22,8 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 import requests
+from mtd_shared.http_retry import parse_retry_after_seconds
+from mtd_shared.text_utils import strip_html
 
 from ...scope_profiles import parse_nonnegative_int
 from . import _clock, us_social_store
@@ -84,22 +84,12 @@ def _iso_to_timestamp(iso_str: str | None) -> float | None:
 
 def _strip_html(content: str) -> str:
     """Reduce the HTML body Reddit embeds in an Atom entry to plain text."""
-    if not content:
-        return ""
-    # Reddit wraps the real selftext between SC_OFF / SC_ON markers.
-    if "<!-- SC_OFF -->" in content and "<!-- SC_ON -->" in content:
-        content = content.split("<!-- SC_OFF -->")[1].split("<!-- SC_ON -->")[0]
-    text = re.sub(r"<[^>]+>", " ", content)
-    return " ".join(html.unescape(text).split())
+    return strip_html(content)
 
 
 def _retry_after_seconds(exc: HTTPError) -> float | None:
     """Seconds to wait from a 429's ``Retry-After`` header, capped at 30s."""
-    try:
-        val = exc.headers.get("Retry-After") if getattr(exc, "headers", None) else None
-        return min(float(val), _RETRY_AFTER_CAP_SECONDS) if val else None
-    except (ValueError, TypeError, AttributeError):
-        return None
+    return parse_retry_after_seconds(exc, cap_seconds=_RETRY_AFTER_CAP_SECONDS)
 
 
 def _load_payload(url: str, timeout: float) -> dict:
@@ -130,7 +120,8 @@ def _fetch_subreddit_rss(
             root = ET.fromstring(resp.read())
     except HTTPError as exc:
         if exc.code == 429 and _retry:
-            wait = _retry_after_seconds(exc) or _DEFAULT_BACKOFF_SECONDS
+            retry_after = _retry_after_seconds(exc)
+            wait = retry_after if retry_after is not None else _DEFAULT_BACKOFF_SECONDS
             logger.warning(
                 "Reddit RSS 429 for r/%s · %s — backing off %.1fs then retrying once",
                 sub,
