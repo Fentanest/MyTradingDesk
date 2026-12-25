@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"log"
 	"net/http"
@@ -13,6 +12,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 func main() {
@@ -147,7 +149,7 @@ func coordinatorHandler(coordinator *Coordinator, egress *Egress) http.Handler {
 		writeJSON(w, http.StatusOK, response)
 	})
 	mux.HandleFunc("POST /v2/ws-token", egress.serveWSToken)
-	return standardizeHTTPErrors(mux)
+	return httperr.StandardizeHTTPErrors(mux)
 }
 
 func startWatchdog(stop <-chan struct{}, interval time.Duration, ready func() error) <-chan error {

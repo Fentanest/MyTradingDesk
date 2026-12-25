@@ -173,10 +173,10 @@ func archiveCompletedRotation(root string, old RotationGeneration, raw []byte) e
 			return err
 		}
 	}
-	if err := syncDirectory(history); err != nil {
+	if err := fsutil.SyncDir(history); err != nil {
 		return err
 	}
-	return syncDirectory(root)
+	return fsutil.SyncDir(root)
 }
 
 // ResumeAccountRefRotation restores only durable local state. Replaying the
@@ -417,14 +417,10 @@ func AbortAccountRefRotation(root string) (RotationState, error) {
 			return RotationState{}, err
 		}
 	}
-	if err := syncDirectory(root); err != nil {
+	if err := fsutil.SyncDir(root); err != nil {
 		return RotationState{}, err
 	}
 	return state, nil
-}
-
-func syncDirectory(path string) error {
-	return fsutil.SyncDir(path)
 }
 
 func validRotationPhase(phase RotationPhase) bool {
@@ -786,17 +782,12 @@ func durableJSONWithFailpoint(path string, value any, failpoint func(string) err
 	if err = os.Rename(temporary, path); err != nil {
 		return err
 	}
-	directory, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
 	if failpoint != nil {
 		if err := failpoint("dir_fsync"); err != nil {
 			return err
 		}
 	}
-	return directory.Sync()
+	return fsutil.SyncDir(filepath.Dir(path))
 }
 
 type AccountRefMapping struct {

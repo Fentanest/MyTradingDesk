@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/gorilla/websocket"
 )
 
@@ -78,7 +79,7 @@ func (s *Shard) dialWSWithCloseProof(ctx context.Context) (*websocket.Conn, *han
 		}
 	}
 	dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := netDial(ctx, ipv4Network(network, addr), addr)
+		conn, err := netDial(ctx, netdial.IPv4Network(network, addr), addr)
 		if err != nil {
 			return nil, err
 		}

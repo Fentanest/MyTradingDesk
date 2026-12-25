@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 	"github.com/redis/go-redis/v9"
 )

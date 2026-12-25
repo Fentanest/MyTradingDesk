@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 )
 
 type indexDisplayCache struct {
@@ -51,10 +53,7 @@ func fetchIndexChartCacheWithOptions(ctx context.Context, d *Deps, code, period,
 	if parts := strings.Split(code, "@"); len(parts) == 2 {
 		key = chartCacheKey{"us", parts[0], code, period, true, "regular"}
 		source = "LS"
-		zone, err = time.LoadLocation("America/New_York")
-		if err != nil {
-			return out, "index timezone unavailable"
-		}
+		zone = svcket.Location()
 	}
 	asOf := now.UTC().Format(time.RFC3339)
 	payload := map[string]any{

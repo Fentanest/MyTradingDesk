@@ -13,8 +13,9 @@ import (
 	"syscall"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 	"github.com/gofiber/fiber/v2"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const orderInputFreshnessSeconds int64 = 60
@@ -74,14 +75,6 @@ func (s *orderInputControl) halt() {
 		_ = f.Sync()
 		_ = f.Close()
 	}
-}
-func syncInputDir(root string) error {
-	f, e := os.Open(root)
-	if e != nil {
-		return e
-	}
-	defer f.Close()
-	return f.Sync()
 }
 func readInputRecord(path string) (*orderInputRecord, bool, error) {
 	before, e := os.Lstat(path)
@@ -169,7 +162,7 @@ func pruneInputRecords(root string, now int64) error {
 		changed = true
 	}
 	if changed {
-		return syncInputDir(root)
+		return fsutil.SyncDir(root)
 	}
 	return nil
 }
@@ -199,7 +192,7 @@ func claimInputRecord(path string, r orderInputRecord) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return syncInputDir(filepath.Dir(path))
+	return fsutil.SyncDir(filepath.Dir(path))
 }
 func completeInputRecord(path string, r orderInputRecord) error {
 	unlock, err := lockInputDir(filepath.Dir(path))

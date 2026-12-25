@@ -44,19 +44,15 @@ func viProbeReactiveOff(format string, args ...any) VIProbeReactiveConfig {
 }
 
 func parseVIProbeReactiveIntEnv(key string, def, minValue, maxValue int) (int, string) {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return def, ""
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < minValue || n > maxValue {
-		return 0, fmt.Sprintf("%s=%q invalid (want %d..%d)", key, raw, minValue, maxValue)
+	n, ok := envx.IntBounded(key, def, minValue, maxValue)
+	if !ok {
+		return 0, fmt.Sprintf("%s=%q invalid (want %d..%d)", key, envx.Trimmed(key), minValue, maxValue)
 	}
 	return n, ""
 }
 
 func parseVIProbeReactiveUntilEnv(key string, def int) (int, string) {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := envx.Trimmed(key)
 	if raw == "" {
 		return def, ""
 	}
@@ -113,7 +109,7 @@ func loadVIProbeReactiveCodes(path string) (map[string]bool, string) {
 }
 
 func loadVIProbeReactiveConfig() VIProbeReactiveConfig {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv("LS_FEED_VI_PROBE_REACTIVE")))
+	raw := envx.TrimmedLower("LS_FEED_VI_PROBE_REACTIVE")
 	if raw == "" || raw == "0" {
 		return VIProbeReactiveConfig{}
 	}
@@ -280,18 +276,6 @@ func csvUpper(v string) []string {
 	return out
 }
 
-func env(key, def string) string {
-	return envx.Default(key, def)
-}
-
-func envInt(key string, def int) int {
-	return envx.Int(key, def)
-}
-
-func envBool(key string, def bool) bool {
-	return envx.Bool(key, def)
-}
-
 // auctionIndicationEnabled keeps the default on (unset/empty/whitespace), an
 // explicit case-insensitive "on" on, and every other value fail-closed off.
 func auctionIndicationEnabled(raw string) bool {
@@ -302,41 +286,41 @@ func auctionIndicationEnabled(raw string) bool {
 // LoadConfig reads the configuration from the environment.
 func LoadConfig() Config {
 	cfg := Config{
-		WSURL:                 env("LS_PROD_WS_URL", "wss://openapi.ls-sec.co.kr:9443/websocket"),
-		RedisURL:              env("REDIS_URL", "redis://redis:6379/0"),
-		Markets:               csv(env("LS_FEED_MARKETS", "kospi,kosdaq")),
-		Subscribe:             csv(env("LS_FEED_SUBSCRIBE", "trade,quote")),
-		WatchlistRoot:         env("LS_FEED_WATCHLIST_ROOT", "/app/data/shared/market-trends/watchlists"),
-		WatchlistPollSec:      envInt("LS_FEED_WATCHLIST_POLL_SECONDS", 15),
-		BotDemandPath:         env("LS_FEED_BOT_DEMAND_PATH", defaultBotDemandPath),
-		AssignmentPath:        env("LS_FEED_ASSIGNMENT_PATH", defaultAssignmentPath),
+		WSURL:                 envx.Default("LS_PROD_WS_URL", "wss://openapi.ls-sec.co.kr:9443/websocket"),
+		RedisURL:              envx.Default("REDIS_URL", "redis://redis:6379/0"),
+		Markets:               csv(envx.Default("LS_FEED_MARKETS", "kospi,kosdaq")),
+		Subscribe:             csv(envx.Default("LS_FEED_SUBSCRIBE", "trade,quote")),
+		WatchlistRoot:         envx.Default("LS_FEED_WATCHLIST_ROOT", "/app/data/shared/market-trends/watchlists"),
+		WatchlistPollSec:      envx.Int("LS_FEED_WATCHLIST_POLL_SECONDS", 15),
+		BotDemandPath:         envx.Default("LS_FEED_BOT_DEMAND_PATH", defaultBotDemandPath),
+		AssignmentPath:        envx.Default("LS_FEED_ASSIGNMENT_PATH", defaultAssignmentPath),
 		DeskDemandPath:        defaultDeskDemandPath,
-		AuctionIndication:     auctionIndicationEnabled(env("FEED_AUCTION_INDICATION", "")),
-		OverseasUniverse:      strings.ToLower(strings.TrimSpace(env("LS_FEED_OVERSEAS_UNIVERSE", "manifest"))),
-		DataRoot:              env("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us"),
-		OverseasSecurityTypes: csvUpper(env("LS_FEED_OVERSEAS_SECURITY_TYPES", "2,3")),
+		AuctionIndication:     auctionIndicationEnabled(envx.Default("FEED_AUCTION_INDICATION", "")),
+		OverseasUniverse:      strings.ToLower(strings.TrimSpace(envx.Default("LS_FEED_OVERSEAS_UNIVERSE", "manifest"))),
+		DataRoot:              envx.Default("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us"),
+		OverseasSecurityTypes: csvUpper(envx.Default("LS_FEED_OVERSEAS_SECURITY_TYPES", "2,3")),
 		// Default domestic axis for the legacy Redis mirror and v1 demand.
 		// Explicit registrations select their own KRX, NXT or unified TR.
-		FeedMode:          strings.ToLower(strings.TrimSpace(env("LS_FEED_MARKET_MODE", "unified"))),
-		IncludeNoncommon:  envBool("LS_FEED_INCLUDE_NONCOMMON", true),
-		RegisterIntervalM: envInt("LS_FEED_REGISTER_INTERVAL_MS", 30),
-		HealthPort:        envInt("LS_FEED_HEALTH_PORT", 8010),
+		FeedMode:          strings.ToLower(strings.TrimSpace(envx.Default("LS_FEED_MARKET_MODE", "unified"))),
+		IncludeNoncommon:  envx.Bool("LS_FEED_INCLUDE_NONCOMMON", true),
+		RegisterIntervalM: envx.Int("LS_FEED_REGISTER_INTERVAL_MS", 30),
+		HealthPort:        envx.Int("LS_FEED_HEALTH_PORT", 8010),
 		// Shared with the gateway broker reconnect (BROKER_RECONNECT_*); the old
 		// LS_FEED_RECONNECT_* names are still honored as a fallback.
-		ReconnectEnabled:    envBool("BROKER_RECONNECT_ENABLED", envBool("LS_FEED_RECONNECT_ENABLED", true)),
-		ReconnectAt:         env("BROKER_RECONNECT_AT", env("LS_FEED_RECONNECT_AT", "07:55")),
-		LastKnownQuotesDir:  env("LAST_KNOWN_QUOTES_DIR", "/app/data/shared/last-known-quotes"),
-		WriterAuthorityDir:  env("LS_FEED_AUTHORITY_DIR", "/app/data/authority"),
-		WriterAuthorityUID:  envInt("LS_FEED_AUTHORITY_UID", 65532),
-		WriterAuthorityGID:  envInt("LS_FEED_AUTHORITY_GID", 65532),
-		WriterReceiptDir:    env("LS_FEED_WRITER_RECEIPT_DIR", "/app/data/shared/writer-authority"),
-		IndexObservationDir: env("LS_FEED_INDEX_OBSERVATION_DIR", "/app/data/shared/index-observations"),
-		FillBudgetMode:      strings.ToLower(strings.TrimSpace(env("FEED_FILL_BUDGET_MODE", "legacy"))),
-		GatewayInternalURL:  env("API_GATEWAY_INTERNAL_URL", ""),
+		ReconnectEnabled:    envx.Bool("BROKER_RECONNECT_ENABLED", envx.Bool("LS_FEED_RECONNECT_ENABLED", true)),
+		ReconnectAt:         envx.Default("BROKER_RECONNECT_AT", envx.Default("LS_FEED_RECONNECT_AT", "07:55")),
+		LastKnownQuotesDir:  envx.Default("LAST_KNOWN_QUOTES_DIR", "/app/data/shared/last-known-quotes"),
+		WriterAuthorityDir:  envx.Default("LS_FEED_AUTHORITY_DIR", "/app/data/authority"),
+		WriterAuthorityUID:  envx.Int("LS_FEED_AUTHORITY_UID", 65532),
+		WriterAuthorityGID:  envx.Int("LS_FEED_AUTHORITY_GID", 65532),
+		WriterReceiptDir:    envx.Default("LS_FEED_WRITER_RECEIPT_DIR", "/app/data/shared/writer-authority"),
+		IndexObservationDir: envx.Default("LS_FEED_INDEX_OBSERVATION_DIR", "/app/data/shared/index-observations"),
+		FillBudgetMode:      strings.ToLower(strings.TrimSpace(envx.Default("FEED_FILL_BUDGET_MODE", "legacy"))),
+		GatewayInternalURL:  envx.Default("API_GATEWAY_INTERNAL_URL", ""),
 	}
-	cfg.SocketJournalDir = env("LS_FEED_SOCKET_JOURNAL_DIR", filepath.Join(cfg.IndexObservationDir, "socket-journal"))
-	cfg.SocketJournalDays = max(1, envInt("LS_FEED_SOCKET_JOURNAL_DAYS", 60))
-	cfg.SocketJournalMaxBytes = int64(max(1, envInt("LS_FEED_SOCKET_JOURNAL_MAX_BYTES", 64<<20)))
+	cfg.SocketJournalDir = envx.Default("LS_FEED_SOCKET_JOURNAL_DIR", filepath.Join(cfg.IndexObservationDir, "socket-journal"))
+	cfg.SocketJournalDays = max(1, envx.Int("LS_FEED_SOCKET_JOURNAL_DAYS", 60))
+	cfg.SocketJournalMaxBytes = int64(max(1, envx.Int("LS_FEED_SOCKET_JOURNAL_MAX_BYTES", 64<<20)))
 	cfg.VIProbeSymbols = parseVIProbeSymbols(os.Getenv("LS_FEED_VI_PROBE_SYMBOLS"))
 	cfg.VIProbeReactive = loadVIProbeReactiveConfig()
 	cfg.VIProbeDateKey = parseVIProbeDateKey(os.Getenv("LS_FEED_VI_PROBE_DATE_KEY"))

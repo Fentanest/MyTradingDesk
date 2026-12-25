@@ -45,9 +45,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 const (
@@ -275,7 +278,8 @@ func NewMarketCalendarService(deps *Deps) *MarketCalendarService {
 
 func newFinnhubCalendarHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout:   10 * time.Second,
+		Transport: netdial.IPv4Transport(),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -336,21 +340,13 @@ func (s *MarketCalendarService) CollectDue(ctx context.Context, now time.Time) e
 }
 
 func finnhubCalendarCollectionDate(now time.Time) string {
-	location, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err)
-	}
-	return now.In(location).Format("20060102")
+	return svcket.DateYYYYMMDD(now)
 }
 
 func usCalendarSettledDate(now time.Time) string {
-	location, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err)
-	}
-	et := now.In(location)
-	date := time.Date(et.Year(), et.Month(), et.Day(), 0, 0, 0, 0, location)
-	if et.Hour() < 20 || (et.Hour() == 20 && et.Minute() < 10) {
+	local := svcket.In(now)
+	date := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, svcket.Location())
+	if local.Hour() < 20 || (local.Hour() == 20 && local.Minute() < 10) {
 		date = date.AddDate(0, 0, -1)
 	}
 	return date.Format("20060102")
@@ -968,7 +964,7 @@ func (s *MarketCalendarService) claim(provider, date string, now time.Time) (boo
 	if err := file.Close(); err != nil {
 		return false, err
 	}
-	if err := syncCalendarDirectory(directory); err != nil {
+	if err := fsutil.SyncDir(directory); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1276,15 +1272,5 @@ func writeCalendarBytesAtomic(path string, raw []byte) error {
 }
 
 func writeCalendarBytesAtomicMode(path string, raw []byte, mode os.FileMode) error {
-	return atomicfile.WriteFile(path, raw, atomicfile.Options{
-		MkdirAll:    true,
-		DirMode:     0o750,
-		Mode:        mode,
-		TempPattern: ".calendar-*.tmp",
-		SyncDir:     true,
-	})
-}
-
-func syncCalendarDirectory(directory string) error {
-	return atomicfile.SyncDir(directory)
+	return atomicfile.WriteFile(path, raw, atomicfile.ExactFileOptions(mode, ".calendar-*.tmp"))
 }

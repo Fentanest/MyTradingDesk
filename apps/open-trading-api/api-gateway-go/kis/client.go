@@ -28,8 +28,8 @@ import (
 	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type Client struct {
@@ -46,7 +46,7 @@ type Client struct {
 func NewClient(am *auth.Manager) *Client {
 	// Clone the default transport so its timeout/keep-alive/proxy settings are
 	// kept, and only the dial family changes (IPv4-only containers).
-	apiTransport := netdial.NewTransport()
+	apiTransport := netdial.IPv4Transport()
 	calendarTransport := apiTransport.Clone()
 	calendarTransport.DisableKeepAlives = true // No reused-connection implicit GET retry.
 	calendarTransport.ForceAttemptHTTP2 = false

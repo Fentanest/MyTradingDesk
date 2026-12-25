@@ -219,10 +219,7 @@ func privateDir(path string) error {
 	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0700 {
 		return errors.New("n18_evidence_permissions")
 	}
-	return syncDir(filepath.Dir(path))
-}
-func syncDir(path string) error {
-	return fsutil.SyncDir(path)
+	return fsutil.SyncDir(filepath.Dir(path))
 }
 func exclusiveFile(path string, raw []byte) error {
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -238,7 +235,7 @@ func exclusiveFile(path string, raw []byte) error {
 		e = ce
 	}
 	if e == nil {
-		e = syncDir(filepath.Dir(path))
+		e = fsutil.SyncDir(filepath.Dir(path))
 	}
 	return e
 }

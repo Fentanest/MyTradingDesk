@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+)
 
 func TestParseHHMM(t *testing.T) {
 	cases := []struct {
@@ -27,15 +31,15 @@ func TestParseHHMM(t *testing.T) {
 }
 
 func TestEnvBoolDefault(t *testing.T) {
-	if !envBool("LS_FEED_RECONNECT_ENABLED_UNSET_XYZ", true) {
+	if !envx.Bool("LS_FEED_RECONNECT_ENABLED_UNSET_XYZ", true) {
 		t.Fatalf("unset env should return the default (true)")
 	}
 	t.Setenv("LS_FEED_RECONNECT_ENABLED_XYZ", "false")
-	if envBool("LS_FEED_RECONNECT_ENABLED_XYZ", true) {
+	if envx.Bool("LS_FEED_RECONNECT_ENABLED_XYZ", true) {
 		t.Fatalf("explicit false must override the default")
 	}
 	t.Setenv("LS_FEED_RECONNECT_ENABLED_XYZ", "1")
-	if !envBool("LS_FEED_RECONNECT_ENABLED_XYZ", false) {
+	if !envx.Bool("LS_FEED_RECONNECT_ENABLED_XYZ", false) {
 		t.Fatalf("'1' must parse as true")
 	}
 }

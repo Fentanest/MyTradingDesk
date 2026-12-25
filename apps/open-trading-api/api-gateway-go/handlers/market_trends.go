@@ -15,7 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 
@@ -1077,11 +1079,18 @@ func overseasTrendDate(now time.Time, session string) string {
 }
 
 func convertToTimezone(now time.Time, timezone string) time.Time {
-	location, err := time.LoadLocation(timezone)
-	if err != nil {
-		return now
+	switch strings.TrimSpace(timezone) {
+	case "Asia/Seoul":
+		return now.In(svckst.Location())
+	case "America/New_York":
+		return now.In(svcket.Location())
+	default:
+		location, err := time.LoadLocation(timezone)
+		if err != nil {
+			return now
+		}
+		return now.In(location)
 	}
-	return now.In(location)
 }
 
 // isNewYorkDST 는 삭제했다. 유일한 용도가 "KST 로 인코딩된 미장 시간표를 계절마다
@@ -1099,10 +1108,7 @@ func sanitizeTrendPathSegment(value string) string {
 }
 
 func writeJSONAtomically(path string, payload any) error {
-	return atomicfile.WriteJSONIndent(path, payload, false, atomicfile.Options{
-		Mode:        0o644,
-		TempPattern: ".tmp-*",
-	})
+	return atomicfile.WriteJSONIndent(path, payload, false, atomicfile.PublicJSONOptions())
 }
 
 func defaultDataRootValue(root string) string {

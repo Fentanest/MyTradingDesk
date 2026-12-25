@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 // The public writer receipt is evidence about N17 decisions, not a second
@@ -81,43 +84,11 @@ func persistWriterPublicationState(dir string, revision uint64) error {
 	}
 	raw = append(raw, '\n')
 	path := writerPublicationStatePath(dir)
-	tmp, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		_ = tmp.Close()
-		if !ok {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(raw); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	dirFile, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	syncErr := dirFile.Sync()
-	closeErr := dirFile.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	ok = true
-	return nil
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: filepath.Base(path) + ".*.tmp",
+		SyncDir:     true,
+	})
 }
 
 func (a *WriterAuthority) nextPublicationRevision() (uint64, error) {
@@ -1006,17 +977,8 @@ func (p *n17ReceiptPublisher) atomicReplace(name string, raw []byte, prefix stri
 	if err := p.step(prefix + "_dir_fsync"); err != nil {
 		return err
 	}
-	dir, err := os.Open(p.dir)
-	if err != nil {
+	if err := fsutil.SyncDir(p.dir); err != nil {
 		return err
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	if closeErr != nil {
-		return closeErr
 	}
 	ok = true
 	return nil

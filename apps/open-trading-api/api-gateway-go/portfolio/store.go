@@ -21,7 +21,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 )
 
 var (

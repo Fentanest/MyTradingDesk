@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 )
 
 // prepareAuditGeneration copies audit/idempotency evidence byte-for-byte. It

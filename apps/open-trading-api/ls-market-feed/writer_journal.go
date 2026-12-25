@@ -76,7 +76,7 @@ func (a *WriterAuthority) persistJournal(entry writerJournalEntry) error {
 			file.Close()
 			return err
 		}
-		if err := syncDir(a.cfg.Dir); err != nil {
+		if err := fsutil.SyncDir(a.cfg.Dir); err != nil {
 			file.Close()
 			return err
 		}
@@ -122,10 +122,6 @@ func (a *WriterAuthority) removeJournal() error {
 		return err
 	}
 	return nil
-}
-
-func syncDir(dir string) error {
-	return fsutil.SyncDir(dir)
 }
 
 // replayWriterJournal applies the journal at path to ledger. It reports whether

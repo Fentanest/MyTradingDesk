@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -166,10 +167,7 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 // so a date change never hides the previous day's last observation.
 func overseasIndexBoardFirstScreen(c *fiber.Ctx, d *Deps, code, timeframe string, count int, cacheKey string) error {
 	symbol := map[string]string{"SPX": "SPI@SPX", "COMP": "NAS@IXIC", "IXIC": "NAS@IXIC", "DJI": "DJI@DJI", "SOXX": "USI@SOXX"}[code]
-	zone, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		return errJSON(c, fiber.StatusServiceUnavailable, "index timezone unavailable")
-	}
+	zone := svcket.Location()
 	now := time.Now()
 	minute := strings.HasSuffix(timeframe, "m")
 	period := map[string]string{"1d": "D", "1w": "W", "1mo": "M"}[timeframe]
@@ -704,11 +702,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		period = timeframe
 	}
 	if timeframe == "1y" && from == "" && to == "" {
-		zone, err := time.LoadLocation("America/New_York")
-		if err != nil {
-			return errJSON(c, fiber.StatusServiceUnavailable, "index timezone unavailable")
-		}
-		year := now.In(zone).Year()
+		year := svcket.In(now).Year()
 		from, to = strconv.Itoa(year-19)+"0101", strconv.Itoa(year)+"1231"
 	}
 	if !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to {

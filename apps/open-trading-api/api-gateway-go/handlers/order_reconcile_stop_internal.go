@@ -14,8 +14,8 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/gofiber/fiber/v2"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 // Market is "kr" or "us". A seven-element scope array is the historical KR

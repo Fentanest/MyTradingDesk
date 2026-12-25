@@ -23,6 +23,30 @@ type Options struct {
 	SyncDirBestEffort bool
 }
 
+// PrivateOptions returns the owner-only (0600) preset with a required
+// directory fsync and the given temp pattern.
+func PrivateOptions(tempPattern string) Options {
+	return Options{Mode: 0o600, TempPattern: tempPattern, SyncDir: true}
+}
+
+// ExactFileOptions returns the exact-mode preset that creates parent
+// directories with 0750, uses the given temp pattern, and fsyncs the directory.
+func ExactFileOptions(mode os.FileMode, tempPattern string) Options {
+	return Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        mode,
+		TempPattern: tempPattern,
+		SyncDir:     true,
+	}
+}
+
+// PublicJSONOptions returns the 0644 JSON preset with the ".tmp-*" temp
+// pattern and no directory creation or directory sync.
+func PublicJSONOptions() Options {
+	return Options{Mode: 0o644, TempPattern: ".tmp-*"}
+}
+
 // Test hooks; defaults call stdlib operations.
 var (
 	syncFile    = func(f *os.File) error { return f.Sync() }

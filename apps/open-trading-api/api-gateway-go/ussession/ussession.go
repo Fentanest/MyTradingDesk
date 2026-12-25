@@ -38,12 +38,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
-
-	// tzdata 임베드: America/New_York 로드가 컨테이너 tzdata 유무에 좌우되면
-	// 실패 시 조용히 UTC 로 떨어져 세션 판정이 통째로 틀어진다(종전
-	// convertToTimezone 이 에러를 먹고 now 를 그대로 돌려주던 실패 모드).
-	_ "time/tzdata"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 // Code 는 기계 판정용 세션 코드다. 버스 페이로드(session_code), 트렌드 파일 경로,
@@ -113,25 +109,15 @@ type State struct {
 	TradingDate string
 }
 
-var nyLoc = func() *time.Location {
-	loc, err := time.LoadLocation(ZoneName)
-	if err != nil {
-		// time/tzdata 를 임베드했으므로 여기 오면 표준 라이브러리 무결성 문제다.
-		// 조용히 UTC 로 떨어지면 세션 판정이 전부 틀리므로 기동 시 터뜨린다.
-		panic("ussession: " + ZoneName + " 로드 실패: " + err.Error())
-	}
-	return loc
-}()
-
-// Location 은 판정 타임존(America/New_York)이다.
-func Location() *time.Location { return nyLoc }
+// Location 은 판정 타임존(America/New_York)이다. tzdata는 pkg/svckit/et가 임베드한다.
+func Location() *time.Location { return et.Location() }
 
 // At 은 **절대 시각**에서 세션을 판정한다. 피드가 현지 시각을 실어 주지 않는
 // 경로(시계 기반 스케줄러 등) 전용이다 — 프레임에 ovsdate/trdtm 이 있으면
 // FromLocal 을 써서 타임존 변환 자체를 건너뛰는 쪽이 항상 정확하다.
 func At(t time.Time) State {
-	et := t.In(nyLoc)
-	return fromParts(et.Year(), int(et.Month()), et.Day(), et.Hour()*60+et.Minute(), et.Format("15:04:05"))
+	local := t.In(et.Location())
+	return fromParts(local.Year(), int(local.Month()), local.Day(), local.Hour()*60+local.Minute(), local.Format("15:04:05"))
 }
 
 // TradingDateAt 은 절대 시각이 속한 거래일(YYYY-MM-DD)이다.
@@ -443,11 +429,11 @@ func BrokerDaytimeStart(provider, tradingDateET string) (time.Time, bool) {
 	}
 	// ET 시작은 **전날** 벽시계다(주간거래가 자정을 넘어 이어지므로).
 	prev := day.AddDate(0, 0, -1)
-	start := time.Date(prev.Year(), prev.Month(), prev.Day(), *p.DaytimeStartETMin/60, *p.DaytimeStartETMin%60, 0, 0, nyLoc)
+	start := time.Date(prev.Year(), prev.Month(), prev.Day(), *p.DaytimeStartETMin/60, *p.DaytimeStartETMin%60, 0, 0, et.Location())
 	if p.DaytimeStartKSTMin != nil {
-		kst := time.Date(day.Year(), day.Month(), day.Day(), *p.DaytimeStartKSTMin/60, *p.DaytimeStartKSTMin%60, 0, 0, kstZone)
-		if kst.After(start) {
-			start = kst
+		kstStart := time.Date(day.Year(), day.Month(), day.Day(), *p.DaytimeStartKSTMin/60, *p.DaytimeStartKSTMin%60, 0, 0, kstZone)
+		if kstStart.After(start) {
+			start = kstStart
 		}
 	}
 	return start, true
@@ -462,7 +448,7 @@ func brokerDaytimeEnd(p BrokerOrderPolicy, tradingDateET string) (time.Time, boo
 	if !ok {
 		return time.Time{}, false
 	}
-	return time.Date(day.Year(), day.Month(), day.Day(), *p.DaytimeEndETMin/60, *p.DaytimeEndETMin%60, 0, 0, nyLoc), true
+	return time.Date(day.Year(), day.Month(), day.Day(), *p.DaytimeEndETMin/60, *p.DaytimeEndETMin%60, 0, 0, et.Location()), true
 }
 
 // parseETDate 는 계약/전사 경로가 주는 YYYY-MM-DD 와 YYYYMMDD 를 모두 받는다.
@@ -484,9 +470,9 @@ func parseETDate(value string) (time.Time, bool) {
 // mode/rollover_et_min(신 규칙)을 쓴다. et_date 로 비교하면 시행 첫날 아침
 // (ET 전날 20:15)이 아직 구 규칙으로 남아 대사 날짜가 하루 어긋난다.
 func BrokerOrderDateAt(provider string, instant time.Time) string {
-	et := instant.In(nyLoc)
+	localET := instant.In(et.Location())
 	session := At(instant)
-	date := et
+	date := localET
 	if p, ok := BrokerOrderPolicyFor(provider); ok {
 		rollover := p.OrderDateRollover
 		mode := rollover.Mode
@@ -497,7 +483,7 @@ func BrokerOrderDateAt(provider string, instant time.Time) string {
 		}
 		if mode == OrderDateRolloverETMinute &&
 			minute != nil &&
-			et.Hour()*60+et.Minute() >= *minute {
+			localET.Hour()*60+localET.Minute() >= *minute {
 			date = date.AddDate(0, 0, 1)
 		}
 	}
@@ -538,8 +524,8 @@ func BrokerOrderWindowAt(provider string, instant time.Time) BrokerOrderWindow {
 		if !p.AfterEnabled {
 			return win
 		}
-		et := instant.In(nyLoc)
-		if p.AfterEndETMin != nil && et.Hour()*60+et.Minute() >= *p.AfterEndETMin {
+		localET := instant.In(et.Location())
+		if p.AfterEndETMin != nil && localET.Hour()*60+localET.Minute() >= *p.AfterEndETMin {
 			return win
 		}
 		if p.AfterEndKSTMin != nil {

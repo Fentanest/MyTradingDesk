@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/gofiber/fiber/v2"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
@@ -198,13 +200,9 @@ func getOrderScheduleAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) error 
 // zone (KST for kr, ET for us), so a per-date schedule is computed for that
 // civil date regardless of the container's TZ. KR and US share this one helper.
 func orderScheduleTradeDateAt(date string, market string) (time.Time, bool) {
-	zoneName := "America/New_York"
+	zone := svcket.Location()
 	if market == "kr" {
-		zoneName = "Asia/Seoul"
-	}
-	zone, err := time.LoadLocation(zoneName)
-	if err != nil {
-		return time.Time{}, false
+		zone = svckst.Location()
 	}
 	day, err := time.ParseInLocation("20060102", date, zone)
 	if err != nil {

@@ -27,6 +27,8 @@ import (
 	"strings"
 	"time"
 
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/gofiber/fiber/v2"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 	pricingmodel "github.com/koreainvestment/open-trading-api/api-gateway-go/pricing"
@@ -1003,13 +1005,9 @@ func normalizeDayChangeDirection(value string) string {
 }
 
 func projectionPriceDateBasis(market, value string) (time.Time, error) {
-	zoneName := "America/New_York"
+	zone := svcket.Location()
 	if strings.EqualFold(market, "kr") {
-		zoneName = "Asia/Seoul"
-	}
-	zone, err := time.LoadLocation(zoneName)
-	if err != nil {
-		return time.Time{}, err
+		zone = svckst.Location()
 	}
 	parsed, err := time.ParseInLocation("2006-01-02", value, zone)
 	if err != nil || parsed.Format("2006-01-02") != value {

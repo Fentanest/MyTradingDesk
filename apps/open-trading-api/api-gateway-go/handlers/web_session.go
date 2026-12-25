@@ -15,12 +15,12 @@ import (
 	"mime"
 	"net/http"
 	"net/netip"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -185,7 +185,7 @@ func NewWebSessionsForMode(operator *OperatorControl, mode, origin string) *WebS
 	if validWebOrigin(mode, origin) {
 		s.origin, s.mode = origin, mode
 	}
-	if os.Getenv("WTS_AUTH_DISABLED") == "true" {
+	if envx.BoolStrictTrue("WTS_AUTH_DISABLED") {
 		if authDisabledForbidden(mode, origin) {
 			// Fail closed: no web access is configured at all.
 			s.origin, s.mode = "", ""

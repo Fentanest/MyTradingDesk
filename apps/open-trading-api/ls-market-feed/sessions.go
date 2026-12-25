@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 // Korean equity market session detection (KRX 정규거래소 + NXT 넥스트레이드).
@@ -79,10 +81,7 @@ func sharedDomesticProjection() domesticSessionProjection {
 		if json.Unmarshal(domesticSessionContractJSON, &domesticProjection) != nil || domesticProjection.Version != 3 || len(domesticProjection.EffectiveSelector.Rules) != 1 {
 			panic("domestic session contract projection unavailable")
 		}
-		zone, err := time.LoadLocation(domesticProjection.Timezone)
-		if err != nil {
-			panic("domestic session timezone unavailable")
-		}
+		zone := kst.Location()
 		boundary := func(name string) int {
 			value, ok := domesticProjection.Boundaries[name]
 			if !ok {

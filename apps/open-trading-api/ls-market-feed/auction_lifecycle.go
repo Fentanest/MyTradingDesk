@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
@@ -35,7 +36,7 @@ type auctionWindow struct {
 }
 
 func auctionCurrentWindow(session SessionState, venue string, now time.Time) (auctionWindow, bool) {
-	if session.CalendarState != "KnownOpen" || session.MarketTradingDate != now.In(time.FixedZone("KST", 9*3600)).Format("20060102") {
+	if session.CalendarState != "KnownOpen" || session.MarketTradingDate != kst.DateYYYYMMDD(now) {
 		return auctionWindow{}, false
 	}
 	for _, w := range session.AuctionWindows[venue] {

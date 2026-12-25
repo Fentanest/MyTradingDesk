@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
@@ -141,7 +142,7 @@ func emptyTossWeb(status string) tossWebDisplay {
 	return tossWebDisplay{Source: "토스 웹", Status: status, Bonds: webPart[webBondData]{Status: status}, Realized: webPart[webProfitData]{Status: status}}
 }
 func NewTossWeb(raw string, fileError bool) *TossWeb {
-	w := &TossWeb{http: &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errWebRedirect }}, display: emptyTossWeb("web_session_missing")}
+	w := &TossWeb{http: &http.Client{Timeout: 4 * time.Second, Transport: netdial.IPv4Transport(), CheckRedirect: func(*http.Request, []*http.Request) error { return errWebRedirect }}, display: emptyTossWeb("web_session_missing")}
 	if fileError {
 		w.display = emptyTossWeb("session_file_error")
 		return w

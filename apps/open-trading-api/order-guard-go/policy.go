@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 type Operation string
@@ -121,7 +123,7 @@ func (p Policy) Readiness() map[string]any {
 	return map[string]any{"policy_revision": p.Revision, "supported": p.Supported}
 }
 func InEvening(now time.Time) bool {
-	k := now.In(time.FixedZone("KST", 9*3600))
+	k := kst.In(now)
 	return k.Format("2006-01-02") >= "2026-09-14" && k.Hour() >= 16 && k.Hour() < 20
 }
 func (p Policy) Check(now time.Time, market Market, operation Operation) error {

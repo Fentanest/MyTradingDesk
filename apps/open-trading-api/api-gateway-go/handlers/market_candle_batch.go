@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
@@ -420,9 +421,7 @@ func candleBatchSessionMatches(requested, observed string) bool {
 func candleTradingDate(epoch int64, venue string) string {
 	zone := kstZone
 	if venue == "us" {
-		if value, err := time.LoadLocation("America/New_York"); err == nil {
-			zone = value
-		}
+		zone = svcket.Location()
 	}
 	local := time.Unix(epoch, 0).In(zone)
 	if venue == "us" && local.Hour() >= 20 {

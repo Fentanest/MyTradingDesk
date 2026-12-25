@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
@@ -607,8 +609,8 @@ func quoteTimestamp(date, clock, zone, korDate, korTime string) *string {
 	if len(date) != 8 || len(clock) != 6 {
 		return nil
 	}
-	location, err := time.LoadLocation(strings.TrimSpace(zone))
-	if err != nil {
+	location := quoteTimestampZone(zone)
+	if location == nil {
 		return nil
 	}
 	parsed, err := time.ParseInLocation("20060102150405", date+clock, location)
@@ -617,6 +619,21 @@ func quoteTimestamp(date, clock, zone, korDate, korTime string) *string {
 	}
 	value := parsed.UTC().Format(time.RFC3339Nano)
 	return &value
+}
+
+func quoteTimestampZone(zone string) *time.Location {
+	switch strings.TrimSpace(zone) {
+	case "Asia/Seoul":
+		return svckst.Location()
+	case "America/New_York":
+		return svcket.Location()
+	default:
+		location, err := time.LoadLocation(strings.TrimSpace(zone))
+		if err != nil {
+			return nil
+		}
+		return location
+	}
 }
 
 func finiteQuoteNumber(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

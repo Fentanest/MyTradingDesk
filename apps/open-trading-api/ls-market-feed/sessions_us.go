@@ -5,14 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
-
-	// tzdata 임베드: 호가(GSH)는 날짜 필드를 아예 안 줘서 수신 시각을 ET 로 환산해
-	// 파생해야 하는데, America/New_York 로드가 컨테이너 tzdata 유무에 좌우되면
-	// 실패 시 조용히 UTC 로 떨어져 날짜가 하루 어긋난다. 게이트웨이 ussession 도
-	// 같은 이유로 임베드한다. **체결(GSC) 경로는 이 존을 쓰지 않는다** — 프레임이
-	// 현지 날짜·시각을 직접 주기 때문이다.
-	_ "time/tzdata"
 )
 
 // SPLIT P2 F2: 원문 ET 날짜·시각을 기존 WTS reader/projection에 전달한다.
@@ -174,16 +168,9 @@ func usSessionFromFrame(body map[string]any) sessionStamp {
 	return st
 }
 
-// nyLoc 은 호가 날짜 파생에만 쓰는 ET 존이다. 로드에 실패하면 nil 로 두고 호출부가
-// 날짜를 **생략**한다 — UTC 로 조용히 떨어져 하루 어긋난 날짜를 싣느니 없는 게 낫다
-// (게이트웨이는 date 가 비면 recv_ts 신선도로 폴백한다).
-var nyLoc = func() *time.Location {
-	loc, err := time.LoadLocation(tzNewYork)
-	if err != nil {
-		return nil
-	}
-	return loc
-}()
+// nyLoc 은 호가 날짜 파생에만 쓰는 ET 존이다. pkg/svckit/et 가 tzdata를
+// 임베드해 호스트 zoneinfo 없이도 항상 로드된다.
+var nyLoc = et.Location()
 
 // usLocalDateForFrameTime 은 호가(GSH) 프레임의 현지 시각 문자열과 **짝이 맞는**
 // ET 달력일(YYYYMMDD)을 돌려준다. 오직 호가 전용이다 — 체결(GSC)은 ovsdate 를

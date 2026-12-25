@@ -4,17 +4,11 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	svcet "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 )
 
-var et = mustLocation("America/New_York")
-
-func mustLocation(name string) *time.Location {
-	location, err := time.LoadLocation(name)
-	if err != nil {
-		panic(err)
-	}
-	return location
-}
+var et = svcet.Location()
 
 // GlobalCutoff is 16:00 America/New_York. The returned instant naturally moves
 // by one UTC hour across DST; a fixed KST/UTC offset is intentionally rejected.

@@ -16,6 +16,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 const (
@@ -291,47 +296,22 @@ func (w *LastKnownWriter) compact() error {
 	}
 	w.mu.Unlock()
 	sort.Slice(records, func(i, j int) bool { return records[i].key() < records[j].key() })
-	temporary := filepath.Join(w.root, ".checkpoint.tmp")
-	_ = os.Remove(temporary)
-	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
-	if err != nil {
-		return err
-	}
-	keep := false
-	defer func() {
-		_ = file.Close()
-		if !keep {
-			_ = os.Remove(temporary)
-		}
-	}()
+	var raw []byte
 	for _, record := range records {
-		raw, e := json.Marshal(record)
-		if e != nil || len(raw)+1 > lastKnownMaxRecord {
+		line, marshalErr := json.Marshal(record)
+		if marshalErr != nil || len(line)+1 > lastKnownMaxRecord {
 			return errors.New("checkpoint record invalid")
 		}
-		if _, err = file.Write(append(raw, '\n')); err != nil {
-			return err
-		}
+		raw = append(raw, line...)
+		raw = append(raw, '\n')
 	}
-	if err = file.Sync(); err != nil {
+	if err := atomicfile.WriteFile(filepath.Join(w.root, "checkpoint.jsonl"), raw, atomicfile.Options{
+		Mode:        0o640,
+		TempPattern: ".checkpoint-*.tmp",
+		SyncDir:     true,
+	}); err != nil {
 		return err
 	}
-	if err = file.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(temporary, filepath.Join(w.root, "checkpoint.jsonl")); err != nil {
-		return err
-	}
-	keep = true
-	dir, err := os.Open(w.root)
-	if err != nil {
-		return err
-	}
-	if err = dir.Sync(); err != nil {
-		_ = dir.Close()
-		return err
-	}
-	_ = dir.Close()
 	journal, err := os.OpenFile(filepath.Join(w.root, "journal.jsonl"), os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
 		return err
@@ -343,12 +323,7 @@ func (w *LastKnownWriter) compact() error {
 	if err = journal.Close(); err != nil {
 		return err
 	}
-	dir, err = os.Open(w.root)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return fsutil.SyncDir(w.root)
 }
 
 func (w *LastKnownWriter) restore() error {
@@ -539,8 +514,8 @@ func lastKnownQuotedAt(snap map[string]string, kind string) *string {
 	if len(date) != 8 || len(clock) != 6 {
 		return nil
 	}
-	location, err := time.LoadLocation(strings.TrimSpace(zone))
-	if err != nil {
+	location := lastKnownZone(zone)
+	if location == nil {
 		return nil
 	}
 	parsed, err := time.ParseInLocation("20060102150405", date+clock, location)
@@ -549,4 +524,19 @@ func lastKnownQuotedAt(snap map[string]string, kind string) *string {
 	}
 	value := parsed.UTC().Format(time.RFC3339Nano)
 	return &value
+}
+
+func lastKnownZone(zone string) *time.Location {
+	switch strings.TrimSpace(zone) {
+	case "Asia/Seoul":
+		return kst.Location()
+	case "America/New_York":
+		return et.Location()
+	default:
+		location, err := time.LoadLocation(strings.TrimSpace(zone))
+		if err != nil {
+			return nil
+		}
+		return location
+	}
 }

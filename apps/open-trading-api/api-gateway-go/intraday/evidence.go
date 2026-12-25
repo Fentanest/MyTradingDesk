@@ -17,6 +17,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 type Object = map[string]any
@@ -195,13 +198,20 @@ func (c *Codec) shape(v any, s Object) bool {
 	return true
 }
 func (c *Codec) marketDate(ts float64, market string) string {
-	zone := "Asia/Seoul"
+	var loc *time.Location
 	if market == "US" {
-		zone = str(c.us["timezone"])
-	}
-	loc, e := time.LoadLocation(zone)
-	if e != nil {
-		return ""
+		switch strings.TrimSpace(str(c.us["timezone"])) {
+		case "America/New_York":
+			loc = et.Location()
+		default:
+			var e error
+			loc, e = time.LoadLocation(str(c.us["timezone"]))
+			if e != nil {
+				return ""
+			}
+		}
+	} else {
+		loc = kst.Location()
 	}
 	t := time.Unix(int64(ts), 0).In(loc)
 	if t.Year() < 1 || t.Year() > 9999 {

@@ -6,9 +6,11 @@ import (
 	"time"
 )
 
-// The 2026-11-12 ledger shows 14–27% rejection near the preceding response,
-// versus 2–3% at least 0.5s after it. Keep this common read-side boundary;
-// the provider's per-TR send interval remains independent and unchanged.
+// The 2026-11-12 WTS ledger and 2026-12-10 BT ledger both show elevated IGW00201
+// rejection within 500ms of the preceding response completion (WTS 14-27% near
+// the preceding response vs 2-3% at >=0.5s; BT <500ms 25.0% vs >=500ms 0.059%).
+// Keep this common read-side boundary; the provider's per-TR send interval
+// remains independent and unchanged.
 const responseProtectionInterval = 500 * time.Millisecond
 
 func guardsResponse(lane string) bool {

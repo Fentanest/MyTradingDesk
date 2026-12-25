@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
+	kstpkg "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/gofiber/fiber/v2"
-	kstpkg "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
 )
 
 const (

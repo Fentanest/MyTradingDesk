@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -320,7 +321,7 @@ func mcalWriteReport(outDir string, r mcalShadowReport) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "calendar-shadow-report.json"), append(raw, '\n'), 0o640); err != nil {
+	if err := atomicfile.WriteFile(filepath.Join(outDir, "calendar-shadow-report.json"), append(raw, '\n'), atomicfile.Options{Mode: 0o640}); err != nil {
 		return err
 	}
 	var s strings.Builder
@@ -356,5 +357,5 @@ func mcalWriteReport(outDir string, r mcalShadowReport) error {
 	for _, g := range r.CurrentReaderGaps {
 		fmt.Fprintf(&s, "- [%d건, %s] %s\n    예: %s\n", g.Count, strings.Join(g.Years, ","), g.Group, strings.Join(g.Sample, ", "))
 	}
-	return os.WriteFile(filepath.Join(outDir, "calendar-shadow-summary.txt"), []byte(s.String()), 0o640)
+	return atomicfile.WriteFile(filepath.Join(outDir, "calendar-shadow-summary.txt"), []byte(s.String()), atomicfile.Options{Mode: 0o640})
 }

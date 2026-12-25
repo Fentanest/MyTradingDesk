@@ -21,11 +21,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 )
 
@@ -273,11 +274,7 @@ func NewPortfolioAutomation(deps *Deps, clock PortfolioAutomationClock) *Portfol
 }
 
 func portfolioAutomationET() *time.Location {
-	location, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err)
-	}
-	return location
+	return svcket.Location()
 }
 
 func portfolioAutomationFinality(logicalDate string) (time.Time, error) {
@@ -422,12 +419,7 @@ func (automation *PortfolioAutomation) RunOnce(ctx context.Context) error {
 }
 
 func portfolioAutomationEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("DAILY_PORTFOLIO_SNAPSHOT_ENABLED"))) {
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return true
-	}
+	return envx.BoolDefaultTrue("DAILY_PORTFOLIO_SNAPSHOT_ENABLED")
 }
 
 func StartPortfolioAutomation(deps *Deps) {

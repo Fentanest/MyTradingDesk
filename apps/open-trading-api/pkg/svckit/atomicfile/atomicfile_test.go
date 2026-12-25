@@ -25,14 +25,7 @@ func listDir(t *testing.T, dir string) []string {
 
 func assertOnlyEntry(t *testing.T, dir string, allowed ...string) {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir(%s): %v", dir, err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
+	names := listDir(t, dir)
 	allowedSet := map[string]bool{}
 	for _, name := range allowed {
 		allowedSet[name] = true
@@ -47,7 +40,16 @@ func assertOnlyEntry(t *testing.T, dir string, allowed ...string) {
 	}
 }
 
+func restoreHooks(t *testing.T) {
+	t.Helper()
+	origSyncFile, origRenameFile, origSyncDirFunc := syncFile, renameFile, syncDirFunc
+	t.Cleanup(func() {
+		syncFile, renameFile, syncDirFunc = origSyncFile, origRenameFile, origSyncDirFunc
+	})
+}
+
 func TestWriteFileCreatesAndOverwrites(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "data.json")
 
@@ -83,7 +85,25 @@ func TestWriteFileCreatesAndOverwrites(t *testing.T) {
 	assertOnlyEntry(t, dir, "data.json")
 }
 
+func TestWriteFileDefaultOptions(t *testing.T) {
+	restoreHooks(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "default.txt")
+	if err := WriteFile(path, []byte("d"), Options{}); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("default mode = %o, want 640", info.Mode().Perm())
+	}
+	assertOnlyEntry(t, dir, "default.txt")
+}
+
 func TestWriteFilePreservesExactModes(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	for _, mode := range []os.FileMode{0o600, 0o640, 0o644} {
 		path := filepath.Join(dir, "mode-"+mode.String()+".json")
@@ -104,11 +124,9 @@ func TestWriteFilePreservesExactModes(t *testing.T) {
 }
 
 func TestWriteFileHookOrderSyncRenameSyncDir(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ordered.json")
-
-	origSync, origRename, origSyncDir := syncFile, renameFile, syncDirFunc
-	defer func() { syncFile, renameFile, syncDirFunc = origSync, origRename, origSyncDir }()
 
 	var events []string
 	syncFile = func(f *os.File) error {
@@ -142,11 +160,10 @@ func TestWriteFileHookOrderSyncRenameSyncDir(t *testing.T) {
 }
 
 func TestWriteFileSyncDirSkippedWhenNotRequested(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nosync.json")
 
-	origSyncDir := syncDirFunc
-	defer func() { syncDirFunc = origSyncDir }()
 	called := false
 	syncDirFunc = func(string) error {
 		called = true
@@ -162,14 +179,13 @@ func TestWriteFileSyncDirSkippedWhenNotRequested(t *testing.T) {
 }
 
 func TestWriteFileSyncFailurePreservesTargetAndRemovesTemp(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "keep.json")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	origSync, origRename := syncFile, renameFile
-	defer func() { syncFile, renameFile = origSync, origRename }()
 	syncFile = func(*os.File) error { return errors.New("sync refused") }
 	renameCalls := 0
 	renameFile = func(oldPath, newPath string) error {
@@ -192,6 +208,7 @@ func TestWriteFileSyncFailurePreservesTargetAndRemovesTemp(t *testing.T) {
 }
 
 func TestWriteFileRenameFailureRemovesTemp(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target-dir")
 	if err := os.Mkdir(target, 0o750); err != nil {
@@ -217,11 +234,10 @@ func TestWriteFileRenameFailureRemovesTemp(t *testing.T) {
 }
 
 func TestWriteFileSyncDirErrorAndBestEffort(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "best.json")
 
-	origSyncDir := syncDirFunc
-	defer func() { syncDirFunc = origSyncDir }()
 	syncDirFunc = func(string) error { return errors.New("dir sync failed") }
 
 	err := WriteFile(path, []byte("ok"), Options{SyncDir: true})
@@ -244,6 +260,7 @@ func TestWriteFileSyncDirErrorAndBestEffort(t *testing.T) {
 }
 
 func TestWriteFileMkdirAllAndDirMode(t *testing.T) {
+	restoreHooks(t)
 	root := t.TempDir()
 	nested := filepath.Join(root, "a", "b")
 	path := filepath.Join(nested, "file.json")
@@ -263,9 +280,22 @@ func TestWriteFileMkdirAllAndDirMode(t *testing.T) {
 		t.Fatalf("dir perm = %#o, want 0750", info.Mode().Perm())
 	}
 	assertOnlyEntry(t, nested, "file.json")
+
+	nested700 := filepath.Join(root, "private", "dir")
+	if err := WriteFile(filepath.Join(nested700, "file.json"), []byte("x"), Options{MkdirAll: true, DirMode: 0o700}); err != nil {
+		t.Fatalf("WriteFile MkdirAll 0700: %v", err)
+	}
+	info, err = os.Stat(nested700)
+	if err != nil {
+		t.Fatalf("stat 0700 dir: %v", err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("private dir perm = %#o, want 0700", info.Mode().Perm())
+	}
 }
 
 func TestWriteJSONAndWriteJSONIndent(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	value := map[string]any{"b": 2, "a": 1}
 
@@ -315,6 +345,7 @@ func TestWriteJSONAndWriteJSONIndent(t *testing.T) {
 }
 
 func TestWriteJSONMarshalErrorLeavesNoFile(t *testing.T) {
+	restoreHooks(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.json")
 	if err := WriteJSON(path, make(chan int), Options{}); err == nil {
@@ -322,6 +353,21 @@ func TestWriteJSONMarshalErrorLeavesNoFile(t *testing.T) {
 	}
 	if entries := listDir(t, dir); len(entries) != 0 {
 		t.Fatalf("leftover entries after marshal error: %v", entries)
+	}
+}
+
+func TestPresetOptions(t *testing.T) {
+	private := PrivateOptions(".tmp-*")
+	if private.Mode != 0o600 || private.TempPattern != ".tmp-*" || !private.SyncDir || private.MkdirAll {
+		t.Fatalf("PrivateOptions = %#v", private)
+	}
+	exact := ExactFileOptions(0o640, ".calendar-*.tmp")
+	if exact.Mode != 0o640 || exact.DirMode != 0o750 || !exact.MkdirAll || !exact.SyncDir || exact.TempPattern != ".calendar-*.tmp" {
+		t.Fatalf("ExactFileOptions = %#v", exact)
+	}
+	public := PublicJSONOptions()
+	if public.Mode != 0o644 || public.TempPattern != ".tmp-*" || public.MkdirAll || public.SyncDir {
+		t.Fatalf("PublicJSONOptions = %#v", public)
 	}
 }
 
