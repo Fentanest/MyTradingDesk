@@ -2,18 +2,17 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable
-from urllib.parse import parse_qs, urljoin, urlparse
+from collections.abc import Callable
+from typing import Any
+
+from mtd_shared.kr_web_common import (
+    extract_naver_editor_text,
+    extract_naver_mobile_link,
+)
 
 
 def _extract_naver_mobile_link(href: str, *, naver_mobile_news_url: str) -> str:
-    parsed = urlparse(href)
-    query = parse_qs(parsed.query)
-    office_id = (query.get("office_id") or query.get("officeId") or [""])[0]
-    article_id = (query.get("article_id") or query.get("articleId") or [""])[0]
-    if office_id and article_id:
-        return naver_mobile_news_url.format(office_id=office_id, article_id=article_id)
-    return urljoin("https://finance.naver.com", href)
+    return extract_naver_mobile_link(href, naver_mobile_news_url=naver_mobile_news_url)
 
 
 def _extract_naver_news_body(
@@ -116,35 +115,7 @@ def _find_naver_discussion_payload(obj: Any) -> dict[str, Any] | None:
 
 
 def _extract_naver_editor_text(raw_json: str, *, normalize_text: Callable[[str], str]) -> str:
-    try:
-        payload = json.loads(raw_json)
-    except Exception:
-        return normalize_text(raw_json)
-
-    texts: list[str] = []
-
-    def walk(obj: Any) -> None:
-        if isinstance(obj, dict):
-            value = obj.get("value")
-            if isinstance(value, str):
-                normalized = normalize_text(value)
-                if normalized:
-                    texts.append(normalized)
-            for child in obj.values():
-                walk(child)
-        elif isinstance(obj, list):
-            for child in obj:
-                walk(child)
-
-    walk(payload)
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for text in texts:
-        if text in seen:
-            continue
-        seen.add(text)
-        deduped.append(text)
-    return "\n".join(deduped[:20]).strip()
+    return extract_naver_editor_text(raw_json, normalize_text=normalize_text)
 
 
 def _naver_discussion_api_headers(stock_code: str) -> dict[str, str]:

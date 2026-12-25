@@ -7,19 +7,47 @@ into the collector process.
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import os
-import re
-import zipfile
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from threading import Event, Lock
-from xml.etree import ElementTree
 
 import requests
+from mtd_shared.disclosure_notes import extract_opendart_note_sections
+from mtd_shared.opendart_core import (
+    OPENDART_NO_DATA_STATUS_CODES,
+    OPENDART_PERIODIC_REPORT_NAMES,
+    OPENDART_REPORT_CODE_BY_PREFIX,
+    OPENDART_REPORT_HEAD_RE,
+    OPENDART_REPORT_PERIOD_RE,
+    base_report_name,
+    classify_opendart_note_blocks,
+    clean_xml_fragment,
+    collect_report_body_blocks,
+    extract_document_xml_from_zip,
+    extract_xml_document_blocks,
+    extract_xml_regex_blocks,
+    format_company_overview,
+    format_financial_statement_details,
+    format_normalized_insider_activity,
+    format_periodic_report_body,
+    format_prioritized_note_sections,
+    format_recent_disclosures,
+    latest_rows_until,
+    latest_statement_correction,
+    parse_corp_codes_zip,
+    periodic_lookup_window,
+    periodic_report_key,
+    periodic_report_sort_key,
+    report_business_year,
+    report_code_from_name,
+    select_relevant_paragraphs,
+    statement_receipt,
+    statement_rows,
+)
 
 from ...config import get_settings
 from ...credential_observability import record_credential_observation
@@ -31,18 +59,14 @@ from .kr_web_common import stock_code_from_ticker
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
-_PERIODIC_REPORT_NAMES = ("분기보고서", "반기보고서", "사업보고서")
-_REPORT_CODE_BY_PREFIX = {
-    "분기보고서": "11013",
-    "반기보고서": "11012",
-    "사업보고서": "11011",
-}
-_REPORT_PERIOD_RE = re.compile(r"\((\d{4})\.(\d{2})\)")
+_PERIODIC_REPORT_NAMES = OPENDART_PERIODIC_REPORT_NAMES
+_REPORT_CODE_BY_PREFIX = OPENDART_REPORT_CODE_BY_PREFIX
+_REPORT_PERIOD_RE = OPENDART_REPORT_PERIOD_RE
 # list.json 의 report_nm 은 '공시구분+보고서명+기타정보'라 정정·첨부 머리말이 앞에 붙는다
 # (공식 명세: '[기재정정] : 본 보고서명으로 이미 제출된 보고서의 기재내용이 변경되어 제출된 것임').
-_REPORT_HEAD_RE = re.compile(r"^(?:\[[^\]]*\]\s*)+")
+_REPORT_HEAD_RE = OPENDART_REPORT_HEAD_RE
 _CORP_CODE_CACHE_REFRESH_DAYS = 1
-_NO_DATA_STATUS_CODES = {"013"}
+_NO_DATA_STATUS_CODES = OPENDART_NO_DATA_STATUS_CODES
 _REPORT_LOOKUP_LOCK = Lock()
 _REPORT_LOOKUP_INFLIGHT: dict[tuple[str, str | None], Event] = {}
 _DOCUMENT_XML_LOCK = Lock()
@@ -207,22 +231,7 @@ def _ensure_corp_codes(*, force_refresh: bool = False, raise_on_failure: bool = 
             timeout_seconds=30,
         )
 
-        with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-            xml_name = next(name for name in zf.namelist() if name.lower().endswith(".xml"))
-            xml_bytes = zf.read(xml_name)
-
-        root = ElementTree.fromstring(xml_bytes)
-        mapping: dict[str, dict] = {}
-        for entry in root.findall("list"):
-            stock_code = (entry.findtext("stock_code") or "").strip()
-            if not stock_code:
-                continue
-            mapping[stock_code] = {
-                "corp_code": (entry.findtext("corp_code") or "").strip(),
-                "corp_name": (entry.findtext("corp_name") or "").strip(),
-                "stock_code": stock_code,
-                "modify_date": (entry.findtext("modify_date") or "").strip(),
-            }
+        mapping = parse_corp_codes_zip(resp.content)
 
         if mapping:
             _save_cached_corp_codes(mapping)
@@ -280,30 +289,7 @@ def get_company_overview_dart(ticker: str, curr_date: str | None = None) -> str:
         logger.warning("OpenDART company overview failed for %s: %s", ticker, exc)
         return f"<OpenDART company overview unavailable: {type(exc).__name__}>"
 
-    fields = [
-        ("Corporation Name", payload.get("corp_name")),
-        ("English Name", payload.get("corp_name_eng")),
-        ("Stock Name", payload.get("stock_name")),
-        ("Stock Code", payload.get("stock_code")),
-        ("CEO", payload.get("ceo_nm")),
-        ("Corporation Class", payload.get("corp_cls")),
-        ("Industry Code", payload.get("induty_code")),
-        ("Address", payload.get("adres")),
-        ("Homepage", payload.get("hm_url")),
-        ("IR URL", payload.get("ir_url")),
-        ("Phone", payload.get("phn_no")),
-        ("Fax", payload.get("fax_no")),
-        ("Incorporation Date", payload.get("est_dt")),
-        ("Fiscal Year End", payload.get("acc_mt")),
-    ]
-
-    lines = [f"# Official OpenDART Company Overview for {ticker}"]
-    lines.append(f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append("")
-    for label, value in fields:
-        if value:
-            lines.append(f"{label}: {value}")
-    return "\n".join(lines)
+    return format_company_overview(ticker, payload)
 
 
 def get_industry_code_dart(ticker: str) -> str | None:
@@ -368,33 +354,19 @@ def get_recent_disclosures_dart(ticker: str, start_date: str, end_date: str, *, 
     if not items:
         return f"<no OpenDART disclosures found for {ticker} between {start_date} and {end_date}>"
 
-    lines = [f"## OpenDART disclosures for {ticker}, from {start_date} to {end_date}:", ""]
-    for item in items[:limit]:
-        corp_name = item.get("corp_name") or ticker
-        report_nm = item.get("report_nm") or "No title"
-        rcept_dt = item.get("rcept_dt") or "?"
-        flr_nm = item.get("flr_nm") or "?"
-        rcept_no = item.get("rcept_no") or ""
-        rm = item.get("rm") or ""
-        lines.append(f"### {report_nm} (company: {corp_name}, date: {rcept_dt}, filer: {flr_nm})")
-        if rm:
-            lines.append(f"Note: {rm}")
-        if rcept_no:
-            lines.append(f"Link: https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcept_no}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return format_recent_disclosures(ticker, start_date, end_date, items, limit=limit)
 
 
 def _periodic_lookup_window(curr_date: str | None = None) -> tuple[str, str]:
-    end = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else kst_naive_now()
-    start = end.replace(year=end.year - 1, day=28 if end.month == 2 and end.day == 29 else end.day)
-    return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+    return periodic_lookup_window(
+        curr_date,
+        now=None if curr_date else kst_naive_now(),
+        clamp_leap_day=True,
+    )
 
 
 def _periodic_report_key(item: dict) -> tuple[str, str]:
-    name = _base_report_name(item.get("report_nm") or "")
-    kind = next(prefix for prefix in _PERIODIC_REPORT_NAMES if name.startswith(prefix))
-    return kind, _periodic_report_sort_key(item)[0]
+    return periodic_report_key(item)
 
 
 def _list_periodic_reports(corp_code: str, start: str, end: str) -> list[dict]:
@@ -463,29 +435,15 @@ def _list_periodic_reports(corp_code: str, start: str, end: str) -> list[dict]:
 
 
 def _latest_statement_correction(reports: list[dict]) -> str | None:
-    # Attachment-only amendments do not supersede the structured financial values.
-    corrections = [
-        item for item in reports
-        if "[기재정정]" in item["report_nm"].split(_periodic_report_key(item)[0], 1)[0]
-    ]
-    latest = max(corrections, key=_periodic_report_sort_key, default=None)
-    return latest["rcept_no"] if latest else None
+    return latest_statement_correction(reports)
 
 
 def _statement_rows(payload: dict) -> list[dict]:
-    if payload.get("status") == "013":
-        return []
-    rows = payload.get("list")
-    if not isinstance(rows, list) or not rows:
-        raise OpenDartRequestError("OpenDART financial statement rows are missing or invalid")
-    return rows
+    return statement_rows(payload, error_cls=OpenDartRequestError)
 
 
 def _statement_receipt(rows: list[dict]) -> str | None:
-    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        return None
-    receipts = {str(row.get("rcept_no") or "").strip() for row in rows}
-    return next(iter(receipts)) if len(receipts) == 1 and "" not in receipts else None
+    return statement_receipt(rows)
 
 
 @lru_cache(maxsize=256)
@@ -520,16 +478,11 @@ def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None =
 
 def _base_report_name(report_name: str) -> str:
     """'[기재정정]사업보고서 (2023.12)' → '사업보고서 (2023.12)'."""
-    return _REPORT_HEAD_RE.sub("", report_name or "")
+    return base_report_name(report_name)
 
 
 def _periodic_report_sort_key(item: dict) -> tuple[str, str, str]:
-    period = _REPORT_PERIOD_RE.search(item.get("report_nm") or "")
-    return (
-        "".join(period.groups()) if period else "",
-        item.get("rcept_dt") or "",
-        item.get("rcept_no") or "",
-    )
+    return periodic_report_sort_key(item)
 
 
 def _find_latest_periodic_report_cached(ticker: str, curr_date: str | None = None) -> dict | None:
@@ -563,33 +516,12 @@ def _find_latest_periodic_report(
 
 
 def _report_code_from_name(report_name: str, fiscal_end_month: int | None = None) -> str | None:
-    report_name = _base_report_name(report_name)
-    for prefix, code in _REPORT_CODE_BY_PREFIX.items():
-        if report_name.startswith(prefix):
-            # 분기보고서는 회계연도 시작부터 3/9개월째다. 결산월 부재는 기존 선택 유지.
-            if code == "11013":
-                period = _REPORT_PERIOD_RE.search(report_name)
-                if period and fiscal_end_month is not None:
-                    elapsed = (int(period.group(2)) - fiscal_end_month) % 12
-                    if elapsed in (3, 9):
-                        return "11013" if elapsed == 3 else "11014"
-                if period and period.group(2) == "09":
-                    return "11014"
-            return code
-    return None
+    return report_code_from_name(report_name, fiscal_end_month)
 
 
 def _report_business_year(report: dict, fiscal_end_month: int | None = None) -> str:
     """결산월이 있으면 회계연도 시작 연도. 부재/보고기간 부재는 종전 선택을 보존한다."""
-    period = _REPORT_PERIOD_RE.search(report.get("report_nm") or "")
-    if period:
-        year, month = map(int, period.groups())
-        if fiscal_end_month is not None:
-            # 사업보고서 자체의 실제 결산월을 회사개요보다 우선한다.
-            end_month = month if _base_report_name(report.get("report_nm") or "").startswith("사업보고서") else fiscal_end_month
-            year -= int(end_month != 12 and month <= end_month)
-        return str(year)
-    return (report.get("rcept_dt") or "")[:4]
+    return report_business_year(report, fiscal_end_month)
 
 
 def _cached_fiscal_end_month(ticker: str) -> int | None:
@@ -609,9 +541,7 @@ def _download_document_xml_raw(rcept_no: str) -> str:
         {"crtfc_key": _api_key(), "rcept_no": rcept_no},
         timeout_seconds=30,
     )
-    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-        xml_name = next(name for name in zf.namelist() if name.lower().endswith(".xml"))
-        return zf.read(xml_name).decode("utf-8", errors="ignore")
+    return extract_document_xml_from_zip(resp.content)
 
 
 def _download_document_xml(rcept_no: str) -> str:
@@ -636,50 +566,12 @@ def _download_document_xml(rcept_no: str) -> str:
 
 
 def _clean_xml_fragment(fragment: str) -> str:
-    text = re.sub(r"<[^>]+>", " ", fragment)
-    text = " ".join(text.split())
-    return text.strip()
+    return clean_xml_fragment(fragment)
 
 
 @lru_cache(maxsize=256)
 def _extract_document_blocks(rcept_no: str) -> tuple[tuple[str, str], ...]:
-    xml_text = _download_document_xml(rcept_no)
-    heading_tags = {"TITLE", "SUBTITLE", "COVER-TITLE", "DOCUMENT-NAME"}
-    paragraph_tags = {"P", "TD", "TU"}
-    blocks: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-
-    def _append_block(kind: str, text: str) -> None:
-        key = (kind, text)
-        if not text or key in seen:
-            return
-        seen.add(key)
-        blocks.append(key)
-
-    try:
-        root = ElementTree.fromstring(xml_text.encode("utf-8"))
-        for elem in root.iter():
-            tag = str(elem.tag).split("}")[-1].upper()
-            text = " ".join(part.strip() for part in elem.itertext() if part and part.strip())
-            text = " ".join(text.split())
-            if not text:
-                continue
-            if tag in heading_tags and len(text) <= 160:
-                _append_block("heading", text)
-            elif tag in paragraph_tags and 30 <= len(text) <= 1200:
-                _append_block("paragraph", text)
-    except Exception:
-        for tag_name in ("DOCUMENT-NAME", "COVER-TITLE", "TITLE", "SUBTITLE"):
-            for match in re.findall(rf"<{tag_name}[^>]*>(.*?)</{tag_name}>", xml_text, flags=re.S):
-                text = _clean_xml_fragment(match)
-                if text and len(text) <= 160:
-                    _append_block("heading", text)
-        for match in re.findall(r"<(?:P|TD|TU)[^>]*>(.*?)</(?:P|TD|TU)>", xml_text, flags=re.S):
-            text = _clean_xml_fragment(match)
-            if text and 30 <= len(text) <= 1200:
-                _append_block("paragraph", text)
-
-    return tuple(blocks)
+    return extract_xml_document_blocks(_download_document_xml(rcept_no))
 
 
 def get_financial_statement_details_dart(
@@ -737,66 +629,17 @@ def get_financial_statement_details_dart(
         or (latest_correction and values_no != latest_correction)
     ):
         return f"<OpenDART financial statements unconfirmed for {ticker}: receipt mismatch for {report_name}>"
-    values_no_line = f"- Values receipt no: {values_no}" if values_no != selected_no else ""
     live = curr_date is None or curr_date == kst_naive_now().date().isoformat()
     corrected = live and values_no in report.get("corrected_rcept_nos", [])
 
-    key_account_names = {
-        "자산총계",
-        "유동자산",
-        "비유동자산",
-        "부채총계",
-        "유동부채",
-        "비유동부채",
-        "자본총계",
-        "매출액",
-        "영업이익",
-        "당기순이익",
-        "영업활동현금흐름",
-        "투자활동현금흐름",
-        "재무활동현금흐름",
-    }
-    grouped: dict[str, list[dict]] = {}
-    for row in rows:
-        grouped.setdefault(row.get("sj_nm") or "기타", []).append(row)
-
-    lines = [
-        f"## OpenDART detailed financial statements for {ticker}",
-        f"- Report: {report_name}",
-        f"- Receipt date: {report.get('rcept_dt') or '?'}",
-        f"- Receipt no: {report.get('rcept_no') or '?'}",
-        *([values_no_line] if values_no_line else []),
-        *(["- 정정 공시 반영"] if corrected else []),
-        "",
-        "### Key financial lines",
-    ]
-    for row in rows:
-        if row.get("account_nm") in key_account_names:
-            lines.append(
-                f"- {row.get('sj_nm')}: {row.get('account_nm')} = "
-                f"{row.get('thstrm_amount')} KRW "
-                f"(prev: {row.get('frmtrm_amount')}, detail: {row.get('account_detail') or '-'})"
-            )
-
-    lines.append("")
-    lines.append("### Detailed line items")
-    rendered = 0
-    for section_name, section_rows in grouped.items():
-        lines.append(f"#### {section_name}")
-        for row in section_rows:
-            account_name = row.get("account_nm") or "Unknown account"
-            account_detail = row.get("account_detail") or "-"
-            lines.append(
-                f"- {account_name}: {row.get('thstrm_amount')} KRW "
-                f"(prev: {row.get('frmtrm_amount')}, detail: {account_detail})"
-            )
-            rendered += 1
-            if rendered >= max_accounts:
-                break
-        lines.append("")
-        if rendered >= max_accounts:
-            break
-    return "\n".join(lines).strip()
+    return format_financial_statement_details(
+        ticker,
+        report,
+        rows,
+        max_accounts=max_accounts,
+        values_receipt_no=values_no,
+        corrected=corrected,
+    )
 
 
 def get_recent_periodic_report_body_dart(
@@ -839,42 +682,39 @@ def get_recent_periodic_report_body_dart(
     )
 
     try:
-        for kind, text in _extract_document_blocks(report["rcept_no"]):
-            if kind == "heading" and len(text) <= 120 and text not in headings:
-                headings.append(text)
-            elif kind == "paragraph" and len(text) <= 500 and text not in paragraphs:
-                paragraphs.append(text)
+        headings, paragraphs = collect_report_body_blocks(
+            _extract_document_blocks(report["rcept_no"])
+        )
     except Exception as exc:
         logger.info("OpenDART report body parse failed for %s: %s", ticker, exc)
-        for tag_name in ("DOCUMENT-NAME", "COVER-TITLE", "TITLE", "SUBTITLE"):
-            for match in re.findall(rf"<{tag_name}[^>]*>(.*?)</{tag_name}>", xml_text, flags=re.S):
-                text = _clean_xml_fragment(match)
-                if text and len(text) <= 120 and text not in headings:
-                    headings.append(text)
-        for match in re.findall(r"<(?:P|TD|TU)[^>]*>(.*?)</(?:P|TD|TU)>", xml_text, flags=re.S):
-            text = _clean_xml_fragment(match)
-            if text and 30 <= len(text) <= 500 and text not in paragraphs:
-                paragraphs.append(text)
+        fallback_headings, fallback_paragraphs = collect_report_body_blocks(
+            extract_xml_regex_blocks(
+                xml_text,
+                max_heading_length=120,
+                min_paragraph_length=30,
+                max_paragraph_length=500,
+            )
+        )
+        for heading in fallback_headings:
+            if heading not in headings:
+                headings.append(heading)
+        for paragraph in fallback_paragraphs:
+            if paragraph not in paragraphs:
+                paragraphs.append(paragraph)
 
-    relevant_paragraphs = [paragraph for paragraph in paragraphs if any(keyword in paragraph for keyword in relevance_keywords)]
-    selected_paragraphs = (relevant_paragraphs or paragraphs)[:max_paragraphs]
-
-    lines = [
-        f"## OpenDART periodic-report body snapshot for {ticker}",
-        f"- Report: {report.get('report_nm') or '?'}",
-        f"- Receipt date: {report.get('rcept_dt') or '?'}",
-        f"- Receipt no: {report.get('rcept_no') or '?'}",
-        f"- Link: https://dart.fss.or.kr/dsaf001/main.do?rcpNo={report.get('rcept_no') or ''}",
-        "",
-        "### Headings discovered",
-    ]
-    for heading in headings[:max_headings]:
-        lines.append(f"- {heading}")
-    lines.append("")
-    lines.append("### Body excerpts")
-    for paragraph in selected_paragraphs:
-        lines.append(f"- {paragraph}")
-    return "\n".join(lines).strip()
+    selected_paragraphs = select_relevant_paragraphs(
+        paragraphs,
+        relevance_keywords,
+        max_paragraphs,
+    )
+    return format_periodic_report_body(
+        ticker,
+        report,
+        headings,
+        selected_paragraphs,
+        max_headings=max_headings,
+        include_link=True,
+    )
 
 
 def get_normalized_insider_activity_dart(
@@ -938,46 +778,24 @@ def get_normalized_insider_activity_dart(
             return f"<OpenDART insider activity unavailable: {'; '.join(failed_sections)} failed>"
         return f"<no OpenDART insider/shareholding activity found for {ticker}>"
 
-    lines = [f"## Normalized Korean insider/shareholding activity for {ticker}", ""]
-    if failed_sections:
-        lines += [f"- Fetch failed: {'; '.join(failed_sections)}", ""]
-
-    if executive_rows:
-        lines.append("### Executive / insider disclosures")
-        for row in executive_rows:
-            delta = row.get("sp_stock_lmp_irds_cnt") or "0"
-            lines.append(
-                f"- {row.get('rcept_dt')}: {row.get('repror')} "
-                f"({row.get('isu_exctv_ofcps')}, {row.get('isu_exctv_rgist_at')}) "
-                f"holding {row.get('sp_stock_lmp_cnt')} shares, delta {delta}, "
-                f"stake {row.get('sp_stock_lmp_rate')}%"
-            )
-        lines.append("")
-
-    if major_rows:
-        lines.append("### Major shareholder / 5%+ holder disclosures")
-        for row in major_rows:
-            lines.append(
-                f"- {row.get('rcept_dt')}: {row.get('repror')} "
-                f"holding {row.get('stkqy')} shares ({row.get('stkrt')}%), "
-                f"delta {row.get('stkqy_irds')} shares ({row.get('stkrt_irds')}%p). "
-                f"Reason: {row.get('report_resn') or '-'}"
-            )
-        lines.append("")
-
-    return "\n".join(lines).strip()
+    return format_normalized_insider_activity(
+        ticker,
+        executive_rows,
+        major_rows,
+        max_items=None,
+        delta_default="0",
+        failed_lines=(
+            [f"- Fetch failed: {'; '.join(failed_sections)}"]
+            if failed_sections
+            else []
+        ),
+        blank_before_failed=True,
+    )
 
 
 def _latest_rows_until(rows: list[dict], curr_date: str | None, limit: int) -> list[dict]:
     """접수일(rcept_dt, 'YYYY-MM-DD' 또는 'YYYYMMDD')이 분석일 이하인 건을 최신순으로 limit 건."""
-    cutoff = (curr_date or "").replace("-", "")
-
-    def _day(row: dict) -> str:
-        return str(row.get("rcept_dt") or "").replace("-", "")
-
-    kept = [row for row in rows if not cutoff or (_day(row) and _day(row) <= cutoff)]
-    kept.sort(key=_day, reverse=True)
-    return kept[:limit]
+    return latest_rows_until(rows, curr_date, limit)
 
 
 def get_prioritized_note_sections_dart(
@@ -1004,133 +822,33 @@ def get_prioritized_note_sections_dart(
         logger.warning("OpenDART note-section download failed for %s: %s", ticker, exc)
         return f"<OpenDART note-section analysis unavailable: {type(exc).__name__}>"
 
-    heading_tags = {"TITLE", "SUBTITLE", "COVER-TITLE", "DOCUMENT-NAME"}
-    paragraph_tags = {"P", "TD", "TU"}
-    ordered_blocks: list[tuple[str, str]] = []
-
-    def _looks_like_heading(text: str) -> bool:
-        return len(text) <= 140 and any(
-            [
-                "주석" in text,
-                bool(re.match(r"^주석\s*\d+", text)),
-                bool(re.match(r"^\d+\.\s*", text)),
-                "회계정책" in text,
-                "재무제표" in text,
-            ]
-        )
-
     try:
-        for kind, text in _extract_document_blocks(report["rcept_no"]):
-            if kind == "heading" or _looks_like_heading(text):
-                if len(text) <= 160:
-                    ordered_blocks.append(("heading", text))
-            elif kind == "paragraph" and 40 <= len(text) <= 1200:
-                ordered_blocks.append(("paragraph", text))
+        ordered_blocks = list(
+            classify_opendart_note_blocks(_extract_document_blocks(report["rcept_no"]))
+        )
     except Exception as exc:
         logger.info("OpenDART note-section parse fallback for %s: %s", ticker, exc)
-        for tag_name in ("DOCUMENT-NAME", "COVER-TITLE", "TITLE", "SUBTITLE"):
-            for match in re.findall(rf"<{tag_name}[^>]*>(.*?)</{tag_name}>", xml_text, flags=re.S):
-                text = _clean_xml_fragment(match)
-                if text and len(text) <= 160:
-                    ordered_blocks.append(("heading", text))
-        for match in re.findall(r"<(?:P|TD|TU)[^>]*>(.*?)</(?:P|TD|TU)>", xml_text, flags=re.S):
-            text = _clean_xml_fragment(match)
-            if text and 40 <= len(text) <= 1200:
-                ordered_blocks.append(("paragraph", text))
+        ordered_blocks = list(
+            extract_xml_regex_blocks(
+                xml_text,
+                max_heading_length=160,
+                min_paragraph_length=40,
+                max_paragraph_length=1200,
+                dedupe=False,
+            )
+        )
 
-    note_keywords = (
-        "주석",
-        "회계정책",
-        "금융상품",
-        "재고자산",
-        "유형자산",
-        "무형자산",
-        "리스",
-        "우발",
-        "충당",
-        "차입",
-        "현금흐름",
-        "매출",
-        "영업부문",
-        "특수관계",
-        "파생",
-        "공정가치",
-        "세금",
-        "소송",
-    )
-
-    def _is_note_heading(text: str) -> bool:
-        return "주석" in text or any(keyword in text for keyword in note_keywords)
-
-    def _score_paragraph(text: str, heading: str = "") -> int:
-        haystack = f"{heading} {text}"
-        score = min(8, len(re.findall(r"\b\d[\d,.\-()%]*\b", text)))
-        for keyword in note_keywords:
-            if keyword in haystack:
-                score += 3
-        if len(text) >= 160:
-            score += 2
-        if any(term in haystack for term in ("증가", "감소", "중요", "변동", "손상", "위험", "불확실")):
-            score += 2
-        return score
-
-    sections: dict[str, list[str]] = {}
-    current_heading: str | None = None
-    notes_started = False
-    for kind, text in ordered_blocks:
-        if kind == "heading":
-            if _is_note_heading(text):
-                notes_started = True
-                current_heading = text
-                sections.setdefault(current_heading, [])
-                continue
-            if notes_started and len(text) <= 160:
-                current_heading = text
-                sections.setdefault(current_heading, [])
-                continue
-        elif notes_started and current_heading:
-            sections[current_heading].append(text)
-
+    sections = extract_opendart_note_sections(ordered_blocks)
     if not sections:
-        fallback_paragraphs = [text for kind, text in ordered_blocks if kind == "paragraph" and _score_paragraph(text) >= 10]
-        if fallback_paragraphs:
-            sections["비정형 주석성 문단"] = fallback_paragraphs
-        else:
-            return f"<OpenDART note-section analysis unavailable: no note-like sections detected for {ticker}>"
-
-    scored_rows: list[tuple[int, str, str]] = []
-    for heading, paragraphs in sections.items():
-        for paragraph in paragraphs:
-            scored_rows.append((_score_paragraph(paragraph, heading), heading, paragraph))
-    scored_rows.sort(key=lambda item: (item[0], len(item[2])), reverse=True)
-
-    lines = [
-        f"## OpenDART prioritized note-section analysis for {ticker}",
-        f"- Report: {report.get('report_nm') or '?'}",
-        f"- Receipt date: {report.get('rcept_dt') or '?'}",
-        f"- Receipt no: {report.get('rcept_no') or '?'}",
-        f"- Link: https://dart.fss.or.kr/dsaf001/main.do?rcpNo={report.get('rcept_no') or ''}",
-        f"- Note sections identified: {len(sections)}",
-        f"- Note paragraphs collected: {sum(len(value) for value in sections.values())}",
-        "",
-        "### Identified note headings",
-    ]
-    for heading in list(sections.keys())[:max_sections]:
-        lines.append(f"- {heading}")
-
-    lines.append("")
-    lines.append("### Prioritized note paragraphs")
-    for score, heading, paragraph in scored_rows[:max_paragraphs]:
-        lines.append(f"- [score={score}] {heading}: {paragraph}")
-
-    lines.append("")
-    lines.append("### Section coverage map")
-    for heading in list(sections.keys())[:max_sections]:
-        lines.append(f"#### {heading}")
-        for paragraph in sections[heading][:2]:
-            lines.append(f"- {paragraph}")
-        lines.append("")
-    return "\n".join(lines).strip()
+        return f"<OpenDART note-section analysis unavailable: no note-like sections detected for {ticker}>"
+    return format_prioritized_note_sections(
+        ticker,
+        report,
+        sections,
+        max_sections=max_sections,
+        max_paragraphs=max_paragraphs,
+        include_link=True,
+    )
 
 
 __all__ = [

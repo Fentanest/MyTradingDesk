@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from datetime import datetime
-import html
 import re
-from typing import Iterable
+from collections.abc import Iterable
 
 import requests
+from mtd_shared.kr_web_common import (
+    normalize_text,
+    safe_date,
+    stock_code_from_ticker,
+    truncate_text,
+)
 
 
 def fmkorea_headers() -> dict[str, str]:
@@ -51,27 +55,6 @@ def format_fmkorea_failure(response: requests.Response) -> str:
     if retry_after:
         parts.append(f"Retry-After {retry_after}s")
     return ", ".join(parts)
-
-
-def normalize_text(value: str) -> str:
-    cleaned = re.sub(r"<br\s*/?>", "\n", value, flags=re.I)
-    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
-    cleaned = html.unescape(cleaned)
-    cleaned = re.sub(r"[ \t\r\f\v]+", " ", cleaned)
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned.strip()
-
-
-def truncate_text(value: str, limit: int = 900) -> str:
-    text = normalize_text(value)
-    if len(text) <= limit:
-        return text
-    return text[: max(limit - 3, 0)].rstrip() + "..."
-
-
-def stock_code_from_ticker(ticker: str) -> str | None:
-    base = (ticker or "").strip().upper().split(".", 1)[0]
-    return base if len(base) == 6 and base.isdigit() else None
 
 
 def keyword_variants(query_terms: Iterable[str]) -> list[tuple[str, str]]:
@@ -126,7 +109,7 @@ def toss_html_matches_ticker(html_text: str, ticker: str) -> bool:
     markers = (
         f"/stocks/A{stock_code}/",
         f"/stocks/A{stock_code}\"",
-        f"/stocks/{stock_code}\"",
+        f"/stocks/{stock_code}",
         f"stock/{stock_code}",
         "community/posts/",
         f">{stock_code}<",
@@ -136,23 +119,16 @@ def toss_html_matches_ticker(html_text: str, ticker: str) -> bool:
     return any(marker in html_text for marker in markers[:4])
 
 
-def safe_date(raw: str) -> str:
-    text = (raw or "").strip()
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M")
-    except Exception:
-        pass
-    for fmt in (
-        "%Y.%m.%d %H:%M",
-        "%Y.%m.%d %H:%M:%S",
-        "%Y/%m/%d %H:%M",
-        "%Y/%m/%d %H:%M:%S",
-        "%Y-%m-%d",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-    ):
-        try:
-            return datetime.strptime(text, fmt).strftime("%Y-%m-%d %H:%M")
-        except Exception:
-            continue
-    return text
+__all__ = [
+    "format_fmkorea_failure",
+    "format_request_exception",
+    "fmkorea_headers",
+    "is_fmkorea_security_page",
+    "keyword_variants",
+    "matches_query_terms",
+    "normalize_text",
+    "safe_date",
+    "stock_code_from_ticker",
+    "toss_html_matches_ticker",
+    "truncate_text",
+]
