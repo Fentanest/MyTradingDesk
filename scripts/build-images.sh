@@ -3,7 +3,14 @@
 # 이 호환 진입점은 명시적 CLI override를 그대로 넘겨 빌드한 뒤 같은 집합을 푸시한다.
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "${SCRIPT_DIR}/lib/common.sh" ]]; then
+  # shellcheck source=lib/common.sh
+  source "${SCRIPT_DIR}/lib/common.sh"
+  ROOT_DIR="$(mtd_repo_root)"
+else
+  ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+fi
 declare -a DEPLOY_ARGS=(--build-only)
 declare -a PUSH_ARGS=()
 MULTI_ARCH=0

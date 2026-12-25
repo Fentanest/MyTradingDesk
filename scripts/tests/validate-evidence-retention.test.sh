@@ -11,19 +11,13 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=lib/test-assert.sh
+source "${REPO_ROOT}/scripts/tests/lib/test-assert.sh"
 SCRIPT="${REPO_ROOT}/scripts/validate-all.sh"
 [[ -f "$SCRIPT" ]] || { echo "validate-all.sh 를 찾을 수 없습니다: ${SCRIPT}" >&2; exit 2; }
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/validate-evidence-retention.XXXXXX")"
 trap 'rm -rf "$TMPROOT"' EXIT
-
-PASS=0
-FAIL=0
-
-pass() { PASS=$((PASS + 1)); echo "  ok   - $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [[ $# -gt 1 ]] && printf '         %s\n' "$2"; }
-assert_exists() { if [[ -e "$2" ]]; then pass "$1"; else fail "$1" "없음: $2"; fi; }
-assert_absent() { if [[ ! -e "$2" ]]; then pass "$1"; else fail "$1" "남음: $2"; fi; }
 
 base="${TMPROOT}/.validation-evidence/tz-matrix"
 mkdir -p "$base"
@@ -59,6 +53,4 @@ assert_exists "이름 패턴이 다른 폴더는 보존" "$mismatch"
 assert_exists "심볼릭 링크 대상은 보존" "$outside/keep.txt"
 assert_exists "고정 경로 밖 폴더는 보존" "$sibling"
 
-echo
-echo "통과 ${PASS} / 실패 ${FAIL}"
-(( FAIL == 0 )) || exit 1
+assert_summary

@@ -5,21 +5,24 @@
 set -euo pipefail
 
 PROJECT_ROOT="${LS_EGRESS_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# shellcheck source=lib/docker-runtime-gate.sh
+source "${PROJECT_ROOT}/scripts/lib/docker-runtime-gate.sh"
+PROJECT_NAME="$(mtd_runtime_project_name "${PROJECT_ROOT}" "mytradingdesk")"
 owners=0
 checked=0
 
 cd "$PROJECT_ROOT"
-coordinator_container="$(docker compose -p mytradingdesk ps -q ls-coordinator)"
-[ -n "$coordinator_container" ] && [ "$(wc -w <<<"$coordinator_container")" -eq 1 ] || {
-  echo "runtime gate: expected exactly one active ls-coordinator container" >&2
-  exit 5
-}
+coordinator_container="$(mtd_runtime_single_container "${PROJECT_NAME}" ls-coordinator)" || exit 5
 coordinator_id="$(docker inspect -f '{{.Id}}' "$coordinator_container")" || {
   echo "runtime gate: cannot inspect the expected ls-coordinator container" >&2
   exit 5
 }
 
-mapfile -t running_containers < <(docker ps -q --filter label=com.docker.compose.project=mytradingdesk)
+if declare -F mtd_runtime_list_running_containers >/dev/null 2>&1; then
+  mapfile -t running_containers < <(mtd_runtime_list_running_containers "${PROJECT_NAME}")
+else
+  mapfile -t running_containers < <(docker ps -q --filter label=com.docker.compose.project=mytradingdesk)
+fi
 [ "${#running_containers[@]}" -gt 0 ] || {
   echo "runtime gate: no running containers were found" >&2
   exit 5

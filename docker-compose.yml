@@ -100,8 +100,24 @@ x-source-images:
   ls-market-feed: &source-image-ls-market-feed fentanest/mytradingdesk-ls-market-feed:${IMAGE_TAG:-latest}
   web-gateway: &source-image-web-gateway fentanest/mytradingdesk-web-gateway:${IMAGE_TAG:-latest}
 
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+# 순수 단일 UID 비루트 서비스 전용 하드닝(컨테이너 내부 USER 가 비루트).
+x-hardened-nonroot: &hardened-nonroot
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
 services:
   context-service:
+    <<: *service-defaults
     image: *source-image-context-service
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -160,9 +176,9 @@ services:
       start_period: 15s
     deploy:
       replicas: 1
-    restart: unless-stopped
 
   tradingagents-web:
+    <<: *service-defaults
     image: *source-image-tradingagents-web
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -196,7 +212,6 @@ services:
     depends_on:
       context-service:
         condition: service_healthy
-    restart: unless-stopped
 
   tradingagents-cli:
     image: *source-image-tradingagents-web
@@ -231,6 +246,7 @@ services:
       - cli
 
   workspace-ui:
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-workspace-ui
     pull_policy: missing
     build:
@@ -265,9 +281,9 @@ services:
     healthcheck:
       <<: *healthcheck-ui
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:3000/trading" ]
-    restart: unless-stopped
 
   watch-bot-live-ui:
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-watch-bot-live-ui
     pull_policy: missing
     build:
@@ -300,12 +316,12 @@ services:
     healthcheck:
       <<: *healthcheck-ui
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:3000/watch-live" ]
-    restart: unless-stopped
 
   # 모든 LS REST 호출의 중앙 발신 경계. TR별 공식 rate, 우선순위 lane, 실제 HTTP,
   # OAuth와 append-only 전송 원장을 한 곳에서 관리한다. 실제 WS 소켓은 feed/core가
   # 직접 열되 등록용 단기 token은 이 서비스의 /v2/ws-token으로만 받는다.
   ls-coordinator:
+    <<: *service-defaults
     image: *source-image-ls-coordinator
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -345,9 +361,9 @@ services:
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2996/health/ready" ]
       # Preserve the cold-start grace period for transport/rate table loading.
       start_period: 60s
-    restart: unless-stopped
 
   api-gateway:
+    <<: *service-defaults
     image: *source-image-api-gateway
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -438,9 +454,9 @@ services:
     healthcheck:
       <<: *healthcheck-engine
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2997/health/ready" ]
-    restart: unless-stopped
 
   core-engine:
+    <<: *service-defaults
     image: *source-image-core-engine
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -507,9 +523,9 @@ services:
     healthcheck:
       <<: *healthcheck-core
       test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:2998/health/ready || exit 1" ]
-    restart: unless-stopped
 
   redis:
+    <<: *service-defaults
     image: redis:7-alpine
     # Track D 예외: persistence/RDB/AOF가 0인 cache라 image의 anonymous `/data` mount를
     # 그대로 둔다. 표기 통일만 위한 tmpfs 전환은 이관 데이터 없이 검증 표면만 늘려 기각했다.
@@ -532,9 +548,9 @@ services:
       <<: *healthcheck-fast
       test: ["CMD", "redis-cli", "ping"]
       start_period: 5s
-    restart: unless-stopped
 
   postgres:
+    <<: *service-defaults
     image: postgres:16-alpine
     # **TZ 를 넣지 않는다(2026-08-19 검토).** 이득이 없고 위험만 있다.
     #   · 이득 없음: 구조화 캐시의 created_at/updated_at/as_of 계열은 timestamptz
@@ -558,9 +574,9 @@ services:
       <<: *healthcheck-fast
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mytradingdesk} -d ${POSTGRES_DB:-mytradingdesk}"]
       start_period: 10s
-    restart: unless-stopped
 
   ls-market-feed:
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-ls-market-feed
     pull_policy: missing
     build:
@@ -691,7 +707,6 @@ services:
     # 종료 시 구독 해제·close 프레임(각 소켓 최대 2s, 전체 stopShards 5s) 뒤 HTTP
     # 종료 3s 까지 최악 약 8s. 기본 10s 는 여유가 2s 뿐이라 20s 로 둔다.
     stop_grace_period: 20s
-    restart: unless-stopped
 
 #   ollama:
 #     image: ollama/ollama:latest
@@ -707,6 +722,7 @@ services:
   # 경로 목록의 단일 진실은 frontend-shared/src/nav/services.ts 이고,
   # apps/web-gateway/nginx.conf 와 입구 페이지가 그 값을 따라간다.
   web-gateway:
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-web-gateway
     pull_policy: missing
     build:
@@ -728,7 +744,6 @@ services:
       <<: *healthcheck-http
       test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live" ]
       start_period: 10s
-    restart: unless-stopped
 
 networks:
   default:

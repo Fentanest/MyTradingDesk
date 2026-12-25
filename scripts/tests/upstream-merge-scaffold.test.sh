@@ -19,32 +19,13 @@ set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/test-assert.sh
+source "${SCRIPT_DIR}/lib/test-assert.sh"
 SCAFFOLD="${SCRIPT_DIR}/../upstream-merge-scaffold.sh"
 [[ -x "$SCAFFOLD" ]] || { echo "스캐폴드 스크립트를 찾을 수 없습니다: ${SCAFFOLD}" >&2; exit 2; }
 
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/upstream-merge-scaffold-test.XXXXXX")"
 trap 'rm -rf "$TMPROOT"' EXIT
-
-PASS=0
-FAIL=0
-
-pass() { PASS=$((PASS + 1)); echo "  ok   - $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "  FAIL - $1"; [[ $# -gt 1 ]] && printf '         %s\n' "$2"; }
-
-assert_eq() { # desc expected actual
-  if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "기대=[$2] 실제=[$3]"; fi
-}
-assert_contains() { # desc haystack needle
-  if [[ "$2" == *"$3"* ]]; then pass "$1"; else fail "$1" "다음을 포함해야 함: $3"; fi
-}
-assert_absent() { # desc path
-  if [[ ! -e "$2" ]]; then pass "$1"; else fail "$1" "존재하면 안 되는 경로: $2"; fi
-}
-assert_file_eq() { # desc path expected-content
-  local actual
-  actual="$(cat "$2" 2>/dev/null)"
-  if [[ "$actual" == "$3" ]]; then pass "$1"; else fail "$1" "기대=[$3] 실제=[$actual]"; fi
-}
 
 git_q() { git -c init.defaultBranch=main -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
 
@@ -207,6 +188,4 @@ assert_eq "비어있지 않은 작업경로는 --force 없이는 종료코드 2"
 assert_contains "--force 안내" "$OUT6c" "--force"
 
 # ===========================================================================
-echo
-echo "통과 ${PASS} / 실패 ${FAIL}"
-(( FAIL == 0 )) || exit 1
+assert_summary
