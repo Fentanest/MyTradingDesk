@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,33 @@ install_ipv4_only()
 app = FastAPI(title="MyTradingDesk TradingAgents API", version="0.3.0")
 install_error_handlers(app)
 manager = TradingAgentsWebManager()
+
+_DOCX_MEDIA_TYPE = (
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+)
+
+
+def _run_action_response(
+    run_id: str,
+    action_fn: Callable[[str], dict[str, Any]],
+) -> dict[str, Any]:
+    result = action_fn(run_id)
+    if not result.get("ok"):
+        reason = result.get("reason", "")
+        if reason == "not_found":
+            raise HTTPException(status_code=404, detail="Run not found")
+        raise HTTPException(status_code=409, detail=reason)
+    return result
+
+
+def _report_docx_response(report_file: Any, *, unavailable_detail: str):
+    if report_file is None or not report_file.exists():
+        raise HTTPException(status_code=404, detail=unavailable_detail)
+    return FileResponse(
+        report_file,
+        filename=report_file.name,
+        media_type=_DOCX_MEDIA_TYPE,
+    )
 
 
 @app.get("/")
@@ -185,24 +213,12 @@ def api_run_detail(run_id: str) -> dict[str, Any]:
 
 @app.post("/api/runs/{run_id}/cancel")
 def api_cancel_run(run_id: str) -> dict[str, Any]:
-    result = manager.cancel_run(run_id)
-    if not result.get("ok"):
-        reason = result.get("reason", "")
-        if reason == "not_found":
-            raise HTTPException(status_code=404, detail="Run not found")
-        raise HTTPException(status_code=409, detail=reason)
-    return result
+    return _run_action_response(run_id, manager.cancel_run)
 
 
 @app.post("/api/runs/{run_id}/requeue")
 def api_requeue_run(run_id: str) -> dict[str, Any]:
-    result = manager.requeue_run(run_id)
-    if not result.get("ok"):
-        reason = result.get("reason", "")
-        if reason == "not_found":
-            raise HTTPException(status_code=404, detail="Run not found")
-        raise HTTPException(status_code=409, detail=reason)
-    return result
+    return _run_action_response(run_id, manager.requeue_run)
 
 
 @app.get("/api/runs/{run_id}/report")
@@ -240,13 +256,9 @@ def api_run_report_html(run_id: str) -> HTMLResponse:
 
 @app.get("/api/runs/{run_id}/report/docx")
 def api_run_report_docx(run_id: str):
-    report_file = manager.get_report_docx_file(run_id)
-    if report_file is None or not report_file.exists():
-        raise HTTPException(status_code=404, detail="Word report not available")
-    return FileResponse(
-        report_file,
-        filename=report_file.name,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    return _report_docx_response(
+        manager.get_report_docx_file(run_id),
+        unavailable_detail="Word report not available",
     )
 
 
@@ -349,25 +361,17 @@ def _create_watch_job(
 
 @app.get("/api/runs/{run_id}/report/sections/{section_key}/docx")
 def api_run_section_report_docx(run_id: str, section_key: str):
-    report_file = manager.get_section_docx_file(run_id, section_key)
-    if report_file is None or not report_file.exists():
-        raise HTTPException(status_code=404, detail="Section Word report not available")
-    return FileResponse(
-        report_file,
-        filename=report_file.name,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    return _report_docx_response(
+        manager.get_section_docx_file(run_id, section_key),
+        unavailable_detail="Section Word report not available",
     )
 
 
 @app.get("/api/runs/{run_id}/report/agents/{agent_key}/docx")
 def api_run_agent_report_docx(run_id: str, agent_key: str):
-    report_file = manager.get_agent_docx_file(run_id, agent_key)
-    if report_file is None or not report_file.exists():
-        raise HTTPException(status_code=404, detail="Agent Word report not available")
-    return FileResponse(
-        report_file,
-        filename=report_file.name,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    return _report_docx_response(
+        manager.get_agent_docx_file(run_id, agent_key),
+        unavailable_detail="Agent Word report not available",
     )
 
 

@@ -24,7 +24,7 @@ from time import monotonic, perf_counter, sleep, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -56,7 +56,11 @@ from .providers.adapters.us_sec import (
     sec_recovery_file_evidence,
     sec_recovery_preflight,
 )
-from .providers.common import normalize_bundle_contract, normalize_panel_contract
+from .providers.common import (
+    normalize_bundle_contract,
+    normalize_panel_contract,
+    now_iso,
+)
 from .scheduler import BundleRefresher, get_refresher, set_refresher
 from .source_maintenance import SourceMaintenanceBlocked, source_maintenance
 from .storage import (
@@ -298,10 +302,6 @@ class PrefetchResult:
     scope: str
     status: str
     error: str | None = None
-
-
-def now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _source_entry(
@@ -951,6 +951,30 @@ def _panel_response_for_scope(
     return _build_panel_response(bundle, PANEL_SCOPE_TO_PANEL_KEY[scope])
 
 
+def _panel_query(
+    analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
+    force_refresh: bool = Query(False),
+) -> tuple[str, bool]:
+    return analysis_date, force_refresh
+
+
+def _get_context_panel(
+    market: str,
+    ticker: str,
+    query: tuple[str, bool],
+    *,
+    scope: str,
+) -> dict[str, Any]:
+    analysis_date, force_refresh = query
+    return _panel_response_for_scope(
+        market,
+        ticker,
+        analysis_date,
+        force_refresh=force_refresh,
+        scope=scope,
+    )
+
+
 def _normalize_prefetch_scopes(scopes: list[str] | None) -> list[str]:
     requested_scopes = scopes or list(DEFAULT_PREFETCH_SCOPES)
     normalized_scopes: list[str] = []
@@ -1555,94 +1579,28 @@ def create_app() -> FastAPI:
         return result
 
     @app.get("/api/context/{market}/{ticker}/headlines")
-    def get_headlines(
-        market: str,
-        ticker: str,
-        analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
-        force_refresh: bool = Query(False),
-    ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="headlines",
-        )
+    def get_headlines(market: str, ticker: str, query: tuple[str, bool] = Depends(_panel_query)) -> dict[str, Any]:
+        return _get_context_panel(market, ticker, query, scope="headlines")
 
     @app.get("/api/context/{market}/{ticker}/community")
-    def get_community(
-        market: str,
-        ticker: str,
-        analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
-        force_refresh: bool = Query(False),
-    ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="community",
-        )
+    def get_community(market: str, ticker: str, query: tuple[str, bool] = Depends(_panel_query)) -> dict[str, Any]:
+        return _get_context_panel(market, ticker, query, scope="community")
 
     @app.get("/api/context/{market}/{ticker}/financials")
-    def get_financials(
-        market: str,
-        ticker: str,
-        analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
-        force_refresh: bool = Query(False),
-    ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="financials",
-        )
+    def get_financials(market: str, ticker: str, query: tuple[str, bool] = Depends(_panel_query)) -> dict[str, Any]:
+        return _get_context_panel(market, ticker, query, scope="financials")
 
     @app.get("/api/context/{market}/{ticker}/reports")
-    def get_reports(
-        market: str,
-        ticker: str,
-        analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
-        force_refresh: bool = Query(False),
-    ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="reports",
-        )
+    def get_reports(market: str, ticker: str, query: tuple[str, bool] = Depends(_panel_query)) -> dict[str, Any]:
+        return _get_context_panel(market, ticker, query, scope="reports")
 
     @app.get("/api/context/{market}/{ticker}/official")
-    def get_official(
-        market: str,
-        ticker: str,
-        analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
-        force_refresh: bool = Query(False),
-    ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="official",
-        )
+    def get_official(market: str, ticker: str, query: tuple[str, bool] = Depends(_panel_query)) -> dict[str, Any]:
+        return _get_context_panel(market, ticker, query, scope="official")
 
     @app.get("/api/context/{market}/{ticker}/company-overview")
-    def get_company_overview(
-        market: str,
-        ticker: str,
-        analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
-        force_refresh: bool = Query(False),
-    ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="company_overview",
-        )
+    def get_company_overview(market: str, ticker: str, query: tuple[str, bool] = Depends(_panel_query)) -> dict[str, Any]:
+        return _get_context_panel(market, ticker, query, scope="company_overview")
 
     @app.get("/sources/{market}/{ticker}/{source_scope}")
     def get_source_alias(

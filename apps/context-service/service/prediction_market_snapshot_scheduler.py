@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import logging
-import os
-import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from ._periodic_scheduler import (
+    SnapshotSchedulerBase,
+    start_env_gated_scheduler,
+    utc_now,
+)
 from .prediction_market_snapshot_store import snapshot_exists, store_snapshot
 from .providers.adapters.prediction_markets import fetch_fed_prediction_topic_snapshot
 
@@ -19,7 +22,9 @@ TOPICS = ("next_fomc", "annual_cuts")
 _RETRY_MINUTES = (16 * 60 + 30, 17 * 60, 17 * 60 + 30)
 
 
-class PredictionMarketSnapshotScheduler:
+class PredictionMarketSnapshotScheduler(SnapshotSchedulerBase):
+    thread_name = "prediction-market-snapshot-scheduler"
+
     def __init__(
         self,
         *,
@@ -29,43 +34,18 @@ class PredictionMarketSnapshotScheduler:
         exists_fn: Callable[[str, str], bool] = snapshot_exists,
         store_fn: Callable[[dict[str, Any]], str] = store_snapshot,
     ) -> None:
-        self._poll = max(10, poll_seconds)
-        self._now_fn = now_fn or (lambda: datetime.now(UTC))
-        self._fetch_fn = fetch_fn
-        self._exists_fn = exists_fn
-        self._store_fn = store_fn
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+        super().__init__(
+            poll_seconds=poll_seconds,
+            now_fn=now_fn or utc_now,
+            fetch_fn=fetch_fn,
+            exists_fn=exists_fn,
+            store_fn=store_fn,
+        )
         self._attempts: dict[tuple[str, str], int] = {}
         self._pending_results: dict[tuple[str, str], dict[str, Any]] = {}
-        self._audited_on: set[str] = set()
-
-    def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._thread = threading.Thread(
-            target=self._loop,
-            name="prediction-market-snapshot-scheduler",
-            daemon=True,
-        )
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-
-    def _loop(self) -> None:
-        self._tick()
-        while not self._stop.wait(self._poll):
-            self._tick()
 
     def _tick(self) -> None:
-        now = self._now_fn()
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=UTC)
-        now_et = now.astimezone(ET)
-        snapshot_date = now_et.date().isoformat()
-        self._audit_recent_missing(now_et)
-        minutes = now_et.hour * 60 + now_et.minute
+        now, _now_et, snapshot_date, minutes = self._tick_et_context()
         if minutes < _RETRY_MINUTES[0]:
             return
         allowed_attempts = sum(1 for trigger in _RETRY_MINUTES if minutes >= trigger)
@@ -201,11 +181,10 @@ _SCHEDULER: PredictionMarketSnapshotScheduler | None = None
 
 def start_prediction_market_snapshot_scheduler() -> None:
     global _SCHEDULER
-    if _SCHEDULER is not None:
-        return
-    enabled = os.getenv("PREDICTION_MARKET_SNAPSHOT_SCHEDULER_ENABLED", "true").strip().lower()
-    if enabled not in {"1", "true", "yes", "on"}:
-        logger.info("prediction market snapshot scheduler disabled")
-        return
-    _SCHEDULER = PredictionMarketSnapshotScheduler()
-    _SCHEDULER.start()
+    _SCHEDULER = start_env_gated_scheduler(
+        current=_SCHEDULER,
+        env_var="PREDICTION_MARKET_SNAPSHOT_SCHEDULER_ENABLED",
+        logger=logger,
+        disabled_message="prediction market snapshot scheduler disabled",
+        factory=PredictionMarketSnapshotScheduler,
+    )

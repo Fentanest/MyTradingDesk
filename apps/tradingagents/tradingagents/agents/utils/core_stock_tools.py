@@ -1,20 +1,26 @@
-from typing import Annotated
 import json
+from typing import Annotated
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
-from tradingagents.dataflows.date_window import as_of_window
-from tradingagents.dataflows.interface import route_to_vendor
+from tradingagents.agents.utils._tool_helpers import run_date_window_vendor_tool
 from tradingagents.dataflows.advanced_market_data import (
     get_institutional_broker_flow as get_institutional_broker_flow_cross_market,
+)
+from tradingagents.dataflows.advanced_market_data import (
     get_options_chain_analysis as get_options_chain_analysis_cross_market,
+)
+from tradingagents.dataflows.advanced_market_data import (
     get_realtime_quote_orderbook as get_realtime_quote_orderbook_cross_market,
+)
+from tradingagents.dataflows.advanced_market_data import (
     get_short_interest_data as get_short_interest_data_cross_market,
 )
+from tradingagents.dataflows.interface import route_to_vendor
 from tradingagents.dataflows.krx_openapi import (
-    get_market_snapshot_krx,
     get_krx_service_data,
+    get_market_snapshot_krx,
     list_supported_krx_services,
 )
 
@@ -36,11 +42,14 @@ def get_stock_data(
     Returns:
         str: A formatted dataframe containing the stock price data for the specified ticker symbol in the specified date range.
     """
-    try:
-        start_date, end_date = as_of_window(start_date, end_date, trade_date)
-    except ValueError as e:
-        return str(e)
-    return route_to_vendor("get_stock_data", symbol, start_date, end_date)
+    return run_date_window_vendor_tool(
+        "get_stock_data",
+        symbol,
+        start_date,
+        end_date,
+        trade_date,
+        route_to_vendor_fn=route_to_vendor,
+    )
 
 
 @tool

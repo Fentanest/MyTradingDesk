@@ -18,7 +18,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
+
+from ._periodic_scheduler import PeriodicScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,10 @@ RefreshCallable = Callable[[str, str, str, str], None]
 DispatchAllowedCallable = Callable[[], bool]
 
 
-class BundleRefresher:
+class BundleRefresher(PeriodicScheduler):
+    thread_name = "context-bundle-refresher"
+    initial_tick = False
+
     def __init__(
         self,
         refresh: RefreshCallable,
@@ -39,14 +44,13 @@ class BundleRefresher:
         active_window_seconds: int,
         dispatch_allowed: DispatchAllowedCallable | None = None,
     ) -> None:
+        super().__init__(poll_seconds=max(15, int(interval_seconds)))
         self._refresh = refresh
-        self._interval = max(15, int(interval_seconds))
+        self._interval = self._poll
         self._active_window = max(self._interval, int(active_window_seconds))
         self._dispatch_allowed = dispatch_allowed or (lambda: True)
         self._registry: dict[RegistryKey, float] = {}
         self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
 
     def register(self, market: str, ticker: str, analysis_date: str, scope: str) -> None:
         """Mark a bundle as actively requested so the loop keeps it warm."""
@@ -61,42 +65,32 @@ class BundleRefresher:
                 self._registry.pop(key, None)
             return list(self._registry.keys())
 
-    def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._thread = threading.Thread(
-            target=self._loop, name="context-bundle-refresher", daemon=True
-        )
-        self._thread.start()
+    def _on_started(self) -> None:
         logger.info(
             "context-service bundle refresher started (interval=%ss, active_window=%ss)",
             self._interval,
             self._active_window,
         )
 
-    def stop(self) -> None:
-        self._stop.set()
-
-    def _loop(self) -> None:
-        while not self._stop.wait(self._interval):
+    def _tick(self) -> None:
+        if not self._dispatch_allowed():
+            return
+        for market, ticker, analysis_date, scope in self.active_keys():
+            if self._stop.is_set():
+                break
             if not self._dispatch_allowed():
-                continue
-            for market, ticker, analysis_date, scope in self.active_keys():
-                if self._stop.is_set():
-                    break
-                if not self._dispatch_allowed():
-                    break
-                try:
-                    self._refresh(market, ticker, analysis_date, scope)
-                except Exception as exc:  # noqa: BLE001 - keep the loop alive
-                    logger.warning(
-                        "context refresher rebuild failed for %s:%s:%s:%s: %s",
-                        market,
-                        ticker,
-                        analysis_date,
-                        scope,
-                        exc,
-                    )
+                break
+            try:
+                self._refresh(market, ticker, analysis_date, scope)
+            except Exception as exc:  # noqa: BLE001 - keep the loop alive
+                logger.warning(
+                    "context refresher rebuild failed for %s:%s:%s:%s: %s",
+                    market,
+                    ticker,
+                    analysis_date,
+                    scope,
+                    exc,
+                )
 
 
 _REFRESHER: BundleRefresher | None = None

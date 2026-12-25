@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from tradingagents.graph.analyst_execution import (
     AnalystWallTimeTracker,
-    sync_analyst_tracker_from_chunk,
+    apply_research_team_status,
+    transition_analyst_statuses,
 )
 from tradingagents.run_constants import (
     AGENT_AGGRESSIVE,
@@ -15,8 +17,6 @@ from tradingagents.run_constants import (
     AGENT_TRADER,
     ANALYST_AGENT_NAMES,
     ANALYST_INDIVIDUAL_REPORT_MAP,
-    ANALYST_ORDER,
-    ANALYST_REPORT_MAP,
     FIXED_AGENTS,
     RESEARCH_TEAM_KEY,
 )
@@ -28,8 +28,11 @@ def update_research_team_status(
     *,
     update_agent_status: Callable[[Any, str, str], None],
 ) -> None:
-    for agent in FIXED_AGENTS[RESEARCH_TEAM_KEY]:
-        update_agent_status(run, agent, status)
+    apply_research_team_status(
+        FIXED_AGENTS[RESEARCH_TEAM_KEY],
+        status,
+        lambda agent, next_status: update_agent_status(run, agent, next_status),
+    )
 
 
 def update_analyst_statuses(
@@ -40,31 +43,24 @@ def update_analyst_statuses(
     update_individual_report: Callable[[Any, str, str], None],
     update_agent_status: Callable[[Any, str, str], None],
 ) -> None:
-    found_active = False
-    sync_analyst_tracker_from_chunk(wall_time_tracker, chunk)
-
-    for analyst_key in ANALYST_ORDER:
-        if analyst_key not in run.selected_analysts:
-            continue
-
-        agent_name = ANALYST_AGENT_NAMES[analyst_key]
-        report_key = ANALYST_REPORT_MAP[analyst_key]
-        individual_key = ANALYST_INDIVIDUAL_REPORT_MAP[analyst_key]
-
-        if chunk.get(report_key):
-            update_individual_report(run, individual_key, chunk[report_key])
-
-        has_report = bool(run.agent_reports.get(individual_key))
-        if has_report:
-            update_agent_status(run, agent_name, "completed")
-        elif not found_active:
-            update_agent_status(run, agent_name, "in_progress")
-            found_active = True
-        else:
-            update_agent_status(run, agent_name, "pending")
-
-    if not found_active and run.selected_analysts and run.agent_status.get(AGENT_BULL_RESEARCHER) == "pending":
-        update_agent_status(run, AGENT_BULL_RESEARCHER, "in_progress")
+    transition_analyst_statuses(
+        selected_analysts=run.selected_analysts,
+        chunk=chunk,
+        agent_names=ANALYST_AGENT_NAMES,
+        target_key_for=ANALYST_INDIVIDUAL_REPORT_MAP.__getitem__,
+        write_report=lambda individual_key, value: update_individual_report(
+            run, individual_key, value
+        ),
+        has_report_for=lambda individual_key: bool(
+            run.agent_reports.get(individual_key)
+        ),
+        update_agent_status=lambda agent, status: update_agent_status(
+            run, agent, status
+        ),
+        bull_researcher_agent=AGENT_BULL_RESEARCHER,
+        is_agent_pending=lambda agent: run.agent_status.get(agent) == "pending",
+        wall_time_tracker=wall_time_tracker,
+    )
 
 
 def apply_chunk_state_updates(

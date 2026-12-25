@@ -3,7 +3,8 @@ from typing import Annotated
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
-from tradingagents.dataflows.date_window import as_of, as_of_window
+from tradingagents.agents.utils._tool_helpers import run_date_window_vendor_tool
+from tradingagents.dataflows.date_window import as_of
 from tradingagents.dataflows.interface import route_to_vendor
 from tradingagents.dataflows.korea_sources import (
     fetch_korean_policy_feeds,
@@ -32,11 +33,14 @@ def get_news(
     Returns:
         str: A formatted string containing news data
     """
-    try:
-        start_date, end_date = as_of_window(start_date, end_date, trade_date)
-    except ValueError as e:
-        return str(e)
-    return route_to_vendor("get_news", ticker, start_date, end_date)
+    return run_date_window_vendor_tool(
+        "get_news",
+        ticker,
+        start_date,
+        end_date,
+        trade_date,
+        route_to_vendor_fn=route_to_vendor,
+    )
 
 @tool
 def get_global_news(

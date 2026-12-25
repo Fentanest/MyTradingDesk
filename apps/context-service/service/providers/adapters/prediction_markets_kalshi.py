@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,15 @@ import requests
 
 from service.config import get_settings
 
+from ._parse_utils import (
+    parse_decimal as _decimal,
+)
+from ._parse_utils import (
+    parse_probability as _probability,
+)
+from ._parse_utils import (
+    parse_utc_time as _parse_time,
+)
 from .source_cache import source_response_cache
 
 BASE_URL = "https://external-api.kalshi.com/trade-api/v2"
@@ -62,32 +71,6 @@ def _utc_now() -> datetime:
 def _iso_utc(value: datetime) -> str:
     current = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
     return current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _parse_time(value: Any) -> datetime | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-
-
-def _decimal(value: Any) -> Decimal | None:
-    if value in (None, ""):
-        return None
-    try:
-        parsed = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None
-    return parsed if parsed.is_finite() else None
-
-
-def _probability(value: Any) -> Decimal | None:
-    parsed = _decimal(value)
-    return parsed if parsed is not None and Decimal(0) <= parsed <= Decimal(1) else None
 
 
 def _request_events(params: dict[str, Any]) -> dict[str, Any]:

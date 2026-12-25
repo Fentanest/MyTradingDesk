@@ -367,31 +367,54 @@ def get_fundamentals(
         raise NoMarketDataError(ticker, canonical, f"fundamentals unavailable: {e}") from e
 
 
-def get_balance_sheet(
-    ticker: Annotated[str, "ticker symbol of the company"],
-    freq: Annotated[str, "frequency of data: 'annual' or 'quarterly'"] = "quarterly",
-    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
-):
-    """Get balance sheet data from yfinance."""
+_FINANCIAL_STATEMENTS = {
+    "balance_sheet": (
+        "quarterly_balance_sheet",
+        "balance_sheet",
+        "balance sheet data",
+        "Balance Sheet",
+        "balance sheet unavailable",
+    ),
+    "cashflow": (
+        "quarterly_cashflow",
+        "cashflow",
+        "cash flow data",
+        "Cash Flow",
+        "cash flow unavailable",
+    ),
+    "income_statement": (
+        "quarterly_income_stmt",
+        "income_stmt",
+        "income statement data",
+        "Income Statement",
+        "income statement unavailable",
+    ),
+}
+
+
+def _get_financial_statement(ticker, freq, curr_date, *, kind: str):
+    quarterly_attr, annual_attr, empty_label, header_label, error_label = (
+        _FINANCIAL_STATEMENTS[kind]
+    )
     canonical = normalize_symbol(ticker)
     try:
         ticker_obj = yf.Ticker(canonical)
 
         if freq.lower() == "quarterly":
-            data = yf_retry(lambda: ticker_obj.quarterly_balance_sheet)
+            data = yf_retry(lambda: getattr(ticker_obj, quarterly_attr))
         else:
-            data = yf_retry(lambda: ticker_obj.balance_sheet)
+            data = yf_retry(lambda: getattr(ticker_obj, annual_attr))
 
         data = filter_financials_by_date(data, curr_date)
 
         if data.empty:
-            raise_for_empty(ticker, canonical, "balance sheet data")
+            raise_for_empty(ticker, canonical, empty_label)
 
         # Convert to CSV string for consistency with other functions
         csv_string = data.to_csv()
 
         # Add header information
-        header = f"# Balance Sheet data for {canonical} ({freq})\n"
+        header = f"# {header_label} data for {canonical} ({freq})\n"
         header += f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
         header += _PERIOD_END_VINTAGE
 
@@ -400,7 +423,18 @@ def get_balance_sheet(
     except VendorError:
         raise
     except Exception as e:
-        raise NoMarketDataError(ticker, canonical, f"balance sheet unavailable: {e}") from e
+        raise NoMarketDataError(ticker, canonical, f"{error_label}: {e}") from e
+
+
+def get_balance_sheet(
+    ticker: Annotated[str, "ticker symbol of the company"],
+    freq: Annotated[str, "frequency of data: 'annual' or 'quarterly'"] = "quarterly",
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
+):
+    """Get balance sheet data from yfinance."""
+    return _get_financial_statement(
+        ticker, freq, curr_date, kind="balance_sheet"
+    )
 
 
 def get_cashflow(
@@ -409,34 +443,7 @@ def get_cashflow(
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get cash flow data from yfinance."""
-    canonical = normalize_symbol(ticker)
-    try:
-        ticker_obj = yf.Ticker(canonical)
-
-        if freq.lower() == "quarterly":
-            data = yf_retry(lambda: ticker_obj.quarterly_cashflow)
-        else:
-            data = yf_retry(lambda: ticker_obj.cashflow)
-
-        data = filter_financials_by_date(data, curr_date)
-
-        if data.empty:
-            raise_for_empty(ticker, canonical, "cash flow data")
-
-        # Convert to CSV string for consistency with other functions
-        csv_string = data.to_csv()
-
-        # Add header information
-        header = f"# Cash Flow data for {canonical} ({freq})\n"
-        header += f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-        header += _PERIOD_END_VINTAGE
-
-        return header + csv_string
-
-    except VendorError:
-        raise
-    except Exception as e:
-        raise NoMarketDataError(ticker, canonical, f"cash flow unavailable: {e}") from e
+    return _get_financial_statement(ticker, freq, curr_date, kind="cashflow")
 
 
 def get_income_statement(
@@ -445,34 +452,9 @@ def get_income_statement(
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get income statement data from yfinance."""
-    canonical = normalize_symbol(ticker)
-    try:
-        ticker_obj = yf.Ticker(canonical)
-
-        if freq.lower() == "quarterly":
-            data = yf_retry(lambda: ticker_obj.quarterly_income_stmt)
-        else:
-            data = yf_retry(lambda: ticker_obj.income_stmt)
-
-        data = filter_financials_by_date(data, curr_date)
-
-        if data.empty:
-            raise_for_empty(ticker, canonical, "income statement data")
-
-        # Convert to CSV string for consistency with other functions
-        csv_string = data.to_csv()
-
-        # Add header information
-        header = f"# Income Statement data for {canonical} ({freq})\n"
-        header += f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-        header += _PERIOD_END_VINTAGE
-
-        return header + csv_string
-
-    except VendorError:
-        raise
-    except Exception as e:
-        raise NoMarketDataError(ticker, canonical, f"income statement unavailable: {e}") from e
+    return _get_financial_statement(
+        ticker, freq, curr_date, kind="income_statement"
+    )
 
 
 # Rows are dated by the transaction, which is when the insider traded, not when

@@ -16,13 +16,14 @@ import math
 import os
 import re
 import time
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from threading import Lock
-from typing import Any, Dict, Iterable, Iterator, List, Optional
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
@@ -207,7 +208,7 @@ def _secure_sec_artifact(path: Path, *, mode: int = 0o640) -> None:
         os.chmod(path, mode)
 
 
-def sec_cooldown_anchor(data_root: str | Path | None = None) -> Dict[str, Any]:
+def sec_cooldown_anchor(data_root: str | Path | None = None) -> dict[str, Any]:
     """Return the executable 24-hour anchor decision for SEC operations.
 
     Only a real ``sent`` state written by this adapter is eligible. Historical
@@ -300,7 +301,7 @@ def sec_cooldown_anchor(data_root: str | Path | None = None) -> Dict[str, Any]:
     }
 
 
-def _sec_recovery_admission(origin: str) -> Dict[str, Any]:
+def _sec_recovery_admission(origin: str) -> dict[str, Any]:
     decision = sec_cooldown_anchor()
     required = bool(decision.get("recovery_probe_required"))
     if not required:
@@ -359,7 +360,7 @@ def _record_sec_outbound(
     result: str,
     started_at: datetime | None = None,
     status_code: int | None = None,
-    response_diagnostics: Dict[str, Any] | None = None,
+    response_diagnostics: dict[str, Any] | None = None,
 ) -> None:
     completed_utc = datetime.now(UTC)
     started_utc = started_at or completed_utc
@@ -445,7 +446,7 @@ def _rotate_sec_audit(path: Path) -> None:
         raise SecRecoveryBlocked(f"SEC audit rotation failed: {type(exc).__name__}") from exc
 
 
-def _sec_headers() -> Dict[str, str]:
+def _sec_headers() -> dict[str, str]:
     user_agent = os.getenv(_SEC_USER_AGENT_ENV, "").strip()
     if not user_agent:
         raise SecConfigurationError(
@@ -482,9 +483,9 @@ def _sec_response_body_class(status_code: int, body: str) -> str:
 def _sec_response_diagnostics(
     response: Any,
     *,
-    request_headers: Dict[str, str],
+    request_headers: dict[str, str],
     started_at: datetime,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Persist bounded, cookie-free evidence for SEC edge classification."""
     status_code = int(getattr(response, "status_code", 0) or 0)
     body = ""
@@ -495,7 +496,7 @@ def _sec_response_diagnostics(
             body = ""
     compact_excerpt = re.sub(r"\s+", " ", body).strip()[:_SEC_DIAGNOSTIC_BODY_EXCERPT_LIMIT]
     raw_headers = getattr(response, "headers", {}) or {}
-    safe_headers: Dict[str, str] = {}
+    safe_headers: dict[str, str] = {}
     for raw_name, raw_value in raw_headers.items():
         name = str(raw_name).strip().lower()
         if name in _SEC_DIAGNOSTIC_RESPONSE_HEADERS or any(
@@ -516,7 +517,7 @@ def _sec_response_diagnostics(
     }.get(version, str(version) if version is not None else None)
     user_agent = request_headers.get("User-Agent", "")
     completed_at = datetime.now(UTC)
-    diagnostics: Dict[str, Any] = {
+    diagnostics: dict[str, Any] = {
         "classification": _sec_response_body_class(status_code, body),
         "elapsed_ms": max(int((completed_at - started_at).total_seconds() * 1000), 0),
         "http_version": http_version,
@@ -535,7 +536,7 @@ def _sec_response_diagnostics(
     return diagnostics
 
 
-def _sec_diagnostic_override_allowed(origin: str, recovery: Dict[str, Any]) -> bool:
+def _sec_diagnostic_override_allowed(origin: str, recovery: dict[str, Any]) -> bool:
     """Allow one diagnostic request only while the configured anchor is current."""
     if not origin.startswith("maintenance_probe:"):
         return False
@@ -561,7 +562,7 @@ def sec_recovery_cooldown_override() -> Iterator[None]:
         _SEC_RECOVERY_COOLDOWN_OVERRIDE.reset(token)
 
 
-def _sec_http_get(url: str, *, headers: Dict[str, str], timeout: float) -> Any:
+def _sec_http_get(url: str, *, headers: dict[str, str], timeout: float) -> Any:
     """Send one SEC request with the request shape used by SEC EDGAR clients.
 
     The target host is explicit instead of relying on an HTTP client's implicit
@@ -585,25 +586,24 @@ def _cache_path() -> Path:
     return cache_dir / "company_tickers.json"
 
 
-def _companyfacts_cache_path(cik: str) -> Path:
+def _sec_ci_cache_path(cik: str, category: str) -> Path:
     normalized = re.sub(r"\D", "", str(cik or "")).zfill(10)
     if not normalized.strip("0"):
         raise ValueError("SEC CIK is required")
-    cache_dir = Path(get_settings().data_root) / "raw" / "sec" / "companyfacts"
+    cache_dir = Path(get_settings().data_root) / "raw" / "sec" / category
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir / f"CIK{normalized}.json"
+
+
+def _companyfacts_cache_path(cik: str) -> Path:
+    return _sec_ci_cache_path(cik, "companyfacts")
 
 
 def _submissions_cache_path(cik: str) -> Path:
-    normalized = re.sub(r"\D", "", str(cik or "")).zfill(10)
-    if not normalized.strip("0"):
-        raise ValueError("SEC CIK is required")
-    cache_dir = Path(get_settings().data_root) / "raw" / "sec" / "submissions"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / f"CIK{normalized}.json"
+    return _sec_ci_cache_path(cik, "submissions")
 
 
-def _write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
     try:
@@ -662,7 +662,7 @@ def _parse_rate_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _load_sec_rate_state(path: Path) -> Dict[str, Any]:
+def _load_sec_rate_state(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -727,7 +727,7 @@ def _sec_persistent_rate_lock() -> Iterator[Path]:
             os.close(descriptor)
 
 
-def _persistent_rate_retry_after(state: Dict[str, Any], now: datetime) -> float:
+def _persistent_rate_retry_after(state: dict[str, Any], now: datetime) -> float:
     candidates = [
         _parse_rate_timestamp(state.get("backoff_until_utc")),
         _parse_rate_timestamp(state.get("inflight_until_utc")),
@@ -850,7 +850,7 @@ def _complete_sec_rate_slot(
     _write_json_atomic(state_path, completed)
 
 
-def sec_rate_gate_status(data_root: str | Path | None = None) -> Dict[str, Any]:
+def sec_rate_gate_status(data_root: str | Path | None = None) -> dict[str, Any]:
     state_path, _ = _sec_rate_paths(data_root)
     try:
         state = _load_sec_rate_state(state_path)
@@ -917,7 +917,7 @@ def _is_ticker_map_valid(data: Any) -> bool:
     )
 
 
-def _load_cached_company_tickers() -> Dict[str, Dict[str, Any]]:
+def _load_cached_company_tickers() -> dict[str, dict[str, Any]]:
     path = _cache_path()
     if not path.exists():
         return {}
@@ -936,7 +936,7 @@ def _load_cached_company_tickers() -> Dict[str, Dict[str, Any]]:
     return payload
 
 
-def _save_cached_company_tickers(data: Dict[str, Dict[str, Any]]) -> None:
+def _save_cached_company_tickers(data: dict[str, dict[str, Any]]) -> None:
     if not _is_ticker_map_valid(data):
         raise ValueError(
             f"refusing to cache partial SEC ticker map ({len(data)} < {_SEC_TICKER_MAP_MIN_ENTRIES})"
@@ -1122,7 +1122,7 @@ def _request_json(
     url: str,
     *,
     recovery_cooldown_override: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     payload = _request(
         url,
         recovery_cooldown_override=recovery_cooldown_override,
@@ -1142,7 +1142,7 @@ def _is_companyfacts_valid(payload: Any, cik: str) -> bool:
     return not actual or actual == expected
 
 
-def _load_cached_companyfacts(path: Path, cik: str) -> Dict[str, Any]:
+def _load_cached_companyfacts(path: Path, cik: str) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
@@ -1165,7 +1165,7 @@ def _is_cache_fresh(path: Path, ttl_seconds: float) -> bool:
         return False
 
 
-def _request_companyfacts(cik: str, *, force_refresh: bool = False) -> Dict[str, Any]:
+def _request_companyfacts(cik: str, *, force_refresh: bool = False) -> dict[str, Any]:
     normalized = re.sub(r"\D", "", str(cik or "")).zfill(10)
     path = _companyfacts_cache_path(normalized)
     with _SEC_COMPANYFACTS_LOCK:
@@ -1188,10 +1188,10 @@ def _request_companyfacts(cik: str, *, force_refresh: bool = False) -> Dict[str,
         return payload
 
 
-def _request_submissions(cik: str, *, force_refresh: bool = False) -> Dict[str, Any]:
+def _request_submissions(cik: str, *, force_refresh: bool = False) -> dict[str, Any]:
     normalized = re.sub(r"\D", "", str(cik or "")).zfill(10)
     path = _submissions_cache_path(normalized)
-    cached: Dict[str, Any] = {}
+    cached: dict[str, Any] = {}
     if path.exists():
         try:
             candidate = json.loads(path.read_text(encoding="utf-8"))
@@ -1224,7 +1224,7 @@ def _normalize_us_ticker(ticker: str) -> str:
     return normalized
 
 
-def _parse_date(raw: str) -> Optional[datetime]:
+def _parse_date(raw: str) -> datetime | None:
     value = (raw or "").strip()
     if not value:
         return None
@@ -1236,8 +1236,8 @@ def _parse_date(raw: str) -> Optional[datetime]:
     return None
 
 
-def _parse_company_ticker_map(payload: Any) -> Dict[str, Dict[str, Any]]:
-    mapping: Dict[str, Dict[str, Any]] = {}
+def _parse_company_ticker_map(payload: Any) -> dict[str, dict[str, Any]]:
+    mapping: dict[str, dict[str, Any]] = {}
     if (
         isinstance(payload, dict)
         and isinstance(payload.get("fields"), list)
@@ -1289,7 +1289,7 @@ def _parse_company_ticker_map(payload: Any) -> Dict[str, Dict[str, Any]]:
     return mapping
 
 
-def diagnose_company_ticker_map_request() -> Dict[str, Any]:
+def diagnose_company_ticker_map_request() -> dict[str, Any]:
     """Request and validate the map once without changing the production cache."""
     payload = _request_json(
         _SEC_COMPANY_TICKERS_URL,
@@ -1358,13 +1358,13 @@ def _resolve_company_meta(ticker: str, *, raise_on_failure: bool = False) -> dic
     return mapping.get(_normalize_us_ticker(ticker))
 
 
-def _recent_filing_rows(submissions_payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _recent_filing_rows(submissions_payload: dict[str, Any]) -> list[dict[str, Any]]:
     recent = ((submissions_payload or {}).get("filings") or {}).get("recent") or {}
     if not recent:
         return []
     column_names = list(recent.keys())
     total = len(recent.get("accessionNumber") or [])
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for idx in range(total):
         row = {column: (recent.get(column) or [None] * total)[idx] for column in column_names}
         rows.append(row)
@@ -1374,8 +1374,8 @@ def _recent_filing_rows(submissions_payload: Dict[str, Any]) -> List[Dict[str, A
 def _find_latest_filing(
     ticker: str,
     form_prefixes: Iterable[str],
-    curr_date: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    curr_date: str | None = None,
+) -> dict[str, Any] | None:
     company_meta = _resolve_company_meta(ticker)
     if not company_meta:
         return None
@@ -1387,7 +1387,7 @@ def _find_latest_filing(
 
     prefixes = tuple(prefix.upper() for prefix in form_prefixes)
     cutoff = _parse_date(curr_date) if curr_date else None
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for row in _recent_filing_rows(payload):
         form = str(row.get("form") or "").upper()
         if not form.startswith(prefixes):
@@ -1408,7 +1408,7 @@ def _find_latest_filing(
     return candidates[0] if candidates else None
 
 
-def _filing_document_url(filing_row: Dict[str, Any]) -> Optional[str]:
+def _filing_document_url(filing_row: dict[str, Any]) -> str | None:
     company_meta = filing_row.get("_company_meta") or {}
     cik = str(company_meta.get("cik") or "").lstrip("0")
     accession = str(filing_row.get("accessionNumber") or "")
@@ -1456,12 +1456,12 @@ def _score_paragraph(text: str, heading: str = "") -> int:
     return score
 
 
-def _ordered_blocks_from_html(html_text: str) -> List[Dict[str, str]]:
+def _ordered_blocks_from_html(html_text: str) -> list[dict[str, str]]:
     soup = BeautifulSoup(html_text, "html.parser")
     for tag in soup(["script", "style", "noscript", "svg", "img", "table"]):
         tag.decompose()
 
-    blocks: List[Dict[str, str]] = []
+    blocks: list[dict[str, str]] = []
     for element in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "p", "li"]):
         text = _clean_text(element.get_text(" ", strip=True))
         if len(text) < 30:
@@ -1481,10 +1481,10 @@ def _is_stop_heading(text: str) -> bool:
     return bool(re.match(r"^(ITEM|PART)\s+[0-9A-Z]", upper)) or "MANAGEMENT'S DISCUSSION" in upper
 
 
-def _extract_note_sections(blocks: List[Dict[str, str]]) -> Dict[str, List[str]]:
-    sections: Dict[str, List[str]] = {}
+def _extract_note_sections(blocks: list[dict[str, str]]) -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
     notes_started = False
-    current_heading: Optional[str] = None
+    current_heading: str | None = None
 
     for block in blocks:
         text = block["text"]
@@ -1521,10 +1521,10 @@ def _fiscal_period_rank(value: str) -> int:
     return {"FY": 5, "Q4": 4, "Q3": 3, "Q2": 2, "Q1": 1}.get((value or "").strip().upper(), 0)
 
 
-def _companyfacts_rows(payload: Dict[str, Any], concept_names: Iterable[str]) -> List[Dict[str, Any]]:
+def _companyfacts_rows(payload: dict[str, Any], concept_names: Iterable[str]) -> list[dict[str, Any]]:
     facts = (payload or {}).get("facts") or {}
     taxonomies = [facts.get("us-gaap") or {}, facts.get("dei") or {}]
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for taxonomy_name, taxonomy in (("us-gaap", taxonomies[0]), ("dei", taxonomies[1])):
         if not isinstance(taxonomy, dict):
             continue
@@ -1547,7 +1547,7 @@ def _companyfacts_rows(payload: Dict[str, Any], concept_names: Iterable[str]) ->
     return rows
 
 
-def _fact_sort_key(row: Dict[str, Any]) -> tuple[Any, ...]:
+def _fact_sort_key(row: dict[str, Any]) -> tuple[Any, ...]:
     end_date = _parse_date(str(row.get("end") or "")) or datetime.min
     filed_date = _parse_date(str(row.get("filed") or "")) or datetime.min
     try:
@@ -1564,10 +1564,10 @@ def _fact_sort_key(row: Dict[str, Any]) -> tuple[Any, ...]:
 
 
 def _select_filing_fact_row(
-    rows: List[Dict[str, Any]],
-    filing: Dict[str, Any],
-    curr_date: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    rows: list[dict[str, Any]],
+    filing: dict[str, Any],
+    curr_date: str | None = None,
+) -> dict[str, Any] | None:
     if not rows:
         return None
     target_accn = str(filing.get("accessionNumber") or "").strip()
@@ -1575,7 +1575,7 @@ def _select_filing_fact_row(
     target_filed = str(filing.get("filingDate") or "").strip()
     cutoff = _parse_date(curr_date) if curr_date else None
 
-    eligible: List[Dict[str, Any]] = []
+    eligible: list[dict[str, Any]] = []
     for row in rows:
         form = str(row.get("form") or "").strip().upper()
         if form not in {"10-Q", "10-K"}:
@@ -1600,14 +1600,14 @@ def _select_filing_fact_row(
     return sorted(pool, key=_fact_sort_key, reverse=True)[0]
 
 
-def _select_previous_fact_row(rows: List[Dict[str, Any]], current_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _select_previous_fact_row(rows: list[dict[str, Any]], current_row: dict[str, Any]) -> dict[str, Any] | None:
     current_end = _parse_date(str(current_row.get("end") or ""))
     current_filed = _parse_date(str(current_row.get("filed") or ""))
     current_form = str(current_row.get("form") or "").strip().upper()
     current_unit = str(current_row.get("_unit") or "").strip()
     current_concept = str(current_row.get("_concept") or "").strip()
 
-    candidates: List[Dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for row in rows:
         if row is current_row:
             continue
@@ -1654,7 +1654,7 @@ def _format_fact_value(value: Any, unit: str) -> str:
 
 def get_official_filing_body(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     form_types: Iterable[str] = ("10-Q", "10-K", "8-K"),
     max_headings: int = 12,
     max_paragraphs: int = 18,
@@ -1708,7 +1708,7 @@ def _sha256_file(path: Path) -> str | None:
 
 def sec_recovery_file_evidence(
     data_root: str | Path | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return non-secret durable control-plane evidence for an operator verdict."""
     root = Path(data_root) if data_root is not None else Path(get_settings().data_root)
     diagnostics = root / "diagnostics"
@@ -1753,7 +1753,7 @@ def sec_recovery_file_evidence(
 
 def harden_sec_recovery_file_permissions(
     data_root: str | Path | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Enforce the durable SEC control-plane file contract at startup.
 
     Legacy files can predate the atomic writer that creates new artifacts with
@@ -1801,7 +1801,7 @@ def harden_sec_recovery_file_permissions(
 def sec_recovery_preflight(
     expected_last_sent_at_utc: str,
     data_root: str | Path | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Reconcile the durable state with the latest actual outbound audit row."""
     root = Path(data_root) if data_root is not None else Path(get_settings().data_root)
     diagnostics = root / "diagnostics"
@@ -1821,7 +1821,7 @@ def sec_recovery_preflight(
         ]
     except (OSError, json.JSONDecodeError, TypeError) as exc:
         return {"ok": False, "reason": f"state_or_audit_unreadable:{type(exc).__name__}"}
-    actual_rows: list[Dict[str, Any]] = []
+    actual_rows: list[dict[str, Any]] = []
     for line in lines:
         try:
             event = json.loads(line)
@@ -1880,7 +1880,7 @@ def sec_recovery_preflight(
     }
 
 
-def sec_recovery_artifact_status(ticker: str) -> Dict[str, Any]:
+def sec_recovery_artifact_status(ticker: str) -> dict[str, Any]:
     mapping = _load_cached_company_tickers()
     normalized = _normalize_us_ticker(ticker)
     target = mapping.get(normalized) if mapping else None
@@ -1907,7 +1907,7 @@ def sec_recovery_artifact_status(ticker: str) -> Dict[str, Any]:
 
 def get_official_note_sections(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     max_sections: int = 12,
     max_paragraphs: int = 18,
 ) -> str:
@@ -1927,7 +1927,7 @@ def get_official_note_sections(
     if not sections:
         return f"<SEC note-section analysis unavailable: no note-like sections detected in the latest filing for {ticker}>"
 
-    scored_rows: List[tuple[int, str, str]] = []
+    scored_rows: list[tuple[int, str, str]] = []
     for heading, paragraphs in sections.items():
         for paragraph in paragraphs:
             scored_rows.append((_score_paragraph(paragraph, heading), heading, paragraph))
@@ -1962,7 +1962,7 @@ def get_official_note_sections(
 
 def get_financial_statement_details_sec(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     max_lines_per_section: int = 12,
 ) -> str:
     company_meta = _resolve_company_meta(ticker)
@@ -1979,10 +1979,10 @@ def get_financial_statement_details_sec(
         logger.warning("SEC companyfacts download failed for %s: %s", ticker, exc)
         return f"<SEC XBRL financial statements unavailable: {type(exc).__name__}>"
 
-    section_lines: Dict[str, List[str]] = {}
+    section_lines: dict[str, list[str]] = {}
     matched_count = 0
     for section_name, items in _SEC_STATEMENT_LINE_ITEMS.items():
-        rendered_rows: List[str] = []
+        rendered_rows: list[str] = []
         for label, concept_names in items:
             rows = _companyfacts_rows(companyfacts_payload, concept_names)
             current_row = _select_filing_fact_row(rows, filing, curr_date)

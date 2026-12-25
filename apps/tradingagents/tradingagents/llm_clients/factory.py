@@ -54,6 +54,18 @@ def create_llm_client(
     raise ValueError(f"Unsupported LLM provider: {provider}")
 
 
+def _coerce_positive_int(value, *, name: str, minimum: int, constraint: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be an integer, not a boolean: {value!r}")
+    try:
+        n = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from exc
+    if n < minimum:
+        raise ValueError(f"{name} must be {constraint}, got {n}")
+    return n
+
+
 def _coerce_max_retries(value):
     """Validate an ``llm_max_retries`` value to a non-negative int.
 
@@ -61,28 +73,16 @@ def _coerce_max_retries(value):
     booleans and negatives loudly so a misconfiguration fails at startup rather
     than silently disabling retries.
     """
-    if isinstance(value, bool):
-        raise ValueError(f"llm_max_retries must be an integer, not a boolean: {value!r}")
-    try:
-        n = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"llm_max_retries must be an integer, got {value!r}") from exc
-    if n < 0:
-        raise ValueError(f"llm_max_retries must be >= 0, got {n}")
-    return n
+    return _coerce_positive_int(
+        value, name="llm_max_retries", minimum=0, constraint=">= 0"
+    )
 
 
 def _coerce_max_tokens(value):
     """Validate a configured output-token cap as a positive integer."""
-    if isinstance(value, bool):
-        raise ValueError(f"max_tokens must be an integer, not a boolean: {value!r}")
-    try:
-        n = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"max_tokens must be an integer, got {value!r}") from exc
-    if n <= 0:
-        raise ValueError(f"max_tokens must be > 0, got {n}")
-    return n
+    return _coerce_positive_int(
+        value, name="max_tokens", minimum=1, constraint="> 0"
+    )
 
 
 def build_llm_kwargs(config: dict) -> dict:

@@ -1,6 +1,11 @@
-from collections.abc import Iterable
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from time import monotonic
+from typing import Any
+
+from tradingagents.run_constants import ANALYST_ORDER, ANALYST_REPORT_MAP
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,63 @@ class AnalystWallTimeTracker:
         if not parts:
             return "Analyst wall time: pending"
         return "Analyst wall time: " + " | ".join(parts)
+
+
+def apply_research_team_status(
+    agents: Iterable[str],
+    status: str,
+    update_agent_status: Callable[[str, str], None],
+) -> None:
+    for agent in agents:
+        update_agent_status(agent, status)
+
+
+def transition_analyst_statuses(
+    *,
+    selected_analysts: Iterable[str],
+    chunk: Mapping[str, Any],
+    agent_names: Mapping[str, str],
+    target_key_for: Callable[[str], str],
+    write_report: Callable[[str, str], None],
+    has_report_for: Callable[[str], bool],
+    update_agent_status: Callable[[str, str], None],
+    bull_researcher_agent: str,
+    is_agent_pending: Callable[[str], bool],
+    wall_time_tracker: AnalystWallTimeTracker | None = None,
+) -> None:
+    """Advance analyst statuses from a chunk with caller-supplied storage adapters."""
+    selected = list(selected_analysts)
+    found_active = False
+
+    if wall_time_tracker is not None:
+        sync_analyst_tracker_from_chunk(wall_time_tracker, chunk)
+
+    for analyst_key in ANALYST_ORDER:
+        if analyst_key not in selected:
+            continue
+
+        agent_name = agent_names[analyst_key]
+        report_key = ANALYST_REPORT_MAP[analyst_key]
+        target_key = target_key_for(analyst_key)
+
+        if chunk.get(report_key):
+            write_report(target_key, chunk[report_key])
+
+        has_report = has_report_for(target_key)
+        if has_report:
+            update_agent_status(agent_name, "completed")
+        elif not found_active:
+            update_agent_status(agent_name, "in_progress")
+            found_active = True
+        else:
+            update_agent_status(agent_name, "pending")
+
+    if (
+        not found_active
+        and selected
+        and is_agent_pending(bull_researcher_agent)
+    ):
+        update_agent_status(bull_researcher_agent, "in_progress")
 
 
 def sync_analyst_tracker_from_chunk(

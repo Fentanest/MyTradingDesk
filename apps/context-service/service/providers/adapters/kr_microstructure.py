@@ -1,17 +1,19 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
-from datetime import datetime, timedelta
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from datetime import datetime, timedelta
 from io import StringIO
-from typing import Any, Optional
+from typing import Any
 
 import pandas as pd
 import requests
 import yfinance as yf
 
+from ..common import first_present_value as _first_present_value
 from ._clock import KST, kst_now
 from .common_yfinance import safe_float as _safe_float
 from .common_yfinance import safe_int as _safe_int
@@ -61,17 +63,6 @@ def _safe_scalar(value: Any) -> str:
             return "-"
         return f"{value}"
     return str(value)
-
-
-def _first_present_value(mapping: dict[str, Any], keys: tuple[str, ...]) -> str:
-    for key in keys:
-        value = mapping.get(key)
-        if value in (None, ""):
-            continue
-        text = str(value).strip()
-        if text:
-            return text
-    return "-"
 
 
 def _flatten_columns(df: pd.DataFrame) -> list[str]:
@@ -161,7 +152,7 @@ def _get_open_trading_api_kr_price_snapshot(ticker: str) -> dict[str, Any] | Non
     )
 
 
-def _history_window(curr_date: Optional[str], *, lookback_days: int = 21) -> tuple[str, str]:
+def _history_window(curr_date: str | None, *, lookback_days: int = 21) -> tuple[str, str]:
     now = kst_now()
     try:
         base = datetime.strptime(curr_date, "%Y-%m-%d").replace(tzinfo=KST) if curr_date else now
@@ -181,18 +172,21 @@ def _list_output_rows(value: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _row_date_value(row: dict[str, Any], date_keys: tuple[str, ...]) -> str:
+    for key in date_keys:
+        raw = str(row.get(key) or "").strip()
+        if raw:
+            return raw
+    return ""
+
+
 def _latest_row(rows: list[dict[str, Any]], date_keys: tuple[str, ...]) -> dict[str, Any] | None:
     if not rows:
         return None
 
-    def _date_value(row: dict[str, Any]) -> str:
-        for key in date_keys:
-            raw = str(row.get(key) or "").strip()
-            if raw:
-                return raw
-        return ""
-
-    sorted_rows = sorted(rows, key=_date_value, reverse=True)
+    sorted_rows = sorted(
+        rows, key=lambda row: _row_date_value(row, date_keys), reverse=True
+    )
     return sorted_rows[0] if sorted_rows else None
 
 
@@ -200,19 +194,14 @@ def _recent_rows(rows: list[dict[str, Any]], date_keys: tuple[str, ...], *, limi
     if not rows:
         return []
 
-    def _date_value(row: dict[str, Any]) -> str:
-        for key in date_keys:
-            raw = str(row.get(key) or "").strip()
-            if raw:
-                return raw
-        return ""
-
-    return sorted(rows, key=_date_value, reverse=True)[:limit]
+    return sorted(
+        rows, key=lambda row: _row_date_value(row, date_keys), reverse=True
+    )[:limit]
 
 
 def _get_open_trading_api_kr_short_loan(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
 ) -> dict[str, Any] | None:
     stock_code = stock_code_from_ticker(ticker)
     if not stock_code:
@@ -236,7 +225,7 @@ def _get_open_trading_api_kr_domestic_future_summary() -> dict[str, Any] | None:
     )
 
 
-def get_domestic_price_snapshot_ls(ticker: str, curr_date: Optional[str] = None) -> str:
+def get_domestic_price_snapshot_ls(ticker: str, curr_date: str | None = None) -> str:
     del curr_date
     stock_code = stock_code_from_ticker(ticker)
     snapshot = _get_open_trading_api_kr_price_snapshot(ticker)
@@ -263,7 +252,7 @@ def get_domestic_price_snapshot_ls(ticker: str, curr_date: Optional[str] = None)
     ).strip()
 
 
-def get_realtime_quote_orderbook(ticker: str, curr_date: Optional[str] = None) -> str:
+def get_realtime_quote_orderbook(ticker: str, curr_date: str | None = None) -> str:
     del curr_date
     stock_code = stock_code_from_ticker(ticker)
     orderbook = _get_open_trading_api_kr_orderbook(ticker)
@@ -353,7 +342,7 @@ def get_realtime_quote_orderbook(ticker: str, curr_date: Optional[str] = None) -
     return "\n".join(lines).strip()
 
 
-def get_options_chain_analysis(ticker: str, curr_date: Optional[str] = None, *, expiries_limit: int = 2) -> str:
+def get_options_chain_analysis(ticker: str, curr_date: str | None = None, *, expiries_limit: int = 2) -> str:
     del curr_date
     if stock_code_from_ticker(ticker):
         return (
@@ -478,12 +467,12 @@ def _format_kr_broker_and_flow(ticker: str) -> str:
     return "\n".join(lines).strip()
 
 
-def get_institutional_broker_flow(ticker: str, curr_date: Optional[str] = None) -> str:
+def get_institutional_broker_flow(ticker: str, curr_date: str | None = None) -> str:
     del curr_date
     return _format_kr_broker_and_flow(ticker)
 
 
-def get_domestic_futureoption_market_summary(ticker: str, curr_date: Optional[str] = None) -> str:
+def get_domestic_futureoption_market_summary(ticker: str, curr_date: str | None = None) -> str:
     del ticker, curr_date
     payload = _get_open_trading_api_kr_domestic_future_summary() or {}
     quote = payload.get("quote") if isinstance(payload.get("quote"), dict) else {}
@@ -549,7 +538,7 @@ def get_domestic_futureoption_market_summary(ticker: str, curr_date: Optional[st
     return "\n".join(lines).strip()
 
 
-def get_short_interest_data(ticker: str, curr_date: Optional[str] = None) -> str:
+def get_short_interest_data(ticker: str, curr_date: str | None = None) -> str:
     stock_code = stock_code_from_ticker(ticker)
     payload = _get_open_trading_api_kr_short_loan(ticker, curr_date) or {}
     short_rows = _recent_rows(_list_output_rows(payload.get("short_sale_rows")), ("date",))
@@ -653,7 +642,7 @@ def select_microstructure_sections(
 
 def get_market_microstructure_overview(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     *,
     timeout_seconds: float = 30.0,
 ) -> str:

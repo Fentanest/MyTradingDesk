@@ -3,6 +3,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .panel_meta import (
+    _clean_panel_candidate,
+    _is_meaningful_panel_candidate,
+)
 
 _REPORT_TITLE_FOR_TICKER_RE = re.compile(r"\bfor\s+([A-Z0-9._-]+)$")
 _REPORT_BRACKET_DATE_RE = re.compile(r"^\[(\d{2}/\d{2})\]")
@@ -32,26 +36,6 @@ _FILING_DIAGNOSTIC_TITLES = {
     "Prioritized note paragraphs",
     "Section coverage map",
 }
-
-
-def _clean_panel_candidate(value: str) -> str:
-    return value.strip().strip("#").strip()
-
-
-def _is_meaningful_panel_candidate(value: str) -> bool:
-    normalized = _clean_panel_candidate(value)
-    if not normalized:
-        return False
-    if normalized.lower().startswith("link:"):
-        return False
-    lowered = normalized.lower()
-    if lowered.startswith("official opendart ") or lowered.startswith("data retrieved on:"):
-        return False
-    if lowered.startswith("opendart detailed financial statements for "):
-        return False
-    if re.fullmatch(r"[\d\s.,/%()-]+", normalized):
-        return False
-    return True
 
 
 def _parse_broker_action_line(

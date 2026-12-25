@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
 import hashlib
 import json
-from pathlib import Path
 import re
-from typing import Any, Dict, Optional
-
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 REPORT_MANIFEST_FILE = "report_manifest.json"
 STRUCTURED_REPORT_FILE = "structured_trade_plan.json"
@@ -78,7 +77,7 @@ def _extract_markdown_field(
     label: str,
     *,
     block: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """Pull `value` out of an agent's markdown for a labelled field.
 
     LLM formatting drifts, so accept the common variants rather than only the
@@ -127,7 +126,7 @@ def _extract_markdown_field(
     return None
 
 
-def _coerce_float(value: str | None) -> Optional[float]:
+def _coerce_float(value: str | None) -> float | None:
     """Parse a price/number out of free text robustly.
 
     Handles currency symbols and units (₩, $, 원, KRW, USD), thousands commas,
@@ -192,7 +191,7 @@ def ticker_aliases(ticker: str) -> list[str]:
     return sorted(aliases)
 
 
-def _stringify_scalar(value: Any) -> Optional[str]:
+def _stringify_scalar(value: Any) -> str | None:
     if value in (None, ""):
         return None
     if isinstance(value, float):
@@ -206,8 +205,8 @@ def _build_variable_record(
     prefix: str,
     analysis_date: str,
     ticker: str,
-    fields: Dict[str, Any],
-) -> Dict[str, Any]:
+    fields: dict[str, Any],
+) -> dict[str, Any]:
     compact_fields = {
         key: value
         for key, value in fields.items()
@@ -248,7 +247,7 @@ def _split_text_items(value: str | None) -> list[str]:
     return items
 
 
-def _confidence_from_rating(portfolio_rating: str | None, recommendation: str | None) -> Optional[str]:
+def _confidence_from_rating(portfolio_rating: str | None, recommendation: str | None) -> str | None:
     value = (portfolio_rating or recommendation or "").strip().lower()
     if value in {"buy", "sell"}:
         return "high"
@@ -259,7 +258,7 @@ def _confidence_from_rating(portfolio_rating: str | None, recommendation: str | 
     return None
 
 
-def _build_max_loss_assumption(entry_price: float | None, stop_loss: float | None) -> Optional[Dict[str, float]]:
+def _build_max_loss_assumption(entry_price: float | None, stop_loss: float | None) -> dict[str, float] | None:
     if entry_price is None or stop_loss is None or entry_price == 0:
         return None
     price_move = round(abs(entry_price - stop_loss), 4)
@@ -271,12 +270,12 @@ def _build_max_loss_assumption(entry_price: float | None, stop_loss: float | Non
 
 
 def _build_context_bundle_ref(
-    context_bundle: Dict[str, Any] | None,
+    context_bundle: dict[str, Any] | None,
     *,
     ticker: str,
     analysis_date: str,
     market_profile: str | None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     overview = (context_bundle or {}).get("overview") or {}
     payload = {
         "requested_ticker": overview.get("requested_ticker") or ticker,
@@ -293,7 +292,7 @@ def _build_context_bundle_ref(
     return payload
 
 
-def _extract_plan_components(final_state: Dict[str, Any]) -> Dict[str, Any]:
+def _extract_plan_components(final_state: dict[str, Any]) -> dict[str, Any]:
     research_plan_text = final_state.get("investment_plan") or ""
     trader_plan_text = final_state.get("trader_investment_plan") or ""
     portfolio_decision_text = final_state.get("final_trade_decision") or ""
@@ -350,7 +349,7 @@ def _extract_plan_components(final_state: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_report_manifest(
-    final_state: Dict[str, Any],
+    final_state: dict[str, Any],
     *,
     ticker: str,
     analysis_date: str,
@@ -360,7 +359,7 @@ def build_report_manifest(
     signal: str | None = None,
     report_file: str | Path | None = None,
     report_docx_file: str | Path | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     normalized_ticker = (ticker or "").strip().upper()
     components = _extract_plan_components(final_state)
 
@@ -451,7 +450,7 @@ def build_report_manifest(
 
 
 def build_structured_report(
-    final_state: Dict[str, Any],
+    final_state: dict[str, Any],
     *,
     ticker: str,
     analysis_date: str,
@@ -461,8 +460,8 @@ def build_structured_report(
     signal: str | None = None,
     report_file: str | Path | None = None,
     report_docx_file: str | Path | None = None,
-    context_bundle: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    context_bundle: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     normalized_ticker = (ticker or "").strip().upper()
     components = _extract_plan_components(final_state)
     recommendation = components["research_recommendation"]
@@ -577,25 +576,12 @@ def build_structured_report(
     }
 
 
-def manifest_path_for(report_dir: str | Path) -> Path:
-    return Path(report_dir) / REPORT_MANIFEST_FILE
+def _report_json_path(report_dir: str | Path, filename: str) -> Path:
+    return Path(report_dir) / filename
 
 
-def write_report_manifest(report_dir: str | Path, manifest: Dict[str, Any]) -> Path:
-    report_path = manifest_path_for(report_dir)
-    report_path.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    return report_path
-
-
-def structured_report_path_for(report_dir: str | Path) -> Path:
-    return Path(report_dir) / STRUCTURED_REPORT_FILE
-
-
-def write_structured_report(report_dir: str | Path, payload: Dict[str, Any]) -> Path:
-    report_path = structured_report_path_for(report_dir)
+def _write_report_json(report_dir: str | Path, filename: str, payload: dict[str, Any]) -> Path:
+    report_path = _report_json_path(report_dir, filename)
     report_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -603,14 +589,34 @@ def write_structured_report(report_dir: str | Path, payload: Dict[str, Any]) -> 
     return report_path
 
 
-def load_structured_report(report_dir: str | Path) -> Optional[Dict[str, Any]]:
-    report_path = structured_report_path_for(report_dir)
+def _load_report_json(report_dir: str | Path, filename: str) -> dict[str, Any] | None:
+    report_path = _report_json_path(report_dir, filename)
     if not report_path.exists():
         return None
     try:
         return json.loads(report_path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def manifest_path_for(report_dir: str | Path) -> Path:
+    return _report_json_path(report_dir, REPORT_MANIFEST_FILE)
+
+
+def write_report_manifest(report_dir: str | Path, manifest: dict[str, Any]) -> Path:
+    return _write_report_json(report_dir, REPORT_MANIFEST_FILE, manifest)
+
+
+def structured_report_path_for(report_dir: str | Path) -> Path:
+    return _report_json_path(report_dir, STRUCTURED_REPORT_FILE)
+
+
+def write_structured_report(report_dir: str | Path, payload: dict[str, Any]) -> Path:
+    return _write_report_json(report_dir, STRUCTURED_REPORT_FILE, payload)
+
+
+def load_structured_report(report_dir: str | Path) -> dict[str, Any] | None:
+    return _load_report_json(report_dir, STRUCTURED_REPORT_FILE)
 
 
 def canonical_structured_report_path(
@@ -627,7 +633,7 @@ def canonical_structured_report_path(
 
 def write_canonical_structured_report(
     results_root: str | Path,
-    payload: Dict[str, Any],
+    payload: dict[str, Any],
 ) -> Path:
     target = canonical_structured_report_path(
         results_root,
@@ -643,11 +649,5 @@ def write_canonical_structured_report(
     return target
 
 
-def load_report_manifest(report_dir: str | Path) -> Optional[Dict[str, Any]]:
-    report_path = manifest_path_for(report_dir)
-    if not report_path.exists():
-        return None
-    try:
-        return json.loads(report_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+def load_report_manifest(report_dir: str | Path) -> dict[str, Any] | None:
+    return _load_report_json(report_dir, REPORT_MANIFEST_FILE)

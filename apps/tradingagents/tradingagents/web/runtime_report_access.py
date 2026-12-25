@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Literal
 
 from .runtime_reports import (
     infer_combined_report_paths,
@@ -11,7 +12,7 @@ from .runtime_reports import (
 )
 
 
-def _final_state_from_run(run: Any) -> Dict[str, Any]:
+def _final_state_from_run(run: Any) -> dict[str, Any]:
     return {
         "investment_plan": run.report_sections.get("investment_plan"),
         "trader_investment_plan": run.report_sections.get("trader_investment_plan"),
@@ -19,7 +20,7 @@ def _final_state_from_run(run: Any) -> Dict[str, Any]:
     }
 
 
-def resolve_run_combined_report_paths(run: Any) -> dict[str, Optional[str]]:
+def resolve_run_combined_report_paths(run: Any) -> dict[str, str | None]:
     combined_paths = infer_combined_report_paths(
         result_dir=run.result_dir,
         report_file=run.report_file,
@@ -32,33 +33,46 @@ def resolve_run_combined_report_paths(run: Any) -> dict[str, Optional[str]]:
     return combined_paths
 
 
-def resolve_run_report_file(run: Any) -> Optional[Path]:
+def resolve_run_report_file(run: Any) -> Path | None:
     path = resolve_run_combined_report_paths(run).get("markdown")
     return Path(path) if path else None
 
 
-def resolve_run_report_docx_file(run: Any) -> Optional[Path]:
+def resolve_run_report_docx_file(run: Any) -> Path | None:
     path = resolve_run_combined_report_paths(run).get("docx")
     return Path(path) if path else None
 
 
-def resolve_run_saved_report_dir(run: Any) -> Optional[Path]:
+def resolve_run_saved_report_dir(run: Any) -> Path | None:
     return saved_report_dir_for_result(run.result_dir)
 
 
-def resolve_run_section_docx_file(run: Any, section_key: str) -> Optional[Path]:
-    path = run.section_docx_files.get(section_key)
+def _resolve_run_docx_file(
+    run: Any,
+    item_key: str,
+    *,
+    scope: Literal["section", "agent"],
+) -> Path | None:
+    files = run.section_docx_files if scope == "section" else run.agent_docx_files
+    path = files.get(item_key)
     return Path(path) if path else None
 
 
-def resolve_run_agent_docx_file(run: Any, agent_key: str) -> Optional[Path]:
-    path = run.agent_docx_files.get(agent_key)
-    return Path(path) if path else None
+def resolve_run_section_docx_file(run: Any, section_key: str) -> Path | None:
+    return _resolve_run_docx_file(run, section_key, scope="section")
 
 
-def build_run_manifest(run: Any) -> Dict[str, Any]:
+def resolve_run_agent_docx_file(run: Any, agent_key: str) -> Path | None:
+    return _resolve_run_docx_file(run, agent_key, scope="agent")
+
+
+def _load_or_build_run_report_artifact(
+    run: Any,
+    *,
+    loader_fn: Callable[..., Any],
+) -> Any:
     combined_paths = resolve_run_combined_report_paths(run)
-    return load_or_build_report_manifest(
+    return loader_fn(
         result_dir=run.result_dir,
         final_state=_final_state_from_run(run),
         ticker=run.request.get("ticker") or run.ticker,
@@ -72,17 +86,15 @@ def build_run_manifest(run: Any) -> Dict[str, Any]:
     )
 
 
-def build_run_structured_report(run: Any) -> Optional[Dict[str, Any]]:
-    combined_paths = resolve_run_combined_report_paths(run)
-    return load_or_build_structured_report(
-        result_dir=run.result_dir,
-        final_state=_final_state_from_run(run),
-        ticker=run.request.get("ticker") or run.ticker,
-        analysis_date=run.request.get("analysis_date") or "",
-        generated_at=run.completed_at or run.started_at or run.created_at,
-        run_id=run.run_id,
-        market_profile=run.market_profile,
-        signal=run.signal,
-        report_file=combined_paths["markdown"],
-        report_docx_file=combined_paths["docx"],
+def build_run_manifest(run: Any) -> dict[str, Any]:
+    return _load_or_build_run_report_artifact(
+        run,
+        loader_fn=load_or_build_report_manifest,
+    )
+
+
+def build_run_structured_report(run: Any) -> dict[str, Any] | None:
+    return _load_or_build_run_report_artifact(
+        run,
+        loader_fn=load_or_build_structured_report,
     )
