@@ -5,13 +5,13 @@
  * 운반한다. 계좌번호 타입, TS 수수료 계산, 저장 뒤 Overview 재조회는 기각했다.
  */
 
-import { screenText } from "@/lib/api/client";
 import { decodePortfolioProjection, type NativeHolding, type NativeTotal, type DecimalMetric } from "./portfolio-contract";
 import {
   apiDeleteWithBody,
   apiGet,
   apiPatch,
   apiPost,
+  requireData,
   type ApiResponse,
 } from "./client";
 
@@ -159,16 +159,11 @@ export type PricingMutationResult = {
   deduplicated: boolean;
 };
 
-function requireData<T>(response: ApiResponse<T>): T {
-  if (response.status !== "success" || !response.data) {
-    throw new Error(screenText(response.message, "비용 설정 조회 실패"));
-  }
-  return response.data;
-}
+const PRICING_READ_FALLBACK = "비용 설정 조회 실패";
 
 export async function getPricingSettings(accountRef = "", signal?: AbortSignal): Promise<PricingSettings> {
   const query = accountRef ? `?account_ref=${encodeURIComponent(accountRef)}` : "";
-  return requireData(await apiGet<ApiResponse<PricingSettings>>(`/api/portfolio/pricing/settings${query}`, { signal }));
+  return requireData(await apiGet<ApiResponse<PricingSettings>>(`/api/portfolio/pricing/settings${query}`, { signal }), PRICING_READ_FALLBACK);
 }
 
 export async function getPortfolioProjection(
@@ -199,7 +194,7 @@ export async function getPortfolioProjection(
   },
   signal?: AbortSignal,
 ): Promise<PortfolioProjection> {
-  const data = requireData(await apiPost<ApiResponse<unknown>>("/api/portfolio/projection", request, { signal }));
+  const data = requireData(await apiPost<ApiResponse<unknown>>("/api/portfolio/projection", request, { signal }), PRICING_READ_FALLBACK);
   const stale = portfolioProjectionStale(data);
   if (stale) throw stale;
   return decodePortfolioProjection(data);
@@ -232,26 +227,26 @@ export async function patchPricingRow(accountRef: string, rowID: string, patch: 
   return requireData(await apiPatch<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/rows/${encodeURIComponent(rowID)}`,
     { ...auth, patch },
-  ));
+  ), PRICING_READ_FALLBACK);
 }
 
 export async function restorePricingRow(accountRef: string, rowID: string, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiDeleteWithBody<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/rows/${encodeURIComponent(rowID)}`,
     auth,
-  ));
+  ), PRICING_READ_FALLBACK);
 }
 
 export async function restoreAllPricing(accountRef: string, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiDeleteWithBody<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/overrides`,
     auth,
-  ));
+  ), PRICING_READ_FALLBACK);
 }
 
 export async function patchPricingProfile(accountRef: string, accountType: string, auth: MutationAuth): Promise<PricingMutationResult> {
   return requireData(await apiPatch<ApiResponse<PricingMutationResult>>(
     `/api/portfolio/pricing/settings/${encodeURIComponent(accountRef)}/profile`,
     { ...auth, pricing_profile: { account_type: accountType, source: "user_asserted" } },
-  ));
+  ), PRICING_READ_FALLBACK);
 }

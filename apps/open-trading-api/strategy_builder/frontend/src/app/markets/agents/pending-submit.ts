@@ -1,4 +1,5 @@
 import { safeRandomUUID } from "@/lib/random-uuid";
+import { getSafeSessionStorage, type KeyValueStore } from "@/lib/safe-session-storage";
 import type { TradingAgentsCreateRunRequest } from "@/lib/api/trading-agents";
 
 /**
@@ -23,8 +24,6 @@ export interface PendingSubmit {
   /** 최초 전송 시각(ms) — 경과 시간 표시용. */
   firstSentAt?: number;
 }
-
-type KeyValueStore = Pick<Storage, "getItem" | "setItem">;
 
 const STORAGE_KEY = "agents-pending-submits";
 
@@ -135,13 +134,5 @@ export function createPendingStore(
   };
 }
 
-function sessionStore(): KeyValueStore | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 /** 화면이 쓰는 기본 기록(모듈 수준 — 화면 재마운트에도 유지, 새로 고침 때 저장소에서 한 번 읽음). */
-export const pendingSubmits = createPendingStore(sessionStore);
+export const pendingSubmits = createPendingStore(getSafeSessionStorage);

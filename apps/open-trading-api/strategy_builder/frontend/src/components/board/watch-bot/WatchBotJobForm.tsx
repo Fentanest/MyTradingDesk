@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Loader2, Play, Search, Trash2 } from "@/generated/frontend-shared/ui/icons";
 import { useExecutionBroker } from "@/hooks";
 import { STRATEGY_TIMEFRAME_OPTIONS } from "@/generated/frontend-shared/strategy/strategy-timeframes";
+import type { Symbol } from "@/types/symbols";
 import { useStrategyExecutor } from "@/hooks/useStrategyExecutor";
 import { executeStrategy, getStrategyTemplate } from "@/lib/api";
 import { parseYamlToBuilderState } from "@/lib/builder/yamlImporter";
@@ -184,12 +185,7 @@ interface WatchBotStockFieldProps {
   onChange: (stocks: WatchBotStock[]) => void;
 }
 
-type WatchBotSearchResult = {
-  code: string;
-  name: string;
-  exchange: string | null;
-  exchange_name: string;
-};
+type WatchBotSearchResult = Omit<Symbol, "exchange"> & { exchange: string | null };
 
 export function WatchBotStockField({ value, onChange }: WatchBotStockFieldProps) {
   const [query, setQuery] = useState("");

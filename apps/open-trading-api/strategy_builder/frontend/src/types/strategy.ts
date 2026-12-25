@@ -2,6 +2,21 @@
  * 전략 타입 정의
  */
 
+import type {
+  IndicatorConfig,
+  ConditionGroup,
+  StrategyListResponse as SharedStrategyListResponse,
+  StrategyDetailResponse as SharedStrategyDetailResponse,
+} from "@/generated/frontend-shared/strategy/api-types";
+
+export type {
+  IndicatorConfig,
+  Condition,
+  ConditionGroup,
+  Category,
+  CategoryListResponse,
+} from "@/generated/frontend-shared/strategy/api-types";
+
 export interface Strategy {
   id: string;
   name: string;
@@ -16,23 +31,6 @@ export interface StrategyDetail extends Strategy {
   exit: ConditionGroup;
   params: Record<string, number | string>;
   risk_management: RiskConfig;
-}
-
-export interface IndicatorConfig {
-  id: string;
-  alias?: string;
-  params: Record<string, number | string>;
-}
-
-export interface Condition {
-  indicator: string;
-  operator: string;
-  compare_to: string | number;
-}
-
-export interface ConditionGroup {
-  logic: "AND" | "OR";
-  conditions: Condition[];
 }
 
 export interface RiskConfig {
@@ -62,23 +60,6 @@ export interface RiskConfig {
   max_daily_buys_per_symbol?: number;
 }
 
-export interface StrategyListResponse {
-  success: boolean;
-  data: Strategy[];
-  total: number;
-}
+export interface StrategyListResponse extends SharedStrategyListResponse<Strategy> {}
 
-export interface StrategyDetailResponse {
-  success: boolean;
-  data: StrategyDetail;
-}
-
-export interface Category {
-  id: string;
-  name: string;
-}
-
-export interface CategoryListResponse {
-  success: boolean;
-  data: Category[];
-}
+export interface StrategyDetailResponse extends SharedStrategyDetailResponse<StrategyDetail> {}

@@ -1,4 +1,6 @@
-export type WatchBotWorkspaceKind = "dry-run" | "live-order";
+import type { WatchBotWorkspaceKind } from "@/types/watch-bot";
+
+export type { WatchBotWorkspaceKind };
 
 export const WATCH_BOT_WORKSPACE_KIND: WatchBotWorkspaceKind =
   process.env.NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND === "live-order"

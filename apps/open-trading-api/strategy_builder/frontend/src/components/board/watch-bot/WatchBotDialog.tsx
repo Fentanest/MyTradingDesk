@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { useFocusTrap } from "@/generated/frontend-shared/hooks/use-focus-trap";
 
 export function Dialog({
   title,
@@ -11,41 +12,9 @@ export function Dialog({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const panelRef = useRef<HTMLDivElement>(null);
-  // 부모가 다시 그려져 onClose 가 바뀌어도 포커스를 첫 칸으로 되돌리지 않는다(입력 중 끊김).
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    panelRef.current
-      ?.querySelector<HTMLElement>("input,select,button")
-      ?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
-      if (event.key !== "Tab" || !panelRef.current) return;
-      const focusable = [
-        ...panelRef.current.querySelectorAll<HTMLElement>(
-          "button,input,select,textarea,[tabindex]:not([tabindex='-1'])",
-        ),
-      ].filter((element) => !element.hasAttribute("disabled"));
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = previous;
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, []);
+  const panelRef = useFocusTrap<HTMLDivElement>(true, onClose, undefined, {
+    lockBodyScroll: true,
+  });
   return (
     <div
       role="presentation"

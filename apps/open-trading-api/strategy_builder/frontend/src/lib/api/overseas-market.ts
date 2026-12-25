@@ -26,6 +26,7 @@ import {
  */
 import { ApiError, apiGet, apiGetSharedExecution, getStoredExecutionBroker, screenText, type ApiRequestOptions } from "./client";
 import { isSafeNonNegInt, isSha256Hex } from "@/generated/frontend-shared/utils/runtime-guards";
+import { parseMinuteInterval } from "@/generated/frontend-shared/strategy/strategy-timeframes";
 import {
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
@@ -1391,18 +1392,17 @@ export function overseasLsChartPeriod(timeframe: string): string {
   const trimmed = timeframe.trim();
   // 소문자 `m` 분봉을 **먼저** 가른다. 여기서 걸러야 `1m` 이 아래 `1M` 별칭(월봉)에
   // 잡히지 않는다.
-  const minute = /^(\d+)m$/.exec(trimmed);
-  if (minute) {
-    const n = Number(minute[1]);
-    return n >= 1 && n <= 240 ? `${n}m` : "1m";
+  const minute = trimmed.endsWith("m") ? parseMinuteInterval(trimmed) : null;
+  if (minute !== null) {
+    return minute >= 1 && minute <= 240 ? `${minute}m` : "1m";
   }
   return OVERSEAS_LS_PERIOD_ALIASES[trimmed.toUpperCase()] ?? "D";
 }
 
 /** 분봉이면 봉 길이(초), 일봉류면 0. */
 export function overseasLsChartPeriodSeconds(period: string): number {
-  const minute = /^(\d+)m$/.exec(period);
-  return minute ? Number(minute[1]) * 60 : 0;
+  const minute = period.endsWith("m") ? parseMinuteInterval(period) : null;
+  return minute ? minute * 60 : 0;
 }
 
 /* ── 응답 공유 캐시 (규칙 7) ────────────────────────────────────────────

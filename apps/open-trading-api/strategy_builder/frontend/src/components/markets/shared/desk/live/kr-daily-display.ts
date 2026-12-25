@@ -1,4 +1,6 @@
 import type { DeskCandle } from "../types";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+import { KR_SESSION_TO_VENUE } from "@/lib/api/session-authority";
 // KRX D (2026-10-22): price = regular session, volume = whole trading day.
 // The regular view is the official bar. The after view combines the CURRENT official row with
 // the after-hours observation alone (after_obs, DESIGN-G4UI-ORDERING v2.2 §1): high = max,
@@ -51,7 +53,7 @@ export function krGatewayStockCode(code: string): string {
 }
 
 /** Axis (venue) a KR session market's answers name. */
-export const KR_MARKET_VENUE: Readonly<Record<string, string>> = { J: "krx", NX: "nxt", UN: "unified" };
+export const KR_MARKET_VENUE = KR_SESSION_TO_VENUE;
 
 /** AC6: a bar's display is used only inside the dates the request asked for (YYYYMMDD, inclusive). */
 export const krInDateSpan = (time: number, from: string, to: string) => { const date = krRowDate(time); return date >= from && date <= to; };
@@ -93,15 +95,14 @@ export const nextKrDisplaySeq = () => ++krDisplaySeq;
  */
 export type KrPollFailure = { readonly code: string; readonly seq: number; readonly times: readonly number[]; readonly boot: string | null };
 let krPollFailure: KrPollFailure | null = null;
-const krPollFailureListeners = new Set<() => void>();
+const krPollFailureListeners = createListenerHub();
 export function krNotePollFailure(failure: KrPollFailure) {
   krPollFailure = failure;
-  for (const listener of krPollFailureListeners) listener();
+  krPollFailureListeners.notify();
 }
 export const krPollFailureSnapshot = () => krPollFailure;
 export function krPollFailureSubscribe(listener: () => void) {
-  krPollFailureListeners.add(listener);
-  return () => { krPollFailureListeners.delete(listener); };
+  return krPollFailureListeners.subscribe(listener);
 }
 
 /** One answer folded into the view: [bar time, display, send number, boot id of its response]. */
@@ -163,9 +164,14 @@ export function keepKrDailyDisplay(prev: KrAfterKept, incoming: Iterable<KrAnswe
 export const krRowDisplays = (rows: readonly DeskCandle[]): KrAnswer[] =>
   rows.flatMap(row => row.dailyDisplay ? [[row.time, row.dailyDisplay, row.dailyDisplaySeq ?? 0, row.dailyDisplayBoot ?? null] as const] : []);
 
+/** Shared protocol boot-id guard (32 lowercase hex). */
+export const KR_BOOT_ID_PATTERN = /^[0-9a-f]{32}$/;
+export const isKrBootId = (value: unknown): value is string =>
+  typeof value === "string" && KR_BOOT_ID_PATTERN.test(value);
+
 /** Top-level boot id of a daily-candles response; null when it does not speak protocol 2. */
 export const krResponseBoot = (response: { after_display_protocol?: unknown; boot_id?: unknown }): string | null =>
-  response.after_display_protocol === 2 && typeof response.boot_id === "string" && /^[0-9a-f]{32}$/.test(response.boot_id) ? response.boot_id : null;
+  response.after_display_protocol === 2 && isKrBootId(response.boot_id) ? response.boot_id : null;
 
 export const KR_VERSION_MISMATCH = "서버 버전이 달라 장후 값을 표시하지 않음";
 

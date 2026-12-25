@@ -52,6 +52,7 @@ import { getKrDailyDisplayRange } from "@/lib/api/market";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { MARKET_SESSION_AXIS_LABELS } from "@/generated/frontend-shared/utils/market-sessions";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import {
@@ -255,18 +256,9 @@ function candlePriceFormat(presentation: MarketPresentation) {
  * 세션 축 → 화면 라벨. 차트 헤더가 `presentation.exchange`("KRX")를 세션과
  * 무관하게 찍고 있어서, 통합/NXT 봉을 보면서도 "KRX"라고 적혀 있었다.
  * 지금 어느 축의 봉을 보고 있는지는 화면에 드러나야 한다.
+ * 라벨 문구는 shared `market-sessions.ts` 표와 같은 어휘를 쓴다.
  */
-const AXIS_LABEL: Record<DeskLiveAxis, string> = {
-  J: "KRX 정규장",
-  NX: "NXT",
-  UN: "통합(KRX+NXT)",
-  // 미장 축은 거래소가 아니라 ET 시각 창이다 — 거래소는 그대로 두고 세션을 덧붙인다
-  // (아래 `axisText`). 라벨 문구는 `shared/us-session.ts` 표와 같은 어휘.
-  daytime: "주간거래",
-  premarket: "프리마켓",
-  regular: "정규장",
-  after: "애프터마켓",
-};
+const AXIS_LABEL: Record<DeskLiveAxis, string> = MARKET_SESSION_AXIS_LABELS;
 
 const NO_CANDLES: DeskCandle[] = [];
 const NO_RS: DeskLinePoint[] = [];

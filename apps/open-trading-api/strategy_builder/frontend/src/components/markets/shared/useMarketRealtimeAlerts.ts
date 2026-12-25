@@ -9,6 +9,7 @@ import {
   type LsRealtimeVI,
   type LsRealtimeVIResponse,
 } from "@/lib/api/market";
+import { krVenueForSession } from "@/lib/api/session-authority";
 
 // 공용 폴링 스캐폴딩: setTimeout 체인으로 load를 반복 호출하고, 실패 시 마지막
 // 상태를 유지한 채 조용히 다음 tick을 기다린다(bus unavailable — stay quiet).
@@ -297,7 +298,6 @@ export type ActiveVIs = {
 };
 
 const VI_AXES = ["krx", "nxt", "unified"] as const;
-const SESSION_VI_AXIS: Record<string, string> = { J: "krx", NX: "nxt", UN: "unified" };
 
 // md:vi 기록자는 한투 H0ST/NX/UNVIC0 이다(축별). 그 축의 entry_safety.vi 가
 // confirmed·measured 가 아니거나 조회가 실패했으면 그 축은 미검증이다.
@@ -308,7 +308,7 @@ export function viFeedUnverified(res: LsRealtimeVIResponse, axis: string): boole
 
 /** 선택 세션(J·NX·UN)의 VI 축이 미검증이면 true. 세션을 모르면 미검증. */
 export function viUnverifiedFor(vis: ActiveVIs, session: string | null | undefined): boolean {
-  const axis = SESSION_VI_AXIS[session ?? ""];
+  const axis = krVenueForSession(session);
   return axis === undefined || !vis.verifiedAxes.has(axis);
 }
 

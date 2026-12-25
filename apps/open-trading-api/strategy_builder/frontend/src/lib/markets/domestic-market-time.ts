@@ -4,6 +4,7 @@
 // 이중 시간표를 기각했고, 이 파일은 같은 초 단위 사실의 desk projection만 구현한다.
 import type { SessionQuoteMarket } from "@/lib/api/market";
 import type { SessionAuthority } from "@/lib/api/session-authority";
+import { usSessionLabel } from "@/generated/frontend-shared/utils/market-sessions";
 import domesticSessionContract from "@/generated/domestic-session-contract.json";
 import {
   readKstDateTimeParts,
@@ -43,13 +44,6 @@ const KR_VENUE_STATUS: Record<string, { label: string; hint: string }> = {
   main: { label: "NXT 메인마켓", hint: "NXT 메인마켓이 진행 중입니다." },
   restricted_order_entry: { label: "NXT 접수 제한", hint: "NXT 주문 접수 제한 구간입니다." },
   after: { label: "NXT 장후 시간외", hint: "NXT 장후 시간외 체결 구간입니다." },
-};
-
-const US_ACTIVE_LABELS: Record<string, string> = {
-  daytime: "주간거래",
-  premarket: "프리마켓",
-  regular: "정규장",
-  after: "애프터마켓",
 };
 
 const UNKNOWN_REASON_HINTS: Record<string, string> = {
@@ -95,7 +89,7 @@ export function describeServerMarketStatus(
     return { label: "미확인", hint, state: "unknown" };
   }
   if (authority.market === "us") {
-    const label = US_ACTIVE_LABELS[authority.active_session];
+    const label = usSessionLabel(authority.active_session);
     return label
       ? { label, hint: `${label} 세션입니다.`, state: "open" }
       : { label: "미확인", hint: "서버 세션 단계를 확인하지 못했습니다.", state: "unknown" };

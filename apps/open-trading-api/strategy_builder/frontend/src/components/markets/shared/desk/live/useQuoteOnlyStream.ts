@@ -18,8 +18,14 @@ import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallb
  * 인증/visibility 정리를 섞으면 한 화면의 unmount가 다른 화면 구독을 끊기 때문이다.
  */
 
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage } from "@/lib/api/client";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+import {
+  getPageVisibleSnapshot,
+  getServerPageVisibleSnapshot,
+  subscribePageVisibility,
+} from "@/generated/frontend-shared/hooks/use-page-visibility";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
@@ -39,7 +45,11 @@ import type {
   DeskLiveSession,
   DeskLiveAdapter,
   DeskRealtimeStates,
+  QuoteAxisContext,
+  QuoteAxisState,
 } from "./types";
+
+export type { QuoteAxisContext, QuoteAxisState };
 
 export type QuoteOnlySnapshot = {
   byCode: Record<string, DeskLiveQuoteSnapshot>;
@@ -111,29 +121,6 @@ export const QUOTE_SNAPSHOT_POLL_MS=30_000;
 /** regular_close_pending 종목은 정식 폴을 기다리지 않고 짧게 유한 재확인한다. */
 export const QUOTE_PENDING_CLOSE_RETRY_MS = 2_500;
 export const QUOTE_PENDING_CLOSE_MAX_RETRIES = 3;
-
-const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden";
-
-export type QuoteAxisState = "open" | "closed";
-
-export type QuoteAxisContext = {
-  axis: DeskLiveAxis | null;
-  state: QuoteAxisState | null;
-  tradingDate: string | null;
-};
-
-function subscribePageVisibility(onStoreChange: () => void): () => void {
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => document.removeEventListener("visibilitychange", onStoreChange);
-}
-
-function getPageVisibleSnapshot(): boolean {
-  return document.visibilityState !== HIDDEN_VISIBILITY_STATE;
-}
-
-function getServerPageVisibleSnapshot(): boolean {
-  return true;
-}
 
 export function expectedQuoteAxis(
   market: MarketId,
@@ -343,17 +330,14 @@ export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes"
 }
 
 export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|null|undefined=()=>undefined): QuoteOnlyStore {
-  const listeners = new Set<() => void>();
+  const listeners = createListenerHub();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
   let pollIntervalMs=0;
-  const emit = () => listeners.forEach((listener) => listener());
+  const emit = () => listeners.notify();
 
   return {
     subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return listeners.subscribe(listener);
     },
     getSnapshot: () => snapshot,
     reset(connectionKey, pollMs=0) {
@@ -745,7 +729,7 @@ export function useQuoteOnlyStream({
         // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
         const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
         store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
-          : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"), streamCodes);
+          : screenErrorMessage(error, "마지막 체결 조회 실패"), streamCodes);
       }).finally(() => {
         bootstrapTask = null;
         if (stopped()) return;

@@ -21,7 +21,6 @@ import { watchBotMarket } from "@/lib/watch-bot/stock-chart";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { DsConfirmSheet } from "@/components/ui";
-import { useSheetHistory } from "@/hooks/useSheetHistory";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import {
   admitWatchBotApprovalPolicy,
@@ -52,6 +51,11 @@ import { useWatchBotNotifications } from "./useWatchBotNotifications";
 import { watchBotErrorText, watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime as formatDateTime, watchBotSyncLabel, profitColor, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 import { WatchBotRiskPanel } from "./WatchBotRiskPanel";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
+import {
+  useWatchBotConfirmation,
+  type WatchBotConfirmation,
+  type WatchBotJobAction,
+} from "./useWatchBotConfirmation";
 
 function Metric(props: Omit<ComponentProps<typeof BaseMetric>, "size">) {
   return <BaseMetric {...props} size="lg" />;
@@ -65,19 +69,7 @@ const STATUS_LABEL: Record<string, string> = {
   error: "오류",
 };
 
-type WorkspaceConfirmation = {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  variant: "primary" | "danger";
-  action: () => void;
-};
-
-type PendingDryAction = {
-  jobId: string;
-  action: "start" | "run-now";
-  label: string;
-};
+type WorkspaceConfirmation = WatchBotConfirmation;
 
 function tone(status: string): string {
   if (status === "running") return "ds-dot--live";
@@ -197,14 +189,27 @@ export function WatchBotWorkspacePage({
   const liveOrders = useLiveOrders();
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmedJobId, setConfirmedJobId] = useState<string | null>(null);
-  const [pendingDryAction, setPendingDryAction] = useState<PendingDryAction | null>(null);
-  const [confirmation, setConfirmation] = useState<WorkspaceConfirmation | null>(null);
+  const isLive = kind === "live-order";
+  const {
+    confirmation,
+    confirmationSheet,
+    requestConfirmation,
+    acceptConfirmation,
+    pendingDryAction,
+    setPendingDryAction,
+    requestJobAction: requestQueuedJobAction,
+    acceptDryAction,
+  } = useWatchBotConfirmation({
+    sheetId: "watchbot-workspace-confirm",
+    isLive,
+    viewportMode,
+    runAction: (jobId, action) => controller.runAction(jobId, action),
+  });
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
   const [ownershipBusy, setOwnershipBusy] = useState<string | null>(null);
   const [feedStatus, setFeedStatus] = useState<RealtimeFeedStatus | null>(null);
-  const confirmationSheet = useSheetHistory("watchbot-workspace-confirm");
   const dashboard = controller.dashboard;
   useWatchBotNotifications(dashboard?.recent_events);
   const risk = useMemo(
@@ -224,7 +229,6 @@ export function WatchBotWorkspacePage({
     }),
     [dashboard],
   );
-  const isLive = kind === "live-order";
   useEffect(() => {
     let active = true;
     void fetchRealtimeFeedStatus()
@@ -300,10 +304,6 @@ export function WatchBotWorkspacePage({
     } finally {
       setApprovalBusy(null);
     }
-  };
-  const requestConfirmation = (request: WorkspaceConfirmation) => {
-    setConfirmation(request);
-    confirmationSheet.openSheet();
   };
   const requestPolicyAdmission = (
     job: WatchBotJobSummary,
@@ -445,28 +445,9 @@ export function WatchBotWorkspacePage({
       },
     });
   };
-  const acceptConfirmation = () => {
-    const action = confirmation?.action;
-    setConfirmation(null);
-    confirmationSheet.closeSheet();
-    action?.();
-  };
-  const requestJobAction = (jobId: string, action: "start" | "stop" | "run-now") => {
+  const requestJobAction = (jobId: string, action: WatchBotJobAction) => {
     if (isLive && action !== "stop" && !liveOrders.enabled) { setActionError(liveOrders.message); return; }
-    if (viewportMode === "mobile" && !isLive && (action === "start" || action === "run-now")) {
-      setPendingDryAction({
-        jobId,
-        action,
-        label: action === "start" ? "작업을 시작할까요?" : "이 작업을 지금 실행할까요?",
-      });
-      return;
-    }
-    void controller.runAction(jobId, action).catch(() => undefined);
-  };
-  const acceptDryAction = () => {
-    const pending = pendingDryAction;
-    setPendingDryAction(null);
-    if (pending) void controller.runAction(pending.jobId, pending.action).catch(() => undefined);
+    requestQueuedJobAction(jobId, action);
   };
   const closeCreate = () => {
     setCreateOpen(false);

@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage } from "@/lib/api/client";
 import { useCallback, useState } from "react";
 import { Upload, FileText, AlertCircle, Check } from "@/generated/frontend-shared/ui/icons";
 import { cn } from "@/lib/utils";
@@ -43,7 +43,7 @@ export function FileDropZone({
 
         onFileSelect(file, content);
       } catch (e) {
-        setError(screenText(e instanceof Error ? e.message : "", "파일 처리 실패"));
+        setError(screenErrorMessage(e, "파일 처리 실패"));
       } finally {
         setIsLoading(false);
       }

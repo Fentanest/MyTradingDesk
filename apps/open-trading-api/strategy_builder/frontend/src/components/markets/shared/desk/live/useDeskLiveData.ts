@@ -66,6 +66,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { getWatchBotJob, listWatchBotJobs } from "@/lib/api/watch-bot";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+import {
+  getPageVisibleSnapshot,
+  getServerPageVisibleSnapshot,
+  subscribePageVisibility,
+  subscribePageVisible,
+} from "@/generated/frontend-shared/hooks/use-page-visibility";
 import { getServerWebSessionView, getWebSessionView, subscribeWebSession, webSessionChain, webSessionGeneration } from "@/lib/api/web-session";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { getDeskProductInfo, type DeskProductType } from "@/lib/api/product-info";
@@ -243,19 +250,6 @@ const STATUS_THROTTLE_MS = 1_000;
  */
 const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden";
 
-function subscribePageVisibility(onStoreChange: () => void): () => void {
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => document.removeEventListener("visibilitychange", onStoreChange);
-}
-
-function getPageVisibleSnapshot(): boolean {
-  return document.visibilityState !== HIDDEN_VISIBILITY_STATE;
-}
-
-function getServerPageVisibleSnapshot(): boolean {
-  return true;
-}
-
 /* ── 틱 버스 ───────────────────────────────────────────────────────────── */
 
 type TickBus = DeskTickSource & { publish: (tick: DeskLiveTick) => void };
@@ -266,19 +260,18 @@ type TickBus = DeskTickSource & { publish: (tick: DeskLiveTick) => void };
  * 일어나므로 틱이 리렌더를 유발하지 않는다.
  */
 function createTickBus(): TickBus {
-  const listeners = new Set<(tick: DeskLiveTick) => void>();
+  const listeners = createListenerHub();
   let last: DeskLiveTick | null = null;
   return {
     subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return listeners.subscribe(() => {
+        if (last !== null) listener(last);
+      });
     },
     getLast: () => last,
     publish(tick) {
       last = tick;
-      listeners.forEach((listener) => listener(tick));
+      listeners.notify();
     },
   };
 }
@@ -1994,22 +1987,18 @@ export function useDeskLiveData({
     const wait =
       poll.at === 0 || grew ? 0 : Math.max(0, poll.at + poll.delayMs - Date.now());
     timer = window.setTimeout(() => void run(), wait);
-    const onVisibility = () => {
-      if (
-        document.visibilityState !== HIDDEN_VISIBILITY_STATE &&
-        skippedHidden
-      ) {
+    const unsubscribeVisibility = subscribePageVisible(() => {
+      if (skippedHidden) {
         skippedHidden = false;
         if (timer != null) window.clearTimeout(timer);
         timer = null;
         void run();
       }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    });
     return () => {
       cancelled = true;
       if (timer != null) window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribeVisibility();
     };
   }, [equityReady, session, adapter, streamCodesKey, sparkStore]);
 

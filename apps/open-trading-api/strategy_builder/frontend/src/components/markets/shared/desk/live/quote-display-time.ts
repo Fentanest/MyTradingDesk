@@ -9,6 +9,7 @@ import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
 import {pickDateTimePart, zonedFormatter} from '@/generated/frontend-shared/utils/zoned-time';
 import {formatYmdDash} from '@/lib/markets/shared/desk-format';
+import {SECONDARY_SESSION_LABELS} from '@/generated/frontend-shared/utils/market-sessions';
 
 /** Labels follow the same owner as the displayed price. No event/snapshot is
  * published here and neither validation time nor recv_ts is a trade clock. */
@@ -95,9 +96,6 @@ export function quoteLookupNotice(lookupError:string|null|undefined,displayed:Pi
  return lookupError===QUOTE_LOOKUP_FAILED_STORED?'시세 조회 지연':lookupError;
 }
 
-const SECONDARY_SESSION_LABELS:Partial<Record<DeskLiveAxis,string>>={
- after:"애프터 마지막",premarket:"프리마켓 마지막",daytime:"주간 마지막",regular:"정규장 마지막",
-};
 const SECONDARY_ZONE_LABELS:Record<string,string>={ "America/New_York":"ET", "Asia/Seoul":"KST" };
 
 /**

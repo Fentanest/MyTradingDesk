@@ -16,9 +16,11 @@ import { mergeDeskOrderbook } from "./live/orderbook";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ViewportMode } from "@/hooks/useViewportMode";
 import { usSessionDeskId } from "@/components/markets/shared/us-session";
+import { subscribePageVisible } from "@/generated/frontend-shared/hooks/use-page-visibility";
 import {
   SessionAuthorityLifetime,
   advanceDisplayAuthority,
+  krDeskSessionForExchange,
   receiveDisplaySessionAuthority,
   sessionAuthorityRefreshDue,
   type ActiveSession,
@@ -144,11 +146,6 @@ function usAuthoritySessionId(value: ActiveSession | null | undefined): string |
   return value === "daytime" || value === "premarket" || value === "regular" || value === "after"
     ? usSessionDeskId(value)
     : null;
-}
-
-/** KR desk tab ids are exchange axes; the selected tab owns one exchange. */
-function krAuthoritySessionId(exchange: AuthorityExchange | null): "J" | "NX" | "UN" | null {
-  return exchange === "KRX" ? "J" : exchange === "NXT" ? "NX" : exchange === "UN" ? "UN" : null;
 }
 
 function matchProductInfo(market: string, selected: string, info?: DeskProductInfo | null): DeskProductInfo | null {
@@ -303,15 +300,14 @@ export function useDeskController(
     };
     void refresh();
     const timer = window.setInterval(tick, 1_000);
-    const onVisibility = () => {
-      if (document.visibilityState !== "hidden") void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribeVisibility = subscribePageVisible(() => {
+      void refresh();
+    });
     return () => {
       cancelled = true;
       authorityLifetime.reset();
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribeVisibility();
     };
   }, [rules, market, authorityExchange, authorityLifetime]);
 
@@ -329,13 +325,10 @@ export function useDeskController(
     if (!krSupplementWanted) return;
     krSupplement.tick();
     const timer = window.setInterval(() => krSupplement.tick(), 1_000);
-    const onVisibility = () => {
-      if (document.visibilityState !== "hidden") krSupplement.tick();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribeVisibility = subscribePageVisible(() => krSupplement.tick());
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribeVisibility();
       krSupplement.setEnabled(false);
     };
   }, [krSupplement, krSupplementWanted]);
@@ -344,7 +337,7 @@ export function useDeskController(
   const liveSessionId = authority?.state === "open"
     ? market === "us"
       ? usAuthoritySessionId(authority.active_session)
-      : krAuthoritySessionId(authorityExchange)
+      : krDeskSessionForExchange(authorityExchange)
     : null;
   const session = market === "us" && rules.requiresSessionAuthority ? liveSessionId ?? "" : selectedSession;
 

@@ -205,13 +205,22 @@ test("SW-P5 D06 US session lookup failure schedules a retry", async () => {
   const runAuthority = async (result: unknown) => {
     const delays: number[] = [];
     let authority: unknown = "unset";
+    const doc = {
+      visibilityState: "visible",
+      addEventListener: (_: string, _handler: () => void) => {},
+      removeEventListener: (_: string, _handler: () => void) => {},
+    };
     execute(effect('authorityLifetime.refresh("NAS")'), {
       useEffect: (callback: () => unknown) => callback(), ...constants,
       authorityLifetime: { refresh: async () => result, reset() {} },
       setUsAuthority: (value: unknown) => { authority = value; },
       setTimeout: (_: () => void, delay: number) => { delays.push(delay); return 1; }, clearTimeout() {},
       performance: { now: () => 1_000 },
-      document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+      document: doc,
+      subscribePageVisible: (callback: () => void) => {
+        doc.addEventListener("visibilitychange", callback);
+        return () => doc.removeEventListener("visibilitychange", callback);
+      },
     });
     await tick();
     return { delays, authority };
@@ -574,11 +583,16 @@ regression("SW-P5-F3 B2 a page refresh joins a slow performance read instead of 
 
 test("SW-P5-F3 US session lookup joins a lookup in flight when the tab returns", async () => {
   let calls = 0; let release!: (value: unknown) => void; let onVisibility!: () => void;
+  const doc = { visibilityState: "visible", addEventListener: (_: string, handler: () => void) => { onVisibility = handler; }, removeEventListener: (_: string, _handler: () => void) => {} };
   execute(effect('authorityLifetime.refresh("NAS")'), {
     useEffect: (callback: () => unknown) => callback(), ...constants,
     authorityLifetime: { refresh: () => { calls += 1; return new Promise(resolve => { release = resolve; }); }, reset() {} },
     setUsAuthority() {}, setTimeout: () => 1, clearTimeout() {}, performance: { now: () => 1_000 },
-    document: { visibilityState: "visible", addEventListener: (_: string, handler: () => void) => { onVisibility = handler; }, removeEventListener() {} },
+    document: doc,
+    subscribePageVisible: (callback: () => void) => {
+      doc.addEventListener("visibilitychange", callback);
+      return () => doc.removeEventListener("visibilitychange", callback);
+    },
   });
   onVisibility(); onVisibility();
   assert.equal(calls, 1);

@@ -7,13 +7,19 @@
 
 export type PortfolioDirectionClass = "ds-up" | "ds-down" | "ds-flat" | "";
 
+/** Shared up/down/flat → direction CSS class mapping. */
+export function directionClassFor(direction: string | null | undefined): PortfolioDirectionClass {
+  if (direction === "up") return "ds-up";
+  if (direction === "down") return "ds-down";
+  if (direction === "flat") return "ds-flat";
+  return "";
+}
+
 export function portfolioDirectionClass(
   value: number | null | undefined,
 ): PortfolioDirectionClass {
   if (value == null || !Number.isFinite(value)) return "";
-  if (value > 0) return "ds-up";
-  if (value < 0) return "ds-down";
-  return "ds-flat";
+  return directionClassFor(value > 0 ? "up" : value < 0 ? "down" : "flat");
 }
 
 export function portfolioPurchaseAmount(

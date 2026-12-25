@@ -12,7 +12,7 @@ import {
   domesticStockQuote,
   type GeneratedApiEnvelope,
 } from "@/lib/api/generated";
-import { apiGet, buildApiUrl, screenText } from "@/lib/api/client";
+import { apiGet, buildApiUrl, screenErrorMessage } from "@/lib/api/client";
 import { registerWebSessionCache, reportWebSessionSuspect, webSessionChain, webSessionEnded } from "@/lib/api/web-session";
 import { IndexSeriesUnavailable, IndexDataError, dataError, dateEpoch, domesticDateRange, domesticMinuteEpoch, epochSeconds, marketDate, normalizeTimeline, type IndexChartPoint } from "./index-series";
 export type { IndexChartPoint } from "./index-series";
@@ -512,7 +512,7 @@ export async function fetchDomesticTile(
   } catch (error) {
     points = [];
     chartDataAsOf = undefined;
-    chartError = screenText(error instanceof Error ? error.message : "", "지수 조회 실패");
+    chartError = screenErrorMessage(error, "지수 조회 실패");
   }
   const price = toNumber(liveQuote?.bstp_nmix_prpr);
   if (price === null || price === 0)

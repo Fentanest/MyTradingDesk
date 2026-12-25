@@ -14,8 +14,9 @@
 
 import type { DeskSlotStatus } from "./DeskEmptyState";
 import type { DeskProductInfo } from "@/lib/api/product-info";
+import type { MarketId } from "@/generated/frontend-shared/api/common-types";
 
-export type MarketId = "kr" | "us";
+export type { MarketId };
 
 export type DeskInstrument = {
   code: string;

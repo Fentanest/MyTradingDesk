@@ -26,7 +26,7 @@ import type { DeskFlow, MarketPresentation } from "./types";
 import { deskDirClass } from "./DeskPanels";
 import { DeskResizable } from "./DeskResizable";
 import { DeskSeriesChart } from "./DeskSeriesChart";
-import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
+import { ChartTooltip, chartX, useChartTooltip } from "./useChartTooltip";
 import { DESK_SLOT_PENDING, DeskEmptyCard, DeskEmptyNote, deskUserReason, type DeskSlotStatus } from "./DeskEmptyState";
 
 /**
@@ -145,8 +145,7 @@ export function DeskFlowPanel({
   // 수백 거래일을 그리므로 점은 찍지 않는다 — 점이 선을 완전히 덮는다.
   // viewBox 가로를 크게 잡아 조밀한 구간도 뭉개지지 않게 한다.
   const W = 1000, H = 240, ZERO = H / 2;
-  const x = (i: number) =>
-    shownRows.length <= 1 ? W / 2 : (i / (shownRows.length - 1)) * W;
+  const x = (i: number) => chartX(i, shownRows.length, W);
   const y = (v: number, rightAxis: boolean) =>
     ZERO - (v / (rightAxis ? rightPeak : leftPeak)) * (ZERO - 6);
   const { tip, containerWidth, onPointerDown, onPointerMove, onLeave } = useChartTooltip(shownRows.length);
@@ -685,7 +684,7 @@ function InstitutionIntradayChart({
     1,
   );
   const W = 1000, H = 170, ZERO = H / 2;
-  const x = (i: number) => (slots.length <= 1 ? W / 2 : (i / (slots.length - 1)) * W);
+  const x = (i: number) => chartX(i, slots.length, W);
   const y = (v: number) => ZERO - (v / peak) * (ZERO - 8);
   const yTicks = [peak, peak / 2, 0, -peak / 2, -peak];
 

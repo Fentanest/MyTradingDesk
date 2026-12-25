@@ -8,6 +8,7 @@ import { ApiError, apiGet, buildApiUrl, type ApiRequestOptions } from "./client"
 import { decodeTodayMinute, type TodayMinuteResponse } from "./today-minute";
 import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket-support";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
+import type { KrDeskSession } from "./session-authority";
 import { krAnswerIdentity, krGatewayStockCode, krInDateSpan } from "@/components/markets/shared/desk/live/kr-daily-display";
 export async function getTodayMinuteCandles(stockCode: string, market: "J" | "NX" | "UN", options?: ApiRequestOptions): Promise<TodayMinuteResponse> {
   const query = new URLSearchParams({market, period: "3m", window: "today"});
@@ -75,7 +76,7 @@ export interface PriceResponse {
   message?: string;
 }
 
-export type SessionQuoteMarket = "J" | "NX" | "UN";
+export type SessionQuoteMarket = KrDeskSession;
 
 export interface SessionQuoteKisOutput {
   rprs_mrkt_kor_name?: string;

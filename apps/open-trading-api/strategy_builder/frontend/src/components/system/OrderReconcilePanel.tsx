@@ -20,11 +20,15 @@ import {
   type ConnectionHaltDTO,
   type ReconcileCloseAssertion,
   type ReconcileCloseBody,
+  type ReconcileCloseForm,
   type ReconcileMarket,
   type ReconcileResumeBody,
+  type ReconcileResumeForm,
   type ReconcileResumeTarget,
 } from "@/lib/api/order-reconcile";
 import { safeReconcileLabel, serverTimeLabel } from "@/components/markets/shared/desk/order-reconcile-view";
+
+export type { ReconcileCloseForm, ReconcileResumeForm };
 
 export type ReconcileAssertionField = "order_no" | "quantity" | "filled";
 
@@ -66,16 +70,6 @@ export const RECONCILE_ASSERTIONS: ReconcileAssertionSpec[] = [
     quantityLabel: "누적 체결수량",
   },
 ];
-
-export type ReconcileCloseForm = {
-  assertion: ReconcileCloseAssertion;
-  evidence_ref: string;
-  evidence_sha256: string;
-  reason: string;
-  order_no: string;
-  quantity: string;
-  filled: string;
-};
 
 export function emptyCloseForm(assertion: ReconcileCloseAssertion = "order_found_with_number"): ReconcileCloseForm {
   return { assertion, evidence_ref: "", evidence_sha256: "", reason: "", order_no: "", quantity: "", filled: "" };
@@ -130,14 +124,6 @@ export function buildAdminCloseBody(form: ReconcileCloseForm): { body?: Reconcil
   }
   return { body };
 }
-
-export type ReconcileResumeForm = {
-  target: ReconcileResumeTarget;
-  scope_key: string;
-  connection_key: string;
-  generation: number;
-  reason: string;
-};
 
 /** D1 — 서버가 준 정확한 generation 을 그대로 보낸다. */
 export function buildAdminResumeBody(form: ReconcileResumeForm): { body?: ReconcileResumeBody; error?: string } {

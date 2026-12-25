@@ -15,6 +15,11 @@ import { useCallback, useState, type ReactNode } from "react";
 
 export type TooltipState = { index: number; x: number; y: number } | null;
 
+/** Evenly spaced SVG x-coordinate for index within count points (single point centered). */
+export function chartX(index: number, count: number, width = 1000): number {
+  return count <= 1 ? width / 2 : (index / (count - 1)) * width;
+}
+
 export function useChartTooltip(count: number) {
   const [tip, setTip] = useState<TooltipState>(null);
   const [containerWidth, setContainerWidth] = useState(0);

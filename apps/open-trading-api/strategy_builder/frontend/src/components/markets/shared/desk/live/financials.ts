@@ -35,11 +35,9 @@ import type {
   DeskStatementKind,
   DeskStatementTable,
 } from "../types";
-import type { DeskDomainPatch } from "./types";
+import type { DeskDomainPatch, HistoryGroup, HistoryRow } from "./types";
 import { collectFinancialSourceBadges } from "../DeskFinancialSourceBadges";
 
-type HistoryGroup = NonNullable<ContextPanelMeta["statement_history_groups"]>[number];
-type HistoryRow = HistoryGroup["series"][number];
 type StatementGroup = NonNullable<ContextPanelMeta["statement_groups"]>[number];
 type StatementMetric = StatementGroup["metrics"][number];
 

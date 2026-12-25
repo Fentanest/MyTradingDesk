@@ -1,5 +1,7 @@
 "use client";
 
+import { groupThousands } from "@/lib/number-parse";
+
 /** Order-only editing: keep decimal text (including a trailing dot) losslessly. */
 export function normalizeOrderInput(value: string, decimals: boolean): string | null {
   const raw = value.replaceAll(",", "").trim();
@@ -8,7 +10,7 @@ export function normalizeOrderInput(value: string, decimals: boolean): string | 
 
 export function formatOrderInput(raw: string): string {
   const [integer, fraction] = raw.split(".");
-  return integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction === undefined ? "" : `.${fraction}`);
+  return groupThousands(integer) + (fraction === undefined ? "" : `.${fraction}`);
 }
 
 /** Invalid/empty limit prices remain non-orderable; never strip a decimal point. */

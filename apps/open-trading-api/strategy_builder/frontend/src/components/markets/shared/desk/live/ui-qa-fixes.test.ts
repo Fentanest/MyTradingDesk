@@ -208,7 +208,13 @@ test("P1-3 timeframe/selectedCode switches do not abort bootstrap or the live st
         return request.promise;
       },
     },
-    "@/lib/api/client": { screenText: (text: string, fallback: string) => text || fallback },
+    "@/lib/api/client": {
+      screenText: (text: string, fallback: string) => text || fallback,
+      screenErrorMessage: (error: unknown, fallback: string) => {
+        const text = error instanceof Error ? error.message : "";
+        return text || fallback;
+      },
+    },
   }).useQuoteOnlyStream;
   let opened = 0, closed = 0;
   const props: Value = {
@@ -257,7 +263,13 @@ test("P1-1 regular_close_pending rechecks at 2.5s up to 3 times, then returns to
         };
       },
     },
-    "@/lib/api/client": { screenText: (text: string, fallback: string) => text || fallback },
+    "@/lib/api/client": {
+      screenText: (text: string, fallback: string) => text || fallback,
+      screenErrorMessage: (error: unknown, fallback: string) => {
+        const text = error instanceof Error ? error.message : "";
+        return text || fallback;
+      },
+    },
   }).useQuoteOnlyStream;
   const openStream = () => () => {};
   const props = { market: "kr", session: "UN", codes: ["005930"], enabled: true, timeframe: "D", openStream };
@@ -338,7 +350,13 @@ function mountNxQuoteHook() {
         return request.promise;
       },
     },
-    "@/lib/api/client": { screenText: (text: string, fallback: string) => text || fallback },
+    "@/lib/api/client": {
+      screenText: (text: string, fallback: string) => text || fallback,
+      screenErrorMessage: (error: unknown, fallback: string) => {
+        const text = error instanceof Error ? error.message : "";
+        return text || fallback;
+      },
+    },
   }).useQuoteOnlyStream;
   const props: Value = {
     market: "kr", session: "UN", codes: ["000250", "000660", "005930"], selectedCode: "000250",

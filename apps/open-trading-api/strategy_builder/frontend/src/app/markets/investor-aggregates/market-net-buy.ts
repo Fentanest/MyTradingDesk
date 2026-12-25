@@ -8,10 +8,11 @@
 import { screenText } from "@/lib/api/client";
 import {
   getInvestorDailyTrend,
+  type InvestorAggregateDeskScope,
   type InvestorTimeTrendInvestors,
 } from "@/lib/api/market";
 
-export type MarketNetBuyScope = "KOSPI" | "KOSDAQ" | "KOSPI200";
+export type MarketNetBuyScope = InvestorAggregateDeskScope;
 
 const SCOPE_MARKET: Record<MarketNetBuyScope, "kospi" | "kosdaq" | "kospi200"> = {
   KOSPI: "kospi",

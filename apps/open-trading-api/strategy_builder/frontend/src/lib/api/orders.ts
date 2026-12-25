@@ -10,23 +10,15 @@
 
 import { ApiError, apiGet, apiGetSharedExecution, apiPost, type LogEntry } from "./client";
 import type { ApiRequestOptions } from "./client";
-import type { OrderRequest } from "@/types/order";
+import type { OrderRequest, OrderResult } from "@/types/order";
 import type { ApiResponse } from "./client";
-import type { BuyableInfo } from "@/types/account";
+import type { BuyableInfo, Holding } from "@/types/account";
 
 export interface MutationRequestOptions extends ApiRequestOptions {
   dryRun?: boolean;
 }
 
-export interface OrderResponse {
-  status: "success" | "error";
-  message: string;
-  dry_run?: boolean;
-  error_code?: string;
-  retryable?: boolean;
-  hint?: string;
-  trace_id?: string;
-  upstream_status?: string;
+export interface OrderResponse extends OrderResult {
   data?: {
     order_id: string;
     status: string;
@@ -35,7 +27,8 @@ export interface OrderResponse {
   logs: LogEntry[];
 }
 
-export interface AccountInfo {
+/** Broker account envelope from /api/domestic-stock/order/account (distinct from types/account AccountInfo). */
+export interface OrderAccountInfo {
   deposit: {
     deposit?: number | null;
     total_eval: number | null;
@@ -60,17 +53,8 @@ export interface AccountInfo {
   error?: string;
 }
 
-export interface HoldingItem {
-  stock_code: string;
-  stock_name: string;
-  quantity: number;
-  /** null = 증권사 응답에 값이 없음. 수량은 없으면 조회 실패로 처리된다. */
-  avg_price: number | null;
-  current_price: number | null;
-  eval_amount: number | null;
-  profit_loss: number | null;
-  profit_rate: number | null;
-}
+/** Canonical holding shape lives in types/account.ts. */
+export type HoldingItem = Holding;
 
 export interface PendingOrder {
   /** Original KIS venue; an empty value must never default to KRX. */
@@ -179,8 +163,8 @@ export async function executeOrder(
  * Note: 이 함수는 orders API를 통해 계좌 정보를 조회합니다.
  * account.ts의 getAccountInfo와 다른 API를 사용합니다.
  */
-export async function getOrdersAccount(): Promise<AccountInfo> {
-  type Envelope = { status: string; stale?: boolean; stale_reason?: string; data?: AccountInfo };
+export async function getOrdersAccount(): Promise<OrderAccountInfo> {
+  type Envelope = { status: string; stale?: boolean; stale_reason?: string; data?: OrderAccountInfo };
   let response: Envelope;
   try {
     response = await apiGetSharedExecution<Envelope>("/api/domestic-stock/order/account", 10_000);

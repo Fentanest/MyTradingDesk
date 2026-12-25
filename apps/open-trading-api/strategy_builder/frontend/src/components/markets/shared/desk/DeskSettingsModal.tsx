@@ -20,7 +20,7 @@
  * position:fixed 오버레이라 DOM 위치는 화면 배치에 영향을 주지 않는다.
  */
 
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage, screenText } from "@/lib/api/client";
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -152,7 +152,7 @@ export function DeskSettingsModal({
       setMaster(data);
       setMasterError(null);
     } catch (error: unknown) {
-      setMasterError(screenText(error instanceof Error ? error.message : "", "조회 실패"));
+      setMasterError(screenErrorMessage(error, "조회 실패"));
     }
   }, []);
 

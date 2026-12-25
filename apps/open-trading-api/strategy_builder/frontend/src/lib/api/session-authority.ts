@@ -36,7 +36,9 @@ export type KrActiveSession =
   | "closing_price_after_order"
   | "closing_price_after_execution"
   | "nxt_after";
-export type UsActiveSession = "daytime" | "premarket" | "regular" | "after";
+import type { UsSessionWindow } from "@/generated/frontend-shared/api/common-types";
+
+export type UsActiveSession = UsSessionWindow;
 export type ActiveSession = KrActiveSession | UsActiveSession;
 
 /** KR desk tab ids follow the selected exchange, not a clock. */
@@ -85,8 +87,45 @@ export function isUsActiveSession(value: ActiveSession | null | undefined): valu
   return value === "daytime" || value === "premarket" || value === "regular" || value === "after";
 }
 
-export function krDeskSessionForExchange(exchange: AuthorityExchange): KrDeskSession | null {
-  return exchange === "KRX" ? "J" : exchange === "NXT" ? "NX" : exchange === "UN" ? "UN" : null;
+/** Canonical KR desk session ↔ venue-axis vocabulary. */
+export const KR_SESSION_TO_VENUE = {
+  J: "krx",
+  NX: "nxt",
+  UN: "unified",
+} as const;
+
+export type KrVenue = (typeof KR_SESSION_TO_VENUE)[KrDeskSession];
+
+const KR_VENUE_TO_SESSION: Readonly<Record<string, KrDeskSession>> = {
+  krx: "J",
+  nxt: "NX",
+  unified: "UN",
+};
+
+const KR_EXCHANGE_TO_SESSION: Readonly<Record<string, KrDeskSession>> = {
+  KRX: "J",
+  NXT: "NX",
+  UN: "UN",
+};
+
+export function krVenueForSession(session: string | null | undefined): KrVenue | undefined {
+  return session === "J" || session === "NX" || session === "UN"
+    ? KR_SESSION_TO_VENUE[session]
+    : undefined;
+}
+
+export function krDeskSessionForVenue(venue: string): KrDeskSession | null {
+  return Object.hasOwn(KR_VENUE_TO_SESSION, venue) ? KR_VENUE_TO_SESSION[venue] : null;
+}
+
+export function krDeskSessionForExchange(exchange: AuthorityExchange | null | undefined): KrDeskSession | null {
+  return exchange !== null && exchange !== undefined && Object.hasOwn(KR_EXCHANGE_TO_SESSION, exchange)
+    ? KR_EXCHANGE_TO_SESSION[exchange]
+    : null;
+}
+
+export function krExchangeForSession(session: string | null | undefined): AuthorityExchange | null {
+  return session === "J" ? "KRX" : session === "NX" ? "NXT" : session === "UN" ? "UN" : null;
 }
 
 export type AuthorityExpectation = AuthorityExchange | { market: MarketCode; exchange: AuthorityExchange };

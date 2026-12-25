@@ -4,6 +4,15 @@
  * Stock Master File Management System
  */
 
+import type {
+  MasterStatus as SharedMasterStatus,
+  CollectResult as SharedCollectResult,
+  SymbolSearchResponse as SharedSymbolSearchResponse,
+} from "@/generated/frontend-shared/api/symbol-types";
+
+export type MasterStatus = SharedMasterStatus;
+export type CollectResult = SharedCollectResult;
+
 export interface Symbol {
   code: string;
   name: string;
@@ -12,33 +21,13 @@ export interface Symbol {
   exchange_name: string;
 }
 
-export interface SymbolSearchResponse {
-  query: string;
-  total: number;
-  items: Symbol[];
+export interface SymbolSearchResponse extends SharedSymbolSearchResponse<Symbol> {
   /** 마스터 수집 전 기본 목록 — 일부 결과만 */
   partial?: boolean;
   /** 마스터 파일을 읽지 못해 이전 목록을 쓴 응답 */
   stale?: boolean;
   /** 실제 사용한 목록의 기준 시각(ISO) */
   master_fetched_at?: string;
-}
-
-export interface MasterStatus {
-  kospi_count: number;
-  kosdaq_count: number;
-  total_count: number;
-  kospi_updated: string | null;
-  kosdaq_updated: string | null;
-  needs_update: boolean;
-}
-
-export interface CollectResult {
-  success: boolean;
-  kospi_count: number;
-  kosdaq_count: number;
-  total_count: number;
-  errors: string[];
 }
 
 export interface UsCollectResult {

@@ -1,4 +1,5 @@
 import { parseUsSessionCode } from "@/components/markets/shared/us-session";
+import { KR_SESSION_TO_VENUE } from "@/lib/api/session-authority";
 import { orderbookClock, orderbookScope } from "./orderbook-evidence";
 import { realtimeOrderbookStreamUrl, type SessionQuoteMarket, type AuctionIndication, type RealtimeStreamStates } from "@/lib/api/market";
 import { buildLsLadder, bookObservationLabel } from "./orderbook";
@@ -20,8 +21,6 @@ type BookFrame = RealtimeStreamStates & {
   total_bid_volume?: number;
   recv_ts?: number;
 };
-
-const KR_BOOK_AXES = { J: "krx", NX: "nxt", UN: "unified" } as const;
 
 export function resolveDeskOrderbookStreamSession(
   market: "kr" | "us",
@@ -61,7 +60,7 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
     if (market === "us" && ctx.usAuthority &&
         resolveDeskOrderbookStreamSession(market, session, ctx.usAuthority) === null) return () => {};
 
-    const axis = market === "kr" ? KR_BOOK_AXES[session as SessionQuoteMarket] : session;
+    const axis = market === "kr" ? KR_SESSION_TO_VENUE[session as SessionQuoteMarket] : session;
     const code = normalizeCode(ctx.code);
     if (!code) {
       onDown("선택 종목이 없어 호가 스트림을 열지 않습니다");

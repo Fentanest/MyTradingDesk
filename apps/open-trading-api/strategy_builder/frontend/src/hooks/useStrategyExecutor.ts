@@ -1,6 +1,6 @@
 "use client";
 
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage, screenText } from "@/lib/api/client";
 import { useState, useCallback, useEffect } from "react";
 import {
   STRATEGY_TIMEFRAME_OPTIONS,
@@ -130,8 +130,7 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
         ...convertedLocalStrategies,
       ]);
     } catch (err) {
-      const message =
-        screenText(err instanceof Error ? err.message : "", "전략 목록 조회 실패");
+      const message = screenErrorMessage(err, "전략 목록 조회 실패");
       setError(message);
     } finally {
       setIsLoading(false);
@@ -209,7 +208,7 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
           return [];
         }
       } catch (err) {
-        const message = screenText(err instanceof Error ? err.message : "", "전략 실행 실패");
+        const message = screenErrorMessage(err, "전략 실행 실패");
         setError(message);
         return [];
       } finally {

@@ -18,7 +18,6 @@ import { watchBotMarket } from "@/lib/watch-bot/stock-chart";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { DsConfirmSheet } from "@/components/ui";
-import { useSheetHistory } from "@/hooks/useSheetHistory";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { computeJobRiskMetrics, riskSourceLabel, type RiskSeverity } from "@/lib/watch-bot/risk";
 import { watchBotTotalReturnPct } from "@/lib/watch-bot/analytics";
@@ -42,6 +41,11 @@ import { WatchBotAnalyticsPanel } from "./WatchBotAnalyticsPanel";
 import { WatchBotJobForm } from "./WatchBotJobForm";
 import { watchBotSizingOverrideNotice } from "./useWatchBotJobFormState";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
+import {
+  useWatchBotConfirmation,
+  type WatchBotConfirmation,
+  type WatchBotJobAction,
+} from "./useWatchBotConfirmation";
 
 const TABS = ["overview", "stocks", "analytics", "settings", "events"] as const;
 const RISK_SEVERITY_LABEL: Record<RiskSeverity, string> = { ok: "여유", warn: "주의", trip: "한도 도달" };
@@ -54,18 +58,7 @@ const TAB_LABEL: Record<Tab, string> = {
   events: "이벤트",
 };
 
-type JobConfirmation = {
-  title: string;
-  description: string;
-  confirmLabel: string;
-  action: () => void;
-};
-
-type PendingDryAction = {
-  action: "start" | "run-now";
-  label: string;
-};
-
+type JobConfirmation = WatchBotConfirmation;
 
 function Overview({
   job,
@@ -617,9 +610,21 @@ function JobDetail({ jobId }: { jobId: string }) {
     WATCH_BOT_WORKSPACE_KIND,
     jobId,
   );
-  const [pendingDryAction, setPendingDryAction] = useState<PendingDryAction | null>(null);
-  const [confirmation, setConfirmation] = useState<JobConfirmation | null>(null);
-  const confirmationSheet = useSheetHistory("watchbot-job-confirm");
+  const isLive = controller.kind === "live-order";
+  const {
+    confirmation,
+    setConfirmation,
+    confirmationSheet,
+    pendingDryAction,
+    setPendingDryAction,
+    requestJobAction: requestQueuedJobAction,
+    acceptDryAction,
+  } = useWatchBotConfirmation({
+    sheetId: "watchbot-job-confirm",
+    isLive,
+    viewportMode,
+    runAction: (targetJobId, action) => controller.runAction(targetJobId, action),
+  });
   const job = controller.selectedDetail?.config.id === jobId ? controller.selectedDetail : null;
   const missingJob = controller.state.phase === "ready" && !controller.state.stale && !controller.dashboard?.jobs.some((item) => item.id === jobId);
   const sessionBlockReason = watchBotPersistedSessionBlockReason(
@@ -630,7 +635,6 @@ function JobDetail({ jobId }: { jobId: string }) {
     router.replace(`/watch-bot/jobs/${encodeURIComponent(jobId)}?tab=${next}`, {
       scroll: false,
     });
-  const isLive = controller.kind === "live-order";
   const running = job?.runtime.status === "running";
   const requestConfirmation = (request: JobConfirmation) => {
     setConfirmation(request);
@@ -642,21 +646,8 @@ function JobDetail({ jobId }: { jobId: string }) {
     confirmationSheet.closeSheet();
     action?.();
   };
-  const requestJobAction = (action: "start" | "stop" | "run-now") => {
-    if (viewportMode === "mobile" && !isLive && (action === "start" || action === "run-now")) {
-      setPendingDryAction({
-        action,
-        label: action === "start" ? "작업을 시작할까요?" : "이 작업을 지금 실행할까요?",
-      });
-      return;
-    }
-    void controller.runAction(jobId, action).catch(() => undefined);
-  };
-  const acceptDryAction = () => {
-    const pending = pendingDryAction;
-    setPendingDryAction(null);
-    if (pending) void controller.runAction(jobId, pending.action).catch(() => undefined);
-  };
+  const requestJobAction = (action: WatchBotJobAction) =>
+    requestQueuedJobAction(jobId, action);
 
   return (
     <BoardShell

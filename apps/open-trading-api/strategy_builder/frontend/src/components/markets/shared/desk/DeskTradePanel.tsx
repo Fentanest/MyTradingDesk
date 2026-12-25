@@ -37,7 +37,7 @@ import {
   type OverseasBrokerCapabilities,
   type OverseasBrokerSessionPolicy,
 } from "@/lib/api/overseas-market";
-import { ApiError, normalizeApiErrorPayload, screenText } from "@/lib/api/client";
+import { ApiError, normalizeApiErrorPayload, screenErrorMessage, screenText } from "@/lib/api/client";
 import { isWebSessionUnsentAbort } from "@/lib/api/web-session";
 import type { DeskOrderCheckResult } from "./live/types";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
@@ -623,7 +623,7 @@ export function useDeskOrderController({
               usCapability: {
                 key: capabilityKey,
                 value: null,
-                error: screenText(error instanceof Error ? error.message : "", "미장 브로커 지원 정책 조회 실패"),
+                error: screenErrorMessage(error, "미장 브로커 지원 정책 조회 실패"),
               },
             },
           });
@@ -684,7 +684,7 @@ export function useDeskOrderController({
             key: usReferenceKey,
             daytimeSupported: null,
             holiday: null,
-            note: screenText(error instanceof Error ? error.message : "", "미장 주문 참조정보 조회 실패"),
+            note: screenErrorMessage(error, "미장 주문 참조정보 조회 실패"),
           },
         },
       });

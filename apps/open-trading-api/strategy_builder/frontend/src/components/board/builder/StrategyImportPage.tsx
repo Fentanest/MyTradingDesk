@@ -1,18 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { Eye, EyeOff, FileText, Trash2, Upload } from "@/generated/frontend-shared/ui/icons";
 import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
+import { useMounted } from "@/generated/frontend-shared/hooks/use-mounted";
 import { decodeStrategyHandoffHash, resolvePeerServiceUrl, type PeerLocationLike } from "@/generated/frontend-shared/utils/service-links";
 import { strategyImportError, type StrategyImportError } from "@/generated/frontend-shared/strategy/importError";
 import { builderYamlErrorText } from "@/lib/builder/yamlImporter";
 import { checkStrategyImport } from "@/lib/builder/importCheck";
 import { deleteImportedStrategy } from "@/lib/builder/import-actions";
 import { importedStrategyBadges, strategyYamlPreview } from "@/lib/builder/import-status";
-import { screenText } from "@/lib/api/client";
+import { screenErrorMessage, screenText } from "@/lib/api/client";
 import { deleteStrategy, loadConfirmedStrategies, saveStrategy } from "@/lib/builder/storage";
 import type { BuilderState, StoredStrategy } from "@/types/builder";
 
@@ -59,8 +60,6 @@ export function ImportedStrategyCard({
     {previewOpen && <pre className="ds-builder-yaml-preview" data-testid={`strategy-yaml-preview-${item.id}`}>{previewYaml ?? ""}</pre>}
   </article>;
 }
-
-const subscribeNone = () => () => {};
 
 export function buildBacktestEditorUrl(
   theme: ThemeName,
@@ -201,7 +200,7 @@ export function StrategyImportPage() {
   const checkAbortRef = useRef<AbortController | null>(null);
   const [replacement, setReplacement] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const mounted = useSyncExternalStore(subscribeNone, () => true, () => false);
+  const mounted = useMounted();
   const editorUrl = buildBacktestEditorUrl(
     theme,
     process.env.NEXT_PUBLIC_BACKTEST_URL,
@@ -305,7 +304,7 @@ export function StrategyImportPage() {
       clearStrategyHandoffHash();
       setChecked(null); setReplacement("");
     } catch (err) {
-      setError({ message: screenText(err instanceof Error ? err.message : "", "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요.") });
+      setError({ message: screenErrorMessage(err, "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요.") });
     } finally { setBusy(false); }
   }
   function togglePreview(item: StoredStrategy) {

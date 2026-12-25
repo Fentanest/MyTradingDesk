@@ -8,7 +8,10 @@ export function pnlToneClass(value?: number | null): string {
     : "text-blue-600 dark:text-blue-400";
 }
 
-export type Severity = "ok" | "warn" | "trip";
+import type { RiskSeverity } from "./risk";
+
+/** Canonical severity vocabulary lives in risk.ts. */
+export type Severity = RiskSeverity;
 
 export function severityToneClass(severity: Severity): string {
   if (severity === "trip") return "text-rose-700 dark:text-rose-300";

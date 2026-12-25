@@ -3,6 +3,7 @@ import type { DeskAccount, DeskCandle, DeskHolding, DeskOrder } from "../types";
 import type { RecordedTrendHistoryData } from "@/lib/api/trend-recorder";
 import { buildDeskTechnical } from "./indicators";
 import { screenText } from "@/lib/api/client";
+import { normalizeIntradayTimeLabelWithSeconds } from "@/lib/markets/shared/desk-format";
 import type { ApiResponse } from "@/lib/api/client";
 import { getAccountInfo } from "@/lib/api/account";
 import type {
@@ -288,11 +289,7 @@ type AgentItem = {
 };
 
 export function orderTimeLabel(raw: string): string {
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length >= 6) {
-    return `${digits.slice(0, 2)}:${digits.slice(2, 4)}:${digits.slice(4, 6)}`;
-  }
-  return raw;
+  return normalizeIntradayTimeLabelWithSeconds(raw);
 }
 
 export function createAgentFetcher(config: {

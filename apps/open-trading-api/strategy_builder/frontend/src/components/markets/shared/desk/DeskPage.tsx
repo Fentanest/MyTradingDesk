@@ -50,9 +50,10 @@
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
 import { usBlueOceanQuoteNotice } from "@/components/markets/shared/us-blueocean-notice";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Bot, Globe2, Moon, Search, Settings, Sun } from "@/generated/frontend-shared/ui/icons";
+import { useMounted } from "@/generated/frontend-shared/hooks/use-mounted";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
   DeskCommunityPanel,
@@ -109,8 +110,6 @@ import { buildBacktestDeskUrl } from "./desk-backtest-link";
 
 export { buildBacktestDeskUrl } from "./desk-backtest-link";
 
-const subscribeNone = () => () => {};
-
 /**
  * 실제 보드의 패널 구성과 같은 탭.
  * **수급은 국장 전용** — 미장에는 투자자별 순매수 개념이 없어 탭 자체를 빼야
@@ -158,7 +157,7 @@ export default function DeskPage({
   initialProductType?: DeskProductType;
 }) {
   const [theme, toggleTheme] = useDsTheme();
-  const mounted = useSyncExternalStore(subscribeNone, () => true, () => false);
+  const mounted = useMounted();
   const [heroCollapsed, setHeroCollapsed] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const viewportMode = useViewportMode();
