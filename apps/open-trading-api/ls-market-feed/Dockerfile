@@ -1,4 +1,4 @@
-FROM golang:1.22-alpine AS build
+FROM golang:1.22-alpine@sha256:1699c10032ca2582ec89a24a1312d986a3f094aed3d5c1147b19880afe40e052 AS build
 ARG VCS_REF="unversioned"
 WORKDIR /src/ls-market-feed
 COPY ls-market-feed/go.mod ls-market-feed/go.sum ./
@@ -9,7 +9,7 @@ RUN go mod download
 COPY ls-market-feed/ ./
 RUN CGO_ENABLED=0 go build -ldflags "-X main.buildRevision=${VCS_REF}" -o /out/ls-market-feed ./...
 
-FROM alpine:3.20
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 ARG VCS_REF="unversioned"
 LABEL org.opencontainers.image.revision="${VCS_REF}"
 ENV IMAGE_REVISION=${VCS_REF}
