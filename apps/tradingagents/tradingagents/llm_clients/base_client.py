@@ -22,6 +22,13 @@ def normalize_content(response):
     return response
 
 
+class NormalizedInvokeMixin:
+    """Mixin normalizing LLM response content to a plain string on invoke."""
+
+    def invoke(self, input, config=None, **kwargs):
+        return normalize_content(super().invoke(input, config, **kwargs))
+
+
 class BaseLLMClient(ABC):
     """Abstract base class for LLM clients."""
 

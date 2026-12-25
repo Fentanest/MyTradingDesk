@@ -4,16 +4,18 @@ import json
 import os
 import re
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Event, Lock
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .kr_web_common import stock_code_from_ticker
+from ..common import first_non_empty as _first_non_empty
+from ..common import to_float as _to_float
 from ._clock import kst_naive_now, kst_today_compact
-
+from .kr_web_common import stock_code_from_ticker
 
 KRX_API_ROOT = "https://data-dbg.krx.co.kr/svc/apis"
 KRX_OPENAPI_KEY_ENV = "KRX_OPENAPI_KEY"
@@ -38,7 +40,7 @@ KRX_LOOKBACK_BUSINESS_DAYS = 5
 _KR_NUMERIC_CODE_RE = re.compile(r"^\d{6}$")
 _KR_SUFFIXES = (".KS", ".KQ")
 
-KRX_SERVICE_GROUPS: Dict[str, Dict[str, Any]] = {
+KRX_SERVICE_GROUPS: dict[str, dict[str, Any]] = {
     "stocks": {
         "path_segment": "sto",
         "label": "Stocks",
@@ -74,8 +76,8 @@ KRX_SERVICE_GROUPS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-KRX_SERVICE_CATALOG: Dict[str, Dict[str, str]] = {}
-KRX_SERVICE_NAME_INDEX: Dict[str, str] = {}
+KRX_SERVICE_CATALOG: dict[str, dict[str, str]] = {}
+KRX_SERVICE_NAME_INDEX: dict[str, str] = {}
 for group_key, group_meta in KRX_SERVICE_GROUPS.items():
     for service_name, api_id in group_meta["services"]:
         KRX_SERVICE_CATALOG[api_id] = {
@@ -87,11 +89,11 @@ for group_key, group_meta in KRX_SERVICE_GROUPS.items():
         }
         KRX_SERVICE_NAME_INDEX[" ".join(service_name.strip().lower().split())] = api_id
 
-_REQUEST_CACHE: Dict[str, Dict[str, Any]] = {}
-_INFLIGHT_REQUESTS: Dict[str, Event] = {}
+_REQUEST_CACHE: dict[str, dict[str, Any]] = {}
+_INFLIGHT_REQUESTS: dict[str, Event] = {}
 _REQUEST_LOCK = Lock()
 _LAST_REQUEST_TS = 0.0
-_RESOLVED_TICKER_CACHE: Dict[str, str] = {}
+_RESOLVED_TICKER_CACHE: dict[str, str] = {}
 
 
 def _is_korean_market_ticker(ticker: str) -> bool:
@@ -99,11 +101,11 @@ def _is_korean_market_ticker(ticker: str) -> bool:
     return upper.endswith(_KR_SUFFIXES) or bool(_KR_NUMERIC_CODE_RE.fullmatch(upper))
 
 
-def _get_api_key() -> Optional[str]:
+def _get_api_key() -> str | None:
     return os.getenv(KRX_OPENAPI_KEY_ENV)
 
 
-def _format_date_for_krx(curr_date: Optional[str]) -> str:
+def _format_date_for_krx(curr_date: str | None) -> str:
     if curr_date:
         return curr_date.replace("-", "")
     # 국장 조회 일자는 **국장 벽시계** 기준이다(_clock 모듈 주석). 종전 naive
@@ -116,7 +118,7 @@ def _normalize_service_lookup_key(value: str) -> str:
     return " ".join((value or "").strip().lower().split())
 
 
-def _resolve_service(api_id_or_name: str) -> Optional[Dict[str, str]]:
+def _resolve_service(api_id_or_name: str) -> dict[str, str] | None:
     candidate = (api_id_or_name or "").strip()
     if not candidate:
         return None
@@ -131,7 +133,7 @@ def _resolve_service(api_id_or_name: str) -> Optional[Dict[str, str]]:
     return None
 
 
-def _build_service_url(service: Dict[str, str], params: Optional[Dict[str, str]] = None) -> str:
+def _build_service_url(service: dict[str, str], params: dict[str, str] | None = None) -> str:
     query = f"?{urlencode(params)}" if params else ""
     return f"{KRX_API_ROOT}/{service['path_segment']}/{service['api_id']}{query}"
 
@@ -156,10 +158,10 @@ def _throttle_krx_requests() -> None:
 
 def _request_krx(
     api_id_or_name: str,
-    params: Optional[Dict[str, str]] = None,
+    params: dict[str, str] | None = None,
     *,
     timeout_seconds: float = KRX_REQUEST_TIMEOUT_SECONDS,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     api_key = _get_api_key()
     if not api_key:
         return {
@@ -268,14 +270,14 @@ def _stock_code_from_ticker(ticker: str) -> str:
     return base or (ticker or "").strip().upper()
 
 
-def _candidate_dates(curr_date: Optional[str]) -> List[str]:
+def _candidate_dates(curr_date: str | None) -> list[str]:
     base = datetime.strptime(_format_date_for_krx(curr_date), "%Y%m%d")
     today = kst_naive_now().replace(hour=0, minute=0, second=0, microsecond=0)
     if base > today:
         base = today
     while base.weekday() >= 5:
         base = base - timedelta(days=1)
-    candidates: List[str] = []
+    candidates: list[str] = []
     cursor = base
     while len(candidates) < KRX_LOOKBACK_BUSINESS_DAYS:
         if cursor.weekday() < 5:
@@ -284,8 +286,8 @@ def _candidate_dates(curr_date: Optional[str]) -> List[str]:
     return candidates
 
 
-def _extract_rows(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
+def _extract_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
     if not isinstance(payload, dict):
         return rows
     for key, value in payload.items():
@@ -298,7 +300,7 @@ def _extract_rows(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
-def _match_row(row: Dict[str, Any], stock_code: str) -> bool:
+def _match_row(row: dict[str, Any], stock_code: str) -> bool:
     candidate_fields = (
         "ISU_CD",
         "ISU_SRT_CD",
@@ -315,17 +317,6 @@ def _match_row(row: Dict[str, Any], stock_code: str) -> bool:
         if normalized == stock_code or normalized.endswith(stock_code):
             return True
     return False
-
-
-def _first_non_empty(row: Dict[str, Any], keys: Iterable[str]) -> Optional[str]:
-    for key in keys:
-        value = row.get(key)
-        if value in (None, ""):
-            continue
-        text = str(value).strip()
-        if text:
-            return text
-    return None
 
 
 _DERIVATIVE_PRODUCT_SUFFIXES = ("선물", "옵션")
@@ -345,9 +336,9 @@ def underlying_name_from_product(product_name: Any) -> str:
 
 
 def _match_derivative_row(
-    row: Dict[str, Any],
+    row: dict[str, Any],
     stock_code: str,
-    underlying_name: Optional[str] = None,
+    underlying_name: str | None = None,
 ) -> bool:
     """개별주식 파생 행이 이 종목의 것인지 판정한다.
 
@@ -391,12 +382,12 @@ def _match_derivative_row(
 def _find_derivative_rows_for_ticker(
     api_id: str,
     stock_code: str,
-    curr_date: Optional[str],
+    curr_date: str | None,
     *,
-    candidate_limit: Optional[int] = None,
+    candidate_limit: int | None = None,
     request_timeout_seconds: float = KRX_REQUEST_TIMEOUT_SECONDS,
-    underlying_name: Optional[str] = None,
-) -> tuple[List[Dict[str, Any]], Optional[str], Optional[str]]:
+    underlying_name: str | None = None,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
     last_error = None
     candidate_dates = _candidate_dates(curr_date)
     if candidate_limit is not None:
@@ -438,11 +429,11 @@ def _find_derivative_rows_for_ticker(
 
 def fetch_krx_index_rows(
     api_id: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     *,
-    candidate_limit: Optional[int] = None,
+    candidate_limit: int | None = None,
     request_timeout_seconds: float = KRX_REQUEST_TIMEOUT_SECONDS,
-) -> tuple[List[Dict[str, Any]], Optional[str], Optional[str]]:
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
     """지수 데이터셋 한 건을 최근 영업일 기준으로 가져온다.
 
     지수는 종목 매칭이 없어 `_find_derivative_rows_for_ticker` 처럼 걸러낼 게
@@ -487,8 +478,8 @@ def _format_mapping_block(title: str, fields: Iterable[tuple[str, Any]]) -> str:
 def _format_derivative_section(
     title: str,
     service_name: str,
-    rows: List[Dict[str, Any]],
-    trade_date: Optional[str],
+    rows: list[dict[str, Any]],
+    trade_date: str | None,
     *,
     max_rows: int = 3,
 ) -> str:
@@ -548,16 +539,7 @@ def _format_derivative_section(
 _OPTION_SERIES_RE = re.compile(r"([CP])\s+(\d{6})\s+([\d,]+)")
 
 
-def _to_float(value: Any) -> Optional[float]:
-    if value in (None, "", "-"):
-        return None
-    try:
-        return float(str(value).replace(",", "").strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def _parse_option_series(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _parse_option_series(row: dict[str, Any]) -> dict[str, Any] | None:
     """옵션 한 종목(행)을 권리/만기/행사가 + 체결 지표로 정규화한다."""
     name = _first_non_empty(row, ("ISU_NM", "ISU_ABBRV", "ISU_ENG_NM")) or ""
     match = _OPTION_SERIES_RE.search(name)
@@ -598,10 +580,10 @@ def _parse_option_series(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _format_option_chain_section(
     title: str,
     service_name: str,
-    rows: List[Dict[str, Any]],
-    trade_date: Optional[str],
+    rows: list[dict[str, Any]],
+    trade_date: str | None,
     *,
-    spot_price: Optional[float] = None,
+    spot_price: float | None = None,
     atm_strike_count: int = 7,
 ) -> str:
     """옵션 체인을 **집계해서** 싣는다.
@@ -689,7 +671,7 @@ def _format_option_chain_section(
         lines.append("| Strike | Call close | Call vol | Call OI | Call IV | Put close | Put vol | Put OI | Put IV |")
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 
-        def _cell(value: Optional[float], fmt: str = ",.0f") -> str:
+        def _cell(value: float | None, fmt: str = ",.0f") -> str:
             return format(value, fmt) if value is not None else "-"
 
         for strike in window:
@@ -727,7 +709,7 @@ def _format_option_chain_section(
     return "\n".join(lines)
 
 
-def _resolve_market_api_group(ticker: str, curr_date: Optional[str] = None) -> Optional[Dict[str, str]]:
+def _resolve_market_api_group(ticker: str, curr_date: str | None = None) -> dict[str, str] | None:
     upper = resolve_korean_ticker_symbol(ticker, curr_date)
     if upper.endswith(".KS"):
         return {
@@ -744,7 +726,7 @@ def _resolve_market_api_group(ticker: str, curr_date: Optional[str] = None) -> O
     return None
 
 
-def resolve_korean_ticker_symbol(ticker: str, curr_date: Optional[str] = None) -> str:
+def resolve_korean_ticker_symbol(ticker: str, curr_date: str | None = None) -> str:
     upper = (ticker or "").strip().upper()
     if upper.endswith(_KR_SUFFIXES):
         return upper
@@ -809,11 +791,11 @@ def resolve_korean_ticker_symbol(ticker: str, curr_date: Optional[str] = None) -
 
 def _find_snapshot_row_for_ticker(
     ticker: str,
-    curr_date: Optional[str],
+    curr_date: str | None,
     *,
-    candidate_limit: Optional[int] = None,
+    candidate_limit: int | None = None,
     request_timeout_seconds: float = KRX_REQUEST_TIMEOUT_SECONDS,
-) -> tuple[Optional[Dict[str, Any]], Optional[str], Optional[Dict[str, str]], Optional[str]]:
+) -> tuple[dict[str, Any] | None, str | None, dict[str, str] | None, str | None]:
     resolved_ticker = resolve_korean_ticker_symbol(ticker, curr_date)
     market_group = _resolve_market_api_group(resolved_ticker, curr_date)
     if not market_group:
@@ -846,7 +828,7 @@ def _find_snapshot_row_for_ticker(
     return None, None, market_group, last_error
 
 
-def get_listing_info_krx(ticker: str, curr_date: Optional[str] = None) -> str:
+def get_listing_info_krx(ticker: str, curr_date: str | None = None) -> str:
     resolved_ticker = resolve_korean_ticker_symbol(ticker, curr_date)
     if not _is_korean_market_ticker(resolved_ticker):
         return _format_error_block(
@@ -927,9 +909,9 @@ def get_listing_info_krx(ticker: str, curr_date: Optional[str] = None) -> str:
 
 def get_market_snapshot_krx(
     ticker: str,
-    curr_date: Optional[str],
+    curr_date: str | None,
     *,
-    candidate_limit: Optional[int] = None,
+    candidate_limit: int | None = None,
     request_timeout_seconds: float = KRX_REQUEST_TIMEOUT_SECONDS,
 ) -> str:
     resolved_ticker = resolve_korean_ticker_symbol(ticker, curr_date)
@@ -980,9 +962,9 @@ def get_market_snapshot_krx(
 
 def get_derivatives_daily_snapshot_krx(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     *,
-    candidate_limit: Optional[int] = None,
+    candidate_limit: int | None = None,
     request_timeout_seconds: float = KRX_DERIVATIVES_TIMEOUT_SECONDS,
 ) -> str:
     resolved_ticker = resolve_korean_ticker_symbol(ticker, curr_date)

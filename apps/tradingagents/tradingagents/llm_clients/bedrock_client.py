@@ -1,7 +1,7 @@
 import os
 from typing import Any
 
-from .base_client import BaseLLMClient, normalize_content
+from .base_client import BaseLLMClient, NormalizedInvokeMixin
 from .validators import validate_model
 
 # Bedrock has no global default region; us-west-2 hosts the broadest model set.
@@ -28,11 +28,8 @@ def _bedrock_class():
             'Install it with: pip install "tradingagents[bedrock]"'
         ) from exc
 
-    class NormalizedChatBedrockConverse(ChatBedrockConverse):
+    class NormalizedChatBedrockConverse(NormalizedInvokeMixin, ChatBedrockConverse):
         """ChatBedrockConverse with normalized (string) content output."""
-
-        def invoke(self, input, config=None, **kwargs):
-            return normalize_content(super().invoke(input, config, **kwargs))
 
     _BEDROCK_CLASS = NormalizedChatBedrockConverse
     return _BEDROCK_CLASS

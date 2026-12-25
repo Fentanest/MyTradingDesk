@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Literal
 
 from tradingagents.report_artifacts import build_indexed_report_artifact_filename
 
@@ -14,11 +15,11 @@ def report_generated_at(run: Any) -> str:
     return run.started_at or run.created_at
 
 
-def results_dir_for(request: Dict[str, Any], run_id: str, *, results_root: str) -> Path:
+def results_dir_for(request: dict[str, Any], run_id: str, *, results_root: str) -> Path:
     return Path(results_root) / "by_date" / request["analysis_date"] / request["ticker"] / run_id
 
 
-def snapshot_path_for_run(run: Any) -> Optional[Path]:
+def snapshot_path_for_run(run: Any) -> Path | None:
     if not run.result_dir:
         return None
     return Path(run.result_dir) / "run_state.json"
@@ -36,7 +37,7 @@ def initialize_run_storage(run: Any, *, results_dir: Path) -> None:
 def persist_run_snapshot(
     run: Any,
     *,
-    serialize_run: Callable[[Any], Dict[str, Any]],
+    serialize_run: Callable[[Any], dict[str, Any]],
 ) -> None:
     snapshot_path = snapshot_path_for_run(run)
     if snapshot_path is None:
@@ -51,44 +52,69 @@ def persist_run_snapshot(
     )
 
 
-def section_docx_output_path(run: Any, section_name: str) -> Optional[Path]:
+def _docx_output_path(
+    run: Any,
+    item_name: str,
+    *,
+    scope: Literal["section", "agent"],
+) -> Path | None:
     if not run.result_dir:
         return None
-    section_dir = Path(run.result_dir) / "saved_report" / "section_docx"
-    section_dir.mkdir(parents=True, exist_ok=True)
-    section_order = list(run.report_sections.keys())
+    item_dir = Path(run.result_dir) / "saved_report" / f"{scope}_docx"
+    item_dir.mkdir(parents=True, exist_ok=True)
+    order = list(
+        (run.report_sections if scope == "section" else run.agent_reports).keys()
+    )
     try:
-        index = section_order.index(section_name) + 1
+        index = order.index(item_name) + 1
     except ValueError:
         index = 99
     file_name = build_indexed_report_artifact_filename(
         run.ticker,
         report_generated_at(run),
         index,
-        section_name,
+        item_name,
         ".docx",
     )
-    return section_dir / file_name
+    return item_dir / file_name
 
 
-def agent_docx_output_path(run: Any, agent_key: str) -> Optional[Path]:
-    if not run.result_dir:
-        return None
-    agent_dir = Path(run.result_dir) / "saved_report" / "agent_docx"
-    agent_dir.mkdir(parents=True, exist_ok=True)
-    agent_order = list(run.agent_reports.keys())
-    try:
-        index = agent_order.index(agent_key) + 1
-    except ValueError:
-        index = 99
-    file_name = build_indexed_report_artifact_filename(
+def section_docx_output_path(run: Any, section_name: str) -> Path | None:
+    return _docx_output_path(run, section_name, scope="section")
+
+
+def agent_docx_output_path(run: Any, agent_key: str) -> Path | None:
+    return _docx_output_path(run, agent_key, scope="agent")
+
+
+def _update_live_docx(
+    run: Any,
+    item_key: str,
+    content: str,
+    *,
+    scope: Literal["section", "agent"],
+    titles: Mapping[str, str],
+) -> None:
+    output_path = (
+        section_docx_output_path(run, item_key)
+        if scope == "section"
+        else agent_docx_output_path(run, item_key)
+    )
+    if output_path is None or not content or not content.strip():
+        return
+    _build_single_section_docx(
+        output_path,
         run.ticker,
-        report_generated_at(run),
-        index,
-        agent_key,
-        ".docx",
+        run.request.get("analysis_date", ""),
+        DocxSectionSpec(
+            key=item_key,
+            title=titles.get(item_key, item_key),
+            markdown_text=content,
+        ),
+        generated_at=report_generated_at(run),
     )
-    return agent_dir / file_name
+    docx_files = run.section_docx_files if scope == "section" else run.agent_docx_files
+    docx_files[item_key] = str(output_path)
 
 
 def update_live_section_docx(
@@ -98,21 +124,13 @@ def update_live_section_docx(
     *,
     section_titles: Mapping[str, str],
 ) -> None:
-    output_path = section_docx_output_path(run, section_name)
-    if output_path is None or not content or not content.strip():
-        return
-    _build_single_section_docx(
-        output_path,
-        run.ticker,
-        run.request.get("analysis_date", ""),
-        DocxSectionSpec(
-            key=section_name,
-            title=section_titles.get(section_name, section_name),
-            markdown_text=content,
-        ),
-        generated_at=report_generated_at(run),
+    _update_live_docx(
+        run,
+        section_name,
+        content,
+        scope="section",
+        titles=section_titles,
     )
-    run.section_docx_files[section_name] = str(output_path)
 
 
 def update_live_agent_docx(
@@ -122,21 +140,30 @@ def update_live_agent_docx(
     *,
     agent_titles: Mapping[str, str],
 ) -> None:
-    output_path = agent_docx_output_path(run, agent_key)
-    if output_path is None or not content or not content.strip():
-        return
-    _build_single_section_docx(
-        output_path,
-        run.ticker,
-        run.request.get("analysis_date", ""),
-        DocxSectionSpec(
-            key=agent_key,
-            title=agent_titles.get(agent_key, agent_key),
-            markdown_text=content,
-        ),
-        generated_at=report_generated_at(run),
+    _update_live_docx(
+        run,
+        agent_key,
+        content,
+        scope="agent",
+        titles=agent_titles,
     )
-    run.agent_docx_files[agent_key] = str(output_path)
+
+
+def _ensure_docx_files(
+    run: Any,
+    *,
+    scope: Literal["section", "agent"],
+    update_docx: Callable[[Any, str, str], None],
+) -> None:
+    contents = run.report_sections if scope == "section" else run.agent_reports
+    docx_files = run.section_docx_files if scope == "section" else run.agent_docx_files
+    for item_key, content in contents.items():
+        if not content or not content.strip():
+            continue
+        existing = docx_files.get(item_key)
+        if existing and Path(existing).exists():
+            continue
+        update_docx(run, item_key, content)
 
 
 def ensure_section_docx_files(
@@ -144,13 +171,7 @@ def ensure_section_docx_files(
     *,
     update_section_docx: Callable[[Any, str, str], None],
 ) -> None:
-    for section_name, content in run.report_sections.items():
-        if not content or not content.strip():
-            continue
-        existing = run.section_docx_files.get(section_name)
-        if existing and Path(existing).exists():
-            continue
-        update_section_docx(run, section_name, content)
+    _ensure_docx_files(run, scope="section", update_docx=update_section_docx)
 
 
 def ensure_agent_docx_files(
@@ -158,10 +179,4 @@ def ensure_agent_docx_files(
     *,
     update_agent_docx: Callable[[Any, str, str], None],
 ) -> None:
-    for agent_key, content in run.agent_reports.items():
-        if not content or not content.strip():
-            continue
-        existing = run.agent_docx_files.get(agent_key)
-        if existing and Path(existing).exists():
-            continue
-        update_agent_docx(run, agent_key, content)
+    _ensure_docx_files(run, scope="agent", update_docx=update_agent_docx)

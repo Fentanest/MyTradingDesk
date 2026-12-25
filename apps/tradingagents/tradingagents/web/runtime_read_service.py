@@ -7,8 +7,11 @@ lock time short but still made each client poll CPU- and payload-heavy.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, MutableMapping, MutableSequence
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, MutableMapping, MutableSequence, Optional
+from typing import Any, Literal
+
+from tradingagents.report_manifest import load_structured_report, ticker_aliases
 
 from .runtime_manager_api import (
     build_manager_meta,
@@ -27,7 +30,6 @@ from .runtime_report_access import (
     resolve_run_report_file,
     resolve_run_section_docx_file,
 )
-from tradingagents.report_manifest import load_structured_report, ticker_aliases
 
 
 def queue_length(lock: Any, queue: MutableSequence[str]) -> int:
@@ -39,17 +41,17 @@ def get_runtime_meta(
     lock: Any,
     queue: MutableSequence[str],
     *,
-    provider_options: list[Dict[str, Any]],
+    provider_options: list[dict[str, Any]],
     provider_api_key_env: Mapping[str, str],
-    analyst_options: list[Dict[str, Any]],
-    research_depth_options: list[Dict[str, Any]],
-    output_language_options: list[Dict[str, Any]],
+    analyst_options: list[dict[str, Any]],
+    research_depth_options: list[dict[str, Any]],
+    output_language_options: list[dict[str, Any]],
     default_config: Mapping[str, Any],
-    build_model_options_fn: Callable[[str, str], list[Dict[str, str]]],
-    get_api_key_env_fn: Callable[[str], Optional[str]],
+    build_model_options_fn: Callable[[str, str], list[dict[str, str]]],
+    get_api_key_env_fn: Callable[[str], str | None],
     fetch_announcements_fn: Callable[[], Any],
-    build_manager_meta_fn: Callable[..., Dict[str, Any]] = build_manager_meta,
-) -> Dict[str, Any]:
+    build_manager_meta_fn: Callable[..., dict[str, Any]] = build_manager_meta,
+) -> dict[str, Any]:
     return build_manager_meta_fn(
         provider_options=provider_options,
         provider_api_key_env=provider_api_key_env,
@@ -82,8 +84,8 @@ def list_runtime_runs(
     runs: MutableMapping[str, Any],
     queue: MutableSequence[str],
     *,
-    serialize_run_summary_fn: Callable[..., Dict[str, Any]],
-) -> list[Dict[str, Any]]:
+    serialize_run_summary_fn: Callable[..., dict[str, Any]],
+) -> list[dict[str, Any]]:
     run_snapshot, queue_snapshot = snapshot_runs_and_queue(lock, runs, queue)
     return build_run_list_payloads(
         run_snapshot,
@@ -98,8 +100,8 @@ def get_runtime_run_detail(
     runs: MutableMapping[str, Any],
     queue: MutableSequence[str],
     *,
-    serialize_run_fn: Callable[..., Dict[str, Any]],
-) -> Dict[str, Any]:
+    serialize_run_fn: Callable[..., dict[str, Any]],
+) -> dict[str, Any]:
     run_snapshot, queue_snapshot = snapshot_runs_and_queue(
         lock,
         runs,
@@ -114,15 +116,30 @@ def get_runtime_run_detail(
     )
 
 
-def resolve_runtime_report_file(
+def _resolve_runtime_run_artifact_file(
     run_id: str,
     lock: Any,
     runs: MutableMapping[str, Any],
-) -> Optional[Path]:
+    *,
+    resolver_fn: Callable[[Any], Path | None],
+) -> Path | None:
     run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
     return resolve_optional_run_value(
         run_id,
         run_snapshot,
+        resolver_fn=resolver_fn,
+    )
+
+
+def resolve_runtime_report_file(
+    run_id: str,
+    lock: Any,
+    runs: MutableMapping[str, Any],
+) -> Path | None:
+    return _resolve_runtime_run_artifact_file(
+        run_id,
+        lock,
+        runs,
         resolver_fn=resolve_run_report_file,
     )
 
@@ -131,11 +148,11 @@ def resolve_runtime_report_docx_file(
     run_id: str,
     lock: Any,
     runs: MutableMapping[str, Any],
-) -> Optional[Path]:
-    run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
-    return resolve_optional_run_value(
+) -> Path | None:
+    return _resolve_runtime_run_artifact_file(
         run_id,
-        run_snapshot,
+        lock,
+        runs,
         resolver_fn=resolve_run_report_docx_file,
     )
 
@@ -145,8 +162,8 @@ def resolve_runtime_structured_report(
     lock: Any,
     runs: MutableMapping[str, Any],
     *,
-    saved_report_dir_for_run_fn: Callable[[Any], Optional[Path]],
-) -> Optional[Dict[str, Any]]:
+    saved_report_dir_for_run_fn: Callable[[Any], Path | None],
+) -> dict[str, Any] | None:
     run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
     return resolve_optional_run_value(
         run_id,
@@ -159,17 +176,39 @@ def resolve_runtime_structured_report(
     )
 
 
+def _resolve_runtime_docx_file(
+    run_id: str,
+    item_key: str,
+    lock: Any,
+    runs: MutableMapping[str, Any],
+    *,
+    scope: Literal["section", "agent"],
+) -> Path | None:
+    resolver_fn = (
+        resolve_run_section_docx_file
+        if scope == "section"
+        else resolve_run_agent_docx_file
+    )
+    return _resolve_runtime_run_artifact_file(
+        run_id,
+        lock,
+        runs,
+        resolver_fn=lambda run: resolver_fn(run, item_key),
+    )
+
+
 def resolve_runtime_section_docx_file(
     run_id: str,
     section_key: str,
     lock: Any,
     runs: MutableMapping[str, Any],
-) -> Optional[Path]:
-    run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
-    return resolve_optional_run_value(
+) -> Path | None:
+    return _resolve_runtime_docx_file(
         run_id,
-        run_snapshot,
-        resolver_fn=lambda run: resolve_run_section_docx_file(run, section_key),
+        section_key,
+        lock,
+        runs,
+        scope="section",
     )
 
 
@@ -178,12 +217,13 @@ def resolve_runtime_agent_docx_file(
     agent_key: str,
     lock: Any,
     runs: MutableMapping[str, Any],
-) -> Optional[Path]:
-    run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
-    return resolve_optional_run_value(
+) -> Path | None:
+    return _resolve_runtime_docx_file(
         run_id,
-        run_snapshot,
-        resolver_fn=lambda run: resolve_run_agent_docx_file(run, agent_key),
+        agent_key,
+        lock,
+        runs,
+        scope="agent",
     )
 
 
@@ -192,11 +232,11 @@ def lookup_runtime_reports(
     lock: Any,
     runs: MutableMapping[str, Any],
     *,
-    analysis_date: Optional[str],
+    analysis_date: str | None,
     limit: int,
-    manifest_for_run_fn: Callable[[Any], Dict[str, Any]],
-    structured_report_for_run_fn: Callable[[Any], Optional[Dict[str, Any]]],
-) -> Dict[str, Any]:
+    manifest_for_run_fn: Callable[[Any], dict[str, Any]],
+    structured_report_for_run_fn: Callable[[Any], dict[str, Any] | None],
+) -> dict[str, Any]:
     run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [])
     return lookup_reports_for_runs(
         ticker,

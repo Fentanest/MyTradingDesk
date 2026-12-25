@@ -8,21 +8,32 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
 import logging
-import os
-import threading
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any
 from zoneinfo import ZoneInfo
 
+from ._periodic_scheduler import (
+    SnapshotSchedulerBase,
+    start_env_gated_scheduler,
+)
 from .prediction_market_snapshot_store import (
     load_latest_snapshot,
     snapshot_exists,
     store_snapshot,
 )
+from .providers.adapters._parse_utils import (
+    parse_decimal as _decimal,
+)
+from .providers.adapters._parse_utils import (
+    parse_probability as _probability,
+)
+from .providers.adapters._parse_utils import (
+    parse_utc_time as _parse_time,
+)
 from .providers.adapters.prediction_markets_kalshi import fetch_kalshi_topic
-
 
 logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -49,32 +60,6 @@ def _utc_now() -> datetime:
 def _iso_utc(value: datetime) -> str:
     current = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
     return current.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
-def _parse_time(value: Any) -> datetime | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-
-
-def _decimal(value: Any) -> Decimal | None:
-    if value in (None, ""):
-        return None
-    try:
-        parsed = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return None
-    return parsed if parsed.is_finite() else None
-
-
-def _probability(value: Any) -> Decimal | None:
-    parsed = _decimal(value)
-    return parsed if parsed is not None and Decimal("0") <= parsed <= Decimal("1") else None
 
 
 def _selected_event(result: dict[str, Any]) -> dict[str, Any] | None:
@@ -410,7 +395,9 @@ def fetch_fomc_dissent_observation(
     return build_observation_envelope(snapshot_date_et, result, now=now)
 
 
-class FomcDissentObservationScheduler:
+class FomcDissentObservationScheduler(SnapshotSchedulerBase):
+    thread_name = "fomc-dissent-observation-scheduler"
+
     def __init__(
         self,
         *,
@@ -420,42 +407,17 @@ class FomcDissentObservationScheduler:
         exists_fn: Callable[[str, str], bool] = snapshot_exists,
         store_fn: Callable[[dict[str, Any]], str] = store_snapshot,
     ) -> None:
-        self._poll = max(10, poll_seconds)
-        self._now_fn = now_fn or _utc_now
-        self._fetch_fn = fetch_fn
-        self._exists_fn = exists_fn
-        self._store_fn = store_fn
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._attempted_dates: set[str] = set()
-        self._audited_on: set[str] = set()
-
-    def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._thread = threading.Thread(
-            target=self._loop,
-            name="fomc-dissent-observation-scheduler",
-            daemon=True,
+        super().__init__(
+            poll_seconds=poll_seconds,
+            now_fn=now_fn or _utc_now,
+            fetch_fn=fetch_fn,
+            exists_fn=exists_fn,
+            store_fn=store_fn,
         )
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-
-    def _loop(self) -> None:
-        self._tick()
-        while not self._stop.wait(self._poll):
-            self._tick()
+        self._attempted_dates: set[str] = set()
 
     def _tick(self) -> None:
-        now = self._now_fn()
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=UTC)
-        now_et = now.astimezone(ET)
-        snapshot_date = now_et.date().isoformat()
-        self._audit_recent_missing(now_et)
-        minutes = now_et.hour * 60 + now_et.minute
+        now, _now_et, snapshot_date, minutes = self._tick_et_context()
         if not (_TRIGGER_MINUTE_ET <= minutes < _TRIGGER_MINUTE_ET + _OBSERVATION_WINDOW_MINUTES):
             return
         if snapshot_date in self._attempted_dates or self._exists_fn(OBSERVATION_TOPIC, snapshot_date):
@@ -510,11 +472,10 @@ _SCHEDULER: FomcDissentObservationScheduler | None = None
 
 def start_fomc_dissent_observation_scheduler() -> None:
     global _SCHEDULER
-    if _SCHEDULER is not None:
-        return
-    enabled = os.getenv("FOMC_DISSENT_OBSERVATION_SCHEDULER_ENABLED", "true").strip().lower()
-    if enabled not in {"1", "true", "yes", "on"}:
-        logger.info("FOMC dissent observation scheduler disabled")
-        return
-    _SCHEDULER = FomcDissentObservationScheduler()
-    _SCHEDULER.start()
+    _SCHEDULER = start_env_gated_scheduler(
+        current=_SCHEDULER,
+        env_var="FOMC_DISSENT_OBSERVATION_SCHEDULER_ENABLED",
+        logger=logger,
+        disabled_message="FOMC dissent observation scheduler disabled",
+        factory=FomcDissentObservationScheduler,
+    )

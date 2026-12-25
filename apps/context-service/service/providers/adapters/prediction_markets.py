@@ -28,6 +28,7 @@ from service.fomc_dissent_observation import fetch_fomc_dissent_analyst_topic
 from ..common import SourceBlockResult
 from . import prediction_markets_kalshi as kalshi
 from ._clock import KST
+from ._parse_utils import parse_end_date as _parse_end_date
 from .source_cache import source_response_cache
 
 logger = logging.getLogger(__name__)
@@ -359,17 +360,6 @@ def _fetch_gamma_pages(
         ttl_seconds=get_settings().bundle_ttl_seconds,
         force_refresh=force_refresh,
     )
-
-
-def _parse_end_date(event: dict[str, Any]) -> datetime | None:
-    raw = str(event.get("endDate") or "")
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 def _valid_event(event: dict[str, Any], topic: str, year: int, now: datetime) -> bool:

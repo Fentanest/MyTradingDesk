@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -73,6 +73,30 @@ NON_BLOCKING_AUX_TASKS = frozenset({"prediction_markets", "rate_expectations"})
 
 def now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def first_non_empty(mapping: Mapping[str, Any], keys: Iterable[str]) -> str | None:
+    for key in keys:
+        value = mapping.get(key)
+        if value in (None, ""):
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return None
+
+
+def first_present_value(mapping: Mapping[str, Any], keys: Iterable[str]) -> str:
+    return first_non_empty(mapping, keys) or "-"
+
+
+def to_float(value: Any) -> float | None:
+    if value in (None, "", "-"):
+        return None
+    try:
+        return float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
 
 
 def is_placeholder(text: str | None) -> bool:
@@ -413,6 +437,8 @@ __all__ = [
     "error_placeholder",
     "estimate_sample_size",
     "extract_filing_entries",
+    "first_non_empty",
+    "first_present_value",
     "is_placeholder",
     "markdown_sections",
     "merge_markdown_blocks",
@@ -423,4 +449,5 @@ __all__ = [
     "parse_simple_headlines",
     "resolve_task_output",
     "run_named_tasks",
+    "to_float",
 ]

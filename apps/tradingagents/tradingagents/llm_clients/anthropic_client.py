@@ -3,7 +3,7 @@ from typing import Any
 
 from langchain_anthropic import ChatAnthropic
 
-from .base_client import BaseLLMClient, normalize_content
+from .base_client import BaseLLMClient, NormalizedInvokeMixin
 from .validators import validate_model
 
 _PASSTHROUGH_KWARGS = (
@@ -38,7 +38,7 @@ def _supports_effort(model: str) -> bool:
     return (major, minor) >= _EFFORT_MIN_VERSION[family]
 
 
-class NormalizedChatAnthropic(ChatAnthropic):
+class NormalizedChatAnthropic(NormalizedInvokeMixin, ChatAnthropic):
     """ChatAnthropic with normalized content output.
 
     Claude models with extended thinking or tool use return content as a
@@ -46,15 +46,9 @@ class NormalizedChatAnthropic(ChatAnthropic):
     downstream handling.
     """
 
-    def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
-
 
 class AnthropicClient(BaseLLMClient):
     """Client for Anthropic Claude models."""
-
-    def __init__(self, model: str, base_url: str | None = None, **kwargs):
-        super().__init__(model, base_url, **kwargs)
 
     def get_llm(self) -> Any:
         """Return configured ChatAnthropic instance."""

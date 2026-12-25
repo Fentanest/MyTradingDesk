@@ -8,13 +8,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from service.config import get_settings
 
+from ..common import now_iso as _fetched_at
 from .source_cache import source_response_cache
 from .us_macro_fred import FredSeries, fetch_fred_series_map, resolve_series_id
-
 
 _REGIME_SERIES = (
     ("fed_funds_rate", "정책금리", "%"),
@@ -41,10 +41,6 @@ class _AllFredSeriesFailed(RuntimeError):
     def __init__(self, snapshot: _FredSeriesMapSnapshot):
         super().__init__("FRED returned no usable series")
         self.snapshot = snapshot
-
-
-def _fetched_at() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _fetch_regime_series_snapshot(

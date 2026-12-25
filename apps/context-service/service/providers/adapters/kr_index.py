@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any
 
+from ..common import to_float as _to_float
 from ._clock import KST
 from .candle_store import CandleStoreError, ContextCandleStore
 from .kr_krx import fetch_krx_index_rows, resolve_korean_ticker_symbol
@@ -77,16 +78,7 @@ _KSIC_PREFIX_TO_SECTOR: tuple[tuple[str, str, bool], ...] = (
 )
 
 
-def _to_float(value: Any) -> Optional[float]:
-    if value in (None, "", "-"):
-        return None
-    try:
-        return float(str(value).replace(",", "").strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def resolve_sector_index(industry_code: Optional[str]) -> tuple[Optional[str], bool]:
+def resolve_sector_index(industry_code: str | None) -> tuple[str | None, bool]:
     """KSIC 업종코드 -> (KRX 업종 지수명, 반도체 여부)."""
     code = (industry_code or "").strip()
     if not code:
@@ -99,7 +91,7 @@ def resolve_sector_index(industry_code: Optional[str]) -> tuple[Optional[str], b
     return None, False
 
 
-def _row_by_index_name(rows: List[Dict[str, Any]], name: str) -> Optional[Dict[str, Any]]:
+def _row_by_index_name(rows: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
     target = name.strip()
     for row in rows:
         if (row.get("IDX_NM") or "").strip() == target:
@@ -107,7 +99,7 @@ def _row_by_index_name(rows: List[Dict[str, Any]], name: str) -> Optional[Dict[s
     return None
 
 
-def _render_index_row(label: str, row: Dict[str, Any]) -> str:
+def _render_index_row(label: str, row: dict[str, Any]) -> str:
     close = _to_float(row.get("CLSPRC_IDX"))
     change = _to_float(row.get("CMPPREVDD_IDX"))
     rate = _to_float(row.get("FLUC_RT"))
@@ -148,9 +140,9 @@ def _fetch_sox_snapshot(curr_date: str | None = None) -> dict[str, Any] | None:
 
 def fetch_kr_index_context(
     ticker: str,
-    curr_date: Optional[str] = None,
+    curr_date: str | None = None,
     *,
-    industry_code: Optional[str] = None,
+    industry_code: str | None = None,
     leaderboard_size: int = 5,
     request_timeout_seconds: float = 8.0,
 ) -> str:

@@ -17,6 +17,10 @@ class StatsCallbackHandler(BaseCallbackHandler):
         self.tokens_in = 0
         self.tokens_out = 0
 
+    def _record_event(self, counter_name: str) -> None:
+        with self._lock:
+            setattr(self, counter_name, getattr(self, counter_name) + 1)
+
     def on_llm_start(
         self,
         serialized: dict[str, Any],
@@ -24,8 +28,7 @@ class StatsCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Increment LLM call counter when an LLM starts."""
-        with self._lock:
-            self.llm_calls += 1
+        self._record_event("llm_calls")
 
     def on_chat_model_start(
         self,
@@ -34,8 +37,7 @@ class StatsCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Increment LLM call counter when a chat model starts."""
-        with self._lock:
-            self.llm_calls += 1
+        self._record_event("llm_calls")
 
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
         """Extract token usage from LLM response."""
@@ -62,8 +64,7 @@ class StatsCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         """Increment tool call counter when a tool starts."""
-        with self._lock:
-            self.tool_calls += 1
+        self._record_event("tool_calls")
 
     def get_stats(self) -> dict[str, Any]:
         """Return current statistics."""

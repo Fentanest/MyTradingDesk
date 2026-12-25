@@ -56,7 +56,11 @@ from .providers.adapters.us_sec import (
     sec_recovery_file_evidence,
     sec_recovery_preflight,
 )
-from .providers.common import normalize_bundle_contract, normalize_panel_contract
+from .providers.common import (
+    normalize_bundle_contract,
+    normalize_panel_contract,
+    now_iso,
+)
 from .scheduler import BundleRefresher, get_refresher, set_refresher
 from .source_maintenance import SourceMaintenanceBlocked, source_maintenance
 from .storage import (
@@ -298,10 +302,6 @@ class PrefetchResult:
     scope: str
     status: str
     error: str | None = None
-
-
-def now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _source_entry(
@@ -951,6 +951,23 @@ def _panel_response_for_scope(
     return _build_panel_response(bundle, PANEL_SCOPE_TO_PANEL_KEY[scope])
 
 
+def _get_context_panel(
+    market: str,
+    ticker: str,
+    analysis_date: str,
+    *,
+    force_refresh: bool,
+    scope: str,
+) -> dict[str, Any]:
+    return _panel_response_for_scope(
+        market,
+        ticker,
+        analysis_date,
+        force_refresh=force_refresh,
+        scope=scope,
+    )
+
+
 def _normalize_prefetch_scopes(scopes: list[str] | None) -> list[str]:
     requested_scopes = scopes or list(DEFAULT_PREFETCH_SCOPES)
     normalized_scopes: list[str] = []
@@ -1561,12 +1578,8 @@ def create_app() -> FastAPI:
         analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
         force_refresh: bool = Query(False),
     ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="headlines",
+        return _get_context_panel(
+            market, ticker, analysis_date, force_refresh=force_refresh, scope="headlines"
         )
 
     @app.get("/api/context/{market}/{ticker}/community")
@@ -1576,12 +1589,8 @@ def create_app() -> FastAPI:
         analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
         force_refresh: bool = Query(False),
     ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="community",
+        return _get_context_panel(
+            market, ticker, analysis_date, force_refresh=force_refresh, scope="community"
         )
 
     @app.get("/api/context/{market}/{ticker}/financials")
@@ -1591,12 +1600,8 @@ def create_app() -> FastAPI:
         analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
         force_refresh: bool = Query(False),
     ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="financials",
+        return _get_context_panel(
+            market, ticker, analysis_date, force_refresh=force_refresh, scope="financials"
         )
 
     @app.get("/api/context/{market}/{ticker}/reports")
@@ -1606,12 +1611,8 @@ def create_app() -> FastAPI:
         analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
         force_refresh: bool = Query(False),
     ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="reports",
+        return _get_context_panel(
+            market, ticker, analysis_date, force_refresh=force_refresh, scope="reports"
         )
 
     @app.get("/api/context/{market}/{ticker}/official")
@@ -1621,12 +1622,8 @@ def create_app() -> FastAPI:
         analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
         force_refresh: bool = Query(False),
     ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="official",
+        return _get_context_panel(
+            market, ticker, analysis_date, force_refresh=force_refresh, scope="official"
         )
 
     @app.get("/api/context/{market}/{ticker}/company-overview")
@@ -1636,12 +1633,8 @@ def create_app() -> FastAPI:
         analysis_date: str = Query(..., description="YYYY-MM-DD analysis date"),
         force_refresh: bool = Query(False),
     ) -> dict[str, Any]:
-        return _panel_response_for_scope(
-            market,
-            ticker,
-            analysis_date,
-            force_refresh=force_refresh,
-            scope="company_overview",
+        return _get_context_panel(
+            market, ticker, analysis_date, force_refresh=force_refresh, scope="company_overview"
         )
 
     @app.get("/sources/{market}/{ticker}/{source_scope}")

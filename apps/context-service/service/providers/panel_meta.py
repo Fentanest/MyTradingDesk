@@ -9,7 +9,6 @@ from .panel_meta_financials import (
     extract_statement_groups,
     extract_statement_metrics,
 )
-from .panel_meta_reports import extract_filing_entries, extract_report_entries
 
 
 def build_panel_meta(
@@ -18,6 +17,8 @@ def build_panel_meta(
     *,
     kind: str = "",
 ) -> dict[str, Any]:
+    from .panel_meta_reports import extract_filing_entries, extract_report_entries
+
     paragraphs = [
         paragraph
         for section in sections
@@ -240,3 +241,11 @@ def select_company_overview_summary(summary: str, company_profile: dict[str, str
         fragments.append(ticker)
     rendered = " · ".join(part for part in fragments if part)
     return rendered or candidate
+
+
+def __getattr__(name: str):
+    if name in ("extract_report_entries", "extract_filing_entries"):
+        from . import panel_meta_reports
+
+        return getattr(panel_meta_reports, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

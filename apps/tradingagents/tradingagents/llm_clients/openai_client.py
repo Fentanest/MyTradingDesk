@@ -8,12 +8,16 @@ from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
 from .api_key_env import get_api_key_env
-from .base_client import BaseLLMClient, normalize_content
+from .base_client import BaseLLMClient, NormalizedInvokeMixin
 from .capabilities import get_capabilities
 from .validators import validate_model
 
 
-class NormalizedChatOpenAI(ChatOpenAI):
+class _NormalizedChatOpenAIBase(NormalizedInvokeMixin, ChatOpenAI):
+    pass
+
+
+class NormalizedChatOpenAI(_NormalizedChatOpenAIBase):
     """ChatOpenAI with normalized content output and capability-aware binding.
 
     The Responses API returns content as a list of typed blocks
@@ -31,9 +35,6 @@ class NormalizedChatOpenAI(ChatOpenAI):
     reasoning_content roundtrip) live in subclasses so this base class
     stays small.
     """
-
-    def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
 
     def with_structured_output(self, schema, *, method=None, **kwargs):
         caps = get_capabilities(self.model_name)

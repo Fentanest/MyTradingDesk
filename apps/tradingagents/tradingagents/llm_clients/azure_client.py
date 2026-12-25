@@ -3,7 +3,7 @@ from typing import Any
 
 from langchain_openai import AzureChatOpenAI
 
-from .base_client import BaseLLMClient, normalize_content
+from .base_client import BaseLLMClient, NormalizedInvokeMixin
 
 _PASSTHROUGH_KWARGS = (
     "timeout", "max_retries", "api_key", "reasoning_effort", "temperature", "max_tokens",
@@ -11,11 +11,8 @@ _PASSTHROUGH_KWARGS = (
 )
 
 
-class NormalizedAzureChatOpenAI(AzureChatOpenAI):
+class NormalizedAzureChatOpenAI(NormalizedInvokeMixin, AzureChatOpenAI):
     """AzureChatOpenAI with normalized content output."""
-
-    def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
 
 
 class AzureOpenAIClient(BaseLLMClient):
@@ -27,9 +24,6 @@ class AzureOpenAIClient(BaseLLMClient):
         AZURE_OPENAI_DEPLOYMENT_NAME: Deployment name
         OPENAI_API_VERSION: API version (e.g. 2025-03-01-preview)
     """
-
-    def __init__(self, model: str, base_url: str | None = None, **kwargs):
-        super().__init__(model, base_url, **kwargs)
 
     def get_llm(self) -> Any:
         """Return configured AzureChatOpenAI instance."""

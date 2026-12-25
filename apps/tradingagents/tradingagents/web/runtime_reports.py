@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from tradingagents.report_manifest import (
     build_report_manifest,
@@ -11,18 +12,18 @@ from tradingagents.report_manifest import (
 )
 
 
-def saved_report_dir_for_result(result_dir: Optional[str]) -> Optional[Path]:
+def saved_report_dir_for_result(result_dir: str | None) -> Path | None:
     if not result_dir:
         return None
     return Path(result_dir) / "saved_report"
 
 
 def resolve_saved_report_artifact(
-    report_dir: Optional[Path],
+    report_dir: Path | None,
     *,
     glob_pattern: str,
     legacy_name: str,
-) -> Optional[Path]:
+) -> Path | None:
     if report_dir is None or not report_dir.exists():
         return None
     candidates = sorted(
@@ -40,10 +41,10 @@ def resolve_saved_report_artifact(
 
 def infer_combined_report_paths(
     *,
-    result_dir: Optional[str],
-    report_file: Optional[str],
-    report_docx_file: Optional[str],
-) -> dict[str, Optional[str]]:
+    result_dir: str | None,
+    report_file: str | None,
+    report_docx_file: str | None,
+) -> dict[str, str | None]:
     report_dir = saved_report_dir_for_result(result_dir)
     markdown_path = Path(report_file) if report_file else None
     docx_path = Path(report_docx_file) if report_docx_file else None
@@ -68,27 +69,57 @@ def infer_combined_report_paths(
     }
 
 
+def _load_or_build_report_artifact(
+    result_dir: str | None,
+    *,
+    load_fn: Callable[[Path], dict[str, Any] | None],
+    build_fn: Callable[[], Any],
+) -> Any:
+    report_dir = saved_report_dir_for_result(result_dir)
+    if report_dir is not None:
+        payload = load_fn(report_dir)
+        if payload is not None:
+            return payload
+    return build_fn()
+
+
+def _report_build_kwargs(
+    *,
+    ticker: str,
+    analysis_date: str,
+    generated_at: str,
+    run_id: str,
+    market_profile: str,
+    signal: str | None,
+    report_file: str | None,
+    report_docx_file: str | None,
+) -> dict[str, Any]:
+    return {
+        "ticker": ticker,
+        "analysis_date": analysis_date,
+        "generated_at": generated_at,
+        "run_id": run_id,
+        "market_profile": market_profile,
+        "signal": signal,
+        "report_file": report_file,
+        "report_docx_file": report_docx_file,
+    }
+
+
 def load_or_build_report_manifest(
     *,
-    result_dir: Optional[str],
+    result_dir: str | None,
     final_state: dict[str, Any],
     ticker: str,
     analysis_date: str,
     generated_at: str,
     run_id: str,
     market_profile: str,
-    signal: Optional[str],
-    report_file: Optional[str],
-    report_docx_file: Optional[str],
+    signal: str | None,
+    report_file: str | None,
+    report_docx_file: str | None,
 ) -> dict[str, Any]:
-    report_dir = saved_report_dir_for_result(result_dir)
-    if report_dir is not None:
-        manifest = load_report_manifest(report_dir)
-        if manifest is not None:
-            return manifest
-
-    return build_report_manifest(
-        final_state,
+    build_kwargs = _report_build_kwargs(
         ticker=ticker,
         analysis_date=analysis_date,
         generated_at=generated_at,
@@ -98,29 +129,27 @@ def load_or_build_report_manifest(
         report_file=report_file,
         report_docx_file=report_docx_file,
     )
+    return _load_or_build_report_artifact(
+        result_dir,
+        load_fn=load_report_manifest,
+        build_fn=lambda: build_report_manifest(final_state, **build_kwargs),
+    )
 
 
 def load_or_build_structured_report(
     *,
-    result_dir: Optional[str],
+    result_dir: str | None,
     final_state: dict[str, Any],
     ticker: str,
     analysis_date: str,
     generated_at: str,
     run_id: str,
     market_profile: str,
-    signal: Optional[str],
-    report_file: Optional[str],
-    report_docx_file: Optional[str],
-) -> Optional[dict[str, Any]]:
-    report_dir = saved_report_dir_for_result(result_dir)
-    if report_dir is not None:
-        payload = load_structured_report(report_dir)
-        if payload is not None:
-            return payload
-
-    return build_structured_report(
-        final_state,
+    signal: str | None,
+    report_file: str | None,
+    report_docx_file: str | None,
+) -> dict[str, Any] | None:
+    build_kwargs = _report_build_kwargs(
         ticker=ticker,
         analysis_date=analysis_date,
         generated_at=generated_at,
@@ -129,5 +158,13 @@ def load_or_build_structured_report(
         signal=signal,
         report_file=report_file,
         report_docx_file=report_docx_file,
-        context_bundle=None,
+    )
+    return _load_or_build_report_artifact(
+        result_dir,
+        load_fn=load_structured_report,
+        build_fn=lambda: build_structured_report(
+            final_state,
+            **build_kwargs,
+            context_bundle=None,
+        ),
     )
