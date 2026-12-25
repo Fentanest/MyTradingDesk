@@ -5,6 +5,7 @@
  */
 import type { PortfolioPageData } from "./portfolio";
 import type { PortfolioProjection } from "./pricing";
+import { isFiniteNumber, isPlainObject } from "@/generated/frontend-shared/utils/runtime-guards";
 /** available = value required; partial = sum of the confirmed accounts only (value) or nothing confirmed (null); unavailable = null. */
 export type DecimalMetric = { missing_count?: number; amount: string | null; status: "available" | "partial" | "unavailable"; as_of: string | null; basis: string };
 export type PercentMetric = { value_pct: string | null; status: DecimalMetric["status"]; as_of: string | null; basis: string };
@@ -13,10 +14,10 @@ export type NativeTotal = NativeHolding & { projected_liquidation_cost: DecimalM
 export type PerformanceState = { status: string; reason: string; logical_date: string; expected_accounts: number; complete_accounts: number; unrecorded_accounts: number; recorded_points: number };
 const decimal = /^-?\d+(?:\.\d+)?$/;
 function fail(): never { throw new Error("포트폴리오 응답 형식이 올바르지 않습니다."); }
-function record(v: unknown): Record<string, unknown> { if (!v || typeof v !== "object" || Array.isArray(v)) return fail(); return v as Record<string, unknown>; }
+function record(v: unknown): Record<string, unknown> { if (!isPlainObject(v)) return fail(); return v; }
 function keys(v: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []) { if (required.some(k => !(k in v)) || Object.keys(v).some(k => !required.includes(k) && !optional.includes(k))) fail(); }
 function text(v: unknown) { if (typeof v !== "string") fail(); }
-function number(v: unknown, nullable = false) { if (nullable && v === null) return; if (typeof v !== "number" || !Number.isFinite(v)) fail(); }
+function number(v: unknown, nullable = false) { if (nullable && v === null) return; if (!isFiniteNumber(v)) fail(); }
 function strings(v: Record<string, unknown>, names: string[]) { names.forEach(k => text(v[k])); }
 function dec(v: unknown, nullable = true) { if (nullable && v === null) return; if (typeof v !== "string" || !decimal.test(v)) fail(); }
 function array(v: unknown): unknown[] { if (!Array.isArray(v)) return fail(); return v; }

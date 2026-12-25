@@ -25,6 +25,7 @@ import {
  * 안은 기각했고, 불완전 여부와 서버가 증명한 사유를 그대로 보존한다.
  */
 import { ApiError, apiGet, apiGetSharedExecution, getStoredExecutionBroker, screenText, type ApiRequestOptions } from "./client";
+import { isSafeNonNegInt, isSha256Hex } from "@/generated/frontend-shared/utils/runtime-guards";
 import {
   getLsRealtimeOrderbook,
   getLsRealtimePrices,
@@ -1062,10 +1063,8 @@ export function decodeDeskChart(
     return { chart: null, reason: "desk_chart_invalid" };
   }
   const v = raw as Record<string, unknown>;
-  const integer = (value: unknown): value is number =>
-    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-  const hash = (value: unknown): value is string =>
-    typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  const integer = isSafeNonNegInt;
+  const hash = (value: unknown): value is string => isSha256Hex(value);
   const reason = (value: unknown): value is DeskChartReason =>
     typeof value === "string" && DESK_CHART_REASONS.has(value as DeskChartReason);
   const session = (value: unknown): value is OverseasDeskObservedRow["marketSession"] =>

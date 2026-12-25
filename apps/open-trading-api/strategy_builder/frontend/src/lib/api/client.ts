@@ -3,8 +3,10 @@
  */
 
 import {
+  ApiError,
   ApiHttpError,
   type ApiErrorPayload,
+  extractNestedErrorMessage,
   getStoredValue,
   inferApiBase,
   inferWsBase,
@@ -126,18 +128,6 @@ export function screenText(message: string | null | undefined, fallback: string)
   return koreanOnlyText(message) ?? fallback;
 }
 
-class ApiError extends Error {
-  public statusCode: number;
-  public payload?: ApiErrorPayload;
-
-  constructor(statusCode: number, message: string, payload?: ApiErrorPayload) {
-    super(message);
-    this.name = "ApiError";
-    this.statusCode = statusCode;
-    this.payload = payload;
-  }
-}
-
 export function getStoredTradeMode(): string | null {
   return "prod";
 }
@@ -198,12 +188,7 @@ function mergeHeaders(options?: ApiRequestOptions): HeadersInit {
  */
 function responseErrorMessage(message: string, payload?: ApiErrorPayload): string {
   if (!isRawResponseBody(message)) return message;
-  const nested = payload?.error;
-  const inner = nested && typeof nested === "object" && !Array.isArray(nested)
-    ? (nested as Record<string, unknown>).message : undefined;
-  return typeof inner === "string" && inner.trim()
-    ? inner.trim()
-    : REQUEST_FAILED_MESSAGE;
+  return extractNestedErrorMessage(payload) ?? REQUEST_FAILED_MESSAGE;
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {

@@ -1,4 +1,5 @@
 import type { BuilderGraphTrigger, BuilderState } from "@/types/builder";
+import { isPlainObject } from "@/generated/frontend-shared/utils/runtime-guards";
 import type { StrategyInfo } from "@/types/signal";
 import {
   GRAPH_TRIGGER_DEFINITIONS,
@@ -31,9 +32,7 @@ export type ResolvedWatchBotStrategy = {
   resolution: WatchBotStrategyResolution;
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
+const isRecord = isPlainObject;
 
 function sanitizeText(value: unknown) {
   if (typeof value !== "string") {

@@ -8,6 +8,20 @@
 
 import { ApiError, apiGet, apiPost, koreanOnlyText } from "./client";
 import { assertWebSessionGeneration, webSessionGeneration } from "./web-session";
+import {
+  extractOperatorErrorDTO,
+  type OperatorBinding,
+  type OperatorChallenge,
+  type OperatorErrorDTO,
+  type OperatorScope,
+} from "@/generated/frontend-shared/api/operator-ops";
+
+export type {
+  OperatorBinding,
+  OperatorChallenge,
+  OperatorErrorDTO,
+  OperatorScope,
+} from "@/generated/frontend-shared/api/operator-ops";
 
 export type SystemProbe = {
   name: string;
@@ -27,13 +41,6 @@ export type SystemCredential = {
   last_observed_at: string;
   last_success_at: string;
   last_failure_at: string;
-};
-
-export type OperatorScope = {
-  all?: boolean;
-  asset?: string;
-  symbol?: string;
-  request_id?: string;
 };
 
 export type SystemSocketReservations = {
@@ -102,18 +109,6 @@ export type CycleDurationSummary = {
   p95_us: number | null;
 };
 
-export type OperatorBinding = {
-  operation_class: string;
-  scope: OperatorScope;
-  idempotency_key: string;
-};
-
-export type OperatorChallenge = {
-  challenge_id: string;
-  expires_at: string;
-  ttl_seconds: number;
-};
-
 export type OperatorResult = {
   request_id: string;
   deduplicated: boolean;
@@ -159,24 +154,6 @@ export async function collectOfficialCalendarNow(key: string): Promise<OfficialC
   );
 }
 
-type OperatorErrorDTO = {
-  code?: string;
-  category?: string;
-  message?: string;
-  resumable?: boolean;
-};
-
-function operatorErrorDTO(value: unknown): OperatorErrorDTO | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  return {
-    code: typeof record.code === "string" ? record.code : undefined,
-    category: typeof record.category === "string" ? record.category : undefined,
-    message: typeof record.message === "string" ? record.message : undefined,
-    resumable: typeof record.resumable === "boolean" ? record.resumable : undefined,
-  };
-}
-
 /**
  * 운영 요청 오류의 화면 문구. 원문 응답·내부 코드(「[code / category]」)·영문 서버 문구는 내지 않는다
  * (SW-P16-F1). 서버가 준 한국어 안내 문장만 그대로 쓰고, 그 밖에는 HTTP 상태로 사용자 문구를 고른다.
@@ -200,9 +177,7 @@ export function formatOperatorError(cause: unknown): string {
     // 화면 쪽에서 만든 한국어 검증 문구(예: 비용 설정 입력 오류)는 그대로 보여 준다.
     return (cause instanceof Error ? koreanMessage(cause.message) : null) ?? "요청을 완료하지 못했습니다.";
   }
-  const nested = operatorErrorDTO(cause.payload?.error);
-  const flattened = operatorErrorDTO(cause.payload);
-  const dto = nested ?? flattened;
+  const dto = extractOperatorErrorDTO(cause.payload);
   const message = koreanMessage(dto?.message) ?? koreanMessage(cause.payload?.message) ?? operatorStatusMessage(cause.statusCode);
   const resumable = dto?.resumable === undefined ? "" : dto.resumable ? " · 재개 가능" : " · 재개 불가";
   return `${message}${resumable}`;

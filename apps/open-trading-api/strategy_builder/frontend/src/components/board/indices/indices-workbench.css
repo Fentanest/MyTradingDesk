@@ -51,7 +51,7 @@
 }
 .indices-ranges { display: flex; flex-wrap: wrap; gap: 4px; }
 .indices-chart-summary { white-space: nowrap; color: var(--ds-ink-muted); }
-.ds-indices-chart-shell.is-expanded { display: flex; flex-direction: column; overflow: auto; }
+.ds-indices-chart-shell.is-expanded { position: fixed; inset: 12px; z-index: 140; display: flex; flex-direction: column; overflow: auto; }
 .ds-indices-chart-shell.is-expanded > .ds-card-head,
 .ds-indices-chart-shell.is-expanded > .ds-indices-secondary-tools { flex-shrink: 0; }
 .ds-indices-chart-shell.is-expanded .ds-indices-workbench-grid { flex: 1; }
@@ -65,6 +65,7 @@
   }
   .ds-indices-chart-shell .indices-chart-column { flex: none; }
   .ds-indices-chart-shell.is-expanded .ds-indices-workbench-grid { flex: none; }
+  .ds-indices-chart-shell.is-expanded { inset: 0; max-height: 100dvh; overflow-y: auto; }
   .ds-indices-chart-shell.is-expanded .indices-plot { flex: none; height: 360px; }
   .ds-indices-chart-shell .ds-indices-toolbar { flex-wrap: wrap; }
   .ds-indices-chart-shell .ds-indices-primary-tools {

@@ -1,6 +1,12 @@
 import type { IntradayCarrier } from "./intraday-http";
 import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket-support";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
+import {
+  hasKeys,
+  isNonEmptyString,
+  isPlainObject,
+  isSha256Hex,
+} from "@/generated/frontend-shared/utils/runtime-guards";
 /** U11 strict reader for the server's KR day, slots and evidence. Old recent-N
  * replies cannot be promoted by a browser date filter or a guessed timetable.
  * Epochs and coverage must also agree with that server day and its slots;
@@ -40,13 +46,13 @@ export type TodayMinuteResponse = IntradayCarrier & {
   aftermarket_support: AftermarketSupport | null;
 };
 type Obj = Record<string, unknown>;
-function obj(v: unknown): v is Obj { return v !== null && typeof v === "object" && !Array.isArray(v); }
+const obj = isPlainObject;
 function integer(v: unknown): v is number { return typeof v === "number" && Number.isSafeInteger(v); }
 function text(v: unknown): v is string { return typeof v === "string"; }
-function nonempty(v: unknown): v is string { return text(v) && v.length > 0; }
+const nonempty = isNonEmptyString;
 function en(v: unknown, ...values: unknown[]) { return values.includes(v); }
-function fields(v: Obj, names: string[]) { return names.every((k) => Object.hasOwn(v,k)); }
-function hash(v: unknown) { return text(v) && /^[a-f0-9]{64}$/.test(v); }
+const fields = (v: Obj, names: string[]) => hasKeys(v, names);
+const hash = (v: unknown) => isSha256Hex(v);
 function utc(v: unknown): v is string { return text(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(v) && Number.isFinite(Date.parse(v)); }
 function acquiredAt(v: unknown): v is string { return text(v) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(v) && Number.isFinite(Date.parse(v)); }
 function slot(v: unknown): v is TodaySlot {

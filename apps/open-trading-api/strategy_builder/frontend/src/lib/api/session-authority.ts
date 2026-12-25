@@ -10,6 +10,7 @@
  * session may hash lexicographically below the previous one.
  */
 import { apiGet } from "./client";
+import { isSafeNonNegInt, isSha256Hex } from "@/generated/frontend-shared/utils/runtime-guards";
 
 export type MarketCode = "kr" | "us";
 export type KrExchange = "KRX" | "NXT" | "UN";
@@ -107,8 +108,8 @@ function decodeAuthorityShape(
   const v = value as Record<string, unknown>;
   const { market, exchange } = normalizeExpectation(expected);
   if (!(exchange in ACTIVE_BY_EXCHANGE)) return null;
-  const integer = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
-  const hash = (x: unknown) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x);
+  const integer = isSafeNonNegInt;
+  const hash = (x: unknown) => isSha256Hex(x);
   if (v.schema_version !== 1 || v.market !== market || v.exchange !== exchange ||
       typeof v.reason !== "string" || !v.reason ||
       !integer(v.as_of) || !integer(v.valid_until) || v.valid_until <= v.as_of || v.valid_until - v.as_of > 30) return null;

@@ -16,6 +16,7 @@
  */
 
 import { DeskInvestorRest } from "./DeskInvestorRest";
+import { formatYmdDash } from "@/lib/markets/shared/desk-format";
 import { useMemo, useState } from "react";
 import {
   categoricalColor,
@@ -394,7 +395,7 @@ export function DeskFlowPanel({
         <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>장중 기관 잠정 집계</span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-            {data.institutionEstimate.asOf.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3")} 기준 · 장중 가집계이며 기관계에 투자신탁·사모펀드·기금이 합산된다
+            {formatYmdDash(data.institutionEstimate.asOf, "")} 기준 · 장중 가집계이며 기관계에 투자신탁·사모펀드·기금이 합산된다
           </span>
         </div>
         <div className="ds-table-scroll">

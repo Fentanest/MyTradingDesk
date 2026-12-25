@@ -7,7 +7,7 @@
  * 마지막 unavailable 응답과 사유는 그대로 화면에 전달한다.
  */
 
-import { abortError, onAbort as onAbortSignal } from "@/lib/abort-signal";
+import { abortableSleep } from "@/lib/abort-signal";
 
 
 type FundamentalsAwareEnvelope = {
@@ -23,16 +23,7 @@ type RetryOptions = {
 };
 
 async function waitForBackoff(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) throw abortError();
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, delayMs);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(abortError());
-    };
-    const detach = onAbortSignal(signal, onAbort);
-    if (signal) setTimeout(detach, delayMs);
-  });
+  await abortableSleep(delayMs, signal);
 }
 
 export async function retryUnavailableFundamentals<T extends FundamentalsAwareEnvelope>(
