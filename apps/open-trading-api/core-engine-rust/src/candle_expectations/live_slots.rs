@@ -90,7 +90,8 @@ pub(crate) fn effective_execution_windows(
         .into_iter()
         .filter(|w| w.emission != "None")
         .map(|w| {
-            let start = local_epoch(date, w.start, zone)?;
+            let start = local_epoch(date, w.start, zone)
+                .context("ambiguous_or_nonexistent_boundary")?;
             Ok(ExecutionWindow {
                 venue: entry.venue.clone(),
                 window_ref: w.code,
@@ -98,7 +99,8 @@ pub(crate) fn effective_execution_windows(
                 end_ts: if w.emission == "SinglePrintAtBoundary" {
                     start
                 } else {
-                    local_epoch(date, w.end, zone)?
+                    local_epoch(date, w.end, zone)
+                    .context("ambiguous_or_nonexistent_boundary")?
                 },
                 emission: w.emission,
             })

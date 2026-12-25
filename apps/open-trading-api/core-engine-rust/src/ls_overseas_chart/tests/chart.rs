@@ -1625,7 +1625,7 @@
         let retry_ts = chrono::Utc::now().timestamp() + 37;
         let mut data = fetch_with(vec![]);
         data.prov.current_bar_state = "not_expected".into();
-        data.prov.retry_at = rfc3339_epoch(retry_ts);
+        data.prov.retry_at = crate::util::epoch_to_rfc3339(retry_ts);
         store_cache(
             "not-expected",
             Arc::new(data),
@@ -1659,7 +1659,7 @@
         let mut data = fetch_with(vec![bar("20260903", "160000")]);
         data.prov.current_bar_state = "present".into();
         data.prov.current_bar_finality = "forming".into();
-        data.prov.retry_at = rfc3339_epoch(retry);
+        data.prov.retry_at = crate::util::epoch_to_rfc3339(retry);
         data.prov.authority_boundary_retry = true;
         store_cache("forming-close", Arc::new(data), DAILY_TTL, DAILY_STALE);
         let limit =
@@ -1884,7 +1884,7 @@
         let cap = now + 2 * 3600;
         let mut result = fetch_with(Vec::new());
         result.prov.current_bar_state = "present".into();
-        result.prov.retry_at = rfc3339_epoch(now + DAILY_TTL.as_secs() as i64);
+        result.prov.retry_at = crate::util::epoch_to_rfc3339(now + DAILY_TTL.as_secs() as i64);
         result.prov.authority_boundary_retry = false;
         result.prov.storage_settlement_cap = Some(cap);
         store_cache("storage-bound", Arc::new(result), DAILY_TTL, DAILY_STALE);

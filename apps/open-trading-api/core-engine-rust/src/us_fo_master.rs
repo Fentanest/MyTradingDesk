@@ -115,7 +115,7 @@ fn existing_count(path: &Path) -> Option<usize> {
 }
 
 fn ls_client() -> Option<crate::ls_rest::LsAuth> {
-    crate::ls_rest::LsAuth::from_env(reqwest::Client::new())
+    crate::ls_rest::LsAuth::from_env(crate::net_egress::ipv4_client_builder().build().expect("reqwest client"))
 }
 
 pub async fn refresh_if_due(data_root: &str, force: bool) -> Result<usize> {

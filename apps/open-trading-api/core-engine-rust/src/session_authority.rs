@@ -21,7 +21,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use chrono_tz::{America::New_York, Asia::Seoul};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -85,9 +85,9 @@ impl Authority {
 }
 
 #[derive(Clone)]
-struct AuthorityState {
-    root: String,
-    clock: fn() -> i64,
+pub(crate) struct AuthorityState {
+    pub(crate) root: String,
+    pub(crate) clock: fn() -> i64,
 }
 
 #[derive(Deserialize)]
@@ -104,8 +104,24 @@ fn routes_with_clock<S: Clone + Send + Sync + 'static>(
     root: String,
     clock: fn() -> i64,
 ) -> Router<S> {
+    authority_routes_with_clock("/api/session-authority", root, clock, handler)
+}
+
+/// Shared Axum wiring for every session-authority route: one state shape and
+/// the same clock-injection seam. Callers supply only path and handler.
+pub(crate) fn authority_routes_with_clock<S, H, T>(
+    path: &'static str,
+    root: String,
+    clock: fn() -> i64,
+    handler: H,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    H: axum::handler::Handler<T, AuthorityState> + Clone + Send + Sync + 'static,
+    T: 'static,
+{
     Router::new()
-        .route("/api/session-authority", get(handler))
+        .route(path, get(handler))
         .with_state(AuthorityState { root, clock })
 }
 
@@ -170,19 +186,6 @@ pub(crate) struct Window {
     pub(crate) code: String,
     pub(crate) start: i64,
     pub(crate) end: i64,
-}
-
-pub(crate) fn local_epoch(date: NaiveDate, seconds: i64) -> Result<i64> {
-    let local = date
-        .and_hms_opt(0, 0, 0)
-        .context("date")?
-        .checked_add_signed(Duration::seconds(seconds))
-        .context("boundary_overflow")?;
-    Ok(New_York
-        .from_local_datetime(&local)
-        .single()
-        .context("ambiguous_or_nonexistent_boundary")?
-        .timestamp())
 }
 
 pub(crate) fn session(code: &str) -> Result<&str> {
@@ -282,7 +285,7 @@ fn evaluate_us_with_snapshot(
         .get("us")
         .and_then(|v| v.iter().find(|w| w.code == "daytime_previous"))
     {
-        if let Ok(boundary) = local_epoch(date, d.start + 86400) {
+        if let Some(boundary) = crate::util::local_epoch(date, d.start + 86400, New_York) {
             if boundary > at {
                 answer.valid_until = answer.valid_until.min(boundary);
             }

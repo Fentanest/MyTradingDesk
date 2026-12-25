@@ -220,11 +220,6 @@ pub(super) fn runtime_state_transition_messages(
     messages
 }
 
-fn is_intraday_timeframe(value: &str) -> bool {
-    let trimmed = value.trim().to_ascii_lowercase();
-    trimmed.ends_with('m') && !trimmed.ends_with("mo")
-}
-
 fn runtime_indicator_params(
     config: &WatchBotJobConfig,
     aliases: &[&str],
@@ -291,7 +286,7 @@ pub(super) fn refresh_runtime_context(
         sync_builtin_state_from_price(row, Some(price));
     }
 
-    if is_intraday_timeframe(&config.signal_timeframe) {
+    if crate::indicator_context::is_intraday_timeframe(&config.signal_timeframe) {
         let params = runtime_indicator_params(
             config,
             &["opening_band", "opening_range"],

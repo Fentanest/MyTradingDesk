@@ -12,7 +12,6 @@ use axum::{
     extract::{Query, State},
     http::{header, StatusCode},
     response::IntoResponse,
-    routing::get,
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -20,13 +19,8 @@ use chrono_tz::America::New_York;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub(crate) use crate::session_authority::Authority;
+pub(crate) use crate::session_authority::{Authority, AuthorityState};
 
-#[derive(Clone)]
-struct AuthorityState {
-    root: String,
-    clock: fn() -> i64,
-}
 #[derive(Deserialize)]
 struct AuthorityQuery {
     exchange: String,
@@ -38,9 +32,12 @@ fn routes_with_clock<S: Clone + Send + Sync + 'static>(
     root: String,
     clock: fn() -> i64,
 ) -> Router<S> {
-    Router::new()
-        .route("/api/overseas/session-authority", get(handler))
-        .with_state(AuthorityState { root, clock })
+    session_authority::authority_routes_with_clock(
+        "/api/overseas/session-authority",
+        root,
+        clock,
+        handler,
+    )
 }
 async fn handler(
     State(state): State<AuthorityState>,
@@ -152,8 +149,10 @@ pub(crate) fn desk_context(
                 let mut joined: Vec<session_authority::Window> = Vec::new();
                 for w in declarations {
                     let code = session_authority::session(&w.code)?;
-                    let start = session_authority::local_epoch(date, w.start)?;
-                    let end = session_authority::local_epoch(date, w.end)?;
+                    let start = crate::util::local_epoch(date, w.start, New_York)
+                        .context("ambiguous_or_nonexistent_boundary")?;
+                    let end = crate::util::local_epoch(date, w.end, New_York)
+                        .context("ambiguous_or_nonexistent_boundary")?;
                     if let Some(last) = joined.last_mut() {
                         if last.code == code && last.end == start { last.end = end; continue; }
                     }

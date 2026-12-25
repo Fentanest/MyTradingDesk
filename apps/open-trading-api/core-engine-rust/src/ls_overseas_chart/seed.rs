@@ -66,7 +66,7 @@ pub(super) fn preserve_regular_daily_seed(
         regular_daily_seed_key(exchcd, symbol),
         StoredRegularDailySeed {
             trading_date: seed.trading_date.clone(),
-            captured_at: rfc3339_epoch(captured_at),
+            captured_at: crate::util::epoch_to_rfc3339(captured_at),
             ts: seed.ts,
             open: seed.open,
             high: seed.high,

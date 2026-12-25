@@ -68,6 +68,35 @@ mod observation_inputs;
 mod order_outcome;
 mod order_candle_guard;
 
+/// Shared abort-on-drop handle for background quote/fill source tasks.
+pub(super) struct SourceTask {
+    pub(super) signature: String,
+    handle: JoinHandle<()>,
+}
+
+impl SourceTask {
+    pub(super) fn new(
+        signature: String,
+        future: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Self {
+        Self {
+            signature,
+            handle: tokio::spawn(future),
+        }
+    }
+}
+
+impl Drop for SourceTask {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+/// Shared refresh cadence helper for background source tasks.
+pub(super) fn source_refresh_interval(seconds: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(seconds)
+}
+
 /// Test clock shared with the history cache (`TEST_CANDLE_NOW` scope, else `Utc::now()`).
 #[cfg(test)]
 pub(crate) fn test_candle_clock() -> chrono::DateTime<chrono::Utc> {

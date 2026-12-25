@@ -24,8 +24,9 @@ pub use calendar::{
 pub use periods::{DateRange, FormingReason, PeriodKey, PeriodOutcome, PeriodState, Timeframe};
 
 use crate::calendar_contract::{clock_seconds, hash, Contract, Window};
+pub(crate) use crate::util::local_epoch;
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::{America::New_York, Asia::Seoul, Tz};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -308,8 +309,10 @@ impl<C: Calendar> ExpectationEngine<C> {
                 if d.merge_target.is_some() {
                     continue;
                 }
-                let start = local_epoch(trading_date, w.start, session.zone())?;
-                let end = local_epoch(trading_date, w.end, session.zone())?;
+                let start = local_epoch(trading_date, w.start, session.zone())
+                    .context("ambiguous_or_nonexistent_boundary")?;
+                let end = local_epoch(trading_date, w.end, session.zone())
+                    .context("ambiguous_or_nonexistent_boundary")?;
                 let provenance = SlotProvenance {
                     venue: entry.venue.clone(),
                     window_ref: d
@@ -378,7 +381,8 @@ impl<C: Calendar> ExpectationEngine<C> {
                 if print.start != continuous.start {
                     bail!("contract_error: effective merge boundaries differ");
                 }
-                let print_ts = local_epoch(trading_date, print.start, session.zone())?;
+                let print_ts = local_epoch(trading_date, print.start, session.zone())
+                    .context("ambiguous_or_nonexistent_boundary")?;
                 let ts = session.minute_bucket_start(print_ts, minutes);
                 if let Some(acc) = axis_labels.get_mut(&ts) {
                     acc.provenance.push(SlotProvenance {
@@ -415,7 +419,8 @@ impl<C: Calendar> ExpectationEngine<C> {
                     if let Some(print) = windows.iter().find(|p| {
                         p.emission == "SinglePrintAtBoundary" && clock_label(p.start) == *label
                     }) {
-                        let print_ts = local_epoch(trading_date, print.start, session.zone())?;
+                        let print_ts = local_epoch(trading_date, print.start, session.zone())
+                    .context("ambiguous_or_nonexistent_boundary")?;
                         let ts = session.minute_bucket_start(print_ts, minutes);
                         if let Some(acc) = axis_labels.get_mut(&ts) {
                             provenance.provider = Some(provider.clone());
@@ -469,11 +474,13 @@ pub(crate) fn declared_session_windows(session: &str, date: NaiveDate) -> Result
     for axis in axes {
         for window in contract.axes.get(*axis).context("unknown window axis")?
             .iter().filter(|w| w.emission != "None" && session.window_matches(&w.code)) {
-            let start_ts = local_epoch(date, window.start, session.zone())?;
+            let start_ts = local_epoch(date, window.start, session.zone())
+                .context("ambiguous_or_nonexistent_boundary")?;
             out.push(ExecutionWindow {
                 venue: (*axis).into(), window_ref: window.code.clone(), start_ts,
                 end_ts: if window.emission == "SinglePrintAtBoundary" { start_ts }
-                    else { local_epoch(date, window.end, session.zone())? },
+                    else { local_epoch(date, window.end, session.zone())
+                        .context("ambiguous_or_nonexistent_boundary")? },
                 emission: window.emission.clone(),
             });
         }
@@ -496,18 +503,6 @@ fn minute_step(interval: &str) -> Result<i64> {
             bail!("contract_error: expected_slots accepts 1m/3m/5m/10m/15m/30m/60m/120m/240m only")
         }
     }
-}
-fn local_epoch(date: NaiveDate, seconds: i64, zone: Tz) -> Result<i64> {
-    let wall = date
-        .and_hms_opt(0, 0, 0)
-        .context("date midnight")?
-        .checked_add_signed(Duration::seconds(seconds))
-        .context("date overflow")?;
-    Ok(zone
-        .from_local_datetime(&wall)
-        .single()
-        .context("ambiguous_or_nonexistent_boundary")?
-        .timestamp())
 }
 fn clock_label(seconds: i64) -> String {
     let s = seconds.rem_euclid(86400);

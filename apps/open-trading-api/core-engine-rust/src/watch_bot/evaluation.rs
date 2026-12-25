@@ -4654,18 +4654,11 @@ fn extract_broker_order_id(payload: &serde_json::Value) -> Option<String> {
     super::order_outcome::accepted_order_id(payload)
 }
 
-pub(super) fn extract_broker_org_no(payload: &serde_json::Value) -> Option<String> {
-    let paths = [
-        &["data", "org_no"][..],
-        &["output", "KRX_FWDG_ORD_ORGNO"][..],
-        &["output", "krx_fwdg_ord_orgno"][..],
-        &["kis", "output", "KRX_FWDG_ORD_ORGNO"][..],
-        &["kis", "output", "krx_fwdg_ord_orgno"][..],
-    ];
-    paths.into_iter().find_map(|path| {
+fn extract_broker_field(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|path| {
         let value = path
-            .iter()
-            .try_fold(payload, |value, key| value.get(*key))?;
+            .split('/')
+            .try_fold(payload, |value, key| value.get(key))?;
         value
             .as_str()
             .map(str::trim)
@@ -4674,22 +4667,28 @@ pub(super) fn extract_broker_org_no(payload: &serde_json::Value) -> Option<Strin
     })
 }
 
+pub(super) fn extract_broker_org_no(payload: &serde_json::Value) -> Option<String> {
+    extract_broker_field(
+        payload,
+        &[
+            "data/org_no",
+            "output/KRX_FWDG_ORD_ORGNO",
+            "output/krx_fwdg_ord_orgno",
+            "kis/output/KRX_FWDG_ORD_ORGNO",
+            "kis/output/krx_fwdg_ord_orgno",
+        ],
+    )
+}
+
 pub(super) fn extract_broker_ord_dvsn(payload: &serde_json::Value) -> Option<String> {
-    let paths = [
-        &["data", "ord_dvsn"][..],
-        &["kis", "output", "ORD_DVSN"][..],
-        &["kis", "output", "ord_dvsn"][..],
-    ];
-    paths.into_iter().find_map(|path| {
-        let value = path
-            .iter()
-            .try_fold(payload, |value, key| value.get(*key))?;
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    })
+    extract_broker_field(
+        payload,
+        &[
+            "data/ord_dvsn",
+            "kis/output/ORD_DVSN",
+            "kis/output/ord_dvsn",
+        ],
+    )
 }
 
 pub(super) fn extract_broker_venue(payload: &serde_json::Value) -> Option<String> {

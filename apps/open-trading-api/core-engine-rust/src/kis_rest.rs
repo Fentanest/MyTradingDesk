@@ -11,6 +11,7 @@
 //! The required JSON `mode` fields remain as `_mode` compatibility inputs: deleting
 //! them would silently loosen deserialization even though routing reads mode earlier.
 
+use crate::util::default_dvsn;
 use std::{collections::HashMap, sync::OnceLock};
 
 use anyhow::{Context, Result};
@@ -101,10 +102,6 @@ pub struct OrderRequest {
     /// 맞는 거래소를 채운다. 빈 문자열이면 KRX로 보낸다(하위호환·기본).
     #[serde(default = "default_excg_id")]
     pub excg_id: String,
-}
-
-fn default_dvsn() -> String {
-    "00".to_string()
 }
 
 fn default_excg_id() -> String {
@@ -877,7 +874,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync> =
             Arc::new(move || now);
-        let client = reqwest::Client::builder()
+        let client = crate::net_egress::ipv4_client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(2))
@@ -1099,7 +1096,7 @@ pub(crate) fn loopback_order_transport(
             && url.path() == "/",
         "loopback fixture only"
     );
-    let client = reqwest::Client::builder()
+    let client = crate::net_egress::ipv4_client_builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(2))
         .redirect(reqwest::redirect::Policy::none())

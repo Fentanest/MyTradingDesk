@@ -168,7 +168,7 @@ impl WatchBotManager {
                             .as_ref()
                             .is_none_or(|source| source.signature != spec.signature);
                         if changed {
-                            quote_source = Some(super::quote_runtime::QuoteSourceTask::spawn(
+                            quote_source = Some(super::quote_runtime::spawn_quote_source(
                                 self.clone(),
                                 state.clone(),
                                 user_id.clone(),
@@ -203,7 +203,7 @@ impl WatchBotManager {
                             .as_ref()
                             .is_none_or(|source| source.signature != spec.signature);
                         if changed {
-                            fill_source = Some(super::fill_runtime::FillSourceTask::spawn(
+                            fill_source = Some(super::fill_runtime::spawn_fill_source(
                                 self.clone(),
                                 state.clone(),
                                 user_id.clone(),

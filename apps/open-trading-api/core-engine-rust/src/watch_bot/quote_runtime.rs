@@ -37,46 +37,34 @@ pub(super) struct QuoteSourceSpec {
     continuity: bool,
 }
 
-pub(super) struct QuoteSourceTask {
-    pub(super) signature: String,
-    handle: JoinHandle<()>,
-}
+pub(super) type QuoteSourceTask = super::SourceTask;
 
-impl QuoteSourceTask {
-    pub(super) fn spawn(
-        manager: WatchBotManager,
-        state: Arc<EngineState>,
-        user_id: String,
-        mode: String,
-        workspace_kind: String,
-        job_id: String,
-        spec: QuoteSourceSpec,
-    ) -> Self {
-        let signature = spec.signature.clone();
-        let handle = tokio::spawn(async move {
-            run_quote_source_supervisor(
-                manager,
-                state,
-                user_id,
-                mode,
-                workspace_kind,
-                job_id,
-                spec,
-            )
-            .await;
-        });
-        Self { signature, handle }
-    }
-}
-
-impl Drop for QuoteSourceTask {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
+pub(super) fn spawn_quote_source(
+    manager: WatchBotManager,
+    state: Arc<EngineState>,
+    user_id: String,
+    mode: String,
+    workspace_kind: String,
+    job_id: String,
+    spec: QuoteSourceSpec,
+) -> QuoteSourceTask {
+    let signature = spec.signature.clone();
+    super::SourceTask::new(signature, async move {
+        run_quote_source_supervisor(
+            manager,
+            state,
+            user_id,
+            mode,
+            workspace_kind,
+            job_id,
+            spec,
+        )
+        .await;
+    })
 }
 
 pub(super) fn source_refresh_interval() -> std::time::Duration {
-    std::time::Duration::from_secs(QUOTE_SOURCE_REFRESH_SECONDS)
+    super::source_refresh_interval(QUOTE_SOURCE_REFRESH_SECONDS)
 }
 
 pub(super) fn uses_minute_wakeups(config: &WatchBotJobConfig, runtime: &ResolvedJobRuntime) -> bool {

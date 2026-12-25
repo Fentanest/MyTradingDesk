@@ -16,16 +16,7 @@ pub(crate) struct MinuteCoordinate {
     pub session: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-struct Sink {
-    provider: String,
-    market: String,
-    listing_exchange: String,
-    symbol: String,
-    feed_axis: String,
-    tr: String,
-    channel: String,
-}
+use crate::n16_writer_receipt_adapter::EvidenceSink as Sink;
 
 impl MinuteCoordinate {
     fn owns(&self, sink: &Sink) -> bool {

@@ -16,6 +16,7 @@
 //!   POST /api/orders/cancel
 //!   POST /api/symbols/collect          — refresh the LS t8436 domestic master
 
+use crate::util::default_signal_timeframe;
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
@@ -101,7 +102,6 @@ mod state;
 mod test_temp;
 #[cfg(test)]
 mod test_latency;
-#[cfg(test)]
 mod test_chart_clock;
 mod strategy;
 mod strategy_build;
@@ -237,7 +237,7 @@ async fn engine_main() -> i32 {
                 if let Err(error) = master::refresh_kis_elw(&state.http, &elw_path).await {
                     tracing::warn!("KIS ELW master refresh: {error}");
                 }
-                if crate::ls_rest::LsAuth::from_env(reqwest::Client::new()).is_some() {
+                if crate::ls_rest::LsAuth::from_env(crate::net_egress::ipv4_client_builder().build().expect("reqwest client")).is_some() {
                     if let Err(error) = crate::us_master::fo::refresh_if_due(&state.data_root, false).await {
                         tracing::warn!("LS overseas FO master refresh: {error}");
                     }
@@ -734,10 +734,6 @@ fn preview_unsupported_reason(runtime: &ResolvedExecuteRuntime) -> Option<String
         }
         ResolvedExecuteRuntime::Legacy { .. } => None,
     }
-}
-
-fn default_signal_timeframe() -> String {
-    "1d".to_string()
 }
 
 /// Max concrete symbols a single strategy preview evaluates. A watch-bot job can

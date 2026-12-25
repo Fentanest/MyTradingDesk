@@ -99,6 +99,72 @@ fn watch_bot_workspace_kind(query: &WatchBotQuery) -> String {
     }
 }
 
+trait WatchBotCommandScope {
+    fn scope_mut(&mut self) -> (&mut String, &mut String, &mut String);
+    fn scope(&self) -> (&str, &str, &str);
+}
+
+impl WatchBotCommandScope for watch_bot::JobActionRequest {
+    fn scope_mut(&mut self) -> (&mut String, &mut String, &mut String) {
+        (&mut self.user_id, &mut self.mode, &mut self.workspace_kind)
+    }
+    fn scope(&self) -> (&str, &str, &str) {
+        (&self.user_id, &self.mode, &self.workspace_kind)
+    }
+}
+
+impl WatchBotCommandScope for watch_bot::ApprovalPolicyAdmissionRequest {
+    fn scope_mut(&mut self) -> (&mut String, &mut String, &mut String) {
+        (&mut self.user_id, &mut self.mode, &mut self.workspace_kind)
+    }
+    fn scope(&self) -> (&str, &str, &str) {
+        (&self.user_id, &self.mode, &self.workspace_kind)
+    }
+}
+
+impl WatchBotCommandScope for watch_bot::KillSwitchRequest {
+    fn scope_mut(&mut self) -> (&mut String, &mut String, &mut String) {
+        (&mut self.user_id, &mut self.mode, &mut self.workspace_kind)
+    }
+    fn scope(&self) -> (&str, &str, &str) {
+        (&self.user_id, &self.mode, &self.workspace_kind)
+    }
+}
+
+/// Normalize command scope defaults and wrap the watch-bot call in the shared
+/// `{status, data}` / `{status, message}` response envelope.
+async fn run_job_action<T, F, Fut>(
+    mut request: T,
+    default_workspace_kind: &str,
+    require_workspace: bool,
+    action: F,
+) -> Json<Value>
+where
+    T: WatchBotCommandScope,
+    F: FnOnce(T) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    {
+        let (user_id, mode, workspace_kind) = request.scope_mut();
+        if user_id.trim().is_empty() {
+            *user_id = "default".to_string();
+        }
+        if mode.trim().is_empty() {
+            *mode = "prod".to_string();
+        }
+        if workspace_kind.trim().is_empty() {
+            *workspace_kind = default_workspace_kind.to_string();
+        }
+    }
+    if require_workspace && crate::live_orders::require_workspace(request.scope().2).is_err() {
+        return Json(crate::live_orders::error_json());
+    }
+    match action(request).await {
+        Ok(data) => Json(json!({"status": "success", "data": data})),
+        Err(message) => Json(json!({"status": "error", "message": message})),
+    }
+}
+
 pub(crate) async fn auto_trading_dashboard(
     State(state): State<Arc<EngineState>>,
     Query(query): Query<WatchBotQuery>,
@@ -220,103 +286,70 @@ pub(crate) async fn auto_trading_delete_job(
 pub(crate) async fn auto_trading_start_job(
     State(state): State<Arc<EngineState>>,
     Path(job_id): Path<String>,
-    Json(mut request): Json<watch_bot::JobActionRequest>,
+    Json(request): Json<watch_bot::JobActionRequest>,
 ) -> Json<Value> {
-    if request.user_id.trim().is_empty() {
-        request.user_id = "default".to_string();
-    }
-    if request.mode.trim().is_empty() {
-        request.mode = "prod".to_string();
-    }
-    if request.workspace_kind.trim().is_empty() {
-        request.workspace_kind = "dry-run".to_string();
-    }
-    if crate::live_orders::require_workspace(&request.workspace_kind).is_err() {
-        return Json(crate::live_orders::error_json());
-    }
-    match state
-        .watch_bot
-        .start_job(
-            state.clone(),
-            &request.user_id,
-            &request.mode,
-            &request.workspace_kind,
-            &job_id,
-            request.live_confirmed,
-            &request.execution_provider,
-            &request.execution_profile,
-        )
-        .await
-    {
-        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
-        Err(message) => Json(json!({"status": "error", "message": message})),
-    }
+    run_job_action(request, "dry-run", true, move |request| async move {
+        state
+            .watch_bot
+            .start_job(
+                state.clone(),
+                &request.user_id,
+                &request.mode,
+                &request.workspace_kind,
+                &job_id,
+                request.live_confirmed,
+                &request.execution_provider,
+                &request.execution_profile,
+            )
+            .await
+            .map(|job| public_json(&job))
+    })
+    .await
 }
 
 pub(crate) async fn auto_trading_stop_job(
     State(state): State<Arc<EngineState>>,
     Path(job_id): Path<String>,
-    Json(mut request): Json<watch_bot::JobActionRequest>,
+    Json(request): Json<watch_bot::JobActionRequest>,
 ) -> Json<Value> {
-    if request.user_id.trim().is_empty() {
-        request.user_id = "default".to_string();
-    }
-    if request.mode.trim().is_empty() {
-        request.mode = "prod".to_string();
-    }
-    if request.workspace_kind.trim().is_empty() {
-        request.workspace_kind = "dry-run".to_string();
-    }
-    match state
-        .watch_bot
-        .stop_job_with_state(
-            state.clone(),
-            &request.user_id,
-            &request.mode,
-            &request.workspace_kind,
-            &job_id,
-        )
-        .await
-    {
-        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
-        Err(message) => Json(json!({"status": "error", "message": message})),
-    }
+    run_job_action(request, "dry-run", false, move |request| async move {
+        state
+            .watch_bot
+            .stop_job_with_state(
+                state.clone(),
+                &request.user_id,
+                &request.mode,
+                &request.workspace_kind,
+                &job_id,
+            )
+            .await
+            .map(|job| public_json(&job))
+    })
+    .await
 }
 
 pub(crate) async fn auto_trading_run_job_now(
     State(state): State<Arc<EngineState>>,
     Path(job_id): Path<String>,
-    Json(mut request): Json<watch_bot::JobActionRequest>,
+    Json(request): Json<watch_bot::JobActionRequest>,
 ) -> Json<Value> {
-    if request.user_id.trim().is_empty() {
-        request.user_id = "default".to_string();
-    }
-    if request.mode.trim().is_empty() {
-        request.mode = "prod".to_string();
-    }
-    if request.workspace_kind.trim().is_empty() {
-        request.workspace_kind = "dry-run".to_string();
-    }
-    if crate::live_orders::require_workspace(&request.workspace_kind).is_err() {
-        return Json(crate::live_orders::error_json());
-    }
-    match state
-        .watch_bot
-        .run_job_now(
-            state.clone(),
-            &request.user_id,
-            &request.mode,
-            &request.workspace_kind,
-            &job_id,
-            request.live_confirmed,
-            &request.execution_provider,
-            &request.execution_profile,
-        )
-        .await
-    {
-        Ok(job) => Json(json!({"status": "success", "data": public_json(&job)})),
-        Err(message) => Json(json!({"status": "error", "message": message})),
-    }
+    run_job_action(request, "dry-run", true, move |request| async move {
+        state
+            .watch_bot
+            .run_job_now(
+                state.clone(),
+                &request.user_id,
+                &request.mode,
+                &request.workspace_kind,
+                &job_id,
+                request.live_confirmed,
+                &request.execution_provider,
+                &request.execution_profile,
+            )
+            .await
+            .map(|job| public_json(&job))
+    })
+    .await
 }
 
 pub(crate) async fn auto_trading_stock_detail(
@@ -450,32 +483,23 @@ pub(crate) async fn auto_trading_decide_approval(
 pub(crate) async fn auto_trading_admit_approval_policy(
     State(state): State<Arc<EngineState>>,
     Path(job_id): Path<String>,
-    Json(mut request): Json<watch_bot::ApprovalPolicyAdmissionRequest>,
+    Json(request): Json<watch_bot::ApprovalPolicyAdmissionRequest>,
 ) -> Json<Value> {
-    if request.user_id.trim().is_empty() {
-        request.user_id = "default".to_string();
-    }
-    if request.mode.trim().is_empty() {
-        request.mode = "prod".to_string();
-    }
-    if request.workspace_kind.trim().is_empty() {
-        request.workspace_kind = "live-order".to_string();
-    }
-    match state
-        .watch_bot
-        .admit_legacy_approval_policy(
-            state.clone(),
-            &request.user_id,
-            &request.mode,
-            &request.workspace_kind,
-            &job_id,
-            &request.approval_mode,
-        )
-        .await
-    {
-        Ok(summary) => Json(json!({"status": "success", "data": summary})),
-        Err(message) => Json(json!({"status": "error", "message": message})),
-    }
+    run_job_action(request, "live-order", false, move |request| async move {
+        state
+            .watch_bot
+            .admit_legacy_approval_policy(
+                state.clone(),
+                &request.user_id,
+                &request.mode,
+                &request.workspace_kind,
+                &job_id,
+                &request.approval_mode,
+            )
+            .await
+            .map(|summary| serde_json::to_value(summary).unwrap_or(Value::Null))
+    })
+    .await
 }
 
 pub(crate) async fn auto_trading_admit_ownership(
@@ -560,31 +584,22 @@ pub(crate) fn public_json<T: serde::Serialize>(value: &T) -> Value {
 
 pub(crate) async fn auto_trading_set_kill_switch(
     State(state): State<Arc<EngineState>>,
-    Json(mut request): Json<watch_bot::KillSwitchRequest>,
+    Json(request): Json<watch_bot::KillSwitchRequest>,
 ) -> Json<Value> {
-    if request.user_id.trim().is_empty() {
-        request.user_id = "default".to_string();
-    }
-    if request.mode.trim().is_empty() {
-        request.mode = "prod".to_string();
-    }
-    if request.workspace_kind.trim().is_empty() {
-        request.workspace_kind = "dry-run".to_string();
-    }
-    match state
-        .watch_bot
-        .set_kill_switch(
-            state.clone(),
-            &request.user_id,
-            &request.mode,
-            &request.workspace_kind,
-            request.enabled,
-        )
-        .await
-    {
-        Ok(workspace) => Json(json!({"status": "success", "data": public_json(&workspace)})),
-        Err(message) => Json(json!({"status": "error", "message": message})),
-    }
+    run_job_action(request, "dry-run", false, move |request| async move {
+        state
+            .watch_bot
+            .set_kill_switch(
+                state.clone(),
+                &request.user_id,
+                &request.mode,
+                &request.workspace_kind,
+                request.enabled,
+            )
+            .await
+            .map(|workspace| public_json(&workspace))
+    })
+    .await
 }
 
 pub(crate) async fn auto_trading_settings(

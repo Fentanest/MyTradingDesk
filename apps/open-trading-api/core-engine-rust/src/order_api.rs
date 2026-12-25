@@ -3,6 +3,7 @@
 //! Extracted from `main.rs`. Credentials/account are resolved internally via
 //! the shared `credentials_for_request` helper (kept in `main.rs`).
 
+use crate::util::default_dvsn;
 use std::sync::Arc;
 
 use axum::{extract::State, Json};
@@ -50,10 +51,6 @@ pub(crate) struct UiOrderRequest {
     /// 세션 라우터가 시각에 맞춰 자동 선택(정규=KRX, KRX 마감·NXT 개장 시 NXT).
     #[serde(default, alias = "exchange", alias = "market")]
     venue: Option<String>,
-}
-
-fn default_dvsn() -> String {
-    "00".to_string()
 }
 
 // N6 preview shares the existing KIS resolver without obtaining credentials or
