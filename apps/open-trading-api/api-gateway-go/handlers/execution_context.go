@@ -35,28 +35,10 @@ func portfolioReadKISContext(ctx context.Context) context.Context {
 	return authpkg.WithKISOrigin(ctx, "portfolio_read")
 }
 
-// requestedTradeMode는 RejectLegacyTradeMode를 통과한 요청만 받는다. 거래
-// 모드는 prod 하나이며 명시 여부와 무관하게 다른 세션 상태로 대체하지 않는다.
-func requestedTradeMode(c *fiber.Ctx) (string, bool) {
-	return "prod", true
-}
-
 // normalizeTradeMode는 내부 값에도 prod만 승인한다. paper/vps를 prod로
 // 바꾸는 호환 동작은 비실전 의도가 실계좌로 향하게 하므로 금지한다.
 func normalizeTradeMode(value string) string {
 	return profilex.Normalize(value)
-}
-
-// RejectLegacyTradeMode rejects the retired broker mock-account selector before
-// any handler can obtain a KIS token. Watch-bot dry-run uses execution_profile
-// and workspace_kind instead, so it remains a separate contract.
-func RejectLegacyTradeMode(c *fiber.Ctx) error {
-	for _, candidate := range []string{c.Get("X-Trade-Mode"), c.Query("mode")} {
-		if strings.TrimSpace(candidate) != "" && !strings.EqualFold(strings.TrimSpace(candidate), "prod") {
-			return errJSON(c, fiber.StatusBadRequest, "실전 계좌 연결만 지원합니다. 계좌 설정을 확인해 주세요.")
-		}
-	}
-	return c.Next()
 }
 
 func normalizeExecutionProvider(value string) string {

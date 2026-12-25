@@ -2,10 +2,8 @@
 package handlers
 
 import (
-	"strings"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/credentialstatus"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
@@ -90,25 +88,4 @@ type Deps struct {
 	// SSEHeartbeat 은 SSE 스트림 하트비트 주기의 시험 주입점이다.
 	// 0 이면 운영 기본값(sseHeartbeatInterval, 5s).
 	SSEHeartbeat time.Duration
-}
-
-// mode extracts the trading mode from query or defaults to production.
-func mode(c *fiber.Ctx) string {
-	m, _ := requestedTradeMode(c)
-	return m
-}
-
-// user extracts the logical user-id from a header. Default "default".
-// Multi-account support per implementation_plan §3 Phase 1.
-func user(c *fiber.Ctx) string {
-	u := c.Get("X-User-Id")
-	if u == "" {
-		return "default"
-	}
-	// Auth state retains this logical user ID as a map key.
-	return strings.Clone(u)
-}
-
-func errJSON(c *fiber.Ctx, status int, message string) error {
-	return writeErrorEnvelope(c, status, message, nil)
 }

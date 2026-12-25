@@ -158,7 +158,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 				}
 			}
 			// D518: LS "82" 시간외 단일가는 시행일 전에만 존재한다(경계 재정의 창 포함).
-			if market != "us" && code == "post_offhours_single" && p.MarketTradingDate >= contract.domesticEffectiveFrom {
+			if market != "us" && code == "post_offhours_single" && p.MarketTradingDate >= contract.DomesticEffectiveFrom {
 				return
 			}
 			if wireSOR && market != "us" && !(axis == "krx" && code == "regular") && !(axis == "nxt" && code == "main") {
@@ -231,7 +231,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 		}
 		for _, w := range doc.Official[axis] {
 			// Legacy single-price orders have no current approved wire code.
-			if w.Code == "krx_aftermarket" && p.MarketTradingDate < contract.domesticEffectiveFrom {
+			if w.Code == "krx_aftermarket" && p.MarketTradingDate < contract.DomesticEffectiveFrom {
 				continue
 			}
 			start, ok1 := doc.Boundaries[w.Start]
@@ -242,7 +242,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 			add(w.Code, orderWindowAt(date, start), orderWindowAt(date, end))
 		}
 		// D518: 시행일 전에는 레거시 시간외 단일가 창(legacy_overrides.krx_window)을 쓴다.
-		if lw := doc.Selector.Legacy.KrxWindow; axis == "krx" && lw.Code != "" && p.MarketTradingDate < contract.domesticEffectiveFrom {
+		if lw := doc.Selector.Legacy.KrxWindow; axis == "krx" && lw.Code != "" && p.MarketTradingDate < contract.DomesticEffectiveFrom {
 			at := func(name string) (int, bool) {
 				if v, ok := doc.Selector.Legacy.Boundaries[name]; ok {
 					return v, true

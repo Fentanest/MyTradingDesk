@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
@@ -149,15 +150,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 	}
 }
 
-func validYYYYMMDD(value string) bool {
-	if len(value) != 8 {
-		return false
-	}
-	if _, err := time.Parse("20060102", value); err != nil {
-		return false
-	}
-	return true
-}
+func validYYYYMMDD(value string) bool { return svckst.ValidYYYYMMDD(value) }
 
 const domesticEquityChartPath = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 const domesticEquityChartTR = "FHKST03010100"
