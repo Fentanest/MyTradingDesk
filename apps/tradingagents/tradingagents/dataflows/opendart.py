@@ -42,6 +42,7 @@ from mtd_shared.opendart_core import (
     report_code_from_name,
     select_relevant_paragraphs,
 )
+from mtd_shared.redaction import redact_params_api_key
 from mtd_shared.symbols import stock_code_from_ticker
 
 from tradingagents.credential_observability import record_credential_observation
@@ -121,9 +122,7 @@ def _save_cached_corp_codes(data: dict[str, dict]) -> None:
 
 
 def _redact_api_key(value: object, params: dict) -> str:
-    message = str(value)
-    key = str(params.get("crtfc_key") or "")
-    return message.replace(key, "[REDACTED]") if key else message
+    return redact_params_api_key(value, params)
 
 
 def _request_response(

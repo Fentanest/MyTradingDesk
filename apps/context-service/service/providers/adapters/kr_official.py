@@ -48,6 +48,7 @@ from mtd_shared.opendart_core import (
     statement_receipt,
     statement_rows,
 )
+from mtd_shared.redaction import redact_params_api_key
 
 from ...config import get_settings
 from ...credential_observability import record_credential_observation
@@ -141,9 +142,7 @@ def _save_cached_corp_codes(data: dict[str, dict]) -> None:
 
 
 def _redact_api_key(value: object, params: dict) -> str:
-    message = str(value)
-    key = str(params.get("crtfc_key") or "")
-    return message.replace(key, "[REDACTED]") if key else message
+    return redact_params_api_key(value, params)
 
 
 def _request_response(

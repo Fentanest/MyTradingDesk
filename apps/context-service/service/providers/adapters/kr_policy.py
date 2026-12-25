@@ -1,16 +1,22 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import os
-import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 import requests
+from mtd_shared.kr_policy_core import (
+    format_bok_ecos_key_statistics,
+    format_bok_monetary_policy_updates,
+    format_korean_policy_feeds,
+    format_ministry_press_releases,
+    parse_bok_ecos_statistics,
+    parse_bok_monetary_policy_items,
+    parse_ministry_rss_items,
+)
 
-from .kr_web_common import DEFAULT_HEADERS, fetch_text, safe_date
-
+from .kr_web_common import DEFAULT_HEADERS, fetch_text
 
 MOFE_PRESS_RSS_URLS = (
     "https://www.mofe.go.kr/com/detailRssTagService.do?bbsId=MOSFBBS_000000000028",
@@ -43,36 +49,45 @@ def _fetch_xml_root(
     return ElementTree.fromstring(text.encode("utf-8"))
 
 
-def fetch_mofe_press_releases(
+def _fetch_ministry_press_releases(
     *,
+    ministry: str,
+    urls: tuple[str, ...],
+    method: str = "GET",
     limit: int = 5,
     timeout_seconds: float = POLICY_FEED_SOURCE_TIMEOUT_SECONDS,
     allow_secondary_urls: bool = True,
 ) -> str:
     root = None
     last_exc: Exception | None = None
-    urls = MOFE_PRESS_RSS_URLS if allow_secondary_urls else MOFE_PRESS_RSS_URLS[:1]
-    for url in urls:
+    selected_urls = urls if allow_secondary_urls else urls[:1]
+    for url in selected_urls:
         try:
-            root = _fetch_xml_root(url, verify=False, timeout=timeout_seconds)
+            root = _fetch_xml_root(url, method=method, verify=False, timeout=timeout_seconds)
             break
         except Exception as exc:
             last_exc = exc
     if root is None:
-        return f"<MOFE official feed unavailable: {type(last_exc).__name__ if last_exc else 'UnknownError'}>"
+        return f"<{ministry} official feed unavailable: {type(last_exc).__name__ if last_exc else 'UnknownError'}>"
 
-    items = root.findall(".//item")
-    if not items:
-        return "<MOFE official feed returned no items>"
+    items = parse_ministry_rss_items(root)
+    return format_ministry_press_releases(items, ministry=ministry, limit=limit)
 
-    lines = ["## Ministry of Economy and Finance official feed", ""]
-    for item in items[:limit]:
-        lines.append(f"### {item.findtext('title', default='No title')}")
-        lines.append(f"- Published: {item.findtext('pubDate', default='?')}")
-        lines.append(f"- Author: {item.findtext('author', default='?')}")
-        lines.append(f"- Link: {item.findtext('link', default='')}")
-        lines.append("")
-    return "\n".join(lines).strip()
+
+def fetch_mofe_press_releases(
+    *,
+    limit: int = 5,
+    timeout_seconds: float = POLICY_FEED_SOURCE_TIMEOUT_SECONDS,
+    allow_secondary_urls: bool = True,
+) -> str:
+    return _fetch_ministry_press_releases(
+        ministry="MOFE",
+        urls=MOFE_PRESS_RSS_URLS,
+        method="GET",
+        limit=limit,
+        timeout_seconds=timeout_seconds,
+        allow_secondary_urls=allow_secondary_urls,
+    )
 
 
 def fetch_motie_press_releases(
@@ -81,30 +96,14 @@ def fetch_motie_press_releases(
     timeout_seconds: float = POLICY_FEED_SOURCE_TIMEOUT_SECONDS,
     allow_secondary_urls: bool = True,
 ) -> str:
-    root = None
-    last_exc: Exception | None = None
-    urls = MOTIE_PRESS_RSS_URLS if allow_secondary_urls else MOTIE_PRESS_RSS_URLS[:1]
-    for url in urls:
-        try:
-            root = _fetch_xml_root(url, method="POST", verify=False, timeout=timeout_seconds)
-            break
-        except Exception as exc:
-            last_exc = exc
-    if root is None:
-        return f"<MOTIE official feed unavailable: {type(last_exc).__name__ if last_exc else 'UnknownError'}>"
-
-    items = root.findall(".//item")
-    if not items:
-        return "<MOTIE official feed returned no items>"
-
-    lines = ["## Ministry of Trade, Industry and Energy official feed", ""]
-    for item in items[:limit]:
-        lines.append(f"### {item.findtext('title', default='No title')}")
-        lines.append(f"- Published: {item.findtext('pubDate', default='?')}")
-        lines.append(f"- Author: {item.findtext('author', default='?')}")
-        lines.append(f"- Link: {item.findtext('link', default='')}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    return _fetch_ministry_press_releases(
+        ministry="MOTIE",
+        urls=MOTIE_PRESS_RSS_URLS,
+        method="POST",
+        limit=limit,
+        timeout_seconds=timeout_seconds,
+        allow_secondary_urls=allow_secondary_urls,
+    )
 
 
 def fetch_bok_monetary_policy_updates(*, limit: int = 5, timeout_seconds: float = POLICY_FEED_SOURCE_TIMEOUT_SECONDS) -> str:
@@ -113,27 +112,8 @@ def fetch_bok_monetary_policy_updates(*, limit: int = 5, timeout_seconds: float 
     except Exception as exc:
         return f"<Bank of Korea official feed unavailable: {type(exc).__name__}>"
 
-    matches = re.findall(
-        r"<a href='(/portal/bbs/B0000169/view\.do\?[^']+)'[^>]*class=\"i-goView\">(.*?)</a>",
-        html_text,
-        flags=re.S,
-    )
-    if not matches:
-        return "<Bank of Korea official feed returned no parsed items>"
-
-    lines = ["## Bank of Korea official monetary-policy feed", ""]
-    seen: set[str] = set()
-    for href, raw_title in matches:
-        title = " ".join(str(raw_title).split())
-        if title in seen:
-            continue
-        seen.add(title)
-        lines.append(f"### {title}")
-        lines.append(f"- Link: {urljoin('https://www.bok.or.kr', href.replace('&amp;', '&'))}")
-        lines.append("")
-        if len(seen) >= limit:
-            break
-    return "\n".join(lines).strip()
+    items = parse_bok_monetary_policy_items(html_text)
+    return format_bok_monetary_policy_updates(items, limit=limit)
 
 
 def fetch_bok_ecos_key_statistics(*, limit: int = 12, timeout_seconds: float = POLICY_FEED_SOURCE_TIMEOUT_SECONDS) -> str:
@@ -150,18 +130,8 @@ def fetch_bok_ecos_key_statistics(*, limit: int = 12, timeout_seconds: float = P
     except Exception as exc:
         return f"<BOK ECOS unavailable: {type(exc).__name__}>"
 
-    rows = ((payload or {}).get("KeyStatisticList") or {}).get("row") or []
-    if not rows:
-        return "<BOK ECOS returned no key statistics>"
-
-    lines = ["## Bank of Korea ECOS key statistics", ""]
-    for row in rows[:limit]:
-        lines.append(
-            f"- {row.get('CLASS_NAME')} | {row.get('KEYSTAT_NAME')}: "
-            f"{row.get('DATA_VALUE')} {row.get('UNIT_NAME')} "
-            f"(cycle: {row.get('CYCLE')})"
-        )
-    return "\n".join(lines).strip()
+    rows = parse_bok_ecos_statistics(payload)
+    return format_bok_ecos_key_statistics(rows, limit=limit)
 
 
 def fetch_korean_policy_feeds(
@@ -229,4 +199,4 @@ def fetch_korean_policy_feeds(
         for name, _ in task_specs
         if sections.get(name, "").strip()
     ]
-    return "\n\n".join(ordered_sections).strip()
+    return format_korean_policy_feeds(ordered_sections)

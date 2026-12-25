@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable
 
 import requests
+from mtd_shared.kr_toss_core import toss_html_matches_ticker
 from mtd_shared.kr_web_common import (
     normalize_text,
     safe_date,
@@ -100,23 +101,6 @@ def matches_query_terms(text: str, query_terms: Iterable[str]) -> bool:
         needle in normalized or compact_needle in compact
         for needle, compact_needle in variants
     )
-
-
-def toss_html_matches_ticker(html_text: str, ticker: str) -> bool:
-    stock_code = stock_code_from_ticker(ticker)
-    if not stock_code:
-        return False
-    markers = (
-        f"/stocks/A{stock_code}/",
-        f"/stocks/A{stock_code}\"",
-        f"/stocks/{stock_code}",
-        f"stock/{stock_code}",
-        "community/posts/",
-        f">{stock_code}<",
-    )
-    if f"A{stock_code}" in html_text or f"/stocks/{stock_code}" in html_text:
-        return True
-    return any(marker in html_text for marker in markers[:4])
 
 
 __all__ = [
