@@ -20,7 +20,7 @@ pub fn canonical(v: &Value) -> Vec<u8> {
     b
 }
 fn digest(v: &Value) -> String {
-    hash(&canonical(v))
+    crate::util::sha256_hex(&canonical(v))
 }
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -541,7 +541,7 @@ impl OfficialCalendar {
         let dir = calendar_contract::contract_dir();
         let raw = read(match generation {
             Some(h) => {
-                if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if !crate::util::is_valid_sha256_hex(h) {
                     bail!("official generation hash")
                 };
                 root.join(format!("shared/wts-official/generations/{h}.json"))

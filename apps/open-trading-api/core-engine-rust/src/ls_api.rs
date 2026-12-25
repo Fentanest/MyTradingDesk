@@ -1461,11 +1461,9 @@ async fn kis_stock_investor_history(
     let file = json!({"source":"kis","tr":"FHPTJ04160001","code":code,"exchange":exchange,
         "from":if cache_used {value_text(&cached,"from")} else {from},"to":to,"complete":complete,
         "rows":saved.into_values().collect::<Vec<_>>()});
-    let cache_error = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, serde_json::to_vec(&file)?)?;
-        std::fs::rename(temp, &path)
+    let cache_error = (|| -> anyhow::Result<()> {
+        crate::util::write_atomic_bytes(&path, &serde_json::to_vec(&file)?)?;
+        Ok(())
     })()
     .err()
     .map(|e| e.to_string());

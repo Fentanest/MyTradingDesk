@@ -1,7 +1,6 @@
 //! SPL-S4B: contract path projection, then RFC 8785 JCS + SHA-256.
 use super::*;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 fn remove(value: &mut Value, keys: &str) {
@@ -73,7 +72,7 @@ fn document_digest_with_timing(
         input["us_daily_signal_timing"] = json!(timing);
     }
     let bytes = serde_jcs::to_vec(&input).map_err(|e| e.to_string())?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+    Ok(crate::util::sha256_hex(&bytes))
 }
 
 pub(super) fn digest(state: &EngineState, config: &WatchBotJobConfig) -> Result<String, String> {

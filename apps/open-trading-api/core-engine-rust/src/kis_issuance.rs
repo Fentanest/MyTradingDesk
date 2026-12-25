@@ -4,15 +4,12 @@
 use anyhow::{bail, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::fs::{self, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn fingerprint(key: &str) -> String {
-    hex::encode(&Sha256::digest(key.as_bytes())[..16])
+    crate::util::sha256_hex(key.as_bytes())[..32].to_string()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -23,7 +20,7 @@ struct Record {
 }
 
 pub(crate) struct Reservation {
-    _lock: File,
+    _lock: crate::util::FileLockGuard,
     path: PathBuf,
     record: Record,
 }
@@ -39,10 +36,8 @@ impl Reservation {
             .write(true)
             .mode(0o600)
             .open(dir.join(format!("{id}.lock")))?;
-        // SAFETY: valid owned fd; flock holds no pointers and is released on drop.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            bail!("tokenP issuance busy");
-        }
+        let lock = crate::util::FileLockGuard::try_lock_exclusive(lock)
+            .map_err(|_| anyhow::anyhow!("tokenP issuance busy"))?;
         let path = dir.join(format!("{id}.json"));
         let now = Utc::now().timestamp_millis();
         match fs::read(&path) {
@@ -75,23 +70,11 @@ impl Reservation {
     }
 
     fn persist(&self) -> Result<()> {
-        let tmp = self
-            .path
-            .with_extension(format!("{}.tmp", std::process::id()));
-        let result = (|| -> Result<()> {
-            let mut f = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(&serde_json::to_vec(&self.record)?)?;
-            f.sync_all()?;
-            fs::rename(&tmp, &self.path)?;
-            File::open(self.path.parent().unwrap())?.sync_all()?;
-            Ok(())
-        })();
-        let _ = fs::remove_file(tmp);
-        result
+        crate::util::write_atomic_bytes_with(
+            &self.path,
+            &serde_json::to_vec(&self.record)?,
+            true,
+        )
     }
 }
 

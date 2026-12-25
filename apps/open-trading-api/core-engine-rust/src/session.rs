@@ -262,7 +262,7 @@ impl MarketSession {
     /// 현재 KST 시각(unix seconds)으로 세션 판정. 주말은 비거래일, 공휴일 집합은 선택.
     #[cfg(test)]
     pub fn from_unix(ts: i64, holidays: &std::collections::HashSet<String>) -> Self {
-        let kst = ts + 9 * 3600;
+        let kst = ts + crate::util::KST_OFFSET_SECS;
         let secs_of_day = kst.rem_euclid(86_400);
         // 1970-01-01(목)부터의 일수로 요일/날짜 계산.
         let days = kst.div_euclid(86_400);

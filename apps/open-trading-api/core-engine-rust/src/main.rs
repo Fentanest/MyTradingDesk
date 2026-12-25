@@ -410,10 +410,7 @@ async fn engine_main() -> i32 {
         .layer(axum::Extension(Arc::new(wts_owner)))
         .with_state(state.clone());
 
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2998);
+    let port: u16 = crate::util::env_u32("PORT", 2998).try_into().unwrap_or(2998);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,

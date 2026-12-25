@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::util::value_as_f64;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedIndicator {
     pub name: String,
@@ -46,15 +48,6 @@ fn format_number(value: f64) -> String {
         format!("{value:.0}")
     } else {
         value.to_string()
-    }
-}
-
-fn value_as_f64(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.parse::<f64>().ok(),
-        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
-        _ => None,
     }
 }
 

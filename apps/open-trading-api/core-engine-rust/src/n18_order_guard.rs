@@ -8,7 +8,6 @@ use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::PathBuf, sync::OnceLock};
 
 #[cfg(test)]
@@ -318,7 +317,7 @@ pub(crate) fn invalid() -> anyhow::Error {
 impl Policy {
     pub fn parse(raw: &[u8]) -> Self {
         let mut p = Self {
-            revision: hex::encode(Sha256::digest(raw)),
+            revision: crate::util::sha256_hex(raw),
             supported: false,
         };
         let Ok(v) = strict_json(raw).and_then(|v| Ok(serde_json::from_value::<Document>(v)?))

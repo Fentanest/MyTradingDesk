@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use crate::candle::Candle;
+use crate::util::value_as_f64 as number;
+
+use super::is_price_field;
 
 pub(crate) mod c1_checked;
 
@@ -127,7 +130,7 @@ impl<'a> ExpressionContext<'a> {
         }
         let candle = &self.candles[current - offset];
         Some(match field {
-            "close" => candle.close,
+            "close" | "price" => candle.close,
             "open" => candle.open,
             "high" => candle.high,
             "low" => candle.low,
@@ -992,26 +995,10 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.parse::<f64>().ok(),
-        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
-        _ => None,
-    }
-}
-
 fn usize_value(value: &Value) -> Option<usize> {
     number(value)
         .filter(|candidate| candidate.is_finite() && *candidate >= 0.0)
         .map(|candidate| candidate.round() as usize)
-}
-
-fn is_price_field(name: &str) -> bool {
-    matches!(
-        name,
-        "close" | "open" | "high" | "low" | "volume" | "change"
-    )
 }
 
 fn window_extreme(
@@ -1813,6 +1800,15 @@ mod tests {
         let ctx = sample_context();
 
         assert!(eval_to_bool("state.never_set + 1 == 1", &ctx).unwrap());
+    }
+
+    #[test]
+    fn price_alias_and_change_resolve_candle_fields() {
+        let ctx = sample_context(); // open 10, close 12, so change = 2
+        assert_eq!(eval_to_value("price", &ctx).unwrap().as_f64(), Some(12.0));
+        assert_eq!(eval_to_value("price[0]", &ctx).unwrap().as_f64(), Some(12.0));
+        assert_eq!(eval_to_value("change", &ctx).unwrap().as_f64(), Some(2.0));
+        assert_eq!(eval_to_value("change[0]", &ctx).unwrap().as_f64(), Some(2.0));
     }
 
     #[test]

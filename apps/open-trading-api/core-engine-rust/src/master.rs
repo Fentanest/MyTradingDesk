@@ -234,10 +234,19 @@ pub(crate) fn sanity_min_ratio() -> f64 {
 /// 배열이 되고, 그것을 읽는 국장 백필·랭킹 종목명 보강·게이트웨이 카탈로그가
 /// 전부 "종목이 없다"로 동작한다.
 /// JSON 배열 길이 기준으로 `symbols.json`·`bonds.json`·`domestic-fo.json` 공용 보호에 쓴다.
-fn guard_json_array_floor(path: &Path, next: usize) -> Result<()> {
+pub(crate) fn guard_json_array_floor(path: &Path, next: usize, label: &str) -> Result<()> {
+    guard_json_array_floor_with_ratio(path, next, label, sanity_min_ratio())
+}
+
+fn guard_json_array_floor_with_ratio(
+    path: &Path,
+    next: usize,
+    label: &str,
+    ratio: f64,
+) -> Result<()> {
     if next == 0 {
         anyhow::bail!(
-            "마스터 파싱 결과가 0건 — {} 를 덮어쓰지 않는다",
+            "{label} 파싱 결과가 0건 — {} 를 덮어쓰지 않는다",
             path.display()
         );
     }
@@ -249,11 +258,10 @@ fn guard_json_array_floor(path: &Path, next: usize) -> Result<()> {
     if prev == 0 {
         return Ok(()); // 최초 수집이거나 기존 파일이 이미 못 읽는 상태.
     }
-    let ratio = sanity_min_ratio();
-    let floor = (prev as f64 * ratio).round() as usize;
+    let floor = (prev as f64 * ratio).ceil() as usize;
     if next < floor {
         anyhow::bail!(
-            "마스터가 {next}건으로 직전 {prev}건 대비 {:.0}% 미만이다 — 기존 명단을 유지한다",
+            "{label}가 {next}건으로 직전 {prev}건 대비 {:.0}% 미만이다 — 기존 명단을 유지한다",
             ratio * 100.0
         );
     }
@@ -266,13 +274,13 @@ fn guard_json_array_floor(path: &Path, next: usize) -> Result<()> {
 /// 프로세스가 죽으면 잘린 JSON 이 남아 읽는 쪽이 통째로 빈 목록으로 떨어졌다.
 #[cfg(test)]
 pub fn write_json(path: &Path, symbols: &[Symbol]) -> Result<()> {
-    guard_json_array_floor(path, symbols.len())?;
+    guard_json_array_floor(path, symbols.len(), "마스터")?;
     let text = serde_json::to_string_pretty(symbols)?;
     crate::backfill_util::write_atomic(path, &text).context("write symbols.json")
 }
 
 pub fn write_domestic_json(path: &Path, symbols: &[DomesticMasterSymbol]) -> Result<()> {
-    guard_json_array_floor(path, symbols.len())?;
+    guard_json_array_floor(path, symbols.len(), "마스터")?;
     let observed_at = chrono::Utc::now().to_rfc3339();
     update_lifecycle_ledger(path, symbols, &observed_at)?;
     let text = serde_json::to_string_pretty(symbols)?;
@@ -751,13 +759,13 @@ pub struct DomesticELWMasterRecord {
 }
 
 fn write_bonds_json(path: &Path, bonds: &[DomesticBondMasterRecord]) -> Result<()> {
-    guard_json_array_floor(path, bonds.len())?;
+    guard_json_array_floor(path, bonds.len(), "마스터")?;
     let text = serde_json::to_string_pretty(bonds)?;
     crate::backfill_util::write_atomic(path, &text).context("write bonds.json")
 }
 
 fn write_domestic_fo_json(path: &Path, records: &[DomesticFOMasterRecord]) -> Result<()> {
-    guard_json_array_floor(path, records.len())?;
+    guard_json_array_floor(path, records.len(), "마스터")?;
     let text = serde_json::to_string_pretty(records)?;
     crate::backfill_util::write_atomic(path, &text).context("write domestic-fo.json")
 }
@@ -767,7 +775,7 @@ static KIS_FO_MASTER_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 static KIS_ELW_MASTER_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn write_elw_json(path: &Path, records: &[DomesticELWMasterRecord]) -> Result<()> {
-    guard_json_array_floor(path, records.len())?;
+    guard_json_array_floor(path, records.len(), "마스터")?;
     let text = serde_json::to_string_pretty(records)?;
     crate::backfill_util::write_atomic(path, &text).context("write elw.json")
 }
@@ -1976,6 +1984,18 @@ mod stage2_master_tests {
         let updated: Vec<DomesticBondMasterRecord> =
             serde_json::from_str(&std::fs::read_to_string(&bonds_path).unwrap()).unwrap();
         assert_eq!(updated.len(), 8);
+    }
+
+    #[test]
+    fn guard_json_array_floor_uses_ceil_boundary() {
+        let test_temp = crate::test_temp::TestTempDir::new("stage2_floor_boundary");
+        let path = test_temp.path().join("symbols.json");
+        let prev = vec![serde_json::json!({"code": "000001"}); 10];
+        crate::backfill_util::write_atomic(&path, &serde_json::to_string(&prev).unwrap())
+            .unwrap();
+        // 10 * 0.74 = 7.4 → ceil = 8 (round would accept 7).
+        assert!(guard_json_array_floor_with_ratio(&path, 7, "마스터", 0.74).is_err());
+        assert!(guard_json_array_floor_with_ratio(&path, 8, "마스터", 0.74).is_ok());
     }
 
     fn good_bond(code: &str, name: &str) -> Vec<u8> {

@@ -2,9 +2,7 @@
 use super::*;
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
-    io::Write,
-    os::fd::AsRawFd,
+    fs::{self, OpenOptions},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::{
@@ -31,7 +29,6 @@ static ROOT_EPOCHS: LazyLock<Mutex<RootEpochMap>> =
 static EPOCH_RESERVE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static LOGGED_EPOCH_FAILURES: LazyLock<Mutex<BTreeSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(BTreeSet::new()));
-static EPOCH_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn log_epoch_reservation_failure_once(root: &str, context: &str, err: &anyhow::Error) -> bool {
     let path = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
@@ -48,20 +45,6 @@ pub(crate) fn log_epoch_reservation_failure_once(root: &str, context: &str, err:
         );
     }
     first
-}
-
-fn lock_file_exclusive(lock: &File) -> std::io::Result<()> {
-    loop {
-        // SAFETY: valid owned fd; flock holds no pointers and unlocks on file close.
-        let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if err.kind() != std::io::ErrorKind::Interrupted {
-            return Err(err);
-        }
-    }
 }
 
 /// Atomically reserve and persist a strictly greater monotonic boot epoch for
@@ -93,7 +76,7 @@ pub(crate) fn reserve_observation_epoch(root: &str) -> Result<u64> {
         .write(true)
         .mode(0o600)
         .open(canonical.join(".observation-epoch.lock"))?;
-    lock_file_exclusive(&lock)?;
+    let _lock_guard = crate::util::FileLockGuard::lock_exclusive(lock)?;
 
     let epoch_path = canonical.join(".observation-epoch");
     let previous = match fs::read_to_string(&epoch_path) {
@@ -114,24 +97,7 @@ pub(crate) fn reserve_observation_epoch(root: &str) -> Result<u64> {
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("observation epoch overflow"))?;
 
-    let seq = EPOCH_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = canonical.join(format!(".observation-epoch.{}.{}.tmp", std::process::id(), seq));
-    let write_res = (|| -> Result<()> {
-        let mut f = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(format!("{next}\n").as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, &epoch_path)?;
-        File::open(&canonical)?.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
+    crate::util::write_atomic_bytes_with(&epoch_path, format!("{next}\n").as_bytes(), true)?;
 
     let mut cache = ROOT_EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
     let mut logged = LOGGED_EPOCH_FAILURES.lock().unwrap_or_else(|e| e.into_inner());

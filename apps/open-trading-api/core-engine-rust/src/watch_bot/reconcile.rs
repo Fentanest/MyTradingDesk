@@ -866,7 +866,7 @@ fn intent_order_date(timestamp: &str, market: &str, provider: &str) -> String {
         // 미등록 provider 만 ET 날짜 폴백.
         return session.et_date.replace('-', "");
     }
-    DateTime::<Utc>::from_timestamp(epoch.saturating_add(9 * 3600), 0)
+    DateTime::<Utc>::from_timestamp(epoch.saturating_add(crate::util::KST_OFFSET_SECS), 0)
         .map(|value| value.format("%Y%m%d").to_string())
         .unwrap_or_default()
 }

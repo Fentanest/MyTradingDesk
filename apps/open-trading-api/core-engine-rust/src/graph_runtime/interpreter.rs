@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde_json::{Map, Value};
 
+use crate::util::value_as_f64;
 use crate::{
     candle::Candle,
     dsl::{self, Operand},
@@ -376,15 +377,6 @@ pub(crate) fn resolve_param_value(value: &Value, params: &BTreeMap<String, Value
         return params.get(name).cloned().unwrap_or(Value::Null);
     }
     value.clone()
-}
-
-fn value_as_f64(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.parse::<f64>().ok(),
-        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
-        _ => None,
-    }
 }
 
 fn align_series_to_base(

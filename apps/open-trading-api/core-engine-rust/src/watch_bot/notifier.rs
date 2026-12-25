@@ -147,31 +147,10 @@ pub(super) fn load_dispatched_cursor(data_root: &str) -> u64 {
 
 /// 임시 파일(`0600`) → fsync → 원자 교체. 비밀값 파일이므로 권한을 항상 `0600`으로 맞춘다.
 fn write_file(data_root: &str, file: &NotificationFile) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let path = settings_path(data_root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| "알림 설정 저장 실패".to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(file).map_err(|_| "알림 설정 저장 실패".to_string())?;
-    let result = (|| -> std::io::Result<()> {
-        let mut handle = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        handle.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        handle.write_all(&bytes)?;
-        handle.sync_all()?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|_| "알림 설정 저장 실패".to_string())
+    crate::util::write_atomic_bytes_with(&path, &bytes, true)
+        .map_err(|_| "알림 설정 저장 실패".to_string())
 }
 
 // ─────────────────────────── 마스킹·API ───────────────────────────

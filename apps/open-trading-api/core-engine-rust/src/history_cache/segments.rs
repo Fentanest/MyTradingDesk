@@ -1,6 +1,7 @@
 //! Received native rows, split by date. Legacy Saved files remain readable and
 //! are never migrated by this writer. Observation clocks are separate from LRU.
 use super::*;
+use crate::util::process_nonce;
 use std::{collections::BTreeSet, path::PathBuf, time::SystemTime};
 
 const FORMAT: u8 = 1;
@@ -672,62 +673,31 @@ fn subtract_missing(
     }
     coverage
 }
-// Removes the process-unique temp file unless the rename consumed it.
-struct TempFile(Option<PathBuf>);
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-// One-time nonce per process boot: hex PID + 16-hex-digit nanoseconds since epoch.
-// Survives PID reuse across container restarts because the timestamp differs.
-static PROCESS_NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-fn process_nonce() -> &'static str {
-    PROCESS_NONCE.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        format!("{:x}-{:016x}", std::process::id(), nanos)
-    })
-}
-// Write the bytes to a unique temp name, flush them, then rename over `path`.
-// The directory entry is flushed separately (sync_dir_entry) so one commit with
-// several files pays for one directory sync.
+// Write the bytes through the shared durable atomic writer (fsync + rename + parent fsync).
 fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
     #[cfg(test)]
     {
-        anyhow::ensure!(!FAIL_WRITE.lock().unwrap().iter().any(|p| p == path), "injected write failure");
+        anyhow::ensure!(
+            !FAIL_WRITE.lock().unwrap().iter().any(|p| p == path),
+            "injected write failure"
+        );
         let hold = HOLD_WRITE.lock().unwrap().clone();
-        if let Some((_marker, entered, release)) = hold.filter(|h| path.to_string_lossy().contains(&h.0)) {
+        if let Some((_marker, entered, release)) =
+            hold.filter(|h| path.to_string_lossy().contains(&h.0))
+        {
             let _ = entered.send(());
             let (open, cv) = &*release;
             let _open = cv.wait_while(open.lock().unwrap(), |open| !*open).unwrap();
         }
     }
-    let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().context("invalid cache file name")?.to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", process_nonce()));
-    let mut guard = TempFile(Some(tmp.clone()));
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
-    guard.0 = None;
-    Ok(())
+    crate::util::write_atomic_bytes(path, bytes)
 }
 fn sync_dir_entry(dir: &Path) -> Result<()> {
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_durable(path, bytes)?;
-    sync_dir_entry(path.parent().context("invalid cache path")?)
+    write_durable(path, bytes)
 }
 fn date_bucket(key: &Key, c: &Candle) -> Result<String> {
     let date = provider::bar_date(key, c.ts)?;

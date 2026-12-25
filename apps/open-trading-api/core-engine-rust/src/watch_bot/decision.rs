@@ -338,8 +338,7 @@ fn protection_only_graph_plan(risk: RuntimeRiskSettings) -> Option<RuntimeGraphP
 }
 
 fn sha256_hex(raw: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(raw.as_bytes()))
+    crate::util::sha256_hex(raw.as_bytes())
 }
 
 /// 고정된 스냅샷이 있으면 SHA-256 을 검증해 YAML 을 돌려준다(없으면 `None`).

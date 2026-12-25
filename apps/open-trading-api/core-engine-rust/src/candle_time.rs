@@ -2,7 +2,7 @@
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
 /// 국장 표준시(KST, UTC+9) 오프셋.
-pub const KST_OFFSET_SECONDS: i64 = 9 * 3600;
+pub const KST_OFFSET_SECONDS: i64 = crate::util::KST_OFFSET_SECS;
 
 /// KST 벽시계(연·월·일·시·분·초)를 **진짜 UTC epoch** 로 바꾼다.
 ///
@@ -199,21 +199,14 @@ fn default_settle_hhmm(venue: &str) -> (u32, u32) {
 pub fn venue_update_time(venue: &str) -> String {
     let v = normalize_venue(venue);
     let key = format!("CANDLE_UPDATE_AT_{}", v.to_uppercase());
-    if let Ok(t) = std::env::var(&key) {
-        let t = t.trim();
-        if !t.is_empty() {
-            return t.to_string();
-        }
+    if let Some(t) = crate::util::env_non_empty(&key) {
+        return t;
     }
     let (h, m) = default_settle_hhmm(v);
     let default = format!("{h:02}:{m:02}");
     match v {
         "nxt" => default,
-        _ => std::env::var("CANDLE_UPDATE_AT")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default),
+        _ => crate::util::env_non_empty("CANDLE_UPDATE_AT").unwrap_or(default),
     }
 }
 

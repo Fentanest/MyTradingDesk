@@ -5,9 +5,8 @@
 //! parallel order requests don't race.
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -260,11 +259,6 @@ fn write_disk_token(
     fs::create_dir_all(cache_dir)?;
     fs::set_permissions(cache_dir, fs::Permissions::from_mode(0o700))?;
     let path = token_cache_path(cache_dir, mode);
-    let tmp_path = cache_dir.join(format!(
-        ".core-engine-token-{}-{}.tmp",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
-    ));
     let stored = DiskTokenCache {
         version: TOKEN_CACHE_VERSION,
         app_key_fingerprint: app_key_fingerprint(app_key),
@@ -272,24 +266,7 @@ fn write_disk_token(
         expires_at: token.expires_at,
     };
     let payload = serde_json::to_vec(&stored)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp_path)?;
-    let write_result = (|| -> Result<()> {
-        file.write_all(&payload)?;
-        file.sync_all()?;
-        fs::rename(&tmp_path, &path)?;
-        if let Ok(dir) = File::open(cache_dir) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    write_result
+    crate::util::write_atomic_bytes_with(&path, &payload, true)
 }
 
 #[cfg(test)]

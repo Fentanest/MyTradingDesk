@@ -1,6 +1,6 @@
 //! N22: durable whole-window observations, separate from strategy/history rows.
 use super::*;
-use std::io::{Read, Write};
+use std::io::Read;
 
 const CONTRACT: &str = "after_window_source_v1";
 const LIMIT: u64 = 4 * 1024 * 1024;
@@ -62,7 +62,7 @@ pub(super) fn nonce() -> Result<String> {
     Ok(hex::encode(bytes))
 }
 fn hash<T: Serialize>(value: &T) -> Result<String> {
-    Ok(crate::calendar_contract::hash(&serde_json::to_vec(value)?))
+    Ok(crate::util::sha256_hex(&serde_json::to_vec(value)?))
 }
 pub(super) fn path(root: &str, key: &Key) -> Result<std::path::PathBuf> {
     Ok(Path::new(root)
@@ -159,21 +159,6 @@ pub(super) fn publish(
     let path = path(root, &record.frame.scope.key)?;
     let raw = serde_json::to_vec(&Envelope { record, checksum })?;
     anyhow::ensure!(raw.len() as u64 <= LIMIT, "window observation byte limit");
-    let dir = path.parent().unwrap();
-    std::fs::create_dir_all(dir)?;
-    // Persist newly created directory entries as well as the observation file.
-    for parent in [Path::new(root), dir.parent().unwrap(), dir] {
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-    let tmp = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&tmp)?;
-    file.write_all(&raw)?;
-    file.sync_all()?;
-    std::fs::rename(tmp, &path)?;
-    std::fs::File::open(dir)?.sync_all()?;
+    crate::util::write_atomic_bytes(&path, &raw)?;
     Ok(revision)
 }

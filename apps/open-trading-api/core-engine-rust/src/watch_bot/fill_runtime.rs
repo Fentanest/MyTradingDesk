@@ -389,10 +389,7 @@ fn owner_credential(filename: &str) -> Result<Option<String>, String> {
 
 /// Trimmed non-empty env value; unset or blank reads as absent.
 fn env_credential(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    crate::util::env_non_empty(name)
 }
 
 /// Owner file wins; env is the fallback only when the file is absent. A file
@@ -436,11 +433,7 @@ fn owner_first_required_credential(
 }
 
 fn env_or_default(name: &str, default: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default.to_string())
+    crate::util::env_non_empty(name).unwrap_or_else(|| default.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1615,7 +1608,7 @@ fn event_time_from_local_clock(
             .replace('-', "");
         crate::us_session::local_yyyymmdd_hhmmss_to_epoch(&date, hhmmss)
     } else {
-        let date = DateTime::<Utc>::from_timestamp(received_epoch.saturating_add(9 * 3600), 0)?
+        let date = DateTime::<Utc>::from_timestamp(received_epoch.saturating_add(crate::util::KST_OFFSET_SECS), 0)?
             .format("%Y%m%d")
             .to_string();
         let naive =

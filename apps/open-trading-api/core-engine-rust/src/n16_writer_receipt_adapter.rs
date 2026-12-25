@@ -8,7 +8,6 @@
 //! owner/sink identity, and carries the accepted cursor for the process lifetime.
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -292,7 +291,7 @@ pub(crate) fn consume_runtime_writer_receipt_batch(
 }
 
 fn digest(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    crate::util::sha256_hex(bytes)
 }
 
 fn body_path(root: &Path, envelope: &WriterReceiptEnvelope) -> Result<PathBuf, ReceiptUnavailable> {
