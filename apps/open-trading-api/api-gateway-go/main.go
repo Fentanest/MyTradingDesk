@@ -28,11 +28,11 @@ import (
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/credentialstatus"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	lsbroker "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
@@ -44,7 +44,7 @@ func main() {
 	// Deployed containers are IPv4-only. Pin the shared default transport too,
 	// so handlers that build ad-hoc clients from it never emit AAAA queries.
 	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		t.DialContext = netdial.WrapDialContext(t.DialContext)
+		t.DialContext = netdial.WrapIPv4Dial(t.DialContext)
 	}
 	if err := orderguard.CheckResponseContract(); err != nil {
 		log.Fatalf("order response contract startup validation failed: %v", err)
@@ -74,7 +74,7 @@ func main() {
 	kisClient.SetCredentialObserver(recordCredential)
 	kiwoomClient.SetCredentialObserver(recordCredential)
 	tossClient.SetCredentialObserver(recordCredential)
-	operatorTokenFile := envDefault("OPERATOR_TOKEN_FILE", "/run/secrets/api-gateway/operator-token")
+	operatorTokenFile := envx.Default("OPERATOR_TOKEN_FILE", "/run/secrets/api-gateway/operator-token")
 
 	deps := &handlers.Deps{
 		Auth:       authMgr,
@@ -83,20 +83,20 @@ func main() {
 		LS:         lsClient,
 		Toss:       tossClient,
 		TossWeb:    handlers.NewTossWeb(cfg.TossWebSession, cfg.TossWebSessionError),
-		RustEngine: envDefault("RUST_ENGINE_URL", "http://core-engine:2998"),
+		RustEngine: envx.Default("RUST_ENGINE_URL", "http://core-engine:2998"),
 		// tradingagents-web API는 WEB_BASE_PATH=/agents 로 내부 마운트되므로 접두사 포함이 기본값.
-		TradingAgents:      envDefault("TRADINGAGENTS_WEB_URL", "http://tradingagents-web:2999/agents"),
-		ContextService:     envDefault("CONTEXT_SERVICE_URL", "http://context-service:8003"),
-		LSCoordinator:      envDefault("LS_COORDINATOR_URL", "http://ls-coordinator:2996"),
-		LSMarketFeed:       envDefault("LS_MARKET_FEED_URL", "http://ls-market-feed:8010"),
+		TradingAgents:      envx.Default("TRADINGAGENTS_WEB_URL", "http://tradingagents-web:2999/agents"),
+		ContextService:     envx.Default("CONTEXT_SERVICE_URL", "http://context-service:8003"),
+		LSCoordinator:      envx.Default("LS_COORDINATOR_URL", "http://ls-coordinator:2996"),
+		LSMarketFeed:       envx.Default("LS_MARKET_FEED_URL", "http://ls-market-feed:8010"),
 		DataRoot:           dataRoot,
 		Operator:           handlers.NewOperatorControl(operatorTokenFile, dataRoot),
 		CredentialRecorder: credentialRecorder,
 		VISnapshots:        handlers.NewVISnapshotVerifier(),
 	}
 	deps.RetainedHistory = handlers.NewRetainedHistoryReader(deps.RustEngine)
-	deps.LastKnownQuotes = marketdata.NewLastKnownReader(envDefault("LAST_KNOWN_QUOTES_DIR", filepath.Join(dataRoot, "shared", "last-known-quotes")))
-	portfolioKeyFile := envDefault("PORTFOLIO_ACCOUNT_HMAC_KEY_FILE", "/run/secrets/api-gateway/portfolio-account-hmac-key")
+	deps.LastKnownQuotes = marketdata.NewLastKnownReader(envx.Default("LAST_KNOWN_QUOTES_DIR", filepath.Join(dataRoot, "shared", "last-known-quotes")))
+	portfolioKeyFile := envx.Default("PORTFOLIO_ACCOUNT_HMAC_KEY_FILE", "/run/secrets/api-gateway/portfolio-account-hmac-key")
 	if err := handlers.ConfigurePortfolio(deps, portfolioKeyFile); err != nil {
 		log.Printf("portfolio snapshots unavailable until HMAC key is provisioned: %v", err)
 	}
@@ -230,7 +230,7 @@ func main() {
 	handlers.StartBrokerReconnectScheduler(deps)
 	handlers.StartPortfolioAutomation(deps)
 
-	port := envDefault("PORT", "2997")
+	port := envx.Default("PORT", "2997")
 	log.Printf("Starting Go API Gateway on :%s", port)
 	log.Printf("  RUST_ENGINE_URL=%s", deps.RustEngine)
 	log.Printf("  TRADINGAGENTS_WEB_URL=%s", deps.TradingAgents)
@@ -308,10 +308,6 @@ func registerProductGroupRoutes(api fiber.Router, deps *handlers.Deps) {
 	handlers.RegisterElwQuoteGenerated(elw.Group("/quote"), deps)
 	etfetn := api.Group("/etfetn")
 	handlers.RegisterEtfetnQuoteGenerated(etfetn.Group("/quote"), deps)
-}
-
-func envDefault(key, def string) string {
-	return envx.Default(key, def)
 }
 
 func defaultDataRoot() string {

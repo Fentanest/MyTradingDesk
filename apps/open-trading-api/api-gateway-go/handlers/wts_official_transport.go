@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 )
 
 const (
@@ -62,7 +62,7 @@ func wtsOfficialTransportNew() (*wtsOfficialTransport, error) {
 		Transport: &http.Transport{
 			ForceAttemptHTTP2:   true,
 			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext:         netdial.WrapDialContext(nil),
+			DialContext:         netdial.WrapIPv4Dial(nil),
 		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse

@@ -15,8 +15,8 @@ import (
 	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/gofiber/fiber/v2"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
 )
 
 type reconcileOpKey struct{}
@@ -130,11 +130,7 @@ func (d *Deps) preserveReconcileEvidence(operationID string, raw []byte) (string
 }
 
 func writeReconcilePrivate(path string, raw []byte) error {
-	return atomicfile.WriteFile(path, raw, atomicfile.Options{
-		Mode:        0o600,
-		TempPattern: ".tmp-*",
-		SyncDir:     true,
-	})
+	return atomicfile.WriteFile(path, raw, atomicfile.PrivateOptions(".tmp-*"))
 }
 
 // recordHttpOutcome maps a gateway HTTP result onto the C1 classification the

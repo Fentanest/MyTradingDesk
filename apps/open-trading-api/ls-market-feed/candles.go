@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -117,12 +118,12 @@ const (
 // used_memory_peak 가 116.30 MiB 를 찍은 이력이 있어 여유(headroom)는 정리 문제가
 // 아니라 안전 속성이다 — 상한에 닿으면 allkeys-lru 가 md:last/md:session 까지 축출한다.
 
-var kstZone = time.FixedZone("KST", 9*3600)
+var kstZone = kst.Location()
 
 // kstTradeDate 는 수신 시각의 KST 달력일("YYYYMMDD")이다. 국장 체결·예상체결
 // 페이로드의 date 축으로 쓴다.
 func kstTradeDate(t time.Time) string {
-	return t.In(kstZone).Format("20060102")
+	return kst.DateYYYYMMDD(t)
 }
 
 func candleKey(shcode string) string { return "md:candle:" + shcode + ":1m" }
@@ -535,8 +536,8 @@ func (r *MinuteRoller) markCaptureGap(ctx context.Context, shcode string, gapAt 
 // 미장 봉도 같은 함수를 쓴다 — ET 는 :30/:45 오프셋 존이 아니라 분 경계가 KST 와 같은
 // 순간이고, 반환값은 어차피 절대 epoch 이므로 값이 정확하다.
 func minuteTsKST(t time.Time) int64 {
-	k := t.In(kstZone)
-	return time.Date(k.Year(), k.Month(), k.Day(), k.Hour(), k.Minute(), 0, 0, kstZone).Unix()
+	k := kst.In(t)
+	return time.Date(k.Year(), k.Month(), k.Day(), k.Hour(), k.Minute(), 0, 0, kst.Location()).Unix()
 }
 
 // Observe folds one trade tick (price + per-tick volume) into the current 1m bar for

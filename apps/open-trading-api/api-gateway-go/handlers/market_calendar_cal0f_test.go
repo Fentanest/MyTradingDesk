@@ -64,7 +64,7 @@ func TestCAL0fProductionAndReplayParity(t *testing.T) {
 					}
 				}
 			}
-			entries, err := krProviderEntries(root, c.Ref, r)
+			entries, err := krProviderEntriesWithRead(root, c.Ref, r, os.ReadFile)
 			if err != nil {
 				t.Fatal(err)
 			}

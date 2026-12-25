@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 )
 
 const (
@@ -51,7 +53,7 @@ type kisNXTRepresentatives struct {
 func newKISNXTRepresentatives(baseURL string) *kisNXTRepresentatives {
 	return &kisNXTRepresentatives{
 		baseURL:  strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		client:   &http.Client{Timeout: kisNXTLookupTimeout},
+		client:   &http.Client{Timeout: kisNXTLookupTimeout, Transport: netdial.IPv4Transport()},
 		codes:    map[string]string{},
 		lookups:  map[string]int{},
 		rejected: map[string]map[string]bool{},

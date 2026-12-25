@@ -31,6 +31,8 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 )
 
 const brokerHTTPTimeout = 25 * time.Second
@@ -220,7 +222,7 @@ func authPrincipalForCaller(caller string) (string, bool) {
 }
 
 func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
-	authRequired := strings.ToLower(strings.TrimSpace(os.Getenv("LS_COORDINATOR_AUTH_REQUIRED"))) != "false"
+	authRequired := envx.BoolNotFalse("LS_COORDINATOR_AUTH_REQUIRED")
 	secrets := map[string][]byte{}
 	if authRequired {
 		var err error
@@ -237,9 +239,9 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 	egress := &Egress{
 		orderGuard:  orderguard.NewGate(),
 		coordinator: coordinator,
-		baseURL:     strings.TrimRight(envDefault("LS_PROD_URL", "https://openapi.ls-sec.co.kr:8080"), "/"),
+		baseURL:     strings.TrimRight(envx.TrimmedDefault("LS_PROD_URL", "https://openapi.ls-sec.co.kr:8080"), "/"),
 		appKey:      appKey, appSecret: appSecret,
-		http: &http.Client{Timeout: brokerHTTPTimeout, Transport: ipv4Transport()}, contracts: officialTRContracts(),
+		http: &http.Client{Timeout: brokerHTTPTimeout, Transport: netdial.IPv4Transport()}, contracts: officialTRContracts(),
 		authSecrets: secrets, authRequired: authRequired, tokens: map[string]tokenEntry{}, tokenPending: map[string]chan struct{}{},
 		completed: map[string]dedupeEntry{}, inflight: map[string]chan struct{}{},
 		orderJournal: newOrderJournal(dataRoot),
@@ -372,10 +374,6 @@ func (e *Egress) restoreUnresolvedOrders() {
 			Error: "send_started was durable but no terminal result survived coordinator restart",
 		}}
 	}
-}
-
-func envDefault(key, fallback string) string {
-	return envx.TrimmedDefault(key, fallback)
 }
 
 // executeInvalid marks a request that violates the execute contract.
@@ -836,12 +834,8 @@ func (e *Egress) tokenFor(ctx context.Context, cacheID, appKey, appSecret, logic
 // LS expires tokens at the first 07:00 KST after issuance, regardless of an
 // overlong expires_in. Explicit market time keeps host TZ out of this contract.
 func lsDailyTokenExpiry(now time.Time) (time.Time, error) {
-	location, err := time.LoadLocation("Asia/Seoul")
-	if err != nil {
-		return time.Time{}, err
-	}
-	local := now.In(location)
-	cutoff := time.Date(local.Year(), local.Month(), local.Day(), 7, 0, 0, 0, location)
+	local := kst.In(now)
+	cutoff := time.Date(local.Year(), local.Month(), local.Day(), 7, 0, 0, 0, kst.Location())
 	if !now.Before(cutoff) {
 		cutoff = cutoff.AddDate(0, 0, 1)
 	}
@@ -1485,7 +1479,7 @@ func (e *Egress) n18Gate(req ExecuteRequest, c trContract) error {
 		return err
 	}
 	var body map[string]map[string]any
-	if req.TR != "CSPAT00801" && json.Unmarshal(req.Body, &body) == nil && body[req.TR+"InBlock1"]["OrdprcPtnCode"] == "82" && e.orderGuard.Now().In(time.FixedZone("KST", 9*3600)).Format("2006-01-02") >= "2026-09-14" {
+	if req.TR != "CSPAT00801" && json.Unmarshal(req.Body, &body) == nil && body[req.TR+"InBlock1"]["OrdprcPtnCode"] == "82" && kst.DateISO(e.orderGuard.Now()) >= "2026-09-14" {
 		return orderguard.Invalid()
 	}
 	return nil

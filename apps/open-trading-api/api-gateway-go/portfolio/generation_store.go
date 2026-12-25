@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 )
 
 const generationManifestFilename = "account-ref-generation-manifest.json"
@@ -468,13 +468,7 @@ func walkRegularFiles(root string, visit func(path, relative string, raw []byte)
 }
 
 func writeExactFile(path string, raw []byte, mode os.FileMode) error {
-	return atomicfile.WriteFile(path, raw, atomicfile.Options{
-		MkdirAll:    true,
-		DirMode:     0o750,
-		Mode:        mode,
-		TempPattern: ".generation-*.tmp",
-		SyncDir:     true,
-	})
+	return atomicfile.WriteFile(path, raw, atomicfile.ExactFileOptions(mode, ".generation-*.tmp"))
 }
 
 func writeIndentedJSON(path string, value any, mode os.FileMode) error {

@@ -18,6 +18,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 type ResolveInput struct {
@@ -763,13 +766,9 @@ func positiveDecimal(name, value string) (*big.Rat, error) {
 }
 
 func marketDate(at time.Time, market string) (time.Time, error) {
-	zoneName := "America/New_York"
+	zone := et.Location()
 	if market == "KR" {
-		zoneName = "Asia/Seoul"
-	}
-	zone, err := time.LoadLocation(zoneName)
-	if err != nil {
-		return time.Time{}, err
+		zone = kst.Location()
 	}
 	local := at.In(zone)
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, zone), nil

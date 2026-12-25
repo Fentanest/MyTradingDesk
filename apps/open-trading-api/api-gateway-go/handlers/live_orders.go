@@ -4,16 +4,17 @@ package handlers
 // true enables live writes; credentials and per-order confirmation cannot.
 import (
 	"encoding/json"
-	"github.com/gofiber/fiber/v2"
-	"os"
 	"strings"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/gofiber/fiber/v2"
 )
 
 const liveOrdersDisabledCode = "live_orders_disabled"
 const liveOrdersDisabledMessage = "실전 주문이 꺼져 있습니다. 설정에서 실전 주문을 켠 뒤 다시 시도해 주세요."
 
 func liveOrdersEnabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("WTS_LIVE_ORDERS_ENABLED")), "true")
+	return envx.BoolTrueOnly("WTS_LIVE_ORDERS_ENABLED")
 }
 
 func liveOrderDryRun(c *fiber.Ctx, queryAllowed bool) bool {

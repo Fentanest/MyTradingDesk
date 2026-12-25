@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 func TestWSSessionsKeepOneDurableLimitAcrossOwnersAndBoots(t *testing.T) {
@@ -119,7 +121,7 @@ func TestWSSessionHTTPAuthenticatesOwnerAndRejectsLegacyTokenRequests(t *testing
 	mux := http.NewServeMux()
 	e.registerWSSessions(mux)
 	mux.HandleFunc("POST /v2/ws-token", e.serveWSToken)
-	app := standardizeHTTPErrors(mux)
+	app := httperr.StandardizeHTTPErrors(mux)
 	send := func(path string, body any, signer string) *httptest.ResponseRecorder {
 		raw, _ := json.Marshal(body)
 		mac := hmac.New(sha256.New, e.authSecrets[signer])

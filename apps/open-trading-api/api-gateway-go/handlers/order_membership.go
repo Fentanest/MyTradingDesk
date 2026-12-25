@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -135,7 +136,7 @@ func (s *NxtOrderMembership) Collect(ctx context.Context, d *Deps) error {
 			if err := os.MkdirAll(root, 0700); err != nil {
 				return err
 			}
-			if err := os.WriteFile(filepath.Join(root, hash+".json"), raw, 0600); err != nil {
+			if err := atomicfile.WriteFile(filepath.Join(root, hash+".json"), raw, atomicfile.Options{Mode: 0o600}); err != nil {
 				return err
 			}
 			p.SourceResponseHashes[market.name] = append(p.SourceResponseHashes[market.name], hash)
@@ -194,7 +195,7 @@ func (s *NxtOrderMembership) Collect(ctx context.Context, d *Deps) error {
 		return err
 	}
 	root := filepath.Join(defaultDataRootValue(d.DataRoot), "order-membership")
-	if err := os.WriteFile(filepath.Join(root, p.SnapshotRevision+".json"), raw, 0600); err != nil {
+	if err := atomicfile.WriteFile(filepath.Join(root, p.SnapshotRevision+".json"), raw, atomicfile.Options{Mode: 0o600}); err != nil {
 		return err
 	}
 	s.mu.Lock()

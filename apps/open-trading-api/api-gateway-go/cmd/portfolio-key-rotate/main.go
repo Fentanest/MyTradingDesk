@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
@@ -450,7 +451,7 @@ func emitReport(opts options, value any) error {
 	}
 	raw = append(raw, '\n')
 	if strings.TrimSpace(opts.outReport) != "" {
-		return os.WriteFile(opts.outReport, raw, 0o600)
+		return atomicfile.WriteFile(opts.outReport, raw, atomicfile.Options{Mode: 0o600})
 	}
 	_, err = os.Stdout.Write(raw)
 	return err

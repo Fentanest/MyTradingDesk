@@ -5,7 +5,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 // CalculateTWR applies the date-only convention when no intraday NAV exists:

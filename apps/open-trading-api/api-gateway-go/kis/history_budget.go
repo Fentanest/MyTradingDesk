@@ -9,14 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"os"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 type historyBudget struct {
@@ -49,15 +48,7 @@ func isHistoryBackground(ctx context.Context) bool {
 }
 
 func collectionSetting(name string, fallback, upper float64) (float64, error) {
-	s := os.Getenv(name)
-	if s == "" {
-		return fallback, nil
-	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > upper {
-		return 0, fmt.Errorf("invalid %s", name)
-	}
-	return v, nil
+	return envx.FloatBounded(name, fallback, upper)
 }
 
 func newHistoryBudget(owner *auth.Manager) *historyBudget {
@@ -268,7 +259,7 @@ func collectionHTTP(client *http.Client) *http.Client {
 			copy.Transport = cached.(*singleSendTransport)
 		} else {
 			t := base.Clone()
-			dial := netdial.WrapDialContext(t.DialContext)
+			dial := netdial.WrapIPv4Dial(t.DialContext)
 			t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 				c, err := dial(ctx, network, addr)
 				if err != nil {
@@ -303,7 +294,7 @@ func haltStatusHTTP(client *http.Client) *http.Client {
 	}
 	if t, ok := transport.(*http.Transport); ok {
 		t = t.Clone()
-		t.DialContext = netdial.WrapDialContext(t.DialContext)
+		t.DialContext = netdial.WrapIPv4Dial(t.DialContext)
 		t.DisableKeepAlives = true
 		t.ForceAttemptHTTP2 = false
 		t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}

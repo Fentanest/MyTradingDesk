@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 var kisVIProbeTRs = []string{"H0NXVIC0", "H0UNVIC0"}
@@ -232,17 +234,17 @@ func logVIProbeStart(symbols []string) {
 }
 
 func viProbeKSTDay(t time.Time) string {
-	return t.In(kstZone).Format("20060102")
+	return kst.DateYYYYMMDD(t)
 }
 
 func viProbeKSTOpen(t time.Time) time.Time {
-	lt := t.In(kstZone)
-	return time.Date(lt.Year(), lt.Month(), lt.Day(), 9, 0, 0, 0, kstZone)
+	lt := kst.In(t)
+	return time.Date(lt.Year(), lt.Month(), lt.Day(), 9, 0, 0, 0, kst.Location())
 }
 
 func viProbeKSTHardstop(t time.Time, untilHHMM int) time.Time {
-	lt := t.In(kstZone)
-	return time.Date(lt.Year(), lt.Month(), lt.Day(), untilHHMM/100, untilHHMM%100, 0, 0, kstZone)
+	lt := kst.In(t)
+	return time.Date(lt.Year(), lt.Month(), lt.Day(), untilHHMM/100, untilHHMM%100, 0, 0, kst.Location())
 }
 
 func (p *kisVIProbe) nowLocked() time.Time {

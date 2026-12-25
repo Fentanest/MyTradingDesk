@@ -39,6 +39,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/gorilla/websocket"
 )
 
@@ -250,7 +252,7 @@ type kisApprovalEntry struct {
 func newKISApprovals(baseURL string) *kisApprovals {
 	return &kisApprovals{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		client:  &http.Client{Timeout: 15 * time.Second, Transport: ipv4Transport()},
+		client:  &http.Client{Timeout: 15 * time.Second, Transport: netdial.IPv4Transport()},
 		cache:   map[string]kisApprovalEntry{},
 	}
 }
@@ -938,8 +940,8 @@ func (s *Shard) kisOverseasSymbol(raw string) (string, bool) {
 // (KIS_ORDER_APP/SEC = KIS_PROD_APP/SEC) is used only for realtime approval —
 // never for orders, accounts or REST quotes.
 func kisConfigFromEnv() (restURL, wsURL string, keys []kisKey) {
-	restURL = env("KIS_PROD_URL", kisDefaultRESTURL)
-	wsURL = env("KIS_PROD_WS_URL", kisDefaultWSURL)
+	restURL = envx.Default("KIS_PROD_URL", kisDefaultRESTURL)
+	wsURL = envx.Default("KIS_PROD_WS_URL", kisDefaultWSURL)
 	keys = loadKISWSKeys(os.Getenv("KIS_ORDER_APP"), os.Getenv("KIS_ORDER_SEC"))
 	return restURL, wsURL, keys
 }

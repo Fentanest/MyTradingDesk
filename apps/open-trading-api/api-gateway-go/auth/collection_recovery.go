@@ -9,8 +9,9 @@ import (
 	"time"
 )
 
-// CredentialLabel is the owner-assigned, secret-free PROD identity. WTS uses
-// the same owner for market REST, orders and token-generation recovery.
+// CredentialLabel is the owner-assigned, secret-free PROD identity. Aliases
+// that share an owner also share recovery; a distinct collection-only owner is
+// numbered separately (key 2).
 func (m *Manager) CredentialLabel() string { return m.credentialLabel }
 
 // TokenWithGeneration binds a physical request to the cached token generation.

@@ -11,9 +11,9 @@ import (
 	"time"
 
 	fhws "github.com/fasthttp/websocket"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/netdial"
 )
 
 // RegisterWS wires /api/realtime/:tr_id/:tr_key to the Rust core-engine WS.

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 	"github.com/gofiber/fiber/v2"
 	"gopkg.in/yaml.v3"
 )
@@ -259,13 +260,19 @@ func importStrategyHandler(d *Deps, dir string) fiber.Handler {
 		}
 		tmpPath := tmpFile.Name()
 		_, werr := tmpFile.WriteString(content)
+		serr := tmpFile.Sync()
 		cerr := tmpFile.Close()
-		if werr != nil || cerr != nil {
+		if werr != nil || serr != nil || cerr != nil {
 			_ = os.Remove(tmpPath)
 			return errJSON(c, fiber.StatusInternalServerError, "write failed")
 		}
 		if exists && onConflict == "overwrite" {
 			err = os.Rename(tmpPath, targetPath)
+			if err == nil {
+				if syncErr := fsutil.SyncDir(baseDir); syncErr != nil {
+					err = syncErr
+				}
+			}
 		} else {
 			// no-clobber: fails if the target appeared since the check.
 			err = os.Link(tmpPath, targetPath)

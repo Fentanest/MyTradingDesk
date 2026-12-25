@@ -3,7 +3,7 @@ package handlers
 import (
 	"time"
 
-	kstpkg "github.com/koreainvestment/open-trading-api/api-gateway-go/internal/kst"
+	kstpkg "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -31,7 +31,7 @@ import (
 // 기계가 검사한다.
 //
 // Track 2에서는 handlers 안의 잔존 인라인 생성을 이 값으로 수렴했고, Track 4에서
-// 모든 패키지가 공용 `internal/kst` 의 고정 UTC+9 존을 공유한다. 이 변수명은
+// 모든 패키지가 공용 `pkg/svckit/kst` 의 고정 UTC+9 존을 공유한다. 이 변수명은
 // handlers 내부 호출부/테스트 호환을 위해 유지한다.
 var kstZone = kstpkg.Location()
 

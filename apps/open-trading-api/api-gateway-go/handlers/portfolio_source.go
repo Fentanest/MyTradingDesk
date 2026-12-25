@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
@@ -415,7 +416,7 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 	if err != nil {
 		return portfoliomodel.SourceAccount{}, err
 	}
-	requestDate := source.observedNow().In(mustPortfolioET()).Format("20060102")
+	requestDate := source.observedNow().In(svcket.Location()).Format("20060102")
 	account := basePortfolioAccount("ls", time.Time{})
 	if err := readPortfolioMarketLegs(&account, []portfolioMarketLeg{
 		{currency: "KRW", read: func() error {
@@ -1416,14 +1417,6 @@ func firstMapValue(row map[string]any, keys ...string) any {
 		}
 	}
 	return nil
-}
-
-func mustPortfolioET() *time.Location {
-	location, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err)
-	}
-	return location
 }
 
 var _ portfoliomodel.Source = gatewayPortfolioSource{}

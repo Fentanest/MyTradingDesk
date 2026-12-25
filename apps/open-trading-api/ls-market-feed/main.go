@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/httperr"
 )
 
 var buildRevision = "unversioned"
@@ -1090,7 +1092,7 @@ func main() {
 	mux.HandleFunc("/health/ready", feed.readyHealthHandler)
 	mux.HandleFunc("/health", feed.readyHealthHandler)
 	mux.HandleFunc("/reconnect", feed.reconnectHandler)
-	srv := &http.Server{Addr: "0.0.0.0:" + strconv.Itoa(cfg.HealthPort), Handler: standardizeHTTPErrors(mux)}
+	srv := &http.Server{Addr: "0.0.0.0:" + strconv.Itoa(cfg.HealthPort), Handler: httperr.StandardizeHTTPErrors(mux)}
 	go func() {
 		log.Printf("health endpoint on :%d", cfg.HealthPort)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

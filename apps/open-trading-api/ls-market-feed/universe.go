@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 )
 
 // Realtime TR codes by feed mode (confirmed from the LS apiservice realtime list):
@@ -294,7 +296,7 @@ func FetchUniverse(ctx context.Context) ([]Symbol, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root := env("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us")
+	root := envx.Default("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us")
 	path := filepath.Join(filepath.Dir(root), "kr", "symbols.json")
 	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "kis-master-date.txt")); err != nil {
 		return nil, fmt.Errorf("KIS domestic master has not been refreshed: %w", err)

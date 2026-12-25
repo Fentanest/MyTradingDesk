@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
@@ -18,8 +19,7 @@ import (
 const auctionCapability = "auction_indication_v1"
 
 func auctionEnabled() bool {
-	raw := strings.TrimSpace(os.Getenv("FEED_AUCTION_INDICATION"))
-	return raw == "" || strings.EqualFold(raw, "on")
+	return envx.BoolOnDefaultTrue("FEED_AUCTION_INDICATION")
 }
 func auctionCapabilities() []string {
 	if auctionEnabled() {

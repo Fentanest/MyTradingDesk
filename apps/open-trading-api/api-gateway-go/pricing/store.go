@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 )
 
 const (
@@ -667,13 +667,7 @@ func (store *Store) overlayPath(accountRef string) string {
 }
 
 func writeJSONAtomically(directory, filename string, value any) error {
-	return atomicfile.WriteJSONIndent(filepath.Join(directory, filename), value, true, atomicfile.Options{
-		MkdirAll:    true,
-		DirMode:     0o750,
-		Mode:        0o640,
-		TempPattern: ".pricing-*.tmp",
-		SyncDir:     true,
-	})
+	return atomicfile.WriteJSONIndent(filepath.Join(directory, filename), value, true, atomicfile.ExactFileOptions(0o640, ".pricing-*.tmp"))
 }
 
 func sortedOverrides(byRow map[string]Override) []Override {

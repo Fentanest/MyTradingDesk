@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +14,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 )
 
 // The market-data transport ledger rotates by traffic volume. Order idempotency
@@ -287,18 +289,7 @@ func (j *orderJournal) compactLocked() error {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	temporary := fmt.Sprintf("%s.%d.tmp", j.path, os.Getpid())
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		_ = file.Close()
-		if !ok {
-			_ = os.Remove(temporary)
-		}
-	}()
+	var raw []byte
 	for _, key := range keys {
 		body, marshalErr := json.Marshal(events[key])
 		if marshalErr != nil {
@@ -307,30 +298,12 @@ func (j *orderJournal) compactLocked() error {
 		if len(body)+1 > maxOrderJournalLineBytes {
 			return fmt.Errorf("compacted order dedupe journal event exceeds %d bytes", maxOrderJournalLineBytes)
 		}
-		if _, err := file.Write(append(body, '\n')); err != nil {
-			return err
-		}
+		raw = append(raw, body...)
+		raw = append(raw, '\n')
 	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, j.path); err != nil {
-		return err
-	}
-	if err := os.Chmod(j.path, 0o640); err != nil {
-		return err
-	}
-	directory, err := os.Open(filepath.Dir(j.path))
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	if err := directory.Sync(); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+	return atomicfile.WriteFile(j.path, raw, atomicfile.Options{
+		Mode:        0o640,
+		TempPattern: filepath.Base(j.path) + ".*.tmp",
+		SyncDir:     true,
+	})
 }

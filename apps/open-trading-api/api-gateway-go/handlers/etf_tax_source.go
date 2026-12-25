@@ -37,7 +37,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 )
 
 const (
@@ -171,7 +172,7 @@ func postKOFIA(ctx context.Context, body []byte) ([]byte, error) {
 	request.Header.Set("Content-Type", "text/xml")
 	// curl's default agent is dropped by the service; identify plainly.
 	request.Header.Set("User-Agent", "mytradingdesk-gateway/1.0")
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 15 * time.Second, Transport: netdial.IPv4Transport()}
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, err

@@ -20,6 +20,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	svcket "github.com/fentanest/mytradingdesk/pkg/svckit/et"
+	svckst "github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 )
 
 const (
@@ -192,20 +195,12 @@ type mcalVenueYear struct {
 	reason      string
 }
 
-var mcalNY = func() *time.Location {
-	zone, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		panic(err)
-	}
-	return zone
-}()
-
 // Date boundaries use the market's zone. Today still expires.
 func mcalMarketZone(market string) *time.Location {
 	if market == "us" {
-		return mcalNY
+		return svcket.Location()
 	}
-	return kstZone
+	return svckst.Location()
 }
 
 func mcalPast(market, date string, now time.Time) bool {

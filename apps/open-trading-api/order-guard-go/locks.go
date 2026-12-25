@@ -18,6 +18,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 )
 
 const accountRefDomain = "mytradingdesk:order-reconcile:account-ref:v1\x00"
@@ -116,31 +119,7 @@ func atomicPrivateFile(path string, raw []byte) error {
 	if err := privateDir(dir); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err = tmp.Chmod(0600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err = tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(name, path); err != nil {
-		return err
-	}
-	return syncDir(dir)
+	return atomicfile.WriteFile(path, raw, atomicfile.PrivateOptions(".tmp-*"))
 }
 
 func readLockFile(path string) (*SymbolLock, error) {
@@ -362,7 +341,7 @@ func (s *EvidenceStore) ResumeSystemHalt(generation int64) error {
 	if err = os.Remove(filepath.Join(s.root, "HALTED")); err != nil {
 		return err
 	}
-	if err = syncDir(s.root); err != nil {
+	if err = fsutil.SyncDir(s.root); err != nil {
 		return err
 	}
 	s.halted = false

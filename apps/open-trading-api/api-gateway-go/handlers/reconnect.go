@@ -3,11 +3,11 @@ package handlers
 import (
 	"context"
 	"log"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/envx"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -30,21 +30,11 @@ type brokerReconnector interface {
 }
 
 func brokerReconnectEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("BROKER_RECONNECT_ENABLED"))) {
-	case "":
-		return true
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
+	return envx.Bool("BROKER_RECONNECT_ENABLED", true)
 }
 
 func brokerReconnectAt() string {
-	if v := strings.TrimSpace(os.Getenv("BROKER_RECONNECT_AT")); v != "" {
-		return v
-	}
-	return defaultBrokerReconnectAt
+	return envx.TrimmedDefault("BROKER_RECONNECT_AT", defaultBrokerReconnectAt)
 }
 
 func parseHHMM(s string) (int, int, bool) {

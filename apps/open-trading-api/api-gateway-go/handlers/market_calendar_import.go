@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/netdial"
 )
 
 const (
@@ -139,7 +141,7 @@ type mcalImporter struct {
 }
 
 func newMcalImporter(dir string) *mcalImporter {
-	return &mcalImporter{dir: dir, base: mcalBaseURL, client: &http.Client{Timeout: 90 * time.Second}}
+	return &mcalImporter{dir: dir, base: mcalBaseURL, client: &http.Client{Timeout: 90 * time.Second, Transport: netdial.IPv4Transport()}}
 }
 
 func (m *mcalImporter) get(ctx context.Context, name string) ([]byte, error) {

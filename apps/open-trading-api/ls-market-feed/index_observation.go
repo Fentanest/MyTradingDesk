@@ -48,6 +48,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 )
 
 const (
@@ -303,36 +305,10 @@ func storeIndexObservationProcessBoundary(path string, boundary indexObservation
 		return err
 	}
 	raw = append(raw, '\n')
-	temp, err := os.CreateTemp(filepath.Dir(path), ".index-observation-process-*")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	cleanup := func() { _ = os.Remove(tempPath) }
-	if err := temp.Chmod(0o600); err != nil {
-		_ = temp.Close()
-		cleanup()
-		return err
-	}
-	if _, err := temp.Write(raw); err != nil {
-		_ = temp.Close()
-		cleanup()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		cleanup()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: ".index-observation-process-*",
+	})
 }
 
 func countJSONLLines(path string) (int, int64, error) {
@@ -647,36 +623,10 @@ func (j *indexObservationJournal) persistLossState(losses map[string]indexObserv
 		return err
 	}
 	raw = append(raw, '\n')
-	temp, err := os.CreateTemp(filepath.Dir(j.lossPath), ".index-observation-loss-*")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	cleanup := func() { _ = os.Remove(tempPath) }
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		cleanup()
-		return err
-	}
-	if _, err := temp.Write(raw); err != nil {
-		temp.Close()
-		cleanup()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		cleanup()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tempPath, j.lossPath); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
+	return atomicfile.WriteFile(j.lossPath, raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: ".index-observation-loss-*",
+	})
 }
 
 func (j *indexObservationJournal) persistLossesOwned() error {

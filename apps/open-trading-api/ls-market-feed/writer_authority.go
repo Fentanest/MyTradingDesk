@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/redis/go-redis/v9"
 )
@@ -471,27 +473,10 @@ func (a *WriterAuthority) persistLedger() error {
 	if len(raw) > writerAuthorityMaxLedgerSize {
 		return errors.New("authority ledger byte cap reached")
 	}
-	tmp, err := os.OpenFile(a.ledgerPath()+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	ok := false
-	defer func() {
-		tmp.Close()
-		if !ok {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(raw); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), a.ledgerPath()); err != nil {
+	if err := atomicfile.WriteFile(a.ledgerPath(), raw, atomicfile.Options{
+		Mode:        0o600,
+		TempPattern: filepath.Base(a.ledgerPath()) + ".*.tmp",
+	}); err != nil {
 		return err
 	}
 	// The snapshot holds every journaled mutation; replay is idempotent if a
@@ -499,20 +484,7 @@ func (a *WriterAuthority) persistLedger() error {
 	if err := a.removeJournal(); err != nil {
 		return err
 	}
-	dir, err := os.Open(a.cfg.Dir)
-	if err != nil {
-		return err
-	}
-	err = dir.Sync()
-	closeErr := dir.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	ok = true
-	return nil
+	return fsutil.SyncDir(a.cfg.Dir)
 }
 
 var activateWriterEpochScript = redis.NewScript(`
