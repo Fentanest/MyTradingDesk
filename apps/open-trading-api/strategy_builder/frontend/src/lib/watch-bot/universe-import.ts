@@ -1,6 +1,7 @@
 // 워치봇 작업 일괄 가져오기(WTS #141): 관심종목·BT #82 유니버스(JSON/CSV) 파싱·병합·슬롯 계산.
 // 순수 함수만 둔다. 서버(Rust `MAX_WATCH_BOT_STOCKS_PER_JOB`)와 같은 상한을 화면에서도 강제한다.
 import type { WatchBotStock } from "@/types/watch-bot";
+import { isPlainObject } from "@/generated/frontend-shared/utils/runtime-guards";
 import {
   realtimeKeyFreeSlots,
   realtimeKeyProvider,
@@ -29,9 +30,7 @@ const SYMBOL_KEYS = new Set(["code", "name", "exchange", "exchange_name"]);
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const AS_OF_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const isRecord = isPlainObject;
 
 function symbolToStock(row: Record<string, unknown>): WatchBotStock {
   const code = String(row.code).trim().toUpperCase();

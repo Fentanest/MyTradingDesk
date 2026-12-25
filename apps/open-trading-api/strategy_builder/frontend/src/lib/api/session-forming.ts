@@ -14,6 +14,8 @@
  * gateway's `gateway_contract` + `served_at` stamp. An old core (no block),
  * an old gateway (no stamp) or another contract version stays unavailable.
  */
+import { isFiniteNumber, isPlainObject } from "@/generated/frontend-shared/utils/runtime-guards";
+
 export const SESSION_FORMING_REQUEST = "uc2_v1";
 /** UC-4: renew an expired F from the server's last observation (no provider call). */
 export const SESSION_FORMING_RENEW_REQUEST = "uc4_renew_v1";
@@ -181,13 +183,11 @@ const CODES = new Set<SessionFormingCode>([
 const KINDS = new Set(["provider_unsettled", "own_feed_aggregate", "quote_seed"]);
 
 const record = (value: unknown): Record<string, unknown> | null =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  isPlainObject(value) ? value : null;
 const int = (value: unknown): number | null =>
   typeof value === "number" && Number.isInteger(value) ? value : null;
 const finite = (value: unknown): number | null =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
+  isFiniteNumber(value) ? value : null;
 const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
 function unavailable(reason: string, receivedMono: number): SessionForming {

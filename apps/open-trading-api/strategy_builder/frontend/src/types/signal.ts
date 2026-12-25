@@ -2,21 +2,10 @@
  * Signal Types
  */
 
+import type { CanonicalStrategyTimeframe } from "@/generated/frontend-shared/strategy/strategy-timeframes";
+
 export type SignalAction = "BUY" | "SELL" | "HOLD" | "ERROR";
-export type CanonicalStrategyTimeframe =
-  | "1m"
-  | "3m"
-  | "5m"
-  | "10m"
-  | "15m"
-  | "30m"
-  | "60m"
-  | "120m"
-  | "240m"
-  | "1d"
-  | "1w"
-  | "1mo"
-  | "1y";
+export type { CanonicalStrategyTimeframe };
 export type LegacyStrategyTimeframe = "daily" | "minute";
 export type StrategyTimeframe =
   | CanonicalStrategyTimeframe

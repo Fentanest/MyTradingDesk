@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../generated/frontend-shared/design/tailwind-bridge.css";
 
 :root {
   /* Brand */
@@ -90,150 +91,6 @@ body {
   font-family: var(--font-noto-sans-kr), var(--font-geist-sans), -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-/* 정식 전략 빌더: 기존 편집 로직은 유지하고 표면을 공용 ds 토큰에 귀속한다. */
-.ds-builder-workspace {
-  width: min(100%, 1880px);
-  margin: 0 auto;
-}
-
-.ds-builder-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ds-space-md);
-  margin-bottom: var(--ds-space-md);
-  padding: var(--ds-space-sm) var(--ds-space-md);
-  border: 1px solid var(--ds-hairline);
-  border-radius: var(--ds-radius-lg);
-  background: var(--ds-surface);
-  box-shadow: var(--ds-elev-1);
-}
-
-.ds-builder-workspace .bg-white,
-.ds-builder-editor .bg-white,
-.ds-builder-workspace .dark\:bg-slate-900,
-.ds-builder-editor .dark\:bg-slate-800 {
-  background: var(--ds-surface) !important;
-}
-
-.ds-builder-workspace .bg-slate-50,
-.ds-builder-workspace .bg-slate-100,
-.ds-builder-editor .bg-slate-50,
-.ds-builder-editor .bg-slate-100,
-.ds-builder-editor .dark\:bg-slate-950,
-.ds-builder-editor .dark\:bg-slate-900\/30 {
-  background: var(--ds-surface-sunken) !important;
-}
-
-.ds-builder-workspace .border-slate-100,
-.ds-builder-workspace .border-slate-200,
-.ds-builder-workspace .dark\:border-slate-700,
-.ds-builder-editor .border-slate-200,
-.ds-builder-editor .dark\:border-slate-700 {
-  border-color: var(--ds-hairline) !important;
-}
-
-.ds-builder-workspace .text-slate-900,
-.ds-builder-workspace .dark\:text-white,
-.ds-builder-editor .text-slate-900,
-.ds-builder-editor .text-slate-800,
-.ds-builder-editor .dark\:text-white,
-.ds-builder-editor .dark\:text-slate-200 {
-  color: var(--ds-ink) !important;
-}
-
-.ds-builder-workspace .text-slate-700,
-.ds-builder-workspace .text-slate-600,
-.ds-builder-workspace .text-slate-500,
-.ds-builder-workspace .dark\:text-slate-300,
-.ds-builder-workspace .dark\:text-slate-400,
-.ds-builder-editor .text-slate-700,
-.ds-builder-editor .text-slate-600,
-.ds-builder-editor .text-slate-500,
-.ds-builder-editor .dark\:text-slate-300,
-.ds-builder-editor .dark\:text-slate-400 {
-  color: var(--ds-ink-secondary) !important;
-}
-
-/* YAML 미리보기·편집기의 `bg-slate-900`(= --ds-ink)은 어두운 테마에서 거의 흰 바탕이 되어
-   어두운 바탕용 구문 색(청록 키 등)이 묻힌다. 어두운 테마에서는 코드 칸을 어둡게 유지한다(LIVE2 다크 대비). */
-[data-theme="dark"] .ds-builder-editor pre.bg-slate-900,
-[data-theme="dark"] .ds-builder-editor textarea.bg-slate-900 {
-  background: var(--ds-surface-sunken) !important;
-  color: var(--ds-ink) !important;
-}
-/* 코드 칸의 구분 기호(`:`·`-`)는 아래 본문 규칙(ink-muted)에서 빼고 칸 바탕에 맞춘다. */
-.ds-builder-editor pre.bg-slate-900 .text-slate-400 { color: var(--ds-ink-faint) !important; }
-[data-theme="dark"] .ds-builder-editor pre.bg-slate-900 .text-slate-400 { color: var(--ds-ink-muted) !important; }
-/* 구문 색 중 값 글자(`text-slate-200` = hairline)는 어두운 코드 칸에서 묻히므로 본문 글자색으로 둔다. */
-[data-theme="dark"] .ds-builder-editor pre.bg-slate-900 .text-slate-200 {
-  color: var(--ds-ink) !important;
-}
-
-/* 전략 설명·빈 목록 안내는 읽어야 하는 본문이다. 흐린 글자(ink-faint)는 어두운 테마에서
-   대비 3:1 남짓이라 읽기 어렵다 — 보조 글자색(ink-muted)으로 둔다(LIVE2 다크 대비). */
-.ds-builder-workspace .text-slate-400,
-.ds-builder-editor .text-slate-400 {
-  color: var(--ds-ink-muted) !important;
-}
-
-.ds-builder-editor input:not([type="checkbox"]):not([type="radio"]),
-.ds-builder-editor select,
-.ds-builder-editor textarea {
-  color: var(--ds-ink) !important;
-  background: var(--ds-surface) !important;
-  border-color: var(--ds-hairline-strong) !important;
-}
-
-.ds-builder-primitives {
-  padding: var(--ds-space-md);
-  border: 1px solid color-mix(in srgb, var(--ds-primary) 32%, var(--ds-hairline));
-  border-radius: var(--ds-radius-lg);
-  background: color-mix(in srgb, var(--ds-primary) 5%, var(--ds-surface));
-}
-
-.ds-builder-primitives__head {
-  justify-content: space-between;
-  gap: var(--ds-space-md);
-  margin-bottom: var(--ds-space-sm);
-}
-
-.ds-builder-primitive-groups {
-  display: grid;
-  gap: 6px;
-}
-
-.ds-builder-primitive-groups > div,
-.ds-builder-recommendations {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ds-builder-primitive-groups span {
-  min-width: 78px;
-  color: var(--ds-ink-muted);
-  font-size: var(--ds-data-sm-size);
-}
-
-.ds-builder-primitive-groups b {
-  padding: 3px 8px;
-  border: 1px solid var(--ds-hairline);
-  border-radius: var(--ds-radius-full);
-  color: var(--ds-ink-secondary);
-  background: var(--ds-surface);
-  font-family: var(--ds-font-mono);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.ds-builder-recommendations {
-  margin-top: var(--ds-space-sm);
-  padding-top: var(--ds-space-sm);
-  border-top: 1px solid var(--ds-hairline);
-}
-
 .ds-builder-import-actions {
   display: flex;
   flex-wrap: wrap;
@@ -297,10 +154,6 @@ body {
   border: 1px solid var(--ds-hairline);
   border-radius: var(--ds-radius-sm);
   color: var(--ds-ink);
-}
-
-@media (max-width: 1180px) {
-  .ds-builder-toolbar { align-items: flex-start; flex-direction: column; }
 }
 
 /* ── S6 모바일 작업공간 ──────────────────────────────────────────────── */
@@ -458,14 +311,7 @@ body {
 }
 
 .ds-indices-side-panel { border-left: 1px solid var(--ds-hairline); }
-.ds-indices-chart-shell.is-expanded {
-  position: fixed;
-  inset: 12px;
-  z-index: 140;
-}
 .ds-btn.ds-indices-tools-toggle { display: none; }
-
-.ds-builder-mobile-order { display: none; }
 
 .ds-desk-page-scope {
   width: 100%;
@@ -494,18 +340,6 @@ body {
   .ds-board-content {
     padding: var(--ds-space-md);
     padding-bottom: calc(var(--ds-space-lg) + env(safe-area-inset-bottom));
-  }
-
-  .ds-builder-workspace,
-  .ds-builder-workspace > .grid,
-  .ds-builder-workspace > .grid > aside,
-  .ds-builder-workspace > .grid > section {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .ds-builder-workspace > .grid {
-    grid-template-columns: minmax(0, 1fr) !important;
   }
 
   .ds-desk-topbar {
@@ -602,12 +436,6 @@ body {
 
   body.ds-indices-expanded-open .ds-global-rail,
   body.ds-indices-expanded-open .ds-m-nav { display: none; }
-
-  .ds-indices-chart-shell.is-expanded {
-    inset: 0;
-    max-height: 100dvh;
-    overflow-y: auto;
-  }
 
   .ds-indices-chart-shell > .ds-card-head {
     display: block;
@@ -977,19 +805,6 @@ body {
   .ds-confirm-sheet-actions .ds-btn { min-height: 48px; }
   .ds-mobile-data-status { max-width: 100%; margin: 0; overflow: auto; color: var(--ds-ink-secondary); font: inherit; font-size: var(--ds-data-sm-size); white-space: pre-wrap; }
 
-  .ds-builder-mobile-order { display: flex; gap: 4px; }
-  .ds-builder-mobile-order button {
-    width: 44px;
-    height: 44px;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--ds-hairline);
-    border-radius: var(--ds-radius-sm);
-    background: var(--ds-surface);
-    color: var(--ds-ink-muted);
-  }
-  .ds-builder-mobile-order button:disabled { opacity: .35; }
-
   .ds-watchbot-workspace-head,
   .ds-watchbot-job-head,
   .ds-watchbot-events-head { align-items: stretch; flex-direction: column; gap: var(--ds-space-sm); }
@@ -1151,42 +966,6 @@ body {
   font-family: var(--font-geist-mono), 'Menlo', monospace;
 }
 
-/* 수익/손실 색상 */
-.text-profit {
-  color: var(--color-profit);
-}
-
-.text-loss {
-  color: var(--color-loss);
-}
-
-.text-neutral {
-  color: var(--color-neutral);
-}
-
-/* 카드 기본 스타일 */
-.card {
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  padding: 1rem;
-  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-}
-
-/* KIS 버튼 */
-.btn-primary {
-  background: var(--color-primary);
-  color: var(--ds-on-primary);
-  font-weight: 500;
-  padding: 0.5rem 1rem;
-  border-radius: var(--radius-md);
-  transition: background-color 0.2s;
-}
-
-.btn-primary:hover {
-  background: var(--color-primary-dark);
-}
-
 /* Stepper 스타일 */
 .stepper-step {
   display: flex;
@@ -1282,12 +1061,6 @@ body {
   background: var(--ds-ink-muted);
 }
 
-/* 포커스 링 */
-.focus-ring:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--color-primary);
-}
-
 /* 조건 카드 */
 .condition-card {
   border-radius: var(--radius-lg);
@@ -1311,30 +1084,6 @@ body {
 .condition-card.drag-over {
   border-color: var(--color-primary);
   background: var(--color-primary-bg);
-}
-
-/* 스크롤바 커스텀 */
-.scrollbar-thin::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.scrollbar-thin::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.scrollbar-thin::-webkit-scrollbar-thumb {
-  background: var(--ds-hairline-strong);
-  border-radius: var(--radius-full);
-}
-
-[data-theme="dark"] .scrollbar-thin::-webkit-scrollbar-thumb {
-  background: var(--ds-ink-muted);
-}
-
-/* 숫자 고정폭 */
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
 }
 
 /* 슬라이더 커스텀 (range input) */
@@ -1396,71 +1145,6 @@ input[type="range"].range-blue::-webkit-slider-thumb {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-}
-
-/* ─────────────────────────────────────────────────────────────────────────
- * DESIGN.md 브릿지
- *
- * 실제 화면(212개 tsx 중 145개)은 `slate-*`/`emerald-*` 같은 Tailwind 기본
- * 팔레트를 직접 쓴다. 반면 디자인 토큰은 `.ds-*` 프리미티브에만 적용돼
- * **프리뷰만 DESIGN.md 를 따르고 실 화면은 종전 톤 그대로**였다.
- *
- * 145개 파일을 손으로 바꾸는 대신 팔레트 자체를 토큰 값으로 재정의한다.
- * `bg-white`, `text-slate-500`, `border-slate-200` 같은 기존 클래스가 그대로
- * DESIGN.md 색을 내므로, 화면을 건드리지 않고 톤이 일체화되고 다크 모드도
- * 함께 따라온다.
- *
- * 값은 `frontend-shared/src/design/tokens.css` 를 단일 출처로 참조한다 —
- * 여기에 색을 새로 적으면 그 순간 두 갈래가 된다.
- * ───────────────────────────────────────────────────────────────────────── */
-@theme inline {
-  /* 중립 계열 — Notion 의 따뜻한 off-white 캔버스와 near-black 잉크 */
-  --color-white: var(--ds-surface);
-  --color-slate-50: var(--ds-canvas);
-  --color-slate-100: var(--ds-surface-sunken);
-  --color-slate-200: var(--ds-hairline);
-  --color-slate-300: var(--ds-hairline-strong);
-  --color-slate-400: var(--ds-ink-faint);
-  --color-slate-500: var(--ds-ink-muted);
-  --color-slate-600: var(--ds-ink-muted);
-  --color-slate-700: var(--ds-ink-secondary);
-  --color-slate-800: var(--ds-ink-secondary);
-  --color-slate-900: var(--ds-ink);
-  --color-slate-950: var(--ds-ink);
-
-  /* gray/zinc 를 섞어 쓰는 화면도 같은 톤을 보게 한다 */
-  --color-gray-50: var(--ds-canvas);
-  --color-gray-100: var(--ds-surface-sunken);
-  --color-gray-200: var(--ds-hairline);
-  --color-gray-300: var(--ds-hairline-strong);
-  --color-gray-400: var(--ds-ink-faint);
-  --color-gray-500: var(--ds-ink-muted);
-  --color-gray-600: var(--ds-ink-muted);
-  --color-gray-700: var(--ds-ink-secondary);
-  --color-gray-800: var(--ds-ink-secondary);
-  --color-gray-900: var(--ds-ink);
-
-  /* 강조 — DESIGN.md 의 단일 파랑 */
-  --color-blue-500: var(--ds-primary);
-  --color-blue-600: var(--ds-primary);
-  --color-blue-700: var(--ds-primary-active);
-  --color-indigo-500: var(--ds-primary);
-  --color-indigo-600: var(--ds-primary);
-
-  /* 방향색 — `data-market` 스코프가 국장/미장을 뒤집어 준다 */
-  --color-red-500: var(--ds-up);
-  --color-red-600: var(--ds-up);
-  --color-rose-500: var(--ds-up);
-  --color-blue-400: var(--ds-down);
-
-  /* 상태색 — DESIGN.md 스티커 팔레트 */
-  --color-emerald-500: var(--ds-success);
-  --color-emerald-600: var(--ds-success);
-  --color-green-500: var(--ds-success);
-  --color-green-600: var(--ds-success);
-  --color-amber-500: var(--ds-warning);
-  --color-amber-600: var(--ds-warning);
-  --color-yellow-500: var(--ds-warning);
 }
 
 /* News uses the same rows on both devices; compact cards keep title and source in view. */

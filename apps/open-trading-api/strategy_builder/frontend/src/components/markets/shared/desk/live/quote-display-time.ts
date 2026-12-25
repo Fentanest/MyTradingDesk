@@ -7,6 +7,8 @@ import {QUOTE_LOOKUP_FAILED_STORED,quoteSourceLabel,quoteSnapshotAfter} from './
 import {preferQuoteObservation,quoteFallbackAllowed,withMergedSecondaryObservation,withQuoteReference,withQuoteAxisProof} from './quote-observation';
 import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
+import {pickDateTimePart, zonedFormatter} from '@/generated/frontend-shared/utils/zoned-time';
+import {formatYmdDash} from '@/lib/markets/shared/desk-format';
 
 /** Labels follow the same owner as the displayed price. No event/snapshot is
  * published here and neither validation time nor recv_ts is a trade clock. */
@@ -19,7 +21,7 @@ export function displayedQuoteSourceLabel(
  if(polled?.price==null||!Number.isFinite(polled.price)||polled.price<=0)return null;
  const raw=polled.quoteFrame;
  const frame=raw?(market==='kr'?toKrQuoteFrame:toUsQuoteFrame)({...raw,code:polled.code,price:polled.price}):null;
- const supplied=String(raw?.date??'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
+ const supplied=formatYmdDash(String(raw?.date??''),'');
  const validDate=/^\d{4}-\d{2}-\d{2}$/.test(supplied)&&Number.isFinite(Date.parse(supplied+'T00:00:00Z'))&&new Date(supplied+'T00:00:00Z').toISOString().slice(0,10)===supplied;
  const date=frame?.tradingDate??(validDate?supplied:'');
  return quoteSourceLabel({axis:frame?.axis??null,source:'polled_quote',priceDate:date,quotedAt:frame?.tradeTs!=null?frame.tradeTs*1000:null},market,axis);
@@ -31,7 +33,7 @@ export function polledQuoteObservation(item:DeskInstrument|undefined,market:Mark
  if(!item?.quoteFrame||item.price==null||item.price<=0)return null;
  const frame=(market==='kr'?toKrQuoteFrame:toUsQuoteFrame)({...item.quoteFrame,code:item.code,price:item.price});
  if(!frame)return null;
- const date=frame.tradingDate??String(item.quoteFrame.date??'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
+ const date=frame.tradingDate??formatYmdDash(String(item.quoteFrame.date??''),'');
  return {kind:'snapshot',code:item.code,price:item.price,change:Number.isFinite(item.quoteFrame.change)?frame.change:null,changeRate:Number.isFinite(item.quoteFrame.change_pct)?frame.changeRate:null,open:frame.open,high:frame.high,low:frame.low,volume:frame.accVolume,strength:frame.strength,tradeTime:frame.tradeTime,ts:0,axis:frame.axis,tradingDate:date,source:'polled_quote',priceDate:date,quotedAt:frame.tradeTs!=null?frame.tradeTs*1000:null,observedAt:null,staleReason:'',durableAt:null,previousClose:Number.isFinite(item.quoteFrame.change)&&Number.isFinite(item.quoteFrame.change_pct)&&item.price-frame.change>0?item.price-frame.change:null};
 }
 export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,item:DeskInstrument|undefined,market:MarketId,axis:DeskLiveAxis|null,pollMs:number,chart?:DeskLiveQuoteSnapshot|null,now=Date.now(),authority?:Readonly<SessionAuthority>|null):DeskLiveQuoteSnapshot|null {
@@ -59,9 +61,9 @@ export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,c
  if(!bar||!axis||!authority)return null;
  const sourceAxis=bar.marketSession??overlay.candleAxis;
  if(sourceAxis!==axis)return null;
- const parts=new Intl.DateTimeFormat('en-CA',{timeZone:marketRulesFor(market).timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(bar.time*1000));
- const part=(name:string)=>parts.find(p=>p.type===name)?.value??'';
- const date=(bar.tradingDate??(timeframe==='D'?new Date(bar.time*1000).toISOString().slice(0,10):`${part('year')}-${part('month')}-${part('day')}`)).replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
+ const parts=zonedFormatter(marketRulesFor(market).timeZone).formatToParts(new Date(bar.time*1000));
+ const part=(name:string)=>pickDateTimePart(parts,name);
+ const date=formatYmdDash(bar.tradingDate??(timeframe==='D'?new Date(bar.time*1000).toISOString().slice(0,10):`${part('year')}-${part('month')}-${part('day')}`),'');
  if(!date)return null;
  const transportFailed=authority.liveLegOutcome==='error'||['query_failed','fetch_failed','timeout','provider_not_provided'].includes(authority.providerErrorClass);
  const observed=transportFailed?NaN:Date.parse(authority.stateAsOf);
@@ -115,8 +117,8 @@ export function formatSecondaryQuoteLabel(
   return `${label} · -`;
  }
  const zone=marketRulesFor(market).timeZone;
- const parts=new Intl.DateTimeFormat("en-US",{timeZone:zone,month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date(obs.quotedAt));
- const part=(name:string)=>parts.find(p=>p.type===name)?.value??"";
+ const parts=zonedFormatter(zone).formatToParts(new Date(obs.quotedAt));
+ const part=(name:string)=>pickDateTimePart(parts,name);
  const stamp=`${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
  return `${label} ${formatPrice(obs.price)} · ${stamp} ${SECONDARY_ZONE_LABELS[zone]??zone}`;
 }

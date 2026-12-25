@@ -20,6 +20,7 @@ STYLESHEETS = (
     SRC / "app" / "globals.css",
     SRC / "generated" / "frontend-shared" / "design" / "tokens.css",
     SRC / "generated" / "frontend-shared" / "design" / "primitives.css",
+    SRC / "generated" / "frontend-shared" / "design" / "tailwind-bridge.css",
     SRC / "app" / "markets" / "agents" / "agents.module.css",
     SRC / "components" / "board" / "indices" / "indices-workbench.css",
     SRC / "components" / "portfolio" / "portfolio.module.css",

@@ -1,5 +1,6 @@
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import type { WatchBotFill } from "@/types/watch-bot";
+import { zonedParts as readZonedParts } from "@/generated/frontend-shared/utils/zoned-time";
 
 /** Display inputs only; these never change the job's evaluation/order scope. */
 export const WATCH_BOT_CHART_INPUTS = {
@@ -95,11 +96,12 @@ export function validWatchBotPriceLines(lines: Array<{ price?: number | null; la
 }
 
 function zonedParts(seconds: number, zone: string) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: zone, hourCycle: "h23", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-  }).formatToParts(new Date(seconds * 1000));
-  const get = (type: string) => parts.find(part => part.type === type)?.value ?? "";
-  return { date: `${get("month")}/${get("day")}`, clock: `${get("hour")}:${get("minute")}` };
+  const parts = readZonedParts(seconds * 1000, zone);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return {
+    date: `${pad(parts.month)}/${pad(parts.day)}`,
+    clock: `${pad(parts.hour)}:${pad(parts.minute)}`,
+  };
 }
 
 /** Crosshair label. Minute bars (numeric time) use the market zone; daily strings pass through. */

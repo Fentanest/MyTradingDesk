@@ -1,5 +1,6 @@
 import reservationContract from "../../../generated/kis-us-reservation-contract.json";
 import brokerOrderWindowContract from "../../../generated/us-broker-order-window-contract.json";
+import { zonedParts, type ZonedParts } from "@/generated/frontend-shared/utils/zoned-time";
 
 /**
  * 미장(미국 주식) 세션 판정 — **프론트 단일 진실원**.
@@ -322,59 +323,6 @@ export type UsSession = {
 };
 
 /* ── 존 변환 (고정 오프셋 하드코딩 없음) ─────────────────────────────── */
-
-const formatterCache = new Map<string, Intl.DateTimeFormat>();
-
-function zonedFormatter(timeZone: string) {
-  let formatter = formatterCache.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      // h23: 자정이 "24" 로 나오는 엔진 차이를 막는다.
-      hourCycle: "h23",
-    });
-    formatterCache.set(timeZone, formatter);
-  }
-  return formatter;
-}
-
-type ZonedParts = {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-};
-
-/**
- * `date` 를 해당 타임존의 벽시계로 분해한다.
- *
- * 종전 코드는 `new Date(date.toLocaleString("en-US", { timeZone }))` 를 썼는데,
- * 이건 로캘 문자열을 다시 파싱하는 것이라 엔진/로캘에 따라 깨진다. formatToParts
- * 는 그런 재파싱이 없다.
- */
-function zonedParts(date: Date, timeZone: string): ZonedParts {
-  const parts = Object.fromEntries(
-    zonedFormatter(timeZone)
-      .formatToParts(date)
-      .map((part) => [part.type, part.value]),
-  ) as Record<string, string>;
-  return {
-    year: Number(parts.year),
-    month: Number(parts.month),
-    day: Number(parts.day),
-    hour: Number(parts.hour) % 24,
-    minute: Number(parts.minute),
-    second: Number(parts.second),
-  };
-}
 
 function pad2(value: number) {
   return String(value).padStart(2, "0");

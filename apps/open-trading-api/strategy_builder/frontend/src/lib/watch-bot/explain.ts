@@ -1,5 +1,6 @@
 import type { WatchBotExplainStatus } from "@/types/watch-bot";
 import { WATCH_BOT_CHART_INPUTS } from "./stock-chart";
+import { zonedParts } from "@/generated/frontend-shared/utils/zoned-time";
 
 export const EXPLAIN_STATUS_LABEL: Record<WatchBotExplainStatus, string> = {
   met: "충족",
@@ -54,10 +55,7 @@ export function explainOperatorLabel(operator?: string | null): string {
 export function formatExplainBarTime(ts: number | null | undefined, market: "kr" | "us"): string {
   if (ts == null || !Number.isFinite(ts)) return "-";
   const zone = WATCH_BOT_CHART_INPUTS[market].zone;
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date(ts * 1000));
-  const pick = (type: string) => parts.find(part => part.type === type)?.value ?? "";
-  return `${pick("year")}-${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")} ${market === "kr" ? "KST" : "ET"}`;
+  const parts = zonedParts(ts * 1000, zone);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${parts.year}-${pad(parts.month)}-${pad(parts.day)} ${pad(parts.hour)}:${pad(parts.minute)} ${market === "kr" ? "KST" : "ET"}`;
 }
