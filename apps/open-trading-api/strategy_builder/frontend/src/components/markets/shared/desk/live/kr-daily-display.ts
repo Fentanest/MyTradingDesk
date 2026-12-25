@@ -1,4 +1,5 @@
 import type { DeskCandle } from "../types";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
 // KRX D (2026-10-22): price = regular session, volume = whole trading day.
 // The regular view is the official bar. The after view combines the CURRENT official row with
 // the after-hours observation alone (after_obs, DESIGN-G4UI-ORDERING v2.2 §1): high = max,
@@ -93,15 +94,14 @@ export const nextKrDisplaySeq = () => ++krDisplaySeq;
  */
 export type KrPollFailure = { readonly code: string; readonly seq: number; readonly times: readonly number[]; readonly boot: string | null };
 let krPollFailure: KrPollFailure | null = null;
-const krPollFailureListeners = new Set<() => void>();
+const krPollFailureListeners = createListenerHub();
 export function krNotePollFailure(failure: KrPollFailure) {
   krPollFailure = failure;
-  for (const listener of krPollFailureListeners) listener();
+  krPollFailureListeners.notify();
 }
 export const krPollFailureSnapshot = () => krPollFailure;
 export function krPollFailureSubscribe(listener: () => void) {
-  krPollFailureListeners.add(listener);
-  return () => { krPollFailureListeners.delete(listener); };
+  return krPollFailureListeners.subscribe(listener);
 }
 
 /** One answer folded into the view: [bar time, display, send number, boot id of its response]. */

@@ -20,6 +20,12 @@ import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallb
 
 import { screenText } from "@/lib/api/client";
 import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+import {
+  getPageVisibleSnapshot,
+  getServerPageVisibleSnapshot,
+  subscribePageVisibility,
+} from "@/generated/frontend-shared/hooks/use-page-visibility";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
@@ -112,8 +118,6 @@ export const QUOTE_SNAPSHOT_POLL_MS=30_000;
 export const QUOTE_PENDING_CLOSE_RETRY_MS = 2_500;
 export const QUOTE_PENDING_CLOSE_MAX_RETRIES = 3;
 
-const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden";
-
 export type QuoteAxisState = "open" | "closed";
 
 export type QuoteAxisContext = {
@@ -121,19 +125,6 @@ export type QuoteAxisContext = {
   state: QuoteAxisState | null;
   tradingDate: string | null;
 };
-
-function subscribePageVisibility(onStoreChange: () => void): () => void {
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => document.removeEventListener("visibilitychange", onStoreChange);
-}
-
-function getPageVisibleSnapshot(): boolean {
-  return document.visibilityState !== HIDDEN_VISIBILITY_STATE;
-}
-
-function getServerPageVisibleSnapshot(): boolean {
-  return true;
-}
 
 export function expectedQuoteAxis(
   market: MarketId,
@@ -343,17 +334,14 @@ export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes"
 }
 
 export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|null|undefined=()=>undefined): QuoteOnlyStore {
-  const listeners = new Set<() => void>();
+  const listeners = createListenerHub();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
   let pollIntervalMs=0;
-  const emit = () => listeners.forEach((listener) => listener());
+  const emit = () => listeners.notify();
 
   return {
     subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return listeners.subscribe(listener);
     },
     getSnapshot: () => snapshot,
     reset(connectionKey, pollMs=0) {

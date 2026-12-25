@@ -13,6 +13,7 @@
  *    valid protocol-2 answer with a boot id is a failed check (AC1).
  */
 import { buildApiUrl } from "@/lib/api/client";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
 
 export type KrAfterDecision = { kind: "unknown" } | { kind: "supported"; boot: string } | { kind: "unsupported" };
 type Outcome = KrAfterDecision | { kind: "failed" };
@@ -36,7 +37,7 @@ let running: { round: number; abort: AbortController; timer: unknown } | null = 
 let evidence = new Set<string>();
 let retry: unknown = null;
 let demand = 0; // open after views; with none, data answers prompt nothing (no needless checks)
-const listeners = new Set<() => void>();
+const listeners = createListenerHub();
 
 function defaultEnv(): Env {
   return {
@@ -95,7 +96,7 @@ function finish(r: number, outcome: Outcome, timedOut: boolean) {
   if ([...pending].some(key => !agrees(outcome, key))) { start(); return; } // newer evidence disagrees
   if (decision.kind !== outcome.kind || (decision.kind === "supported" && outcome.kind === "supported" && decision.boot !== outcome.boot)) {
     decision = outcome;
-    for (const listener of listeners) listener();
+    listeners.notify();
   }
 }
 
@@ -131,8 +132,7 @@ export function krEnsureAfterProtocol(): () => void {
 
 export const krAfterProtocolSnapshot = () => decision;
 export function krAfterProtocolSubscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+  return listeners.subscribe(listener);
 }
 
 /** Tests only: fresh executor with injected fetch/timers. */

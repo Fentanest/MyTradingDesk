@@ -36,7 +36,9 @@ export type KrActiveSession =
   | "closing_price_after_order"
   | "closing_price_after_execution"
   | "nxt_after";
-export type UsActiveSession = "daytime" | "premarket" | "regular" | "after";
+import type { UsSessionWindow } from "@/generated/frontend-shared/api/common-types";
+
+export type UsActiveSession = UsSessionWindow;
 export type ActiveSession = KrActiveSession | UsActiveSession;
 
 /** KR desk tab ids follow the selected exchange, not a clock. */

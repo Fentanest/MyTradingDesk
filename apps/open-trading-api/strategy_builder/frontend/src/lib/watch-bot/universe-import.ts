@@ -2,6 +2,7 @@
 // 순수 함수만 둔다. 서버(Rust `MAX_WATCH_BOT_STOCKS_PER_JOB`)와 같은 상한을 화면에서도 강제한다.
 import type { WatchBotStock } from "@/types/watch-bot";
 import { isPlainObject } from "@/generated/frontend-shared/utils/runtime-guards";
+import { UNIVERSE_ID_PATTERN } from "@/generated/frontend-shared/api/common-types";
 import {
   realtimeKeyFreeSlots,
   realtimeKeyProvider,
@@ -27,7 +28,6 @@ const SNAPSHOT_KEYS = new Set([
   "schema_version", "id", "name", "market", "kind", "created_at", "as_of", "description", "source", "symbols",
 ]);
 const SYMBOL_KEYS = new Set(["code", "name", "exchange", "exchange_name"]);
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const AS_OF_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 const isRecord = isPlainObject;
@@ -56,7 +56,7 @@ export function parseUniverseSnapshotJson(text: string): UniverseParseResult {
     if (!SNAPSHOT_KEYS.has(key)) return { ok: false, error: `스키마에 없는 항목입니다: ${key}` };
   }
   if (data.schema_version !== "1.0") return { ok: false, error: "schema_version 이 1.0 이어야 합니다." };
-  if (typeof data.id !== "string" || !ID_PATTERN.test(data.id)) return { ok: false, error: "id 형식이 올바르지 않습니다." };
+  if (typeof data.id !== "string" || !UNIVERSE_ID_PATTERN.test(data.id)) return { ok: false, error: "id 형식이 올바르지 않습니다." };
   if (typeof data.name !== "string" || !data.name || data.name.length > 120) {
     return { ok: false, error: "name 은 1~120자 문자열이어야 합니다." };
   }

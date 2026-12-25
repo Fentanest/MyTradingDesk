@@ -18,6 +18,8 @@
  *   주문의 결과 미확정 처리를 보존한다. 끝난 세션에서 새 변경 요청은 보내지 않는다.
  */
 
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
+
 export type WebSessionEndReason = "expired" | "logout" | "unconfigured";
 
 export type WebAccessMode = "lan" | "domain";
@@ -47,7 +49,7 @@ let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 let channel: BroadcastChannel | null = null;
 let detach: (() => void) | null = null;
 let reloadScheduled = false;
-const listeners = new Set<() => void>();
+const listeners = createListenerHub();
 const mutations = new Set<Promise<unknown>>();
 const unsentAborts = new WeakSet<object>();
 type LoginNavigation = "idle" | "waiting" | "stalled" | "leaving";
@@ -57,7 +59,7 @@ const sessionCaches = new Set<() => void>();
 
 function publish(next: WebSessionView): void {
   view = next;
-  listeners.forEach((listener) => listener());
+  listeners.notify();
 }
 
 export function getWebSessionView(): WebSessionView {
@@ -69,10 +71,7 @@ export function getServerWebSessionView(): WebSessionView {
 }
 
 export function subscribeWebSession(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return listeners.subscribe(listener);
 }
 
 /** 세션이 끝날 때마다 1씩 오른다. 읽기 요청은 시작·도착 세대가 같아야 쓴다. */
@@ -158,7 +157,7 @@ export function getServerWebSessionLoginNavigation(): LoginNavigation {
 
 function publishLoginNavigation(next: LoginNavigation): void {
   loginNavigation = next;
-  listeners.forEach((listener) => listener());
+  listeners.notify();
 }
 
 /** 인증 화면이 내려간 뒤에도 결과를 기다린다. 타이머는 수동 이동 안내만 연다. */

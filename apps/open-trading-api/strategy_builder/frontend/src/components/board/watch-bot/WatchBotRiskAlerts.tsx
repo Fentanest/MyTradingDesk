@@ -2,6 +2,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { AlertTriangle, Bell, BellOff, BellRing, X } from "@/generated/frontend-shared/ui/icons";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
 import {
   type JobRisk,
   type RiskMetric,
@@ -27,7 +28,7 @@ interface WatchBotRiskAlertsProps {
   attention: { issues: number; recovering: number };
 }
 
-const permissionListeners = new Set<() => void>();
+const permissionListeners = createListenerHub();
 
 /** 비보안 문맥(HTTP)은 권한 API 조회보다 먼저 분류한다 — 브라우저 설정 문제가 아니다. */
 
@@ -46,12 +47,11 @@ export function readNotificationPermission(): NotificationPermissionState {
 }
 
 function subscribePermission(callback: () => void) {
-  permissionListeners.add(callback);
-  return () => permissionListeners.delete(callback);
+  return permissionListeners.subscribe(callback);
 }
 
 function notifyPermissionListeners() {
-  permissionListeners.forEach((callback) => callback());
+  permissionListeners.notify();
 }
 
 function useNotificationPermission(): NotificationPermissionState {

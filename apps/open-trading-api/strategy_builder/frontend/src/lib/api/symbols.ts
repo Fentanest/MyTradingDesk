@@ -14,11 +14,9 @@ import type {
   UsCollectResult,
 } from "@/types/symbols";
 
-interface SymbolDetailResponse {
-  status: string;
-  data: Symbol | null;
-  message?: string;
-}
+import type { SymbolDetailResponse as SharedSymbolDetailResponse } from "@/generated/frontend-shared/api/symbol-types";
+
+interface SymbolDetailResponse extends SharedSymbolDetailResponse<Symbol> {}
 
 let symbolCatalogBootstrapPromise: Promise<boolean> | null = null;
 

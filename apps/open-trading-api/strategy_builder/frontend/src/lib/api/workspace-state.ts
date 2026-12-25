@@ -1,16 +1,16 @@
 import { apiGet, apiPost } from "./client";
 import type { StoredStrategy } from "@/types/builder";
+import type {
+  WorkspaceEnvelope,
+  WorkspaceStockEntry,
+  WorkspaceStocksPayload,
+} from "@/generated/frontend-shared/api/workspace-types";
 
-export interface WorkspaceStockEntry {
-  code: string;
-  name: string;
-}
-
-interface WorkspaceEnvelope<T> {
-  status: "success" | "error";
-  tr_id?: string;
-  data: T;
-}
+export type {
+  WorkspaceEnvelope,
+  WorkspaceStockEntry,
+  WorkspaceStocksPayload,
+} from "@/generated/frontend-shared/api/workspace-types";
 
 export interface BuilderCustomStrategiesPayload {
   user: string;
@@ -18,14 +18,6 @@ export interface BuilderCustomStrategiesPayload {
   count: number;
   updated_at?: string;
   strategies: StoredStrategy[];
-}
-
-export interface WorkspaceStocksPayload {
-  user: string;
-  mode: string;
-  count: number;
-  updated_at?: string;
-  entries: WorkspaceStockEntry[];
 }
 
 export async function listBuilderCustomStrategies(): Promise<BuilderCustomStrategiesPayload> {

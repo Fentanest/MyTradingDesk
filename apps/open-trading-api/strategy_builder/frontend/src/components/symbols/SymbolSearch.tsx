@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Search, X } from "@/generated/frontend-shared/ui/icons";
+import { useOutsideClick } from "@/generated/frontend-shared/hooks/use-outside-click";
 import { searchSymbols } from "@/lib/api/symbols";
 import type { Symbol } from "@/types/symbols";
 
@@ -64,21 +65,7 @@ export function SymbolSearch({
   }, [query, doSearch]);
 
   // Close on click outside
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        listRef.current &&
-        !listRef.current.contains(event.target as Node) &&
-        inputRef.current &&
-        !inputRef.current.contains(event.target as Node)
-      ) {
-        setIsOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  useOutsideClick([listRef, inputRef], () => setIsOpen(false));
 
   const handleSelect = (symbol: Symbol) => {
     onSelect(symbol);

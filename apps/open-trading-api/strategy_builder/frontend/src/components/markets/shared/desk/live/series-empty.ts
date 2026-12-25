@@ -17,16 +17,10 @@
  * 문장을 **그대로** 옮기고, 여기서는 접두(축·단위)와 도움말만 붙인다.
  */
 
+import { MARKET_SESSION_AXIS_LABELS } from "@/generated/frontend-shared/utils/market-sessions";
+
 /** 세션 축 → 화면 라벨. `DeskChartPanel` 의 `AXIS_LABEL` 과 같은 어휘를 쓴다. */
-export const SERIES_AXIS_LABEL: Record<string, string> = {
-  J: "KRX 정규장",
-  NX: "NXT",
-  UN: "통합(KRX+NXT)",
-  daytime: "주간거래",
-  premarket: "프리마켓",
-  regular: "정규장",
-  after: "애프터마켓",
-};
+export const SERIES_AXIS_LABEL: Record<string, string> = { ...MARKET_SESSION_AXIS_LABELS };
 
 export function seriesAxisLabel(axis?: string | null): string | undefined {
   if (!axis) return undefined;

@@ -42,6 +42,7 @@ import { unavailableNative, unavailableTotals } from "@/lib/api/portfolio-contra
 import styles from "./portfolio.module.css";
 import { PortfolioRevaluationScheduler, portfolioRevaluationIdentity, portfolioProjectionScope } from "./portfolio-revaluation-scheduler";
 import { subscribePricingRevision } from "./pricing-revision-sync";
+import { subscribePageVisible } from "@/generated/frontend-shared/hooks/use-page-visibility";
 import { portfolioHoldingColorClasses, projectionCostDisplay, projectionCostReason, projectionKey, projectionPriceLabel } from "./projection-state";
 
 /** A failed read retries after this delay; a successful page waits for the server's next refresh time within the bounds. */
@@ -247,13 +248,12 @@ export function PortfolioPanel() {
       schedule(Math.max(1, result.expiresMono - performance.now()));
     };
     void refresh();
-    const onVisibility = () => { if (document.visibilityState !== "hidden") void refresh(); };
-    document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribeVisibility = subscribePageVisible(() => { void refresh(); });
     return () => {
       cancelled = true;
       authorityLifetime.reset();
       if (timer != null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribeVisibility();
     };
   }, [authorityLifetime]);
 

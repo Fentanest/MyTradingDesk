@@ -7,6 +7,7 @@
  * server-issued lifetime measured on the local clock (skew-free).
  */
 import { sessionFormingNow, type SessionForming } from "@/lib/api/session-forming";
+import { US_SESSION_LABELS } from "@/generated/frontend-shared/utils/market-sessions";
 import type { DeskCandle } from "../types";
 import type { DeskSessionFormingBar } from "./types";
 
@@ -222,12 +223,7 @@ const PROVIDER_AUTHORITY_TEXT: Record<string, string> = {
   provider_captured_at_unreported: "일봉 조회 실패",
 };
 
-const SESSION_TEXT: Record<string, string> = {
-  daytime: "주간거래",
-  premarket: "프리마켓",
-  regular: "정규장",
-  after: "애프터마켓",
-};
+const SESSION_TEXT: Record<string, string> = { ...US_SESSION_LABELS };
 
 const utc = (sec: number) => `${new Date(sec * 1000).toISOString().slice(0, 19)}Z`;
 

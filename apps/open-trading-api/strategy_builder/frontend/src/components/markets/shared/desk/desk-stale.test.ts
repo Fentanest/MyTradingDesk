@@ -3,6 +3,7 @@ import {US_CHART_CHECK_DEFAULT_MS} from "./live/chart-check";
 import { HistoryBackfillPending } from "./live/history-backfill";
 import { deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS } from "./live/request-timeout";
 import { ORDER_RESULT_LOCK_MESSAGE, lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
+import { createListenerHub } from "@/generated/frontend-shared/utils/listener-hub";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1218,7 +1219,15 @@ test("F4 N1: sessionStorage restores a fresh module; denied storage retains memo
   const js = ts.transpileModule(readFileSync(original, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
   const data = new Map<string, string>();
   const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, value), removeItem: (key: string) => data.delete(key) };
-  const fresh = (sessionStorage: Value) => { const exports: Value = {}; new Function("exports", "window", js)(exports, { sessionStorage }); return exports; };
+  const fresh = (sessionStorage: Value) => {
+    const exports: Value = {};
+    const requireStub = (name: string) => {
+      if (name === "@/generated/frontend-shared/utils/listener-hub") return { createListenerHub };
+      throw new Error(`unexpected require: ${name}`);
+    };
+    new Function("exports", "window", "require", js)(exports, { sessionStorage }, requireStub);
+    return exports;
+  };
   const first = fresh(storage); first.lockOrderResult("fixture");
   const reloaded = fresh(storage); const version = reloaded.readOrderResultLock("fixture"); assert.ok(version);
   reloaded.lockOrderResult("fixture"); reloaded.clearOrderResultLock("fixture", version); assert.ok(reloaded.readOrderResultLock("fixture"));
