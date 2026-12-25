@@ -148,56 +148,44 @@ pub(super) struct FillSourceSpec {
     native: NativeFillKind,
 }
 
-pub(super) struct FillSourceTask {
-    pub(super) signature: String,
-    handle: JoinHandle<()>,
-}
+pub(super) type FillSourceTask = super::SourceTask;
 
-impl FillSourceTask {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn spawn(
-        manager: WatchBotManager,
-        state: Arc<EngineState>,
-        user_id: String,
-        mode: String,
-        workspace_kind: String,
-        job_id: String,
-        spec: FillSourceSpec,
-    ) -> Self {
-        let signature = spec.signature.clone();
-        let handle = tokio::spawn(async move {
-            let native = run_native_supervisor(
-                manager.clone(),
-                state.clone(),
-                user_id.clone(),
-                mode.clone(),
-                workspace_kind.clone(),
-                job_id.clone(),
-                spec.clone(),
-            );
-            let reconcile = run_reconcile_supervisor(
-                manager,
-                state,
-                user_id,
-                mode,
-                workspace_kind,
-                job_id,
-                spec,
-            );
-            tokio::join!(native, reconcile);
-        });
-        Self { signature, handle }
-    }
-}
-
-impl Drop for FillSourceTask {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_fill_source(
+    manager: WatchBotManager,
+    state: Arc<EngineState>,
+    user_id: String,
+    mode: String,
+    workspace_kind: String,
+    job_id: String,
+    spec: FillSourceSpec,
+) -> FillSourceTask {
+    let signature = spec.signature.clone();
+    super::SourceTask::new(signature, async move {
+        let native = run_native_supervisor(
+            manager.clone(),
+            state.clone(),
+            user_id.clone(),
+            mode.clone(),
+            workspace_kind.clone(),
+            job_id.clone(),
+            spec.clone(),
+        );
+        let reconcile = run_reconcile_supervisor(
+            manager,
+            state,
+            user_id,
+            mode,
+            workspace_kind,
+            job_id,
+            spec,
+        );
+        tokio::join!(native, reconcile);
+    })
 }
 
 pub(super) fn source_refresh_interval() -> std::time::Duration {
-    std::time::Duration::from_secs(FILL_SOURCE_REFRESH_SECONDS)
+    super::source_refresh_interval(FILL_SOURCE_REFRESH_SECONDS)
 }
 
 fn has_persisted_owned_pending_order(fills: &[WatchBotFill]) -> bool {
@@ -1584,10 +1572,10 @@ fn normalize_side(value: &str) -> Result<String, String> {
 }
 
 fn normalize_symbol(value: &str, market: &str) -> String {
-    if market == "kr" {
-        crate::domestic_stock_code::normalize(value).unwrap_or_default()
-    } else {
-        value.trim().to_ascii_uppercase()
+    match market {
+        "kr" => crate::domestic_stock_code::normalize(value).unwrap_or_default(),
+        "us" => crate::us_ticker_identity::normalize_symbol(value).unwrap_or_default(),
+        _ => value.trim().to_ascii_uppercase(),
     }
 }
 
@@ -3125,7 +3113,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let task = FillSourceTask::spawn(
+            let task = spawn_fill_source(
                 manager.clone(),
                 state.clone(),
                 user.into(),
@@ -3140,7 +3128,7 @@ mod tests {
             };
             ls_us_spec.stocks =
                 vec![serde_json::from_value(json!({"code":"AAPL","exchange":"NAS"})).unwrap()];
-            let us_task = FillSourceTask::spawn(
+            let us_task = spawn_fill_source(
                 manager.clone(),
                 state.clone(),
                 user.into(),

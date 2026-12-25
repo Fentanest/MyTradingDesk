@@ -453,18 +453,6 @@ pub(crate) async fn ls_overseas_candles(
     }
 }
 
-/// 요청 시계. 운영에서는 벽시계 그대로, 테스트에서는 그 종목만 고정 시계.
-fn request_now_ts(symbol: &str) -> i64 {
-    #[cfg(test)]
-    {
-        if let Some(ts) = crate::test_chart_clock::frozen_ts(symbol) {
-            return ts;
-        }
-    }
-    #[cfg(not(test))]
-    let _ = symbol;
-    chrono::Utc::now().timestamp()
-}
 
 async fn ls_overseas_candles_inner(
     State(state): State<Arc<EngineState>>,
@@ -475,7 +463,7 @@ async fn ls_overseas_candles_inner(
     // before FETCH_SLOTS: a request queued on the slot still keeps its arrival
     // instant, so a result that completed while it waited is joinable.
     let symbol = symbol.trim().to_ascii_uppercase();
-    let request_now = request_now_ts(&symbol);
+    let request_now = crate::test_chart_clock::now_ts(&symbol);
     #[cfg(test)]
     crate::test_chart_clock::captured(&symbol);
     // A whitespace-padded desk view is the same view. Normalizing here keeps the

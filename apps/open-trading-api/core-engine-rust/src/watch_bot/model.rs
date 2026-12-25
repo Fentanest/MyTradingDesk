@@ -36,10 +36,7 @@ pub(super) fn default_sell_sizing_basis() -> String {
     "full".to_string()
 }
 
-pub(super) fn default_signal_timeframe() -> String {
-    "1d".to_string()
-}
-
+pub(super) use crate::util::default_signal_timeframe;
 pub(super) fn default_execution_provider() -> String {
     String::new()
 }

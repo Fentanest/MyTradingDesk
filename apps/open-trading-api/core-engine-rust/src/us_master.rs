@@ -118,7 +118,7 @@ pub(crate) async fn us_master_collect(
             if let Value::Object(ref mut map) = out {
                 map.insert("force".into(), json!(force));
                 // 해외선물(LS o3101) 보조 수집 — 미구성·실패해도 주식 응답은 success 그대로다.
-                if crate::ls_rest::LsAuth::from_env(reqwest::Client::new()).is_some() {
+                if crate::ls_rest::LsAuth::from_env(crate::net_egress::ipv4_client_builder().build().expect("reqwest client")).is_some() {
                     match fo::refresh_if_due(&state.data_root, force).await {
                         Ok(n) => {
                             map.insert("overseas_fo_count".into(), json!(n));

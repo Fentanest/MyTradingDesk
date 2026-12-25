@@ -77,6 +77,50 @@ struct OverseasChartRequest<'a> {
     max_physical_attempts: Option<u8>,
 }
 
+struct OverseasChartFetchOptions<'a> {
+    exchcd: &'a str,
+    symbol: &'a str,
+    start_yyyymmdd: &'a str,
+    end_yyyymmdd: &'a str,
+    max_pages: u32,
+    guard: Option<&'a OverseasWalkGuard>,
+}
+
+impl<'a> OverseasChartFetchOptions<'a> {
+    fn new(
+        exchcd: &'a str,
+        symbol: &'a str,
+        start_yyyymmdd: &'a str,
+        end_yyyymmdd: &'a str,
+        max_pages: u32,
+        guard: Option<&'a OverseasWalkGuard>,
+    ) -> Self {
+        Self {
+            exchcd,
+            symbol,
+            start_yyyymmdd,
+            end_yyyymmdd,
+            max_pages,
+            guard,
+        }
+    }
+
+    fn normalized(&self) -> (String, String) {
+        (
+            self.exchcd.trim().to_string(),
+            self.symbol.trim().to_ascii_uppercase(),
+        )
+    }
+
+    fn lane(&self) -> &'static str {
+        if self.guard.is_some() {
+            "background-repair/backfill"
+        } else {
+            "interactive-market-data"
+        }
+    }
+}
+
 struct TrPageRequest<'a> {
     tr_cd: &'a str,
     body: Value,
@@ -118,10 +162,12 @@ pub struct OverseasFutureMasterFetch {
 /// still decides admission; this delay prevents every caller rejected in the
 /// same burst from returning to the queue on one fixed linear cadence.
 fn ls_retry_delay(attempt: u32) -> std::time::Duration {
-    let exponent = attempt.saturating_sub(1).min(5);
-    let base_ms = (250u64.saturating_mul(1u64 << exponent)).min(5_000);
-    let jitter_percent = 90 + ((attempt as u64 * 17) % 21);
-    std::time::Duration::from_millis(base_ms * jitter_percent / 100)
+    crate::util::exponential_jitter_delay(
+        attempt,
+        250,
+        5_000,
+        90 + ((attempt as u64 * 17) % 21),
+    )
 }
 
 /// 다중 페이지 walk 을 부르는 **긴 호출자**가 넘기는 제어 손잡이.
@@ -443,18 +489,16 @@ impl LsAuth {
         stop_before_local_date: Option<&str>,
         guard: Option<&OverseasWalkGuard>,
     ) -> Result<OverseasChartFetch> {
-        self.walk_overseas_minute(
+        let options = OverseasChartFetchOptions::new(
             exchcd,
             symbol,
-            ncnt,
             start_yyyymmdd,
             end_yyyymmdd,
             max_pages,
-            stop_before_local_date,
-            None,
             guard,
-        )
-        .await
+        );
+        self.walk_overseas_minute(options, ncnt, stop_before_local_date, None)
+            .await
     }
 
     /// UC-4 주기 점검 꼬리 조회(1분). 페이지는 최신부터 거슬러 가므로, **구간 시작이
@@ -473,40 +517,31 @@ impl LsAuth {
         since_ts: i64,
         max_pages: u32,
     ) -> Result<OverseasChartFetch> {
-        self.walk_overseas_minute(
+        let options = OverseasChartFetchOptions::new(
             exchcd,
             symbol,
-            1,
             start_yyyymmdd,
             end_yyyymmdd,
             max_pages,
             None,
-            Some(since_ts),
-            None,
-        )
-        .await
+        );
+        self.walk_overseas_minute(options, 1, None, Some(since_ts))
+            .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn walk_overseas_minute(
         &self,
-        exchcd: &str,
-        symbol: &str,
+        options: OverseasChartFetchOptions<'_>,
         ncnt: u32,
-        start_yyyymmdd: &str,
-        end_yyyymmdd: &str,
-        max_pages: u32,
         stop_before_local_date: Option<&str>,
         stop_before_start_ts: Option<i64>,
-        guard: Option<&OverseasWalkGuard>,
     ) -> Result<OverseasChartFetch> {
-        let symbol = symbol.trim().to_ascii_uppercase();
-        let exchcd = exchcd.trim().to_string();
-        let lane = if guard.is_some() {
-            "background-repair/backfill"
-        } else {
-            "interactive-market-data"
-        };
+        let (exchcd, symbol) = options.normalized();
+        let start_yyyymmdd = options.start_yyyymmdd;
+        let end_yyyymmdd = options.end_yyyymmdd;
+        let max_pages = options.max_pages;
+        let guard = options.guard;
+        let lane = options.lane();
         let work_unit = format!("{exchcd}{symbol}:{ncnt}m");
         let mut acc = OverseasChartFetch::new("g3203");
         acc.request_generation = crate::us_chart_observation::next_generation();
@@ -675,44 +710,33 @@ impl LsAuth {
         max_pages: u32,
         guard: Option<&OverseasWalkGuard>,
     ) -> Result<OverseasChartFetch> {
-        self.fetch_overseas_daily_chart_inner(
+        let options = OverseasChartFetchOptions::new(
             exchcd,
             symbol,
-            period,
             start_yyyymmdd,
             end_yyyymmdd,
             max_pages,
             guard,
-            None,
-            None,
-        )
-        .await
+        );
+        self.fetch_overseas_daily_chart_inner(options, period, None, None)
+            .await
     }
-
-
-
 
     #[allow(clippy::too_many_arguments)]
     async fn fetch_overseas_daily_chart_inner(
         &self,
-        exchcd: &str,
-        symbol: &str,
+        options: OverseasChartFetchOptions<'_>,
         period: &str,
-        start_yyyymmdd: &str,
-        end_yyyymmdd: &str,
-        max_pages: u32,
-        guard: Option<&OverseasWalkGuard>,
         execution_window: Option<crate::ls_coordinator::ExecutionWindow>,
         max_physical_attempts: Option<u8>,
     ) -> Result<OverseasChartFetch> {
-        let symbol = symbol.trim().to_ascii_uppercase();
-        let exchcd = exchcd.trim().to_string();
+        let (exchcd, symbol) = options.normalized();
+        let start_yyyymmdd = options.start_yyyymmdd;
+        let end_yyyymmdd = options.end_yyyymmdd;
+        let max_pages = options.max_pages;
+        let guard = options.guard;
         let gubun = ls_period_gubun(period);
-        let lane = if guard.is_some() {
-            "background-repair/backfill"
-        } else {
-            "interactive-market-data"
-        };
+        let lane = options.lane();
         let work_unit = format!("{exchcd}{symbol}:{period}");
         let mut acc = OverseasChartFetch::new("g3204");
         acc.gubun = gubun.to_string();

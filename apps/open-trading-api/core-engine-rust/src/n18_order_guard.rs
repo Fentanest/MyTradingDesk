@@ -39,24 +39,29 @@ pub(crate) enum InputValidityReason {
     StopRestore,
 }
 
-pub(crate) fn session_denial(ended: bool) -> anyhow::Error {
+fn build_denial(code: &str, message: &str) -> anyhow::Error {
     Denial {
-        code: if ended {
-            "order_session_ended"
-        } else {
-            "order_session_unavailable"
-        }
-        .into(),
-        message: if ended {
-            "전송 안 됨(세션 종료)"
-        } else {
-            "주문 세션을 확인할 수 없어 전송하지 않았습니다"
-        }
-        .into(),
+        code: code.into(),
+        message: message.into(),
         policy_revision: policy().revision.clone(),
         sent: false,
     }
     .into()
+}
+
+pub(crate) fn session_denial(ended: bool) -> anyhow::Error {
+    build_denial(
+        if ended {
+            "order_session_ended"
+        } else {
+            "order_session_unavailable"
+        },
+        if ended {
+            "전송 안 됨(세션 종료)"
+        } else {
+            "주문 세션을 확인할 수 없어 전송하지 않았습니다"
+        },
+    )
 }
 
 impl ExecutionWindow {
@@ -138,23 +143,18 @@ impl ExecutionWindow {
     }
 }
 pub(crate) fn input_denial(expired: bool) -> anyhow::Error {
-    Denial {
-        code: if expired {
+    build_denial(
+        if expired {
             "order_input_expired"
         } else {
             "order_input_unavailable"
-        }
-        .into(),
-        message: if expired {
+        },
+        if expired {
             "전송 안 됨(판정 입력 만료)"
         } else {
             "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"
-        }
-        .into(),
-        policy_revision: policy().revision.clone(),
-        sent: false,
-    }
-    .into()
+        },
+    )
 }
 
 // Only these already registered products lack a stock-session acceptance

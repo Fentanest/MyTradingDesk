@@ -43,6 +43,61 @@ pub fn today_kst_yyyymmdd() -> String {
     today_kst_date().format("%Y%m%d").to_string()
 }
 
+/// Local wall-clock boundary on `date` at `seconds` past midnight in `tz`,
+/// converted to UTC epoch seconds. Returns `None` for an invalid/ambiguous
+/// local time or overflow.
+pub fn local_epoch(
+    date: chrono::NaiveDate,
+    seconds: i64,
+    tz: chrono_tz::Tz,
+) -> Option<i64> {
+    use chrono::TimeZone;
+    let wall = date
+        .and_hms_opt(0, 0, 0)?
+        .checked_add_signed(chrono::Duration::seconds(seconds))?;
+    tz.from_local_datetime(&wall)
+        .single()
+        .map(|value| value.timestamp())
+}
+
+/// UTC epoch seconds formatted as RFC3339 with second precision.
+pub fn epoch_to_rfc3339(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+        .unwrap_or_default()
+}
+
+/// Parse a JSON string RFC3339 timestamp into UTC epoch seconds.
+pub fn rfc3339_to_epoch(value: &serde_json::Value) -> Option<i64> {
+    value
+        .as_str()
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|at| at.timestamp())
+}
+
+/// Bounded exponential retry delay: `base_ms * 2^(attempt-1)` capped at
+/// `max_ms`, scaled by `jitter_pct` percent.
+pub fn exponential_jitter_delay(
+    attempt: u32,
+    base_ms: u64,
+    max_ms: u64,
+    jitter_pct: u64,
+) -> std::time::Duration {
+    let exponent = attempt.saturating_sub(1).min(5);
+    let base = base_ms.saturating_mul(1u64 << exponent).min(max_ms);
+    std::time::Duration::from_millis(base * jitter_pct / 100)
+}
+
+/// Default KIS order division (`ORD_DVSN`) used by shared request schemas.
+pub(crate) fn default_dvsn() -> String {
+    "00".to_string()
+}
+
+/// Default watch-bot/strategy signal timeframe.
+pub(crate) fn default_signal_timeframe() -> String {
+    "1d".to_string()
+}
+
 static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// One-time nonce per process boot: hex PID + 16-hex-digit nanoseconds since epoch.

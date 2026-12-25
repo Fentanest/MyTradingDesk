@@ -449,7 +449,7 @@ async fn post_json(url: &reqwest::Url, body: Vec<u8>, policy: NetPolicy) -> Resu
     if policy.strict() && addrs.iter().any(|addr| blocked_ip(addr.ip())) {
         return Err("내부·예약 주소로는 보낼 수 없습니다".to_string());
     }
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::net_egress::ipv4_client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(SEND_TIMEOUT)

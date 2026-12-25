@@ -593,14 +593,15 @@ mod tests {
 
 // SPLIT-P3E: the existing core catalog collector remains the only downloader.
 static KIS_MASTER_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-pub async fn refresh_kis_domestic(http: &reqwest::Client, path: &Path) -> Result<usize> {
-    refresh_kis_domestic_at(
-        http,
-        path,
-        "https://new.real.download.dws.co.kr/common/master",
-    )
-    .await
+macro_rules! kis_refresh_wrapper {
+    ($public:ident, $inner:ident) => {
+        pub async fn $public(http: &reqwest::Client, path: &Path) -> Result<usize> {
+            $inner(http, path, KIS_MASTER_BASE).await
+        }
+    };
 }
+
+kis_refresh_wrapper!(refresh_kis_domestic, refresh_kis_domestic_at);
 async fn refresh_kis_domestic_at(http: &reqwest::Client, path: &Path, base: &str) -> Result<usize> {
     let _lock = KIS_MASTER_REFRESH.lock().await;
     let receipt = path.with_file_name("kis-master-date.txt");
@@ -780,22 +781,32 @@ fn write_elw_json(path: &Path, records: &[DomesticELWMasterRecord]) -> Result<()
     crate::backfill_util::write_atomic(path, &text).context("write elw.json")
 }
 
-pub async fn refresh_kis_bonds(http: &reqwest::Client, path: &Path) -> Result<usize> {
-    refresh_kis_bonds_at(
-        http,
-        path,
-        "https://new.real.download.dws.co.kr/common/master",
-    )
-    .await
-}
+kis_refresh_wrapper!(refresh_kis_bonds, refresh_kis_bonds_at);
 
-async fn refresh_kis_bonds_at(http: &reqwest::Client, path: &Path, base: &str) -> Result<usize> {
-    let _lock = KIS_BONDS_MASTER_REFRESH.lock().await;
-    let receipt = path.with_file_name("kis-bonds-date.txt");
+const KIS_MASTER_BASE: &str = "https://new.real.download.dws.co.kr/common/master";
+
+#[allow(clippy::too_many_arguments)]
+async fn refresh_kis_zipped_master<T, Parse, Write>(
+    http: &reqwest::Client,
+    path: &Path,
+    base: &str,
+    lock: &'static tokio::sync::Mutex<()>,
+    receipt_name: &str,
+    file_name: &str,
+    parse: Parse,
+    write: Write,
+) -> Result<usize>
+where
+    T: serde::de::DeserializeOwned,
+    Parse: FnOnce(&[u8]) -> Result<Vec<T>>,
+    Write: FnOnce(&Path, &[T]) -> Result<()>,
+{
+    let _lock = lock.lock().await;
+    let receipt = path.with_file_name(receipt_name);
     let today = crate::util::today_kst_yyyymmdd();
     if std::fs::read_to_string(&receipt).ok().as_deref() == Some(today.as_str()) {
         if let Ok(raw) = std::fs::read(path) {
-            if let Ok(rows) = serde_json::from_slice::<Vec<DomesticBondMasterRecord>>(&raw) {
+            if let Ok(rows) = serde_json::from_slice::<Vec<T>>(&raw) {
                 if !rows.is_empty() {
                     return Ok(rows.len());
                 }
@@ -803,27 +814,33 @@ async fn refresh_kis_bonds_at(http: &reqwest::Client, path: &Path, base: &str) -
         }
     }
     let bytes = http
-        .get(format!("{base}/bond_code.mst.zip"))
+        .get(format!("{base}/{file_name}"))
         .send()
         .await?
         .error_for_status()?
         .bytes()
         .await?;
-    let mst = unzip_first_entry(&bytes)?;
-    let bonds = parse_kis_bond_master(&mst)?;
-    write_bonds_json(path, &bonds)?;
+    let rows = parse(&unzip_first_entry(&bytes)?)?;
+    write(path, &rows)?;
     crate::backfill_util::write_atomic(&receipt, &today)?;
-    Ok(bonds.len())
+    Ok(rows.len())
 }
 
-pub async fn refresh_kis_domestic_fo(http: &reqwest::Client, path: &Path) -> Result<usize> {
-    refresh_kis_domestic_fo_at(
+async fn refresh_kis_bonds_at(http: &reqwest::Client, path: &Path, base: &str) -> Result<usize> {
+    refresh_kis_zipped_master(
         http,
         path,
-        "https://new.real.download.dws.co.kr/common/master",
+        base,
+        &KIS_BONDS_MASTER_REFRESH,
+        "kis-bonds-date.txt",
+        "bond_code.mst.zip",
+        parse_kis_bond_master,
+        write_bonds_json,
     )
     .await
 }
+
+kis_refresh_wrapper!(refresh_kis_domestic_fo, refresh_kis_domestic_fo_at);
 
 async fn refresh_kis_domestic_fo_at(
     http: &reqwest::Client,
@@ -974,36 +991,71 @@ fn parse_kis_bond_row(line_bytes: &[u8]) -> Result<DomesticBondMasterRecord> {
     })
 }
 
-pub fn parse_kis_bond_master(bytes: &[u8]) -> Result<Vec<DomesticBondMasterRecord>> {
+#[allow(clippy::too_many_arguments)]
+fn parse_kis_fixed_master<T, Parse, Key>(
+    bytes: &[u8],
+    min_len: usize,
+    strip_all_cr: bool,
+    truncated_reason: &str,
+    parse_row: Parse,
+    key: Key,
+    empty_reason: &str,
+    master: &str,
+) -> Result<Vec<T>>
+where
+    Parse: Fn(&[u8]) -> Result<T>,
+    Key: Fn(&T) -> (String, bool),
+{
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     let mut stats = RowIsolationStats::default();
     for raw_line in bytes.split(|&b| b == b'\n') {
-        let line_bytes = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        if line_bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        let mut line = raw_line;
+        if strip_all_cr {
+            while let Some(rest) = line.strip_suffix(b"\r") {
+                line = rest;
+            }
+        } else {
+            line = line.strip_suffix(b"\r").unwrap_or(line);
+        }
+        if line.iter().all(|b| b.is_ascii_whitespace()) {
             continue;
         }
-        if line_bytes.len() < KIS_BOND_MIN_BYTES {
-            stats.record_truncated("truncated KIS bond master record");
+        if line.len() < min_len {
+            stats.record_truncated(truncated_reason);
             continue;
         }
-        let record = match parse_kis_bond_row(line_bytes) {
+        let record = match parse_row(line) {
             Ok(record) => record,
             Err(err) => {
                 stats.record_invalid_cp949(err.to_string());
                 continue;
             }
         };
-        if record.code.is_empty() || record.name.is_empty() {
-            stats.record_empty_fields("empty KIS bond master code/name");
+        let (code, has_name) = key(&record);
+        if code.is_empty() || !has_name {
+            stats.record_empty_fields(empty_reason);
             continue;
         }
-        if !seen.insert(record.code.clone()) {
+        if !seen.insert(code) {
             continue;
         }
         out.push(record);
     }
-    stats.finish("KIS bond master", out)
+    stats.finish(master, out)
+}
+
+pub fn parse_kis_bond_master(bytes: &[u8]) -> Result<Vec<DomesticBondMasterRecord>> {
+    parse_kis_fixed_master(
+        bytes,
+        KIS_BOND_MIN_BYTES,
+        false,
+        "truncated KIS bond master record",
+        parse_kis_bond_row,
+        |record| (record.code.clone(), !record.name.is_empty()),
+        "empty KIS bond master code/name",
+        "KIS bond master",
+    )
 }
 
 /// Collapses the per-row "unknown info_type" warnings of one FO master file
@@ -1057,7 +1109,68 @@ fn infer_unknown_fo_option_type(name: &str, strike_price: &str) -> Option<&'stat
     None
 }
 
-pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRecord>> {
+#[derive(Clone, Copy)]
+enum FoMasterKind {
+    Index,
+    Stock,
+}
+
+impl FoMasterKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Stock => "stock",
+        }
+    }
+
+    fn master(self) -> &'static str {
+        match self {
+            Self::Index => "KIS index FO master",
+            Self::Stock => "KIS stock FO master",
+        }
+    }
+
+    fn default_subtype(self) -> &'static str {
+        match self {
+            Self::Index => "domestic_index_future",
+            Self::Stock => "domestic_stock_future",
+        }
+    }
+
+    fn option_subtype(self) -> &'static str {
+        match self {
+            Self::Index => "domestic_index_option",
+            Self::Stock => "domestic_stock_option",
+        }
+    }
+
+    fn classify(self, info_type: &str) -> Option<(&'static str, &'static str, bool)> {
+        match (self, info_type) {
+            (Self::Index, "1" | "3" | "7" | "9" | "B") => {
+                Some((self.default_subtype(), "", false))
+            }
+            (Self::Index, "2" | "4" | "8" | "A" | "C") => {
+                Some((self.default_subtype(), "", true))
+            }
+            (Self::Index, "5" | "D" | "J" | "L") => {
+                Some((self.option_subtype(), "call", false))
+            }
+            (Self::Index, "6" | "E" | "K" | "M") => {
+                Some((self.option_subtype(), "put", false))
+            }
+            (Self::Stock, "1" | "3") => Some((self.default_subtype(), "", false)),
+            (Self::Stock, "2" | "4") => Some((self.default_subtype(), "", true)),
+            (Self::Stock, "5") => Some((self.option_subtype(), "call", false)),
+            (Self::Stock, "6") => Some((self.option_subtype(), "put", false)),
+            _ => None,
+        }
+    }
+}
+
+fn parse_kis_fo_master_records(
+    bytes: &[u8],
+    kind: FoMasterKind,
+) -> Result<Vec<DomesticFOMasterRecord>> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     let mut stats = RowIsolationStats::default();
@@ -1069,12 +1182,12 @@ pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRec
         }
         let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(line_bytes);
         if errors {
-            stats.record_invalid_cp949("invalid CP949 index FO master");
+            stats.record_invalid_cp949(format!("invalid CP949 {} FO master", kind.label()));
             continue;
         }
         let cols: Vec<&str> = decoded.split('|').collect();
         if cols.len() < 9 {
-            stats.record_truncated("truncated KIS index FO master record");
+            stats.record_truncated(format!("truncated KIS {} FO master record", kind.label()));
             continue;
         }
         let info_type = cols[0].trim();
@@ -1086,20 +1199,20 @@ pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRec
         let underlying_code = cols[7].trim().to_uppercase();
         let underlying_name = cols[8].trim().to_string();
         if code.is_empty() || name.is_empty() {
-            stats.record_empty_fields("invalid KIS index FO master record");
+            stats.record_empty_fields(format!(
+                "invalid KIS {} FO master record",
+                kind.label()
+            ));
             continue;
         }
-        let (fo_subtype, option_type, is_spread) = match info_type {
-            "1" | "3" | "7" | "9" | "B" => ("domestic_index_future", "", false),
-            "2" | "4" | "8" | "A" | "C" => ("domestic_index_future", "", true),
-            "5" | "D" | "J" | "L" => ("domestic_index_option", "call", false),
-            "6" | "E" | "K" | "M" => ("domestic_index_option", "put", false),
-            other => {
-                unknown.record(other, &code);
+        let (fo_subtype, option_type, is_spread) = match kind.classify(info_type) {
+            Some(classification) => classification,
+            None => {
+                unknown.record(info_type, &code);
                 if let Some(opt_type) = infer_unknown_fo_option_type(&name, &strike_price) {
-                    ("domestic_index_option", opt_type, false)
+                    (kind.option_subtype(), opt_type, false)
                 } else {
-                    ("domestic_index_future", "", false)
+                    (kind.default_subtype(), "", false)
                 }
             }
         };
@@ -1119,109 +1232,32 @@ pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRec
             underlying_name,
         });
     }
-    unknown.warn("KIS index FO master");
-    stats.finish("KIS index FO master", out)
+    unknown.warn(kind.master());
+    stats.finish(kind.master(), out)
+}
+
+pub fn parse_kis_fo_index_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRecord>> {
+    parse_kis_fo_master_records(bytes, FoMasterKind::Index)
 }
 
 pub fn parse_kis_fo_stock_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRecord>> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut stats = RowIsolationStats::default();
-    let mut unknown = UnknownInfoTypes::default();
-    for raw_line in bytes.split(|&b| b == b'\n') {
-        let line_bytes = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        if line_bytes.iter().all(|b| b.is_ascii_whitespace()) {
-            continue;
-        }
-        let (decoded, errors) = encoding_rs::EUC_KR.decode_without_bom_handling(line_bytes);
-        if errors {
-            stats.record_invalid_cp949("invalid CP949 stock FO master");
-            continue;
-        }
-        let cols: Vec<&str> = decoded.split('|').collect();
-        if cols.len() < 9 {
-            stats.record_truncated("truncated KIS stock FO master record");
-            continue;
-        }
-        let info_type = cols[0].trim();
-        let code = cols[1].trim().to_uppercase();
-        let standard_code = cols[2].trim().to_uppercase();
-        let name = cols[3].trim().to_string();
-        let strike_price = cols[5].trim().to_string();
-        let contract_month_code = cols[6].trim().to_string();
-        let underlying_code = cols[7].trim().to_uppercase();
-        let underlying_name = cols[8].trim().to_string();
-        if code.is_empty() || name.is_empty() {
-            stats.record_empty_fields("invalid KIS stock FO master record");
-            continue;
-        }
-        let (fo_subtype, option_type, is_spread) = match info_type {
-            "1" | "3" => ("domestic_stock_future", "", false),
-            "2" | "4" => ("domestic_stock_future", "", true),
-            "5" => ("domestic_stock_option", "call", false),
-            "6" => ("domestic_stock_option", "put", false),
-            other => {
-                unknown.record(other, &code);
-                if let Some(opt_type) = infer_unknown_fo_option_type(&name, &strike_price) {
-                    ("domestic_stock_option", opt_type, false)
-                } else {
-                    ("domestic_stock_future", "", false)
-                }
-            }
-        };
-        if !seen.insert(code.clone()) {
-            continue;
-        }
-        out.push(DomesticFOMasterRecord {
-            code,
-            standard_code,
-            name,
-            fo_subtype: fo_subtype.to_string(),
-            option_type: option_type.to_string(),
-            is_spread,
-            strike_price,
-            contract_month_code,
-            underlying_code,
-            underlying_name,
-        });
-    }
-    unknown.warn("KIS stock FO master");
-    stats.finish("KIS stock FO master", out)
+    parse_kis_fo_master_records(bytes, FoMasterKind::Stock)
 }
 
-pub async fn refresh_kis_elw(http: &reqwest::Client, path: &Path) -> Result<usize> {
-    refresh_kis_elw_at(
-        http,
-        path,
-        "https://new.real.download.dws.co.kr/common/master",
-    )
-    .await
-}
+kis_refresh_wrapper!(refresh_kis_elw, refresh_kis_elw_at);
 
 async fn refresh_kis_elw_at(http: &reqwest::Client, path: &Path, base: &str) -> Result<usize> {
-    let _lock = KIS_ELW_MASTER_REFRESH.lock().await;
-    let receipt = path.with_file_name("kis-elw-date.txt");
-    let today = crate::util::today_kst_yyyymmdd();
-    if std::fs::read_to_string(&receipt).ok().as_deref() == Some(today.as_str()) {
-        if let Ok(raw) = std::fs::read(path) {
-            if let Ok(rows) = serde_json::from_slice::<Vec<DomesticELWMasterRecord>>(&raw) {
-                if !rows.is_empty() {
-                    return Ok(rows.len());
-                }
-            }
-        }
-    }
-    let bytes = http
-        .get(format!("{base}/elw_code.mst.zip"))
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    let rows = parse_kis_elw_master(&unzip_first_entry(&bytes)?)?;
-    write_elw_json(path, &rows)?;
-    crate::backfill_util::write_atomic(&receipt, &today)?;
-    Ok(rows.len())
+    refresh_kis_zipped_master(
+        http,
+        path,
+        base,
+        &KIS_ELW_MASTER_REFRESH,
+        "kis-elw-date.txt",
+        "elw_code.mst.zip",
+        parse_kis_elw_master,
+        write_elw_json,
+    )
+    .await
 }
 
 /// Parse `elw_code.mst` (`ST_ELW_CODE`, 270 bytes/row) using raw CP949 fixed byte
@@ -1270,38 +1306,16 @@ fn parse_kis_elw_row(line: &[u8]) -> Result<DomesticELWMasterRecord> {
 
 /// Row-isolated: a bad row is counted and skipped; only an all-bad file errors.
 pub fn parse_kis_elw_master(bytes: &[u8]) -> Result<Vec<DomesticELWMasterRecord>> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut stats = RowIsolationStats::default();
-    for raw_line in bytes.split(|&b| b == b'\n') {
-        let mut line = raw_line;
-        while let Some(rest) = line.strip_suffix(b"\r") {
-            line = rest;
-        }
-        if line.iter().all(|b| b.is_ascii_whitespace()) {
-            continue;
-        }
-        if line.len() < 196 {
-            stats.record_truncated("truncated KIS ELW master record");
-            continue;
-        }
-        let record = match parse_kis_elw_row(line) {
-            Ok(record) => record,
-            Err(err) => {
-                stats.record_invalid_cp949(err.to_string());
-                continue;
-            }
-        };
-        if record.code.is_empty() || record.name.is_empty() {
-            stats.record_empty_fields("empty KIS ELW master code/name");
-            continue;
-        }
-        if !seen.insert(record.code.clone()) {
-            continue;
-        }
-        out.push(record);
-    }
-    stats.finish("KIS ELW master", out)
+    parse_kis_fixed_master(
+        bytes,
+        196,
+        true,
+        "truncated KIS ELW master record",
+        parse_kis_elw_row,
+        |record| (record.code.clone(), !record.name.is_empty()),
+        "empty KIS ELW master code/name",
+        "KIS ELW master",
+    )
 }
 
 fn decode_cp949_slice(slice: &[u8], context: &str) -> Result<String> {
@@ -1349,35 +1363,16 @@ fn parse_kis_commodity_row(line_bytes: &[u8]) -> Result<DomesticFOMasterRecord> 
 /// `ST_FO_COM_CODE` (`종목마스터정보(상품선물옵션).h`) so Korean names longer
 /// than 8 characters never shift into `atm_cls_code`/`acpr`/`mmsc_cls_code`.
 pub fn parse_kis_fo_commodity_master(bytes: &[u8]) -> Result<Vec<DomesticFOMasterRecord>> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut stats = RowIsolationStats::default();
-    for raw_line in bytes.split(|&b| b == b'\n') {
-        let line_bytes = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        if line_bytes.iter().all(|b| b.is_ascii_whitespace()) {
-            continue;
-        }
-        if line_bytes.len() < 76 {
-            stats.record_truncated("truncated KIS commodity FO master record");
-            continue;
-        }
-        let record = match parse_kis_commodity_row(line_bytes) {
-            Ok(record) => record,
-            Err(err) => {
-                stats.record_invalid_cp949(err.to_string());
-                continue;
-            }
-        };
-        if record.code.is_empty() || record.name.is_empty() {
-            stats.record_empty_fields("invalid KIS commodity FO master record");
-            continue;
-        }
-        if !seen.insert(record.code.clone()) {
-            continue;
-        }
-        out.push(record);
-    }
-    stats.finish("KIS commodity FO master", out)
+    parse_kis_fixed_master(
+        bytes,
+        76,
+        false,
+        "truncated KIS commodity FO master record",
+        parse_kis_commodity_row,
+        |record| (record.code.clone(), !record.name.is_empty()),
+        "invalid KIS commodity FO master record",
+        "KIS commodity FO master",
+    )
 }
 
 #[cfg(test)]

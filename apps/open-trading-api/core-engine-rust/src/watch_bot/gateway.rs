@@ -234,6 +234,40 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
 }
 
 
+async fn fetch_gateway_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    gateway_base: &str,
+    path: &str,
+    query: &str,
+    user_id: &str,
+    mode: &str,
+    error_label: &str,
+) -> Result<T, String> {
+    let base = gateway_base.trim_end_matches('/');
+    let url = if query.is_empty() {
+        format!("{base}{path}")
+    } else {
+        format!("{base}{path}?{query}")
+    };
+    gateway_get_json(client, url, user_id, mode, error_label).await
+}
+
+async fn select_market_fetch<T, UsFut, KrFut>(
+    is_us: bool,
+    us: UsFut,
+    kr: KrFut,
+) -> Result<T, String>
+where
+    UsFut: std::future::Future<Output = Result<T, String>>,
+    KrFut: std::future::Future<Output = Result<T, String>>,
+{
+    if is_us {
+        us.await
+    } else {
+        kr.await
+    }
+}
+
 fn ensure_current_gateway_response(value: &Value) -> Result<(), String> {
     for scope in [Some(value), value.get("data")].into_iter().flatten() {
         if scope.get("stale").and_then(Value::as_bool) == Some(true)
@@ -346,15 +380,22 @@ pub(super) async fn fetch_gateway_holdings(
     execution_provider: &str,
     execution_profile: &str,
 ) -> Result<Vec<GatewayHolding>, String> {
-    let url = format!(
-        "{}/api/domestic-stock/account/holdings?mode={}&execution_provider={}&execution_profile={}",
-        gateway_base.trim_end_matches('/'),
+    let query = format!(
+        "mode={}&execution_provider={}&execution_profile={}",
         normalize_mode_str(mode),
         execution_provider,
         execution_profile,
     );
-    let parsed: GatewayHoldingsResponse =
-        gateway_get_json(client, url, user_id, mode, "보유 종목").await?;
+    let parsed: GatewayHoldingsResponse = fetch_gateway_json(
+        client,
+        gateway_base,
+        "/api/domestic-stock/account/holdings",
+        &query,
+        user_id,
+        mode,
+        "보유 종목",
+    )
+    .await?;
     Ok(parsed.data)
 }
 
@@ -430,15 +471,22 @@ pub(super) async fn fetch_gateway_pending(
     execution_provider: &str,
     execution_profile: &str,
 ) -> Result<Vec<GatewayPendingOrder>, String> {
-    let url = format!(
-        "{}/api/domestic-stock/order/pending?mode={}&execution_provider={}&execution_profile={}",
-        gateway_base.trim_end_matches('/'),
+    let query = format!(
+        "mode={}&execution_provider={}&execution_profile={}",
         normalize_mode_str(mode),
         execution_provider,
         execution_profile,
     );
-    let parsed: GatewayPendingResponse =
-        gateway_get_json(client, url, user_id, mode, "미체결 주문").await?;
+    let parsed: GatewayPendingResponse = fetch_gateway_json(
+        client,
+        gateway_base,
+        "/api/domestic-stock/order/pending",
+        &query,
+        user_id,
+        mode,
+        "미체결 주문",
+    )
+    .await?;
     Ok(parsed.data.orders)
 }
 
@@ -452,17 +500,24 @@ pub(super) async fn fetch_gateway_order_history(
     start_date: &str,
     end_date: &str,
 ) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
-    let url = format!(
-        "{}/api/domestic-stock/order/history?mode={}&execution_provider={}&execution_profile={}&date_from={}&date_to={}",
-        gateway_base.trim_end_matches('/'),
+    let query = format!(
+        "mode={}&execution_provider={}&execution_profile={}&date_from={}&date_to={}",
         normalize_mode_str(mode),
         execution_provider,
         execution_profile,
         start_date,
         end_date,
     );
-    let parsed: GatewayOrderHistoryResponse =
-        gateway_get_json(client, url, user_id, mode, "주문 내역").await?;
+    let parsed: GatewayOrderHistoryResponse = fetch_gateway_json(
+        client,
+        gateway_base,
+        "/api/domestic-stock/order/history",
+        &query,
+        user_id,
+        mode,
+        "주문 내역",
+    )
+    .await?;
     if parsed.stale || parsed.data.stale { return Err("주문 내역 미확인".into()); }
     Ok(parsed.data.orders)
 }
@@ -1038,16 +1093,18 @@ pub(super) async fn fetch_gateway_market_account(
 pub(super) async fn fetch_gateway_market_holdings(
     ctx: &GatewayMarketContext<'_>,
 ) -> Result<Vec<GatewayHolding>, String> {
-    if ctx.money.is_us() {
+    select_market_fetch(
+        ctx.money.is_us(),
         fetch_gateway_overseas_holdings(
             ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
             ctx.execution_profile, ctx.stocks, ctx.money,
-        ).await
-    } else {
+        ),
         fetch_gateway_holdings(
-            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider, ctx.execution_profile,
-        ).await
-    }
+            ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
+            ctx.execution_profile,
+        ),
+    )
+    .await
 }
 
 pub(super) async fn fetch_gateway_market_order_history(
@@ -1055,17 +1112,18 @@ pub(super) async fn fetch_gateway_market_order_history(
     start_date: &str,
     end_date: &str,
 ) -> Result<Vec<GatewayOrderHistoryOrder>, String> {
-    if ctx.money.is_us() {
+    select_market_fetch(
+        ctx.money.is_us(),
         fetch_gateway_overseas_order_history(
             ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
             ctx.execution_profile, ctx.stocks, start_date, end_date, ctx.money,
-        ).await
-    } else {
+        ),
         fetch_gateway_order_history(
             ctx.client, ctx.gateway_base, ctx.user_id, ctx.mode, ctx.execution_provider,
             ctx.execution_profile, start_date, end_date,
-        ).await
-    }
+        ),
+    )
+    .await
 }
 
 /// History query window (YYYYMMDD start, end) for either market. US ends on the

@@ -1,4 +1,4 @@
-//! 테스트 전용 시계·통지 훅. 운영 빌드에는 존재하지 않는다(`#[cfg(test)]`).
+//! 차트 공용 요청/관측 시계와 테스트 전용 고정·통지 훅(훅만 `#[cfg(test)]`).
 //!
 //! # 왜 별도 모듈인가
 //! `history_cache` 비시험 파일은 K2-3f 구조 경계상 `ls_overseas_chart` 의
@@ -16,10 +16,26 @@
 //! 반드시 [`Enabled`] RAII 가드로 켜고, 가드가 드롭되면(패닉 포함) 벽시계·무통지로
 //! 돌아간다.
 
+#[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::sync::{Mutex, MutexGuard};
+#[cfg(test)]
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
+/// Request/observation clock shared by chart modules. Production uses the wall
+/// clock; tests may freeze one symbol's clock through [`Enabled`].
+pub(crate) fn now_ts(symbol: &str) -> i64 {
+    #[cfg(test)]
+    if let Some(ts) = frozen_ts(symbol) {
+        return ts;
+    }
+    #[cfg(not(test))]
+    let _ = symbol;
+    chrono::Utc::now().timestamp()
+}
+
+#[cfg(test)]
 #[derive(Default)]
 struct Hooks {
     // 종목별 고정 시각 — 다른 종목 요청은 벽시계를 그대로 쓴다. 시험은 자기
@@ -29,11 +45,13 @@ struct Hooks {
     captured: BTreeMap<String, UnboundedSender<()>>,
 }
 
+#[cfg(test)]
 static HOOKS: Mutex<Hooks> = Mutex::new(Hooks {
     frozen: BTreeMap::new(),
     captured: BTreeMap::new(),
 });
 
+#[cfg(test)]
 fn hooks() -> MutexGuard<'static, Hooks> {
     HOOKS
         .lock()
@@ -41,12 +59,14 @@ fn hooks() -> MutexGuard<'static, Hooks> {
 }
 
 /// `symbol` 의 요청에 고정된 시각. 해당 종목이 아니거나 가드가 없으면 `None`.
+#[cfg(test)]
 pub(crate) fn frozen_ts(symbol: &str) -> Option<i64> {
     let h = hooks();
     h.frozen.get(symbol).copied()
 }
 
 /// 요청이 `request_now` 를 잡은 직후 통지한다(가드가 없거나 다른 종목이면 무시).
+#[cfg(test)]
 pub(crate) fn captured(symbol: &str) {
     if let Some(tx) = hooks().captured.get(symbol) {
         let _ = tx.send(());
@@ -54,11 +74,13 @@ pub(crate) fn captured(symbol: &str) {
 }
 
 /// 고정 시계 + 대기 종목의 캡처 통지. 드롭하면 원래대로 되돌린다.
+#[cfg(test)]
 pub(crate) struct Enabled {
     symbol: String,
     captures: UnboundedReceiver<()>,
 }
 
+#[cfg(test)]
 impl Enabled {
     pub(crate) fn freeze(ts: i64, symbol: &str) -> Self {
         let symbol = symbol.to_ascii_uppercase();
@@ -87,6 +109,7 @@ impl Enabled {
     }
 }
 
+#[cfg(test)]
 impl Drop for Enabled {
     fn drop(&mut self) {
         let mut h = hooks();

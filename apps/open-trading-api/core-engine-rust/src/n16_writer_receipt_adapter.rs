@@ -41,18 +41,7 @@ pub(crate) struct WriterReceiptEnvelope {
     pub heartbeat_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct WriterSink {
-    provider: String,
-    market: String,
-    listing_exchange: String,
-    symbol: String,
-    feed_axis: String,
-    tr: String,
-    channel: String,
-}
-
-impl WriterSink {
+impl EvidenceSink {
     fn same(&self, other: &EvidenceSink) -> bool {
         (other.provider.is_empty() || self.provider == other.provider)
             && (other.market.is_empty() || self.market == other.market)
@@ -80,13 +69,13 @@ struct OwnerRecord {
     shard_id: Option<u64>,
     socket_generation: Option<u64>,
     registration_revision: Option<u64>,
-    sink: WriterSink,
+    sink: EvidenceSink,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 struct FlushRecord {
     owner_id: String,
-    sink: WriterSink,
+    sink: EvidenceSink,
     bucket_ts: i64,
     o: f64,
     h: f64,
@@ -204,7 +193,7 @@ pub(crate) struct ReceiptFailureWindow {
     pub state: ReceiptEvidenceState,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub(crate) struct EvidenceSink {
     pub provider: String,
     pub market: String,
@@ -213,20 +202,6 @@ pub(crate) struct EvidenceSink {
     pub feed_axis: String,
     pub tr: String,
     pub channel: String,
-}
-
-impl From<&WriterSink> for EvidenceSink {
-    fn from(sink: &WriterSink) -> Self {
-        Self {
-            provider: sink.provider.clone(),
-            market: sink.market.clone(),
-            listing_exchange: sink.listing_exchange.clone(),
-            symbol: sink.symbol.clone(),
-            feed_axis: sink.feed_axis.clone(),
-            tr: sink.tr.clone(),
-            channel: sink.channel.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -669,7 +644,7 @@ where
                     .any(|bar| bar.owner_id == failure.owner_id && owner.sink.same(&bar.sink))
                     .then(|| ReceiptFailureWindow {
                         owner_id: failure.owner_id.clone(),
-                        sink: EvidenceSink::from(&owner.sink),
+                        sink: owner.sink.clone(),
                         bucket_from: failure.bucket_from,
                         bucket_to: failure.bucket_to,
                         state: failure_state(failure),

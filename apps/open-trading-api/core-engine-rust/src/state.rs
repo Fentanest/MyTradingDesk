@@ -192,7 +192,7 @@ impl Default for EngineState {
             #[cfg(test)]
             candles: CandleStore::new(),
             fundamentals: crate::fundamentals::FundamentalsStore::new(),
-            http: reqwest::Client::new(),
+            http: crate::net_egress::ipv4_client_builder().build().expect("reqwest client"),
             auth: None,
             ls_auth: None,
             data_root: String::new(),

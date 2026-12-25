@@ -447,13 +447,6 @@ struct BaseDaily {
     quote_seed: String,
 }
 
-fn rfc3339_epoch(value: &Value) -> Option<i64> {
-    value
-        .as_str()
-        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-        .map(|at| at.timestamp())
-}
-
 impl BaseDaily {
     fn from_body(body: &Value) -> Self {
         let rows = body["candles"]
@@ -480,8 +473,8 @@ impl BaseDaily {
                 .as_str()
                 .unwrap_or("")
                 .to_string(),
-            captured_at: rfc3339_epoch(&body["provider_captured_at"]),
-            state_as_of: rfc3339_epoch(&body["state_as_of"]),
+            captured_at: crate::util::rfc3339_to_epoch(&body["provider_captured_at"]),
+            state_as_of: crate::util::rfc3339_to_epoch(&body["state_as_of"]),
             daily_leg: body["live_leg_outcome"].as_str().unwrap_or("").to_string(),
             quote_seed: body["quote_seed_outcome"]
                 .as_str()

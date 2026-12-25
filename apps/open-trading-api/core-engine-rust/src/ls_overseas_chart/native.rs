@@ -305,7 +305,7 @@ pub(super) async fn build_chart_at(
                                 );
                                 captured_seed = Some(LoadedRegularDailySeed {
                                     candle: seed,
-                                    captured_at: rfc3339_epoch(now),
+                                    captured_at: crate::util::epoch_to_rfc3339(now),
                                 });
                             }
                         }
@@ -482,12 +482,6 @@ fn next_regular_open_after(now: i64) -> i64 {
     now + 24 * 3600
 }
 
-pub(super) fn rfc3339_epoch(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0)
-        .map(|value| value.to_rfc3339())
-        .unwrap_or_default()
-}
-
 /// D 현재 봉의 권위 단계가 바뀌는 다음 ET 경계(16:00)를 TTL 상한으로 돌려준다.
 /// 20:00 `provisional → final` 승격은 공용 계약(`us-daily-settlement-contract.json`)에
 /// 따라 제거했다 — 확정은 익일 평일 09:30 ET 재수신이다. 경계가 기본 TTL보다
@@ -581,7 +575,7 @@ pub(super) fn finalize_current_bar_authority(
     prov.expected_bucket = expected_ts
         .map(|ts| ts.to_string())
         .unwrap_or_else(|| session.trading_date.clone());
-    prov.state_as_of = rfc3339_epoch(now);
+    prov.state_as_of = crate::util::epoch_to_rfc3339(now);
     if current_view.state == "missing_retryable" {
         // 「있어야 할 현재 봉이 없다」는 판정 근거 실측 기록(식별 정보 없음). 상태가 처음 보일 때만 한 줄.
         let line = format!(
@@ -615,7 +609,7 @@ pub(super) fn finalize_current_bar_authority(
     if current_view.state == "seeded" {
         prov.current_bar_source = "quote_seed".to_string();
         let (retry, boundary) = daily_authority_retry(now, DAILY_TTL);
-        prov.retry_at = rfc3339_epoch(retry);
+        prov.retry_at = crate::util::epoch_to_rfc3339(retry);
         prov.authority_boundary_retry = boundary;
     } else if current.is_some() {
         prov.current_bar_source = if prov.source.is_empty() {
@@ -633,17 +627,17 @@ pub(super) fn finalize_current_bar_authority(
         } else {
             (now + ttl.as_secs() as i64, false)
         };
-        prov.retry_at = rfc3339_epoch(retry);
+        prov.retry_at = crate::util::epoch_to_rfc3339(retry);
         prov.authority_boundary_retry = boundary;
     } else if ncnt.is_none()
         && period == "D"
         && !matches!(session.code, us_session::REGULAR | us_session::AFTER)
     {
-        prov.retry_at = rfc3339_epoch(next_regular_open_after(now));
+        prov.retry_at = crate::util::epoch_to_rfc3339(next_regular_open_after(now));
     } else if !session.open {
-        prov.retry_at = rfc3339_epoch(next_us_open_after(now));
+        prov.retry_at = crate::util::epoch_to_rfc3339(next_us_open_after(now));
     } else {
-        prov.retry_at = rfc3339_epoch(now);
+        prov.retry_at = crate::util::epoch_to_rfc3339(now);
     }
     // S4b: US 주식 D/W/M/Y 응답에 미정산 봉이 섞여 있으면 공용 정산 경계
     // (`us_stock_storage_settled_at`, 다음 평일 09:30 ET)를 캐시 상한으로 절단한다.
@@ -674,7 +668,7 @@ pub(super) fn finalize_current_bar_authority(
                 .ok()
                 .map(|value| value.timestamp());
             if current_retry.is_none_or(|retry| retry > settled_at) {
-                prov.retry_at = rfc3339_epoch(settled_at);
+                prov.retry_at = crate::util::epoch_to_rfc3339(settled_at);
                 prov.authority_boundary_retry = true;
             }
         }

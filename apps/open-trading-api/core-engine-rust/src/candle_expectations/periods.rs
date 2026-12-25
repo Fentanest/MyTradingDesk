@@ -307,14 +307,16 @@ impl<C: Calendar> ExpectationEngine<C> {
                     i64::from(h) * 3600 + i64::from(m) * 60
                 });
                 let lag = settle.map_or(0, |s| (s - ordinary_close).max(0));
-                let shifted = local_epoch(date, effective_close, session.zone())? + lag;
+                let shifted = local_epoch(date, effective_close, session.zone())
+                    .context("ambiguous_or_nonexistent_boundary")? + lag;
                 // KRX D volume is the whole trading day incl. the after-market
                 // (price stays regular; 2026-10-22). The after window emits no
                 // slots, so an early regular close cannot reveal when trading
                 // ends: never settle a KRX equity date before its own settle time.
                 match settle {
                     Some(s) if e.venue == "krx" && !kr_index => {
-                        Ok(shifted.max(local_epoch(date, s, session.zone())?))
+                        Ok(shifted.max(local_epoch(date, s, session.zone())
+                            .context("ambiguous_or_nonexistent_boundary")?))
                     }
                     _ => Ok(shifted),
                 }
