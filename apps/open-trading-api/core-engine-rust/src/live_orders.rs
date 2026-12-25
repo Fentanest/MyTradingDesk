@@ -3,11 +3,8 @@ use serde_json::{json, Value};
 pub(crate) const MESSAGE: &str =
     "실전 주문이 꺼져 있습니다. 설정에서 실전 주문을 켠 뒤 다시 시도해 주세요.";
 pub(crate) const CODE: &str = "live_orders_disabled";
-fn enabled_value(value: &str) -> bool {
-    value.trim().eq_ignore_ascii_case("true")
-}
 pub(crate) fn enabled() -> bool {
-    enabled_value(&std::env::var("WTS_LIVE_ORDERS_ENABLED").unwrap_or_default())
+    crate::util::env_bool("WTS_LIVE_ORDERS_ENABLED", false)
 }
 pub(crate) fn require() -> Result<(), String> {
     if enabled() {
@@ -32,10 +29,10 @@ mod tests {
     #[test]
     fn explicit_consent_only() {
         for value in ["", "false", "1", "yes", "invalid"] {
-            assert!(!enabled_value(value));
+            assert!(!crate::util::env_bool_value(value));
         }
-        assert!(enabled_value("true"));
-        assert!(enabled_value(" TRUE "));
+        assert!(crate::util::env_bool_value("true"));
+        assert!(crate::util::env_bool_value(" TRUE "));
     }
     #[test]
     fn simulation_remains_available() {

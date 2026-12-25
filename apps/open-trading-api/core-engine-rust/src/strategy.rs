@@ -9,6 +9,7 @@ use serde_yaml::Value as YamlValue;
 
 use crate::candle::Candle;
 use crate::dsl::{self, Condition, Logic};
+use crate::graph_runtime::json_string;
 use crate::indicator_map::resolve_indicator;
 use crate::parser::KisStrategy;
 
@@ -64,13 +65,6 @@ pub struct StrategyStageDsl {
     pub exit: String,
 }
 
-fn json_string(value: Option<&Value>) -> Option<&str> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
 pub fn unsupported_algorithm_runtime_features_from_builder_state(state: &Value) -> Vec<String> {
     let mut warnings = Vec::new();
     let Some(nodes) = state
@@ -96,9 +90,10 @@ pub fn unsupported_algorithm_runtime_features_from_builder_state(state: &Value) 
 
     for node in nodes {
         let kind = json_string(node.get("kind")).unwrap_or_default();
-        match kind {
+        match kind.as_str() {
             "condition"
                 if json_string(node.get("data").and_then(|value| value.get("mode")))
+                    .as_deref()
                     == Some("expression") =>
             {
                 expression_nodes += 1;
@@ -112,7 +107,7 @@ pub fn unsupported_algorithm_runtime_features_from_builder_state(state: &Value) 
     }
 
     for edge in edges.into_iter().flatten() {
-        if json_string(edge.get("branch")) == Some("loop") {
+        if json_string(edge.get("branch")).as_deref() == Some("loop") {
             loop_edges += 1;
         }
     }

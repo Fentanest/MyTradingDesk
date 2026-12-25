@@ -12,6 +12,8 @@ use crate::candle::Candle;
 use crate::indicator_map::resolve_indicator;
 use crate::parser::{Condition, Indicator, KisStrategy, LogicNode, StateVariable};
 
+use super::{is_price_field, json_string as read_json_string, yaml_string};
+
 const EMPTY_INDICATOR_SERIES_RISK: &str =
     "이대로는 이 지표를 쓰는 조건이 항상 거짓이 됩니다.";
 
@@ -271,14 +273,6 @@ pub struct RuntimeRiskSettings {
     pub time_stop_max_days: Option<u64>,
     pub reentry_cooldown: Option<ReentryCooldownRule>,
     pub max_scale_in_count: Option<u64>,
-}
-
-fn read_json_string(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
 }
 
 pub fn normalize_series_target(raw: &str) -> String {
@@ -795,11 +789,10 @@ fn collect_strategy_state_defaults(variables: &[StateVariable]) -> BTreeMap<Stri
 }
 
 fn value_as_f64(value: Option<&Value>) -> Option<f64> {
-    match value {
-        Some(Value::Number(number)) => number.as_f64(),
-        Some(Value::String(text)) => text.parse::<f64>().ok(),
-        _ => None,
-    }
+    // Numeric settings keep rejecting booleans; conversion shares `util::value_as_f64`.
+    value
+        .filter(|value| !value.is_boolean())
+        .and_then(crate::util::value_as_f64)
 }
 
 pub(crate) fn builder_policy_document(state: &Value) -> Result<KisStrategy, String> {
@@ -1092,10 +1085,6 @@ fn runtime_edge(
     }
 }
 
-fn is_price_field(name: &str) -> bool {
-    matches!(name.trim(), "close" | "open" | "high" | "low" | "price" | "volume")
-}
-
 fn alias_or_id(indicator: &Indicator) -> Option<String> {
     let alias = indicator.alias.trim();
     if !alias.is_empty() {
@@ -1120,13 +1109,6 @@ fn trimmed_non_empty(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
-}
-
-fn yaml_string(value: Option<&YamlValue>) -> Option<String> {
-    match value {
-        Some(YamlValue::String(text)) => trimmed_non_empty(Some(text)),
-        _ => None,
-    }
 }
 
 fn merge_optional_metadata(

@@ -14,10 +14,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
@@ -180,7 +178,7 @@ struct AttemptMarker {
 }
 
 fn digest(raw: &[u8]) -> String {
-    hex::encode(Sha256::digest(raw))
+    crate::util::sha256_hex(raw)
 }
 pub(crate) fn random_id() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -188,22 +186,17 @@ pub(crate) fn random_id() -> Result<String> {
     Ok(hex::encode(bytes))
 }
 fn sign(key: &[u8], purpose: &str, body: &[u8]) -> String {
-    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts byte keys");
-    m.update(format!("mytradingdesk:n18:v1:{purpose}\0").as_bytes());
-    m.update(body);
-    hex::encode(m.finalize().into_bytes())
+    let mut message = format!("mytradingdesk:n18:v1:{purpose}\0").into_bytes();
+    message.extend_from_slice(body);
+    crate::util::hmac_sha256_hex(key, &message)
 }
 fn verify(key: &[u8], purpose: &str, body: &[u8], signature: &str) -> bool {
     if key.len() < 32 {
         return false;
-    };
-    let Ok(bytes) = hex::decode(signature) else {
-        return false;
-    };
-    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC key");
-    m.update(format!("mytradingdesk:n18:v1:{purpose}\0").as_bytes());
-    m.update(body);
-    m.verify_slice(&bytes).is_ok()
+    }
+    let mut message = format!("mytradingdesk:n18:v1:{purpose}\0").into_bytes();
+    message.extend_from_slice(body);
+    crate::util::hmac_sha256_verify_hex(key, &message, signature)
 }
 fn sync_dir(path: &Path) -> Result<()> {
     fs::File::open(path)?.sync_all()?;
@@ -409,9 +402,8 @@ pub(crate) fn account_ref_with_key(key: &[u8], provider: &str, profile: &str, ac
     if key.len() < 32 {
         return String::new();
     }
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac key");
-    mac.update(format!("{ACCOUNT_REF_DOMAIN}{provider}\0{profile}\0{account}").as_bytes());
-    hex::encode(mac.finalize().into_bytes())[..16].to_string()
+    let message = format!("{ACCOUNT_REF_DOMAIN}{provider}\0{profile}\0{account}");
+    crate::util::hmac_sha256_hex(key, message.as_bytes())[..16].to_string()
 }
 /// Loads (or atomically creates, 0600, 32 random bytes) the account scope key.
 fn load_or_create_account_scope_key(path: &Path) -> Result<Vec<u8>> {

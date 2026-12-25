@@ -341,7 +341,7 @@ pub(super) fn fund_tax_estimate(sell_basis_price: &str, quantity: u64, closed_ba
 
 /// KST calendar date (YYYYMMDD) of an RFC3339 fill timestamp.
 pub(super) fn kst_date_key(timestamp: &str) -> Option<String> {
-    let kst = chrono::FixedOffset::east_opt(9 * 3600)?;
+    let kst = crate::util::kst_offset();
     Some(chrono::DateTime::parse_from_rfc3339(timestamp.trim()).ok()?.with_timezone(&kst).format("%Y%m%d").to_string())
 }
 
@@ -349,7 +349,7 @@ pub(super) fn kst_date_key(timestamp: &str) -> Option<String> {
 /// gateway reads the KOFIA list once per day and the fund history for
 /// earlier dates).
 pub(super) fn fund_tax_basis_dates(fills: &[super::WatchBotFill]) -> Vec<String> {
-    let today = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).expect("KST offset")).format("%Y%m%d").to_string();
+    let today = chrono::Utc::now().with_timezone(&crate::util::kst_offset()).format("%Y%m%d").to_string();
     let mut dates = fills
         .iter()
         .filter(|fill| fill.fund_tax.as_ref().is_some_and(|record| record.kind == "holding_period" && record.basis_price.is_none()))
@@ -384,7 +384,7 @@ pub(super) fn fill_trade_dates(fills: &[super::WatchBotFill], us: bool) -> Vec<S
         chrono::DateTime::<chrono::Utc>::from_timestamp(now, 0)
             .map(|value| {
                 value
-                    .with_timezone(&chrono::FixedOffset::east_opt(9 * 3600).expect("KST offset"))
+                    .with_timezone(&crate::util::kst_offset())
                     .format("%Y%m%d")
                     .to_string()
             })

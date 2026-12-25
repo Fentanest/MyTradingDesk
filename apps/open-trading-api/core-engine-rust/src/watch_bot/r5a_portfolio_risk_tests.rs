@@ -445,6 +445,7 @@ fn b2_builder_state_atr_risk_sizing_resolves_and_passes_upsert() {
 }
 
 #[test]
+#[allow(clippy::absurd_extreme_comparisons)] // documents that saturating reserve math never exceeds u64::MAX
 fn n9_usd_atr_risk_uses_ledger_scale_and_reserve_never_panics() {
     // Dollar ATR 2.0 x 2 = $4 per share = 40_000 ledger units at scale 10_000; $100 budget -> 25 shares.
     let bars: Vec<Candle> = (0..6).map(|i| Candle::new(i * 86_400, 100.0, 101.0, 99.0, 100.0, 1.0)).collect();

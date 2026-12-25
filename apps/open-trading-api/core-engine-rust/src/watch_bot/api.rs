@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::analytics::{
     aggregate_workspace_equity_tail, merge_distinct_account_snapshot, merge_workspace_performance,
@@ -130,7 +129,7 @@ pub(super) fn upsert_request_digest(
     }
     let bytes =
         serde_jcs::to_vec(&value).map_err(|error| format!("요청 다이제스트 계산 실패: {error}"))?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+    Ok(crate::util::sha256_hex(&bytes))
 }
 
 pub(super) fn normalize_execution_provider(value: &str) -> String {

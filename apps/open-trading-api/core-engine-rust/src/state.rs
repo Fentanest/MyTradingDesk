@@ -35,7 +35,7 @@ pub struct EngineState {
 }
 
 impl EngineState {
-    pub fn new_with_state_owner() -> anyhow::Result<(Self, std::fs::File)> {
+    pub fn new_with_state_owner() -> anyhow::Result<(Self, crate::util::FileLockGuard)> {
         let data_root = std::path::absolute(default_data_root())?
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("nonUTF8 data root"))?
@@ -107,21 +107,13 @@ fn default_data_root() -> String {
 }
 
 fn default_gateway_internal_url() -> String {
-    if let Ok(value) = std::env::var("API_GATEWAY_INTERNAL_URL") {
-        if !value.trim().is_empty() {
-            return value;
-        }
-    }
-    "http://api-gateway:2997".to_string()
+    crate::util::env_non_empty("API_GATEWAY_INTERNAL_URL")
+        .unwrap_or_else(|| "http://api-gateway:2997".to_string())
 }
 
 fn default_context_service_url() -> String {
-    if let Ok(value) = std::env::var("CONTEXT_SERVICE_URL") {
-        if !value.trim().is_empty() {
-            return value;
-        }
-    }
-    "http://context-service:8003".to_string()
+    crate::util::env_non_empty("CONTEXT_SERVICE_URL")
+        .unwrap_or_else(|| "http://context-service:8003".to_string())
 }
 
 // Preserve no-follow traversal of every DATA_ROOT component, including parents.
@@ -164,7 +156,7 @@ fn open_state_root(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(dir)
 }
 
-fn acquire_state_owner(path: &Path) -> std::io::Result<std::fs::File> {
+fn acquire_state_owner(path: &Path) -> std::io::Result<crate::util::FileLockGuard> {
     use std::os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::MetadataExt,
@@ -189,10 +181,7 @@ fn acquire_state_owner(path: &Path) -> std::io::Result<std::fs::File> {
             "WTS lock requires regular file/effective uid/nlink=1",
         ));
     }
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(lock)
+    crate::util::FileLockGuard::try_lock_exclusive(lock)
 }
 
 // Tests construct isolated clients without credentials or persistent startup.

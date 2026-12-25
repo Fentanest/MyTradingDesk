@@ -15,10 +15,8 @@
 //! metadata remains signed but is not required for query admission.
 
 use anyhow::{anyhow, Context, Result};
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
-use sha2::Sha256;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -288,10 +286,7 @@ impl Client {
             body,
         };
         let encoded = serde_json::to_vec(&request).context("LS coordinator execute encode")?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret)
-            .map_err(|_| anyhow!("LS coordinator HMAC secret invalid"))?;
-        mac.update(&encoded);
-        let signature = hex::encode(mac.finalize().into_bytes());
+        let signature = crate::util::hmac_sha256_hex(&self.secret, &encoded);
 
         let transport_attempts = max_physical_attempts.unwrap_or(3).clamp(1, 3);
         for attempt in 1..=transport_attempts {
@@ -364,10 +359,9 @@ impl Client {
     pub(crate) fn caller(&self) -> &str { &self.caller }
 
     async fn signed_socket_post(&self,path:&str,encoded:Vec<u8>)->Result<reqwest::Response> {
-        let mut mac=Hmac::<Sha256>::new_from_slice(&self.secret).map_err(|_|anyhow!("LS coordinator HMAC secret invalid"))?;
-        mac.update(&encoded);
+        let signature = crate::util::hmac_sha256_hex(&self.secret, &encoded);
         self.http.post(format!("{}{path}",self.base)).header("content-type","application/json")
-            .header("X-LS-Signature",hex::encode(mac.finalize().into_bytes())).body(encoded)
+            .header("X-LS-Signature",signature).body(encoded)
             .send().await.context("LS coordinator signed socket control")
     }
 

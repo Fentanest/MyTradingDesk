@@ -2,8 +2,6 @@
 //! writer, cache repair or calendar admission is invoked here.
 use super::*;
 use axum::http::HeaderMap;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,19 +118,15 @@ fn verify(key: &[u8], headers: &HeaderMap, input: &Input) -> bool {
     let Some(signature) = headers
         .get("X-MTD-Retained-Signature")
         .and_then(|s| s.to_str().ok())
-        .and_then(|s| hex::decode(s).ok())
     else {
         return false;
     };
     let Ok(body) = serde_json::to_vec(input) else {
         return false;
     };
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(key) else {
-        return false;
-    };
-    mac.update(DOMAIN);
-    mac.update(&body);
-    mac.verify_slice(&signature).is_ok()
+    let mut message = DOMAIN.to_vec();
+    message.extend_from_slice(&body);
+    crate::util::hmac_sha256_verify_hex(key, &message, signature)
 }
 fn read_authorized(
     root: &str,
@@ -284,10 +278,9 @@ mod tests {
             read_authorized("/nonexistent-retained-test", key, &headers, &input),
             Err((StatusCode::UNAUTHORIZED, _))
         ));
-        let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
-        mac.update(DOMAIN);
-        mac.update(&serde_json::to_vec(&input).unwrap());
-        let signature = hex::encode(mac.finalize().into_bytes());
+        let mut message = DOMAIN.to_vec();
+        message.extend_from_slice(&serde_json::to_vec(&input).unwrap());
+        let signature = crate::util::hmac_sha256_hex(key, &message);
         assert_eq!(
             signature,
             "5858d292d20b93b71a5b20fe94116a0b886dc58bf38a2d4ee1c42433d64ef311"

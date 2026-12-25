@@ -20,8 +20,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+#[cfg(test)]
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
+#[cfg(test)]
 use sha2::Sha256;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -127,10 +129,7 @@ impl GatewaySource {
 
 fn sign_fill_stream(secret: &[u8], provider: &str, timestamp: &str) -> Result<String, String> {
     let message = format!("GET\n{GATEWAY_PATH}\nprovider={provider}\n{timestamp}");
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret)
-        .map_err(|_| "fill stream HMAC key is invalid".to_string())?;
-    mac.update(message.as_bytes());
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    Ok(crate::util::hmac_sha256_hex(secret, message.as_bytes()))
 }
 
 #[derive(Clone, Debug)]

@@ -47,7 +47,6 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::workspace::{
     empty_workspace, normalize_mode_str, normalize_workspace_kind, sanitize_user_id,
@@ -124,7 +123,7 @@ struct WorkspaceChainState {
 }
 
 fn bytes_sha256(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    crate::util::sha256_hex(bytes)
 }
 
 fn workspace_base_chain_sha256(path: &Path) -> std::io::Result<String> {
@@ -451,11 +450,6 @@ fn emergency_stop_intent_path(data_root: &str, key: &RuntimeKey) -> PathBuf {
 
 pub(super) fn save_emergency_stop_intent(data_root: &str, key: &RuntimeKey) -> std::io::Result<()> {
     let path = emergency_stop_intent_path(data_root, key);
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("stop-intent parent is missing"))?;
-    std::fs::create_dir_all(parent)?;
-    let tmp_path = path.with_extension("json.tmp");
     let payload = serde_json::to_vec_pretty(&serde_json::json!({
         "user_id": &key.workspace.user_id,
         "mode": &key.workspace.mode,
@@ -463,14 +457,7 @@ pub(super) fn save_emergency_stop_intent(data_root: &str, key: &RuntimeKey) -> s
         "job_id": &key.job_id,
         "requested_at": chrono::Utc::now().to_rfc3339(),
     }))?;
-    let mut tmp_file = File::create(&tmp_path)?;
-    use std::io::Write as _;
-    tmp_file.write_all(&payload)?;
-    tmp_file.sync_all()?;
-    drop(tmp_file);
-    std::fs::rename(&tmp_path, &path)?;
-    File::open(parent)?.sync_all()?;
-    Ok(())
+    crate::util::write_atomic_bytes(&path, &payload).map_err(std::io::Error::other)
 }
 
 pub(super) fn has_emergency_stop_intent(
@@ -674,25 +661,15 @@ fn save_workspace_file_with_head_inner(
 }
 
 fn publish_workspace_checkpoint(path: &Path, value: &Value) -> std::io::Result<()> {
-    let tmp_path = path.with_extension("json.tmp");
     let payload = serde_json::to_vec_pretty(value)?;
-    let mut tmp_file = File::create(&tmp_path)?;
-    use std::io::Write as _;
-    tmp_file.write_all(&payload)?;
-    tmp_file.sync_all()?;
-    drop(tmp_file);
-    let verified: Value = serde_json::from_slice(&std::fs::read(&tmp_path)?)?;
+    let verified: Value = serde_json::from_slice(&payload)?;
     if verified != *value {
         return Err(std::io::Error::new(
             ErrorKind::InvalidData,
             "workspace checkpoint verification failed",
         ));
     }
-    std::fs::rename(tmp_path, path)?;
-    if let Some(parent) = path.parent() {
-        File::open(parent)?.sync_all()?;
-    }
-    Ok(())
+    crate::util::write_atomic_bytes(path, &payload).map_err(std::io::Error::other)
 }
 
 fn cleanup_workspace_deltas(path: &Path) {
@@ -725,7 +702,7 @@ fn workspace_delta_dir(path: &Path) -> PathBuf {
 
 fn workspace_value_hash(value: &Value) -> std::io::Result<String> {
     let bytes = serde_json::to_vec(value)?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+    Ok(crate::util::sha256_hex(&bytes))
 }
 
 fn push_workspace_delta(
@@ -3665,12 +3642,18 @@ mod tests {
             WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
         );
         let usage = chain_usage(&path);
-        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        // Fail the durable publish at the parent directory without touching the base file.
+        let parent = path.parent().unwrap();
+        let original_permissions = std::fs::metadata(parent).unwrap().permissions();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
         let now = SystemTime::now() + WORKSPACE_DELTA_COMPACT_AGE + Duration::from_secs(1);
         let before = workspace.clone();
-        assert!(
-            save_workspace_delta_at(root.to_str().unwrap(), &before, &mut workspace, now).is_err()
-        );
+        let result = save_workspace_delta_at(root.to_str().unwrap(), &before, &mut workspace, now);
+        std::fs::set_permissions(parent, original_permissions).unwrap();
+        assert!(result.is_err());
         assert_eq!(chain_usage(&path), usage);
         assert_eq!(
             load_workspace_value(&path).unwrap(),

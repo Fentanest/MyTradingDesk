@@ -66,7 +66,7 @@ fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 fn valid_hash(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    crate::util::is_valid_sha256_hex(s)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

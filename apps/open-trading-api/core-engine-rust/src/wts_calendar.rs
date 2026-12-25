@@ -214,7 +214,7 @@ pub(crate) fn ordinary_kr_schedule(entry: &MarketCalendarEntry) -> bool {
 // date-only imports outside the official table remain daily-only.
 pub(crate) fn historical_entry(entry: &MarketCalendarEntry) -> bool {
     let p = &entry.proof;
-    let hash = |s: &String| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
+    let hash = |s: &String| crate::util::is_valid_sha256_hex(s);
     p.kind == "wts-historical-snapshot-v1"
         && entry.date.as_str() <= "20251231"
         && entry.state.is_confirmed()

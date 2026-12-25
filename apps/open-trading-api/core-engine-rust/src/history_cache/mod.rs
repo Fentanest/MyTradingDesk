@@ -792,7 +792,7 @@ pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
                 .single().context("period close")?.timestamp()
         };
         let start_at = if key.market == "kr" {
-            midnight(start) - 9 * 3600
+            midnight(start) - crate::util::KST_OFFSET_SECS
         } else {
             use chrono::Datelike;
             chrono_tz::America::New_York.with_ymd_and_hms(start.year(), start.month(), start.day(), 0, 0, 0)
@@ -987,20 +987,7 @@ fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::Sy
     if raw.len() as u64 > MAX_BYTES {
         bail!("cache byte limit");
     }
-    let name = path.file_name().context("invalid cache file name")?.to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-    let written = (|| -> Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&raw)?;
-        if let Some(observed)=observed {file.set_modified(observed)?;}
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        std::fs::File::open(dir)?.sync_all()?;
-        Ok(())
-    })();
-    if written.is_err() { let _ = std::fs::remove_file(&tmp); }
-    written?;
+    crate::util::write_atomic_bytes_modified(path, &raw, observed)?;
     if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
         segments::sync_legacy(root_of(dir), &guard, id);
     }

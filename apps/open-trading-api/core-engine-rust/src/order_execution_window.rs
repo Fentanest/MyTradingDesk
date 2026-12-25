@@ -1240,34 +1240,34 @@ fn positive_stop_price(value: &Value) -> bool {
 
 /// Same existing shared key as fill/N18, with a distinct purpose domain.
 /// Callers sign and send these exact bytes; neither keys nor signatures are logged.
-fn gateway_order_input_mac(raw: &[u8]) -> Result<hmac::Hmac<sha2::Sha256>> {
-    use hmac::Mac;
+const GATEWAY_ORDER_INPUT_DOMAIN: &[u8] = b"mytradingdesk:n18:v1:watchbot-input:v1\0";
+fn gateway_order_input_key() -> Result<Vec<u8>> {
     let path = std::env::var("FILL_STREAM_SECRET_FILE")
         .unwrap_or_else(|_| "/run/secrets/ls_coordinator_api_gateway".into());
     let key = std::fs::read(path)?;
-    let key = key.trim_ascii();
+    let key = key.trim_ascii().to_vec();
     anyhow::ensure!(
         key.len() >= 32 && key.len() <= 4096,
         "internal order authentication unavailable"
     );
-    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
-        .map_err(|_| anyhow::anyhow!("internal order authentication unavailable"))?;
-    mac.update(b"mytradingdesk:n18:v1:watchbot-input:v1\0");
-    mac.update(raw);
-    Ok(mac)
+    Ok(key)
 }
 pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
-    use hmac::Mac;
-    Ok(hex::encode(
-        gateway_order_input_mac(raw)?.finalize().into_bytes(),
-    ))
+    let key = gateway_order_input_key()?;
+    let mut message = GATEWAY_ORDER_INPUT_DOMAIN.to_vec();
+    message.extend_from_slice(raw);
+    Ok(crate::util::hmac_sha256_hex(&key, &message))
 }
 pub(crate) fn verify_gateway_order_input(raw: &[u8], signature: &str) -> Result<bool> {
-    use hmac::Mac;
-    let Ok(bytes) = hex::decode(signature) else {
+    if hex::decode(signature).is_err() {
         return Ok(false);
-    };
-    Ok(gateway_order_input_mac(raw)?.verify_slice(&bytes).is_ok())
+    }
+    let key = gateway_order_input_key()?;
+    let mut message = GATEWAY_ORDER_INPUT_DOMAIN.to_vec();
+    message.extend_from_slice(raw);
+    Ok(crate::util::hmac_sha256_verify_hex(
+        &key, &message, signature,
+    ))
 }
 
 #[cfg(test)]

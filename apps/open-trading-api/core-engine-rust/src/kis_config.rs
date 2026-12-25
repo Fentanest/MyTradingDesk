@@ -161,12 +161,9 @@ fn load_dotenv() {
 
 fn override_env(dst: &mut String, keys: &[&str]) {
     for key in keys {
-        if let Ok(value) = std::env::var(key) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                *dst = trimmed.to_string();
-                return;
-            }
+        if let Some(trimmed) = crate::util::env_non_empty(key) {
+            *dst = trimmed;
+            return;
         }
     }
 }

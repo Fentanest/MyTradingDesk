@@ -99,31 +99,9 @@ pub fn parse_o3101_master_rows(payload: &Value) -> Result<Vec<OverseasFOMasterRe
     Ok(out)
 }
 
-/// 빈/급감 수집이 기존 카탈로그를 덮지 않게 막는다(`master.rs` 와 같은 문턱).
+/// 빈/급감 수집이 기존 카탈로그를 덮지 않게 막는다(`master.rs` 정본에 위임).
 pub fn guard_json_array_floor(path: &Path, next: usize) -> Result<()> {
-    if next == 0 {
-        anyhow::bail!(
-            "해외선물 마스터 파싱 결과가 0건 — {} 를 덮어쓰지 않는다",
-            path.display()
-        );
-    }
-    let prev = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
-        .map(|v| v.len())
-        .unwrap_or(0);
-    if prev == 0 {
-        return Ok(());
-    }
-    let ratio = crate::master::sanity_min_ratio();
-    let floor = (prev as f64 * ratio).ceil() as usize;
-    if next < floor {
-        anyhow::bail!(
-            "해외선물 마스터가 {next}건으로 직전 {prev}건 대비 {:.0}% 미만이다 — 기존 명단을 유지한다",
-            ratio * 100.0
-        );
-    }
-    Ok(())
+    crate::master::guard_json_array_floor(path, next, "해외선물 마스터")
 }
 
 static LS_OVERSEAS_FO_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
