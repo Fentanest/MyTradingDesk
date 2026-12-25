@@ -33,7 +33,7 @@
  */
 
 import type { ContextPanelMeta } from "@/lib/api/context";
-import { hostnameFromOrigin } from "@/lib/url-host";
+import { hostnameFromOrigin } from "@/generated/frontend-shared/utils/service-links";
 import type { DeskCommunity, DeskCommunityPost, DeskCommunitySource } from "../types";
 import {
   formatIsoClock,

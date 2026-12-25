@@ -6,7 +6,7 @@ import {
   pendingDryActionFor,
   watchBotDryActionLabel,
 } from "@/components/board/watch-bot/useWatchBotConfirmation";
-import { hostnameFromOrigin } from "@/lib/url-host";
+import { hostnameFromOrigin } from "@/generated/frontend-shared/utils/service-links";
 
 test("formatRiskNumber matches the shared WatchBot risk display rule", () => {
   assert.equal(formatRiskNumber(0), "0");

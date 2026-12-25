@@ -29,7 +29,7 @@
  *    목록 하단으로 보낸다.
  */
 
-import { hostnameFromOrigin } from "@/lib/url-host";
+import { hostnameFromOrigin } from "@/generated/frontend-shared/utils/service-links";
 import type { DeskNewsItem } from "../types";
 import {
   decodeEntities,

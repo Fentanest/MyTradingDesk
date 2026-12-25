@@ -48,7 +48,7 @@ import type { ContextPanelMeta, ContextPanelResponse } from "@/lib/api/context";
 import { getDeskProductInfo, type DeskProductInfo } from "@/lib/api/product-info";
 import { formatKrw, formatYmdDash } from "@/lib/markets/shared/desk-format";
 import { toFiniteNumber } from "@/lib/number-parse";
-import { hostnameFromOrigin } from "@/lib/url-host";
+import { hostnameFromOrigin } from "@/generated/frontend-shared/utils/service-links";
 import type { DeskStockInfo } from "../types";
 import {
   CONTEXT_PANEL_LABELS,
