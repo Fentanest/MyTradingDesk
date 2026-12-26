@@ -19,7 +19,7 @@ import {
   type SymbolDetailResponse as SharedSymbolDetailResponse,
 } from "@/generated/frontend-shared/api/symbol-types";
 
-interface SymbolDetailResponse extends SharedSymbolDetailResponse<Symbol> {}
+type SymbolDetailResponse = SharedSymbolDetailResponse<Symbol>;
 
 let symbolCatalogBootstrapPromise: Promise<boolean> | null = null;
 
@@ -55,6 +55,7 @@ async function fetchSymbolSearch(
   query: string,
   limit: number,
   exchange?: "kospi" | "kosdaq",
+  options?: ApiRequestOptions,
 ): Promise<SymbolSearchResponse> {
   const params = new URLSearchParams({
     q: query,
@@ -65,6 +66,7 @@ async function fetchSymbolSearch(
   }
   const response = await apiGet<Record<string, unknown>>(
     `/api/symbols/search?${params}`,
+    options,
   );
   const itemsRaw = Array.isArray(response.items)
     ? response.items
@@ -111,14 +113,23 @@ export async function searchSymbols(
   limit: number = 20,
   exchange?: "kospi" | "kosdaq",
   lifecycle: SearchLifecycle<SymbolSearchResponse> = {},
+  options?: ApiRequestOptions,
 ): Promise<SymbolSearchResponse> {
-  return searchWithPartialRetry(async () => {
-    const firstPass = await fetchSymbolSearch(query, limit, exchange);
-    if (firstPass.items.length > 0 || !query.trim() || firstPass.partial) return firstPass;
-    const bootstrapped = await ensureSymbolCatalogReady();
-    if (!bootstrapped) return firstPass;
-    return fetchSymbolSearch(query, limit, exchange).catch(() => firstPass);
-  }, lifecycle);
+  return searchWithPartialRetry(
+    async () => {
+      const firstPass = await fetchSymbolSearch(query, limit, exchange, options);
+      if (firstPass.items.length > 0 || !query.trim() || firstPass.partial) return firstPass;
+      if (options?.signal?.aborted) return firstPass;
+      const bootstrapped = await ensureSymbolCatalogReady();
+      if (!bootstrapped || options?.signal?.aborted) return firstPass;
+      return fetchSymbolSearch(query, limit, exchange, options).catch(() => firstPass);
+    },
+    {
+      ...lifecycle,
+      isCancelled: () =>
+        Boolean(options?.signal?.aborted) || Boolean(lifecycle.isCancelled?.()),
+    },
+  );
 }
 
 /**

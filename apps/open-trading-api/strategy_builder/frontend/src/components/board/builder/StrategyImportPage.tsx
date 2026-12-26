@@ -293,7 +293,7 @@ export function StrategyImportPage() {
   }, []);
 
   async function receive() {
-    if (!checked || busy) return;
+    if (!checked || locked) return;
     setBusy(true); setError(null); setNotice("");
     try {
       await saveStrategy(checked.state, replacement || undefined);
@@ -338,7 +338,7 @@ export function StrategyImportPage() {
   }
   return <BoardShell title="전략 가져오기" subtitle="백테스트에서 만든 YAML 가져오기" active="/builder" theme={theme} onToggleTheme={toggleTheme}>
     <section className="ds-card ds-stack" style={{ padding: 24, gap: 16 }}>
-      <h1 className="ds-prose-h2">전략 가져오기</h1>
+      <h2 className="ds-prose-h2">전략 가져오기</h2>
       <p>전략 작성과 수정은 백테스트에서 합니다. 완성한 YAML을 가져온 뒤 워치봇에서 실행값을 설정해주세요.</p>
       <div className="ds-builder-import-actions"><a className="ds-btn ds-btn--secondary" href={editorUrl} target="_blank" rel="noreferrer">백테스트 전략 편집기 열기</a></div>
       <div className="ds-field">
@@ -377,23 +377,55 @@ export function StrategyImportPage() {
       </div>
       <label className="ds-field">YAML 붙여넣기<textarea className="ds-input" aria-label="YAML 붙여넣기" value={source} disabled={locked} onChange={event => changeSource(event.target.value)} rows={10} spellCheck={false} style={{ width: "100%", minWidth: 0, padding: 12, fontFamily: "monospace", background: "var(--ds-surface)", color: "var(--ds-ink)", border: "1px solid var(--ds-hairline-strong)", borderRadius: 8 }} /></label>
       <div className="ds-builder-import-actions">
-        <button className="ds-btn ds-btn--primary" disabled={!source.trim() || locked} onClick={() => void check()}>YAML 검사</button>
+        <button
+          type="button"
+          className="ds-btn ds-btn--primary"
+          disabled={!source.trim() || locked}
+          style={
+            !source.trim() || locked
+              ? {
+                  opacity: 0.78,
+                  color: "var(--ds-ink-secondary)",
+                  background: "var(--ds-surface-sunken)",
+                  borderColor: "var(--ds-hairline-strong)",
+                  cursor: "not-allowed",
+                }
+              : undefined
+          }
+          onClick={() => void check()}
+        >
+          YAML 검사
+        </button>
       </div>
-      {error && <div role="alert" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-        <p>{error.message}</p>
-        {error.details && <details key={error.details}><summary>기술 정보</summary><pre style={{ whiteSpace: "pre-wrap", fontSize: "0.85em" }}>{error.details}</pre></details>}
-      </div>}
+      {error && (
+        <div
+          role="alert"
+          className="ds-alert ds-alert--danger"
+          style={{
+            whiteSpace: "pre-wrap",
+            overflowWrap: "anywhere",
+            color: "var(--ds-danger)",
+            border: "1px solid var(--ds-danger)",
+            background: "color-mix(in srgb, var(--ds-danger) 10%, var(--ds-surface))",
+            borderRadius: 8,
+            padding: "10px 12px",
+          }}
+        >
+          <p style={{ margin: 0 }}>{error.message}</p>
+          {error.details && <details key={error.details} style={{ marginTop: 6 }}><summary>기술 정보</summary><pre style={{ whiteSpace: "pre-wrap", fontSize: "0.85em", margin: "6px 0 0" }}>{error.details}</pre></details>}
+        </div>
+      )}
       {checked && <section aria-label="검사 결과" className="ds-stack" style={{ gap: 12 }}>
         <h2 className="ds-prose-title">검사 통과 · {checked.state.metadata.name}</h2>
         <p>지표 {checked.state.indicators.length}개 · {checked.state.signalTimeframe || "1d"}</p>
         <StrategyImportWarnings warnings={checked.warnings} />
-        <label>보관 방식 <select className="ds-select" aria-label="보관 방식" value={replacement} onChange={e => setReplacement(e.target.value)} disabled={busy}>
+        <label>보관 방식 <select className="ds-select" aria-label="보관 방식" value={replacement} onChange={e => setReplacement(e.target.value)} disabled={locked}>
           <option value="">새 전략으로 추가</option>
           {items.map(item => <option key={item.id} value={item.id}>{item.name} 교체</option>)}
         </select></label>
         {replacement && <p>선택한 기존 전략의 정의를 이 YAML로 교체합니다. 기존 워치봇의 저장된 설정은 별도로 유지됩니다.</p>}
         <div className="ds-builder-import-actions">
-          <button className="ds-btn ds-btn--primary" disabled={busy} onClick={receive}>{busy ? "가져오는 중…" : replacement ? "선택한 전략 교체 확인" : "전략 가져오기"}</button>
+          <button type="button" className="ds-btn ds-btn--primary" disabled={locked} onClick={receive}>{busy ? "가져오는 중…" : replacement ? "선택한 전략 교체 확인" : "전략 가져오기"}</button>
         </div>
       </section>}
       {notice && <p role="status">{notice}</p>}

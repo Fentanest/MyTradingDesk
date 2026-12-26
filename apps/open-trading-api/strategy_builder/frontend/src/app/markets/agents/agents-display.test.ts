@@ -10,7 +10,9 @@ import {
   defaultProvider,
   effectiveAgentStatus,
   formatAgentTicker,
+  formatRunCompletedTime,
   formatRunModels,
+  formatRunRequestedTime,
   mergeSelectedRun,
   formatRunTime,
   messageContentText,
@@ -350,4 +352,27 @@ test("P3-2 run model formatting reads modern and legacy keys and treats restored
   assert.equal(formatRunModels({ ticker: "005930", analysis_date: "2026-12-18", analysts: [] } as never, providers, true), "기록 없음");
   assert.equal(formatRunModels({ llm_provider: "qwen", quick_model: "q1", deep_model: "d1" } as never, providers, true), "Qwen (해외) · q1 / d1");
   assert.equal(formatRunModels({ quick_think_llm: "q0", deep_think_llm: "d0" } as never, providers, true), "— · q0 / d0");
+});
+
+test("BB-WTS-UI-019 & BB-FE-043: 실행 시각 폴백과 실행 내역 행 키보드 접근성 계약", () => {
+  assert.equal(
+    formatRunRequestedTime({ created_at: null, started_at: "2026-12-18T01:01:00Z", completed_at: null }),
+    "2026-12-18 10:01 KST",
+  );
+  assert.equal(
+    formatRunCompletedTime({ created_at: null, started_at: null, completed_at: null, finished_at: "2026-12-18T01:05:00Z", status: "completed" }),
+    "2026-12-18 10:05 KST",
+  );
+  assert.equal(
+    formatRunCompletedTime({ created_at: null, started_at: null, completed_at: null, status: "running" }),
+    "진행 중",
+  );
+  assert.equal(
+    formatRunCompletedTime({ created_at: null, started_at: null, completed_at: null, status: "queued", queue_position: 2 }),
+    "대기 2번",
+  );
+  assert.equal(
+    formatRunCompletedTime({ created_at: null, started_at: null, completed_at: null, status: "failed" }),
+    "기록 없음",
+  );
 });

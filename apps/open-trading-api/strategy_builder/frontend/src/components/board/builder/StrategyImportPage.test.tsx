@@ -412,3 +412,16 @@ test("D575 P1-1/P2-3 StrategyImportPage 는 checked.warnings 를 StrategyImportW
   assert.match(pageSource, /<StrategyImportWarnings warnings=\{checked\.warnings\} \/>/);
   assert.ok(!pageSource.includes("checked.warnings.map"));
 });
+
+test("BB-WTS-UI-017/019 & BB-FE-043: 오류 경고색 배너·locked 경합 방지·단일 h1 계약을 지킨다", () => {
+  const html = renderToStaticMarkup(createElement(StrategyImportPage));
+  const h1Matches = html.match(/<h1\b[^>]*class="ds-topbar-title"/g) ?? [];
+  assert.equal(h1Matches.length, 1, "BoardShell 이 단일 h1.ds-topbar-title 을 렌더한다");
+  assert.equal((html.match(/<h1\b/g) ?? []).length, 1, "내부 중복 h1 이 없다");
+
+  const pageSource = readFileSync(new URL("./StrategyImportPage.tsx", import.meta.url), "utf8");
+  assert.match(pageSource, /if \(!checked \|\| locked\) return;/);
+  assert.match(pageSource, /aria-label="보관 방식"[\s\S]*?disabled=\{locked\}/);
+  assert.match(pageSource, /disabled=\{locked\} onClick=\{receive\}/);
+  assert.match(pageSource, /role="alert"[\s\S]*?var\(--ds-danger\)/);
+});

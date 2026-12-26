@@ -6,7 +6,9 @@
  * 선택 즉시 POST 로 저장하므로 결과 행은 "선택" 이 아니라 "추가" 버튼이다.
  */
 
+import { useId } from "react";
 import { ListPlus, Search, X } from "@/generated/frontend-shared/ui/icons";
+import { useListboxNavigation } from "@/generated/frontend-shared/hooks/use-listbox-navigation";
 import type { WatchCandidate, WatchlistMarketTab } from "./watchlist-preview-model";
 
 interface WatchlistAddPanelProps {
@@ -35,6 +37,29 @@ export function WatchlistAddPanel({
 }: WatchlistAddPanelProps) {
   const domestic = tab === "domestic";
   const trimmed = query.trim();
+  const listboxId = useId();
+  const isOpen = candidates.length > 0;
+  const {
+    activeIndex,
+    setActiveIndex,
+    resetActiveIndex,
+    activeDescendantId,
+    getOptionId,
+    onKeyDown,
+  } = useListboxNavigation({
+    itemCount: candidates.length,
+    open: isOpen,
+    listboxId,
+    onSelect: (index) => {
+      const candidate = candidates[index];
+      if (candidate && !disabled && !candidate.already) {
+        onAdd(candidate);
+      }
+    },
+    onClose: () => {
+      onQueryChange("");
+    },
+  });
 
   return (
     <div className="ds-card">
@@ -63,10 +88,18 @@ export function WatchlistAddPanel({
         />
         <input
           className="ds-input"
+          role="combobox"
+          aria-expanded={isOpen}
+          aria-controls={listboxId}
+          aria-activedescendant={activeDescendantId}
+          aria-autocomplete="list"
           value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
+          onChange={(event) => {
+            onQueryChange(event.target.value);
+            resetActiveIndex();
+          }}
           onKeyDown={(event) => {
-            if (event.key === "Escape") {
+            if (!onKeyDown(event) && event.key === "Escape" && query) {
               onQueryChange("");
             }
           }}
@@ -117,9 +150,12 @@ export function WatchlistAddPanel({
         </p>
       )}
 
-      {candidates.length > 0 && (
+      {isOpen && (
         // 결과는 최대 10~30건이라 표보다 행 리스트가 읽기 쉽다. 넘치면 이 박스만 스크롤.
         <div
+          id={listboxId}
+          role="listbox"
+          aria-label={domestic ? "국내 주식 검색 결과" : "미국 주식 검색 결과"}
           style={{
             marginTop: "var(--ds-space-sm)",
             maxHeight: 260,
@@ -128,46 +164,54 @@ export function WatchlistAddPanel({
             borderRadius: "var(--ds-radius-md)",
           }}
         >
-          {candidates.map((candidate) => (
-            <div
-              key={`${candidate.exchange}:${candidate.key}`}
-              className="ds-row"
-              style={{
-                justifyContent: "space-between",
-                padding: "var(--ds-space-xs) var(--ds-space-sm)",
-                borderBottom: "1px solid var(--ds-hairline)",
-              }}
-            >
-              <div className="ds-row" style={{ minWidth: 0 }}>
-                <span className="ds-num ds-data-md" style={{ fontWeight: 600 }}>
-                  {candidate.code}
-                </span>
-                <span
-                  className="ds-data-md"
-                  style={{
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {candidate.name}
-                </span>
-                <span className="ds-badge ds-badge--muted">{candidate.exchange}</span>
-                {candidate.sector && (
-                  <span className="ds-caption">{candidate.sector}</span>
-                )}
-              </div>
-              <button
-                type="button"
-                className="ds-btn ds-btn--sm ds-btn--primary"
-                disabled={disabled || candidate.already}
-                onClick={() => onAdd(candidate)}
+          {candidates.map((candidate, index) => {
+            const isActive = activeIndex === index;
+            return (
+              <div
+                key={`${candidate.exchange}:${candidate.key}`}
+                id={getOptionId(index)}
+                role="option"
+                aria-selected={isActive}
+                onMouseEnter={() => setActiveIndex(index)}
+                className="ds-row"
+                style={{
+                  justifyContent: "space-between",
+                  padding: "var(--ds-space-xs) var(--ds-space-sm)",
+                  borderBottom: "1px solid var(--ds-hairline)",
+                  background: isActive ? "var(--ds-surface-sunken)" : undefined,
+                }}
               >
-                <ListPlus className="ds-icon ds-icon--sm" />
-                {candidate.already ? "구독 중" : "추가"}
-              </button>
-            </div>
-          ))}
+                <div className="ds-row" style={{ minWidth: 0 }}>
+                  <span className="ds-num ds-data-md" style={{ fontWeight: 600 }}>
+                    {candidate.code}
+                  </span>
+                  <span
+                    className="ds-data-md"
+                    style={{
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {candidate.name}
+                  </span>
+                  <span className="ds-badge ds-badge--muted">{candidate.exchange}</span>
+                  {candidate.sector && (
+                    <span className="ds-caption">{candidate.sector}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="ds-btn ds-btn--sm ds-btn--primary"
+                  disabled={disabled || candidate.already}
+                  onClick={() => onAdd(candidate)}
+                >
+                  <ListPlus className="ds-icon ds-icon--sm" />
+                  {candidate.already ? "구독 중" : "추가"}
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

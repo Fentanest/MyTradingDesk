@@ -56,13 +56,18 @@ const fallbackFontVars = {
   "--font-noto-sans-kr": "'Pretendard Variable', 'Pretendard', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Segoe UI', sans-serif",
 } as CSSProperties;
 
+const THEME_INIT_SCRIPT = `(function(){try{var p=new URLSearchParams(window.location.search).get("theme");var s=window.localStorage.getItem("ds-theme");var m=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";var t=p==="dark"||p==="light"?p:(s==="dark"||s==="light"?s:m);document.documentElement.setAttribute("data-theme",t);document.documentElement.style.colorScheme=t;}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ko">
+    <html lang="ko" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body className="min-h-screen antialiased" style={fallbackFontVars}>
         {/* WTS 로그인 세션 확인 전에는 데이터 화면·브로커 상태 폴링을 시작하지 않는다(AUTH-04). */}
         <SessionProvider>

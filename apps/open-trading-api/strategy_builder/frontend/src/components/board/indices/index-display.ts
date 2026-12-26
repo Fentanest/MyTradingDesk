@@ -106,3 +106,27 @@ export function indexMovingAverage<T>(rows: { time: T; close: number }[], period
   });
   return result;
 }
+
+/**
+ * When selecting an overseas index that has no intraday minute bars while on the
+ * intraday tab, switch automatically to the daily ("D") tab so the user sees its
+ * real series instead of an empty intraday plot or stale domestic overlays.
+ */
+export function resolveIndexSelectionTimeframe(
+  region: "domestic" | "overseas" | undefined,
+  currentTimeframe: IndexTimeframe,
+  hasIntradayPoints: boolean,
+): IndexTimeframe {
+  if (currentTimeframe === "intraday" && region === "overseas" && !hasIntradayPoints) {
+    return "D";
+  }
+  return currentTimeframe;
+}
+
+/**
+ * While the active major index has no intraday data (`intradayEmpty`), do not
+ * render other markets' overlay series on the canvas.
+ */
+export function visibleIndexChartSeries<T>(series: readonly T[], intradayEmpty: boolean): T[] {
+  return intradayEmpty ? [] : [...series];
+}

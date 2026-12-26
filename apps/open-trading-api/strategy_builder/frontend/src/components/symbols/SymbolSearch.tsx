@@ -25,28 +25,52 @@ export function SymbolSearch({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlight = useCallback(() => {
+    requestSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
 
   // Debounced search
   const doSearch = useCallback(async (searchQuery: string) => {
+    cancelInFlight();
     if (!searchQuery.trim()) {
       setResults([]);
       setIsOpen(false);
+      setIsLoading(false);
       return;
     }
 
+    const seq = requestSeqRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsLoading(true);
     try {
-      const response = await searchSymbols(searchQuery, 10);
+      const response = await searchSymbols(
+        searchQuery,
+        10,
+        undefined,
+        { isCancelled: () => seq !== requestSeqRef.current || controller.signal.aborted },
+        { signal: controller.signal },
+      );
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
       setResults(response.items);
       setIsOpen(response.items.length > 0);
       setHighlightIndex(-1);
     } catch (error) {
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
       console.error("Search failed:", error);
       setResults([]);
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) {
+        setIsLoading(false);
+        if (abortRef.current === controller) abortRef.current = null;
+      }
     }
-  }, []);
+  }, [cancelInFlight]);
 
   useEffect(() => {
     if (debounceRef.current) {
@@ -54,7 +78,7 @@ export function SymbolSearch({
     }
 
     debounceRef.current = setTimeout(() => {
-      doSearch(query);
+      void doSearch(query);
     }, 200);
 
     return () => {
@@ -63,6 +87,8 @@ export function SymbolSearch({
       }
     };
   }, [query, doSearch]);
+
+  useEffect(() => cancelInFlight, [cancelInFlight]);
 
   // Close on click outside
   useOutsideClick([listRef, inputRef], () => setIsOpen(false));
@@ -112,12 +138,16 @@ export function SymbolSearch({
           placeholder={placeholder}
           className="w-full pl-10 pr-8 py-2 rounded-lg border border-slate-200 bg-[var(--ds-surface)] text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
-        {query && (
+        {query && !isLoading && (
           <button
+            type="button"
+            aria-label="검색어 지우기"
             onClick={() => {
+              cancelInFlight();
               setQuery("");
               setResults([]);
               setIsOpen(false);
+              setIsLoading(false);
             }}
             className="absolute right-3 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-slate-100"
           >
@@ -140,6 +170,7 @@ export function SymbolSearch({
           {results.map((symbol, index) => (
             <button
               key={symbol.code}
+              type="button"
               onClick={() => handleSelect(symbol)}
               className={`w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-50 ${
                 index === highlightIndex ? "bg-slate-100" : ""

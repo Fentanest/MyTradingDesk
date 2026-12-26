@@ -79,7 +79,7 @@ function tone(status: string): string {
 
 function MiniEquity({ points }: { points?: WatchBotEquityTailPoint[] }) {
   if (!points || points.length < 2)
-    return <div className="ds-empty">작업이 실행되면 자산 변동이 표시됩니다.</div>;
+    return <div className="ds-empty" style={{ marginTop: "var(--ds-space-sm)" }}>작업이 실행되면 자산 변동이 표시됩니다.</div>;
   const values = points.map((point) => point.equity);
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -331,6 +331,7 @@ export function WatchBotWorkspacePage({
     stockCode: string,
     decision: "owned" | "not_owned",
   ) => {
+    if (ownershipBusy) return;
     let quantity: number | undefined;
     let avgEntryPrice: number | undefined;
     if (decision === "owned") {
@@ -362,6 +363,7 @@ export function WatchBotWorkspacePage({
       confirmLabel: "소유권 확정",
       variant: decision === "owned" ? "primary" : "danger",
       action: () => {
+        if (ownershipBusy) return;
         setOwnershipBusy(rowKey);
         void admitWatchBotOwnership(
           job.id,
@@ -383,13 +385,15 @@ export function WatchBotWorkspacePage({
     job: WatchBotJobSummary,
     issue: NonNullable<WatchBotJobSummary["ownership_issues"]>[number],
   ) => {
-    const rowKey = `${job.id}:${issue.stock_code}:scope`;
+    if (ownershipBusy) return;
+    const rowKey = `${job.id}:${issue.stock_code}`;
     requestConfirmation({
       title: "작업 소유권 범위 확인",
       description: `'${job.name}'의 ${issue.stock_code} ${issue.job_owned_quantity}주를 현재 ${watchBotStatusLabel(job.execution_provider)} / ${watchBotStatusLabel(job.execution_profile)} 실행 계좌 범위의 작업 소유분으로 확인합니다. 계좌 보유 전체를 자동 귀속하지 않습니다.`,
       confirmLabel: "현재 범위로 확인",
       variant: "primary",
       action: () => {
+        if (ownershipBusy) return;
         setOwnershipBusy(rowKey);
         void admitWatchBotOwnership(
           job.id,
@@ -411,6 +415,7 @@ export function WatchBotWorkspacePage({
     job: WatchBotJobSummary,
     issue: NonNullable<WatchBotJobSummary["ownership_issues"]>[number],
   ) => {
+    if (ownershipBusy) return;
     const raw = window.prompt(
       `${issue.stock_code}의 남길 작업 소유 수량을 입력하세요 (1~${Math.max(issue.job_owned_quantity - 1, 1)}). 평균원가는 기존 값을 유지합니다.`,
       String(issue.job_owned_quantity),
@@ -421,13 +426,14 @@ export function WatchBotWorkspacePage({
       window.alert("조정 수량은 현재 작업 소유 수량보다 작은 양의 정수여야 합니다.");
       return;
     }
-    const rowKey = `${job.id}:${issue.stock_code}:scope`;
+    const rowKey = `${job.id}:${issue.stock_code}`;
     requestConfirmation({
       title: "작업 소유 수량 조정",
       description: `'${job.name}'의 ${issue.stock_code} 작업 소유분을 ${issue.job_owned_quantity}주에서 ${quantity}주로 조정합니다. 체결이 아니므로 현금·실현손익을 만들지 않고 성과 불연속을 기록합니다.`,
       confirmLabel: "수량 조정",
       variant: "primary",
       action: () => {
+        if (ownershipBusy) return;
         setOwnershipBusy(rowKey);
         void admitWatchBotOwnership(
           job.id,
@@ -701,26 +707,29 @@ export function WatchBotWorkspacePage({
                     <thead><tr><th>작업</th><th>종목 / 진단</th><th>소유권 결정</th></tr></thead>
                     <tbody>{ownershipIssues.map(({ job, issue }) => {
                       const rowKey = `${job.id}:${issue.stock_code}:${issue.kind}:${issue.status}`;
+                      const busyKey = `${job.id}:${issue.stock_code}`;
+                      const isDisabled = ownershipBusy === busyKey || ownershipBusy !== null;
                       return (
                         <tr key={rowKey}>
                           <td>{job.name}<div className="ds-caption">{job.id}</div></td>
                           <td>{issue.stock_code} · {issue.job_owned_quantity}주<div className="ds-caption">{watchBotMessage(issue.message)}</div><div className="ds-caption">보유 확인: {watchBotStatusLabel(issue.status)}</div>{issue.performance_discontinuity ? <div className="ds-caption">성과 불연속 · 비거래 귀속 조정 {issue.last_operator_adjustment ? `${issue.last_operator_adjustment.before_quantity}→${issue.last_operator_adjustment.after_quantity}주` : "기록됨"}</div> : null}</td>
                           <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
-                            {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">증권사 보유 수량 확인 필요</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
-                            {issue.job_owned_quantity > 1 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipQuantityAdjustment(job, issue)}>작업 소유 수량 조정</button> : null}
-                            {issue.job_owned_quantity > 0 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipAdmission(job, issue.stock_code, "not_owned")}>작업 소유 아님</button> : null}
+                            {issue.kind === "execution_scope_mismatch" ? <span className="ds-caption">증권사 보유 수량 확인 필요</span> : issue.kind.startsWith("ownership_scope_") ? <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={isDisabled} onClick={() => requestOwnershipScopeConfirmation(job, issue)}>현재 실행 범위로 확인</button> : null}
+                            {issue.job_owned_quantity > 1 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" disabled={isDisabled} onClick={() => requestOwnershipQuantityAdjustment(job, issue)}>작업 소유 수량 조정</button> : null}
+                            {issue.job_owned_quantity > 0 ? <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={isDisabled} onClick={() => requestOwnershipAdmission(job, issue.stock_code, "not_owned")}>작업 소유 아님</button> : null}
                           </div></td>
                         </tr>
                       );
                     })}{ownershipAdmissions.map(({ job, stockCode }) => {
                       const rowKey = `${job.id}:${stockCode}`;
+                      const isDisabled = ownershipBusy === rowKey || ownershipBusy !== null;
                       return (
                         <tr key={rowKey}>
                           <td>{job.name}<div className="ds-caption">{job.id}</div></td>
                           <td>{stockCode}<div className="ds-caption">계좌 보유량은 자동 귀속하지 않음</div></td>
                           <td><div className="ds-row" style={{ flexWrap: "wrap" }}>
-                            <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipAdmission(job, stockCode, "owned")}>작업 소유 수량 입력</button>
-                            <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={ownershipBusy === rowKey} onClick={() => requestOwnershipAdmission(job, stockCode, "not_owned")}>작업 소유 아님</button>
+                            <button type="button" className="ds-btn ds-btn--sm ds-btn--primary" disabled={isDisabled} onClick={() => requestOwnershipAdmission(job, stockCode, "owned")}>작업 소유 수량 입력</button>
+                            <button type="button" className="ds-btn ds-btn--sm ds-btn--danger" disabled={isDisabled} onClick={() => requestOwnershipAdmission(job, stockCode, "not_owned")}>작업 소유 아님</button>
                           </div></td>
                         </tr>
                       );

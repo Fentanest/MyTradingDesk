@@ -34,7 +34,7 @@ import { useIndicesChartConfig } from "@/hooks/markets/useIndicesChartConfig";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { formatNumber, formatPercent, formatYmdDash } from "@/generated/frontend-shared/utils/desk-format";
-import { effectiveIndexIndicators, indexDataNotice, retainIndexChart, indexRanges, indexRangeLabels, indexRangeCount } from "./index-display";
+import { effectiveIndexIndicators, indexDataNotice, retainIndexChart, indexRanges, indexRangeLabels, indexRangeCount, resolveIndexSelectionTimeframe, visibleIndexChartSeries } from "./index-display";
 import "./indices-workbench.css";
 import {
   IndicesWorkbenchChart,
@@ -536,20 +536,6 @@ export function IndicesWorkbenchPage() {
     });
   }, [timeframe, currentSeries, theme, currentTiles, visibleKeys]);
 
-  const chartSource: DataState =
-    overlaySeries.length === 0
-      ? "unavailable"
-      : visibleKeys.some((key) => {
-            const definition = key.startsWith("major:")
-              ? MAJOR_INDICES.find((item) => item.id === key.slice(6))
-              : null;
-            return definition && timeframe === "intraday"
-              ? tileChartSource(currentTiles[definition.id]) !== "stored"
-              : currentSeries[key]?.source !== "stored";
-          })
-        ? "stale"
-        : "stored";
-
   const activeSectorCode = activeKey.startsWith("sector:")
     ? activeKey.split(":")[2]
     : null;
@@ -563,6 +549,25 @@ export function IndicesWorkbenchPage() {
   const intradayEmpty = timeframe === "intraday" && activeMajor != null
     && tileSeries(activeMajor, intradayTile).points.length === 0;
   const intradayEmptyReason = intradayTile?.requestError ?? intradayTile?.snap?.chartError ?? intradayTile?.snap?.chartStaleReason;
+  const chartSeries = useMemo(
+    () => visibleIndexChartSeries(overlaySeries, intradayEmpty),
+    [overlaySeries, intradayEmpty],
+  );
+
+  const chartSource: DataState =
+    chartSeries.length === 0
+      ? "unavailable"
+      : visibleKeys.some((key) => {
+            const definition = key.startsWith("major:")
+              ? MAJOR_INDICES.find((item) => item.id === key.slice(6))
+              : null;
+            return definition && timeframe === "intraday"
+              ? tileChartSource(currentTiles[definition.id]) !== "stored"
+              : currentSeries[key]?.source !== "stored";
+          })
+        ? "stale"
+        : "stored";
+
   const activeEntry = intradayEmpty ? undefined :
     activeMajor && timeframe === "intraday"
       ? tileSeries(activeMajor, currentTiles[activeMajor.id])
@@ -583,13 +588,27 @@ export function IndicesWorkbenchPage() {
   const rangeCount = indexRangeCount(activePoints.map(point => point.timestamp), effectiveRange);
   const activeFirst = rangeCount ? activePoints[activePoints.length - rangeCount] : undefined;
   const activeLast = activeEntry?.points.at(-1);
-  const primary = activeKey ? overlaySeries.find(series => series.key === activeKey) : overlaySeries[0];
+  const primary = activeKey ? chartSeries.find(series => series.key === activeKey) : chartSeries[0];
   const indicatorRows = primary ? toChartRows(primary.points, normalize) : [];
   const effectiveIndicators = effectiveIndexIndicators(indicators, indicatorRows.length);
   const activeRangeReturn =
     activeFirst && activeLast && activeFirst.value !== 0
       ? (activeLast.value / activeFirst.value - 1) * 100
       : null;
+
+  const selectIndexKey = useCallback(
+    (key: string) => {
+      setActiveKey(key);
+      if (!key.startsWith("major:")) return;
+      const definition = MAJOR_INDICES.find((item) => item.id === key.slice(6));
+      const hasIntraday = definition
+        ? tileSeries(definition, currentTiles[definition.id]).points.length > 0
+        : false;
+      const nextTimeframe = resolveIndexSelectionTimeframe(definition?.region, timeframe, hasIntraday);
+      if (nextTimeframe !== timeframe) setTimeframe(nextTimeframe);
+    },
+    [currentTiles, timeframe],
+  );
 
   const toggleOverlay = (key: string, label?: string) => {
     if (label && key.startsWith("sector:")) {
@@ -667,7 +686,7 @@ export function IndicesWorkbenchPage() {
             <button
               key={def.id}
               data-market={def.region === "overseas" ? "us" : "kr"}
-              onClick={() => setActiveKey(key)}
+              onClick={() => selectIndexKey(key)}
               aria-pressed={active}
               className="ds-card ds-card--link indices-tile"
               style={{
@@ -932,7 +951,7 @@ export function IndicesWorkbenchPage() {
           <div className="indices-chart-column" style={{ minWidth: 0 }}>
             <div className="ds-row" style={{ alignItems: "center", gap: 8, padding: 8, flexWrap: "wrap" }}>
               <div role="status" data-testid="indices-data-state" className="ds-data-sm" style={{ minWidth: 0 }}>
-                {intradayEmpty ? overlaySeries.length ? `${activeMajor?.label} · ${indexDataNotice(intradayEmptyReason, true)}` : "" :
+                {intradayEmpty ? chartSeries.length ? `${activeMajor?.label} · ${indexDataNotice(intradayEmptyReason, true)}` : "" :
                   intradayCurrent ? `${fmtDate(intradayTile?.snap?.chartDataAsOf)} · 당일 · 한투` :
                   activeEntry?.points.length ? `${fmtDate(marketDate(activeEntry.points.at(-1)!.timestamp, timeframe === "intraday" ? (activeMarket === "us" ? "America/New_York" : "Asia/Seoul") : "UTC"))} · 마지막 조회 · ${activeMarket === "us" ? "LS" : "한투"}` : ""}
                 {timeframe !== "intraday" && activeEntry?.points.some(point => point.forming)
@@ -943,7 +962,7 @@ export function IndicesWorkbenchPage() {
               </div>
             </div>
             <div className="indices-plot">
-            {overlaySeries.length === 0 ? (
+            {chartSeries.length === 0 ? (
               <div role="status" className="ds-empty indices-chart-empty">
                 {indexDataNotice(intradayEmptyReason ?? activeEntry?.reason, timeframe === "intraday",
                   timeframe === "intraday" && activeMajor
@@ -951,7 +970,7 @@ export function IndicesWorkbenchPage() {
                     : !activeEntry)}
               </div>
             ) : <IndicesWorkbenchChart
-              series={overlaySeries}
+              series={chartSeries}
               primaryKey={activeKey}
               market={activeMarket}
               theme={theme}
@@ -983,7 +1002,7 @@ export function IndicesWorkbenchPage() {
               </div>
               <span className="ds-data-sm indices-chart-summary">
                 {activeRangeReturn !== null ? `구간 등락 ${fmtPct(activeRangeReturn)} · ` : ""}
-                비교 선택 {selectedKeys.size} · 표시 {overlaySeries.length}
+                비교 선택 {selectedKeys.size} · 표시 {chartSeries.length}
               </span>
             </div>
           </div>
@@ -1025,10 +1044,10 @@ export function IndicesWorkbenchPage() {
                       role="button"
                       tabIndex={0}
                       className="ds-row"
-                      onClick={() => setActiveKey(key)}
+                      onClick={() => selectIndexKey(key)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ")
-                          setActiveKey(key);
+                          selectIndexKey(key);
                       }}
                       style={{
                         width: "100%",

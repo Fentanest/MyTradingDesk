@@ -1,6 +1,7 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -98,4 +99,21 @@ test("dropped counts: 0 is normal, >0 warns, unknown shows a dash", async () => 
   const unknown = render(null, null);
   assert.ok(unknown.includes("누락 기록 ―") && unknown.includes("저널 누락 ―"));
   assert.doesNotMatch(unknown, /ds-down/);
+});
+
+test("BB-FE-043 & BB-FE-030 system panels guard hidden-tab polling with AbortController and scroll wide tables", () => {
+  const realtimeSource = readFileSync(new URL("./RealtimeKeyPanel.tsx", import.meta.url), "utf8");
+  assert.match(realtimeSource, /new AbortController\(\)/);
+  assert.match(realtimeSource, /controller\.abort\(\)/);
+  assert.match(realtimeSource, /document\.visibilityState !== "hidden"/);
+  assert.match(realtimeSource, /visibilitychange/);
+
+  const statusSource = readFileSync(new URL("./SystemStatusPanel.tsx", import.meta.url), "utf8");
+  assert.match(statusSource, /refresh\(controller\.signal\)/);
+  assert.match(statusSource, /document\.addEventListener\("visibilitychange"/);
+  assert.match(statusSource, /document\.removeEventListener\("visibilitychange"/);
+
+  const reconcileSource = readFileSync(new URL("./OrderReconcilePanel.tsx", import.meta.url), "utf8");
+  assert.match(reconcileSource, /className="ds-table-scroll"[\s\S]*?minWidth:\s*620/);
+  assert.match(reconcileSource, /className="ds-table-scroll"[\s\S]*?minWidth:\s*720/);
 });

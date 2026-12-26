@@ -130,14 +130,14 @@ test("N13 U11 actual hook runner drops midnight and stale context replies",async
  const end=source.indexOf("\n  // 정식 경로",start);
  const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
  let mono=100;let context={code:"005930",session:"J"};let applied=0,failed=0;
- let held:any={intraday:{points:[{t:"23:58",value:129,volume:1,ts:Date.parse("2026-09-04T14:58:00Z")/1000,tradingDate:"2026-09-04"}],prevClose:120,today:{tradingDate:"2026-09-04"}}};
+ let held: { intraday: { points: { t: string; value: number; volume: number; ts: number; tradingDate: string }[]; prevClose: number; today: { tradingDate: string; status?: string } } } = {intraday:{points:[{t:"23:58",value:129,volume:1,ts:Date.parse("2026-09-04T14:58:00Z")/1000,tradingDate:"2026-09-04"}],prevClose:120,today:{tradingDate:"2026-09-04"}}};
  const pending:{resolve:(v:unknown)=>void;reject:(e:Error)=>void}[]=[];
  const timers=new Map<number,()=>void>();let timer=0;
  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
  const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","createMinuteAcquisition","DESK_HTTP_TIMEOUT_MS","lastRecordedIntradayPatch","retainLastIntraday","setOverlay",js+";return runDomain;");
  const runner=create(domainScopeSession, (f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
-  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,createMinuteAcquisition,DESK_HTTP_TIMEOUT_MS,lastRecordedIntradayPatch,retainLastIntraday,(update:any)=>{held=update(held)});
+  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,createMinuteAcquisition,DESK_HTTP_TIMEOUT_MS,lastRecordedIntradayPatch,retainLastIntraday,(update:(prev: typeof held) => typeof held)=>{held=update(held)});
  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});
  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -175,7 +175,7 @@ test('empty today uses actual last-day 3m rows in either market, with same-day q
   const rows=[{time:1794380400,open:120,high:130,low:119,close:129,volume:10,tradingDate:'2026-11-11'}, {time:1794380580,open:129,high:132,low:128,close:131,volume:20,tradingDate:'2026-11-11'}];
   const got=lastRecordedIntradayPatch(initial,rows,zone).overlay.intraday!;
   assert.equal(got.today?.status,'last_recorded');assert.equal(got.today?.tradingDate,'2026-11-11');assert.equal(got.points?.length,2);assert.equal(got.points?.[1].value,131);assert.equal(got.vwap,(129*10+131*20)/30);
-  const quote={price:131,change:11,priceDate:'2026-11-11'} as any;
+  const quote={price:131,change:11,priceDate:'2026-11-11'} as NonNullable<Parameters<typeof intradayQuoteBasis>[1]>;
   assert.equal(intradayQuoteBasis(got,quote)?.prevClose,120);
   assert.equal(intradayQuoteBasis(got,{...quote,priceDate:'2026-11-12'})?.prevClose,null);
   assert.equal(lastRecordedIntradayPatch(initial,[],zone),initial);
@@ -208,7 +208,8 @@ function todayAcquisitionRunner(adapter: typeof krDeskLiveAdapter = krDeskLiveAd
   assert.ok(start>0&&end>start);
   const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
   let context={code:"005930",session:"NX",timeframe:"3m"};
-  const applied:{domain:string;patch:any}[]=[], failures:unknown[]=[];
+  type AppliedPatch = { overlay: { intraday?: { points?: unknown[]; today?: { tradingDate?: string } }; candleAuthority?: unknown }; acquisition?: { state?: string } };
+  const applied:{domain:string;patch:AppliedPatch}[]=[], failures:unknown[]=[];
   const browser={
     setTimeout:(fn:()=>void,ms?:number)=>setTimeout(fn,ms) as unknown as number,
     clearTimeout:(id:number)=>clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
@@ -219,7 +220,7 @@ function todayAcquisitionRunner(adapter: typeof krDeskLiveAdapter = krDeskLiveAd
   const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
   const deps={
     domainScopeSession, useCallback:(f:unknown)=>f, adapter,
-    apply:(domain:string,patch:any)=>applied.push({domain,patch}),
+    apply:(domain:string,patch:AppliedPatch)=>applied.push({domain,patch}),
     fail:(_domain:string,error:unknown)=>failures.push(error),
     makeCtx:()=>({...context}), TodayResponseFence, responseStillCurrent, performance,
     window:browser, document:doc, HIDDEN_VISIBILITY_STATE:"hidden",
@@ -324,7 +325,7 @@ test("WTS103 finished today page without trading_date/as_of is still rejected",a
 test("WTS103 cancel after the partial page posts the control and drops the continuation",async()=>{
   const wire=todayWire();
   const h=todayAcquisitionRunner();
-  const gets:string[]=[];const cancels:{url:string;body:any}[]=[];
+  const gets:string[]=[];const cancels:{url:string;body:Record<string, unknown>}[]=[];
   let releaseSecond!:(r:Response)=>void;
   const second=new Promise<Response>(r=>{releaseSecond=r;});
   const original=globalThis.fetch;
@@ -397,13 +398,13 @@ test("P0-3/P2-4 holiday prior-trading-day response is accepted and applied",asyn
   const end=source.indexOf("\n  // 정식 경로",start);
   const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
   let mono=100;const context={code:"005930",session:"UN",timeframe:"3m"};
-  const applied:any[]=[];let failed=0;
+  const applied:{domain:string;patch:{overlay:{intraday:{points:unknown[];today:{asOf:string;tradingDate:string}}}}}[]=[];let failed=0;
   const pending:{resolve:(v:unknown)=>void;reject:(e:Error)=>void}[]=[];
   const timers=new Map<number,()=>void>();let timer=0;
   const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
   const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
   const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","createMinuteAcquisition","DESK_HTTP_TIMEOUT_MS","lastRecordedIntradayPatch","retainLastIntraday","setOverlay",js+";return runDomain;");
-  const runner=create(domainScopeSession,(f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},(domain:string,patch:any)=>{applied.push({domain,patch});},()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
+  const runner=create(domainScopeSession,(f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},(domain:string,patch:{overlay:{intraday:{points:unknown[];today:{asOf:string;tradingDate:string}}}})=>{applied.push({domain,patch});},()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
     {get current(){return {identity:context.code,session:context.session,chartIdentity:context.timeframe,executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,createMinuteAcquisition,DESK_HTTP_TIMEOUT_MS,lastRecordedIntradayPatch,retainLastIntraday,()=>{});
   const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
   const points=Array.from({length:232},(_,i)=>({t:`${String(9+Math.floor(i/20)).padStart(2,"0")}:${String((i%20)*3).padStart(2,"0")}`,value:70000+i,volume:10,ts:1797540000+i*180,tradingDate:"2026-12-18"}));

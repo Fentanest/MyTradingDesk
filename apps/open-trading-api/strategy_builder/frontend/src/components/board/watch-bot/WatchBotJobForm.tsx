@@ -2119,7 +2119,16 @@ export function WatchBotJobForm({
             type="button"
             className="ds-btn ds-btn--utility"
             disabled={step === 0}
-            style={step === 0 ? { opacity: 0.4, cursor: "not-allowed" } : undefined}
+            style={
+              step === 0
+                ? {
+                    opacity: 0.78,
+                    color: "var(--ds-ink-secondary)",
+                    borderColor: "var(--ds-hairline-strong)",
+                    cursor: "not-allowed",
+                  }
+                : undefined
+            }
             onClick={() => setStep((current) => Math.max(0, current - 1))}
           >
             이전

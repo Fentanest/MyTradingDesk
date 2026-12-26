@@ -4,7 +4,8 @@ import { deskUserReason } from "../DeskEmptyState";
 import Link from "next/link";
 import { useTossWeb } from "@/components/portfolio/TossWebAssets";
 import { webMoney, webRealized, webStateLabel, webTotal, webTimestamp } from "@/lib/api/toss-web";
-import { Globe2, Settings } from "@/generated/frontend-shared/ui/icons";
+import { Globe2, Moon, Settings, Sun } from "@/generated/frontend-shared/ui/icons";
+import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
 import type { LsRealtimeVI } from "@/lib/api/market";
 import { DeskWatchlistSidebar, deskDirClass } from "../DeskPanels";
 import type { DeskController } from "../useDeskController";
@@ -12,6 +13,8 @@ import type { DeskProductType } from "@/lib/api/product-info";
 
 export function DeskMobileHome({
   controller,
+  theme = "light",
+  onToggleTheme,
   otherMarketHref,
   activeVIs,
   onOpenSettings,
@@ -19,6 +22,8 @@ export function DeskMobileHome({
   onOpenAccount,
 }: {
   controller: DeskController;
+  theme?: ThemeName;
+  onToggleTheme?: () => void;
   otherMarketHref: string;
   activeVIs: Map<string, LsRealtimeVI>;
   onOpenSettings: () => void;
@@ -64,6 +69,17 @@ export function DeskMobileHome({
           </Link>
         </nav>
         <span className="ds-badge ds-badge--muted" data-testid="desk-mobile-session-summary">{sessionSummary}</span>
+        {onToggleTheme ? (
+          <button
+            type="button"
+            className="ds-icon-btn"
+            onClick={onToggleTheme}
+            aria-label={theme === "light" ? "다크 테마로 전환" : "라이트 테마로 전환"}
+            title={theme === "light" ? "다크 테마로 전환" : "라이트 테마로 전환"}
+          >
+            {theme === "light" ? <Moon className="ds-icon ds-icon--md" /> : <Sun className="ds-icon ds-icon--md" />}
+          </button>
+        ) : null}
         <button type="button" className="ds-icon-btn" onClick={onOpenSettings} aria-label="설정">
           <Settings className="ds-icon ds-icon--md" />
         </button>
@@ -96,6 +112,7 @@ export function DeskMobileHome({
           note={controller.live.sparkNote}
           icon={<Globe2 className="ds-icon ds-icon--md" />}
           filterVisible
+          autoFocusOnOpen={false}
           filter={controller.filter}
           onFilterChange={controller.setFilter}
           viByCode={activeVIs}

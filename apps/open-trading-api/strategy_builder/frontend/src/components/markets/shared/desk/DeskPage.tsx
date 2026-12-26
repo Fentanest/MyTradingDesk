@@ -307,6 +307,7 @@ export default function DeskPage({
         <DeskMobileShell
           controller={controller}
           theme={theme}
+          onToggleTheme={toggleTheme}
           otherMarketHref={otherMarketHref}
           activeVIs={activeVIs.byCode}
           viUnverified={isKrDesk && viUnverifiedFor(activeVIs, session)}
@@ -330,6 +331,8 @@ export default function DeskPage({
           onSelect={setSelected}
           icon={<Globe2 className="ds-icon ds-icon--md" style={{ color: "var(--ds-primary)" }} />}
           filterVisible={filterVisible}
+          autoFocusOnOpen
+          onCloseFilter={() => setFilterVisible(false)}
           filter={filter}
           onFilterChange={setFilter}
           /* 활성 VI Map — 8초 폴 산물을 **Map 참조 그대로** 내려 행에서 조회한다.
@@ -341,7 +344,7 @@ export default function DeskPage({
       topbar={
         <>
           {/* 종목명은 구독 목록에서 온다 — 도착 전에는 코드만 정직하게 남긴다. */}
-          <span className="ds-topbar-title ds-desk-symbol-title">{active?.name ?? "―"}</span>
+          <h1 className="ds-topbar-title ds-desk-symbol-title">{active?.name ?? "―"}</h1>
           {readOnlyProduct ? (
             <span className="ds-badge ds-badge--muted" data-testid="desk-readonly-badge" style={{ flex: "none", whiteSpace: "nowrap" }}>조회 전용</span>
           ) : null}

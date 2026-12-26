@@ -16,7 +16,7 @@
  *    보조로 남긴다.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { getDeskProductInfo, type DeskProductInfo } from "@/lib/api/product-info";
 
 /**
@@ -40,6 +40,7 @@ export class DeskProductInfoRefreshController {
   private key: string;
   private displayValue: DeskProductInfo;
   private controller: AbortController | null = null;
+  private localUpdate = false;
   refreshing = false;
   error = false;
 
@@ -47,14 +48,22 @@ export class DeskProductInfoRefreshController {
     initial: DeskProductInfo,
     private readonly load: DeskProductInfoLoader,
     private readonly notify: () => void,
-    private readonly onUpdate?: (next: DeskProductInfo) => void,
+    private onUpdate?: (next: DeskProductInfo) => void,
   ) {
     this.key = `${initial.market}:${initial.symbol}`;
     this.displayValue = initial;
   }
 
+  setOnUpdate(onUpdate?: (next: DeskProductInfo) => void): void {
+    this.onUpdate = onUpdate;
+  }
+
   get display(): DeskProductInfo {
     return this.displayValue;
+  }
+
+  get hasLocalUpdate(): boolean {
+    return this.localUpdate;
   }
 
   /** 현재 컨트롤러가 이 종목을 소유하는가 — 전환 첫 프레임 누출 방지. */
@@ -70,11 +79,13 @@ export class DeskProductInfoRefreshController {
       this.controller?.abort();
       this.controller = null;
       this.displayValue = info;
+      this.localUpdate = false;
       this.refreshing = false;
       this.error = false;
       return;
     }
     this.displayValue = info;
+    this.localUpdate = false;
   }
 
   async refresh(): Promise<void> {
@@ -89,6 +100,7 @@ export class DeskProductInfoRefreshController {
       const next = await this.load(this.displayValue, controller.signal);
       if (this.controller !== controller || key !== this.key) return;
       this.displayValue = next;
+      this.localUpdate = true;
       this.refreshing = false;
       this.onUpdate?.(next);
     } catch {
@@ -131,20 +143,21 @@ export function DeskProductInfoSection({
   onUpdated?: (next: DeskProductInfo) => void;
 }) {
   const [, forceRender] = useState(0);
-  const controllerRef = useRef<DeskProductInfoRefreshController | null>(null);
-  if (!controllerRef.current) {
-    controllerRef.current = new DeskProductInfoRefreshController(
-      info,
-      (current, signal) => getDeskProductInfo(current.market, current.symbol, { productType: current.productType, refresh: true, signal }),
-      () => forceRender((value) => value + 1),
-      onUpdated,
-    );
-  }
-  const controller = controllerRef.current;
+  const [controller] = useState(
+    () =>
+      new DeskProductInfoRefreshController(
+        info,
+        (current, signal) => getDeskProductInfo(current.market, current.symbol, { productType: current.productType, refresh: true, signal }),
+        () => forceRender((value) => value + 1),
+      ),
+  );
+
+  useEffect(() => {
+    controller.setOnUpdate(onUpdated);
+  }, [controller, onUpdated]);
 
   useEffect(() => {
     controller.sync(info);
-    forceRender((value) => value + 1);
   }, [controller, info]);
 
   useEffect(() => () => controller.dispose(), [controller]);
@@ -152,7 +165,7 @@ export function DeskProductInfoSection({
   // A→B 전환 첫 프레임은 이전 종목 display 를 그리지 않는다. effect 는 이후
   // abort·동기화만 맡고, 렌더 값 선택은 isCurrent 로 한다.
   const current = controller.isCurrent(info);
-  const display = current ? controller.display : info;
+  const display = current && controller.hasLocalUpdate ? controller.display : info;
   const refreshing = current && controller.refreshing;
   const refreshFailed = current && controller.error;
 

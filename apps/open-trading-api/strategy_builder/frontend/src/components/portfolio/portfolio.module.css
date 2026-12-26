@@ -24,10 +24,10 @@
 .toggle { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid var(--ds-hairline-strong); border-radius:var(--ds-radius-xs); font-size:13px; cursor:pointer; white-space:nowrap; }
 .toggle input { accent-color:var(--ds-primary); width:16px; height:16px; margin:0; }
 .accountSelect { width:auto; max-width:100%; }
-.accountScroll { max-width:100%; }
+.accountScroll { max-width:100%; position:relative; }
 .accountTable th:first-child { position:sticky; left:0; z-index:1; background:var(--ds-surface-sunken); }
 @media(max-width:900px) {
- .table { display:block; }.table thead { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
+ .table { display:block; position:relative; }.table thead { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
  .table tbody { display:grid; gap:10px; }.table tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 8px; border:1px solid var(--ds-hairline); border-radius:8px; padding:6px; }
  .table td { display:block; border:0; min-width:0; padding:4px; }.table td:last-child { grid-column:1/-1; }
  .table .mobileLabel { display:block; font-size:11px; line-height:16px; color:var(--ds-ink-muted); }
@@ -36,6 +36,7 @@
 @media(max-width:600px) {
  .nativeCards { grid-template-columns:1fr; }.table tr { gap:0 4px; padding:4px; }.table td { font-size:13px; padding:3px; }.metrics { gap:6px 10px; }
  .accountScroll .accountTable, .accountScroll .accountTable tbody { display:block; width:100%; min-width:0; }
+ .accountScroll .accountTable { position:relative; }
  .accountScroll .accountTable thead { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
  .accountScroll .accountTable tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px 8px; border:1px solid var(--ds-hairline); border-radius:8px; padding:8px; margin-bottom:8px; }
  .accountScroll .accountTable th:first-child { position:static; grid-column:1/-1; background:none; padding:0 0 4px; font-size:14px; color:var(--ds-ink); }

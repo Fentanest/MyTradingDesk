@@ -33,7 +33,8 @@ test("P2-2 investor aggregate rows link to desk by symbol with mouse and keyboar
   assert.match(page, /investorAggregateDeskHref/);
   assert.match(page, /const openDesk = \(code: string\) => router\.push\(investorAggregateDeskHref\(code\)\)/);
   assert.ok((page.match(/onClick=\{\(\) => openDesk\(r\.code\)\}/g) ?? []).length >= 2, "0440 and 0441 table rows open desk");
-  assert.ok((page.match(/onOpen=\{\(\) => openDesk\(r\.code\)\}/g) ?? []).length >= 2, "0440 and 0441 mobile cards open desk");
+  assert.doesNotMatch(page, /onOpen=\{\(\) => openDesk\(r\.code\)\}/, "BB-FE-005: mobile cards expand details instead of navigating away on open");
+  assert.ok((page.match(/href=\{investorAggregateDeskHref\(r\.code\)\}/g) ?? []).length >= 2, "BB-FE-005: 0440 and 0441 mobile cards render explicit desk Link");
   assert.match(page, /onKeyDown=\{\(event\) => \{[\s\S]*?event\.key === "Enter" \|\| event\.key === " "[\s\S]*?openDesk\(r\.code\)/);
   assert.match(page, /style=\{\{ cursor: "pointer" \}\}/);
 });

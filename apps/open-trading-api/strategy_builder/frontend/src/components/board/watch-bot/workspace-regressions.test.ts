@@ -206,3 +206,53 @@ test("P17: 전략·종목·세션 변경과 원래 선택 복귀 뒤에도 이�
     assert.deepEqual(render(strategy, form, { ...observation }), { average: 0 });
   }
 });
+
+test("BB-FE-026: runAction 동기 ref 락이 빠른 더블클릭 중복 전송을 차단하고 종료 후 해제된다", async () => {
+  const pending = deferred();
+  let calls = 0;
+  const actionInFlightRef = { current: null as string | null };
+  const dispatches: Value[] = [];
+  const runAction = compile(`return ${variable("useWatchBotWorkspaceController.ts", "runAction")};`, {
+    useCallback: (fn: Value) => fn,
+    kind: "dry-run",
+    liveConfirmed: false,
+    actionInFlightRef,
+    dispatch: (action: Value) => dispatches.push(action),
+    requireLiveConfirmation: () => {},
+    startWatchBotJob: () => { calls += 1; return pending.promise; },
+    stopWatchBotJob: async () => {},
+    runWatchBotJobNow: async () => {},
+    deleteWatchBotJob: async () => {},
+    refresh: async () => {},
+    setLiveConfirmedState: () => {},
+    errorMessage: watchBotErrorMessage,
+  });
+
+  const first = runAction("job-1", "start");
+  const second = runAction("job-1", "start");
+  await second;
+  assert.equal(calls, 1, "인플라이트 중 두 번째 호출은 즉시 차단된다");
+  assert.equal(actionInFlightRef.current, "start:job-1");
+  pending.resolve(undefined);
+  await first;
+  assert.equal(actionInFlightRef.current, null, "완료 후 락이 해제된다");
+
+  const next = deferred();
+  const third = runAction("job-1", "start");
+  next.resolve(undefined);
+  await third;
+  assert.equal(calls, 2, "락 해제 뒤 새 호출은 정상 실행된다");
+});
+
+test("BB-FE-004/026 & BB-WTS-UI-005/018: 소유권 키 통일·제어 버튼 busy 비활성화·모달 폭·빈 차트 여백", () => {
+  const workspaceSrc = source("WatchBotWorkspacePage.tsx").getText();
+  assert.ok(!workspaceSrc.includes(":scope"), "ownershipBusy 키에 :scope 접미사가 남지 않는다");
+  assert.ok((workspaceSrc.match(/if \(ownershipBusy\) return;/g) ?? []).length >= 3);
+  assert.match(workspaceSrc, /className="ds-empty" style=\{\{ marginTop: "var\(--ds-space-sm\)" \}\}/);
+
+  const jobPageSrc = source("WatchBotJobPage.tsx").getText();
+  assert.ok((jobPageSrc.match(/Boolean\(controller\.state\.busy\)/g) ?? []).length >= 5);
+
+  const dialogSrc = source("WatchBotDialog.tsx").getText();
+  assert.match(dialogSrc, /width:\s*"min\(1100px, 100%\)"/);
+});

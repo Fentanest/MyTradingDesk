@@ -61,8 +61,9 @@ import {
   mergeSelectedRun,
   defaultProvider,
   formatAgentTicker,
+  formatRunCompletedTime,
+  formatRunRequestedTime,
   formatRunTime,
-  RUN_TIME_MISSING,
   messageContentText,
   messageTypeLabel,
   modelOptionLabel,
@@ -752,7 +753,7 @@ export default function AgentsBoardPage() {
       </div>
 
       <DeskResizable storageKey="agents-runs" initial={360} min={180} maxHeight={viewportMode === "mobile" ? "60dvh" : undefined}>
-        <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column" }}>
+        <div className="ds-card ds-card--flush" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
           <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
             <div className="ds-row">
               <span className={`ds-data-lg ${styles.nowrap}`} style={{ fontWeight: 600 }}>실행 내역</span>
@@ -776,8 +777,8 @@ export default function AgentsBoardPage() {
                     { label: "분석일", value: run.analysis_date ?? "—" },
                   ]}
                   details={[
-                    { label: "요청 시각", value: formatRunTime(run.created_at, RUN_TIME_MISSING) },
-                    { label: "완료 시각", value: run.status === "queued" && run.queue_position != null ? `대기 ${run.queue_position}번` : formatRunTime(run.completed_at, RUN_TIME_MISSING) },
+                    { label: "요청 시각", value: formatRunRequestedTime(run) },
+                    { label: "완료 시각", value: formatRunCompletedTime(run) },
                   ]}
                   onOpen={() => {
                     setSelectedId(run.run_id);
@@ -786,7 +787,7 @@ export default function AgentsBoardPage() {
               ))}
             </div>
           ) : (
-          <div className="ds-table-scroll" style={{ flex: 1, minHeight: 0 }}>
+          <div className="ds-table-scroll" style={{ flex: 1, minHeight: 160, paddingBottom: "var(--ds-space-sm)" }}>
             <table className="ds-table">
               <thead><tr><th>상태</th><th>종목</th><th>분석일</th><th>요청 시각</th><th>완료 시각</th></tr></thead>
               <tbody>
@@ -795,8 +796,16 @@ export default function AgentsBoardPage() {
                 ) : runs.map((run) => (
                   <tr
                     key={run.run_id}
+                    tabIndex={0}
+                    aria-selected={selected?.run_id === run.run_id}
                     onClick={() => {
                       setSelectedId(run.run_id);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setSelectedId(run.run_id);
+                      }
                     }}
                     title="누르면 아래에 상세가 열립니다"
                     style={{ cursor: "pointer", background: selected?.run_id === run.run_id ? "var(--ds-surface-sunken)" : undefined }}
@@ -804,8 +813,8 @@ export default function AgentsBoardPage() {
                     <td>{statusBadge(run.status)}{run.status === "failed" ? <span className="ds-muted" style={{ marginLeft: 6, fontSize: 12 }}>이유는 눌러서 확인</span> : null}</td>
                     <td><strong>{tickerText(run.ticker)}</strong></td>
                     <td>{run.analysis_date ?? "—"}</td>
-                    <td className="ds-data-sm">{formatRunTime(run.created_at, RUN_TIME_MISSING)}</td>
-                    <td className="ds-data-sm">{run.status === "queued" && run.queue_position != null ? `대기 ${run.queue_position}번` : formatRunTime(run.completed_at, RUN_TIME_MISSING)}</td>
+                    <td className="ds-data-sm">{formatRunRequestedTime(run)}</td>
+                    <td className="ds-data-sm">{formatRunCompletedTime(run)}</td>
                   </tr>
                 ))}
               </tbody>

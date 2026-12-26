@@ -104,12 +104,15 @@ export function SystemStatusPanel() {
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, 15_000);
+    const poll = () => {
+      if (document.visibilityState === "visible") void refresh(controller.signal);
+    };
+    const timer = window.setInterval(poll, 15_000);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [refresh]);
 

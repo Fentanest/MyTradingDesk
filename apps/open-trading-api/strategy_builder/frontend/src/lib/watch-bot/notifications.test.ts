@@ -36,7 +36,7 @@ test("첫 폴링은 기준선만 잡고 과거 이벤트를 알리지 않는다"
 });
 
 test("새 이벤트만 순번 오름차순으로 한 번 알린다(숫자 비교: 9 < 10 < 100)", () => {
-  let cursor = pickFreshAlerts([ev(9)], initialAlertCursor()).cursor;
+  const cursor = pickFreshAlerts([ev(9)], initialAlertCursor()).cursor;
   const second = pickFreshAlerts([ev(100), ev(10), ev(9)], cursor);
   assert.deepEqual(second.fresh.map((e) => e.seq), [10, 100]);
   const again = pickFreshAlerts([ev(100), ev(10), ev(9)], second.cursor);

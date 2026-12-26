@@ -246,6 +246,37 @@ export function formatRunTime(iso: string | null | undefined, missing = "—"): 
 /** 저장된 옛 실행 기록은 시각이 남아 있지 않다(서버가 파일 수정 시각으로 지어내지 않는다) — 빈 「—」 대신 사유를 쓴다. */
 export const RUN_TIME_MISSING = "기록 없음";
 
+type RunTimeFields = Pick<TradingAgentsRunSummary, "created_at" | "started_at" | "completed_at"> & {
+  updated_at?: string | null;
+  finished_at?: string | null;
+};
+
+/** 요청 시각 — created_at 우선, 없으면 started_at 폴백. 존 없는 값은 추정하지 않는다. */
+export function formatRunRequestedTime(run: RunTimeFields, missing = RUN_TIME_MISSING): string {
+  for (const candidate of [run.created_at, run.started_at]) {
+    const formatted = formatRunTime(candidate, "");
+    if (formatted) return formatted;
+  }
+  return missing;
+}
+
+/** 완료 시각 — 대기 순번 → completed_at / finished_at / updated_at → 진행 중/대기 중 → 기록 없음. */
+export function formatRunCompletedTime(
+  run: RunTimeFields & { status?: string; queue_position?: number | null },
+  missing = RUN_TIME_MISSING,
+): string {
+  if (run.status === "queued" && run.queue_position != null) {
+    return `대기 ${run.queue_position}번`;
+  }
+  for (const candidate of [run.completed_at, run.finished_at, run.updated_at]) {
+    const formatted = formatRunTime(candidate, "");
+    if (formatted) return formatted;
+  }
+  if (run.status === "running") return "진행 중";
+  if (run.status === "queued") return "대기 중";
+  return missing;
+}
+
 /* ── 오류·실행 기록 ─────────────────────────────────────────────────── */
 
 /** 서버 실패 원문(영문 예외·내부 주소)은 화면에 옮기지 않는다. 원문은 서버 실행 기록에 남는다. */

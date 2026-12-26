@@ -60,6 +60,6 @@ export interface RiskConfig {
   max_daily_buys_per_symbol?: number;
 }
 
-export interface StrategyListResponse extends SharedStrategyListResponse<Strategy> {}
+export type StrategyListResponse = SharedStrategyListResponse<Strategy>;
 
-export interface StrategyDetailResponse extends SharedStrategyDetailResponse<StrategyDetail> {}
+export type StrategyDetailResponse = SharedStrategyDetailResponse<StrategyDetail>;
