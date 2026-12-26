@@ -107,5 +107,5 @@ func officialTagged(e marketCalendarLedgerEntry) bool {
 }
 func (c *officialCalendar) ledgerEntry(venue, day string, now time.Time) marketCalendarLedgerEntry {
 	res := c.Calendar.ResolveLedger(venue, day, now, calendarUnverified)
-	return marketCalendarLedgerEntry{Market: "kr", Venue: venue, Date: day, State: res.State, Basis: calendarBasis(res.State), Source: res.Source, Proof: newOfficialCalendarProof(res, &officialEvidence{Generation: osText(c.Doc["generation_sha256"]), Entry: res.Entry, health: c.decision(venue, day, now)})}
+	return marketCalendarLedgerEntry{Market: "kr", Venue: venue, Date: day, State: res.State, Basis: calendarBasis(res.State), Source: res.Source, Proof: newOfficialCalendarProof(res, &officialEvidence{Generation: res.Generation, Entry: res.Entry, health: res.Health})}
 }

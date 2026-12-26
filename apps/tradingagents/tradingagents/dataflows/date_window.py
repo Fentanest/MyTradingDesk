@@ -18,7 +18,6 @@ from mtd_shared.dates import to_utc, within_window
 from .utils import get_current_date
 
 
-
 in_window = within_window
 
 

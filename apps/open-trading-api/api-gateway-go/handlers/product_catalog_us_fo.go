@@ -4,9 +4,7 @@ package handlers
 // core-engine-rust/src/us_fo_master.rs (LS o3101). This file performs zero
 // external HTTP calls and zero file writes.
 
-import (
-	"strings"
-)
+import ()
 
 type OverseasFOMaster struct {
 	Symbol            string `json:"symbol"`
@@ -33,21 +31,13 @@ type usFOStore struct {
 	*diskJSONCatalog[OverseasFOMaster]
 }
 
+func normalizeUSFOMaster(row *OverseasFOMaster) bool {
+	return normalizeCatalogKeyAndName(&row.Symbol, &row.Name)
+}
+
 func newUSFOStore(root string) *usFOStore {
 	s := &usFOStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/us/overseas-fo.json", func(list []OverseasFOMaster) []OverseasFOMaster {
-		out := make([]OverseasFOMaster, 0, len(list))
-		for _, row := range list {
-			symbol := strings.ToUpper(strings.TrimSpace(row.Symbol))
-			if symbol == "" {
-				continue
-			}
-			row.Symbol = symbol
-			row.Name = strings.TrimSpace(row.Name)
-			out = append(out, row)
-		}
-		return out
-	}, func(row OverseasFOMaster) string { return row.Symbol })
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/us/overseas-fo.json", normalizeUSFOMaster, func(row OverseasFOMaster) string { return row.Symbol })
 	return s
 }
 

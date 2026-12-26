@@ -36,21 +36,13 @@ type krBondStore struct {
 	*diskJSONCatalog[DomesticBondMaster]
 }
 
+func normalizeKRBondMaster(row *DomesticBondMaster) bool {
+	return normalizeCatalogKeyAndName(&row.Code, &row.Name)
+}
+
 func newKRBondStore(root string) *krBondStore {
 	s := &krBondStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/bonds.json", func(list []DomesticBondMaster) []DomesticBondMaster {
-		out := make([]DomesticBondMaster, 0, len(list))
-		for _, row := range list {
-			code := strings.ToUpper(strings.TrimSpace(row.Code))
-			if code == "" {
-				continue
-			}
-			row.Code = code
-			row.Name = strings.TrimSpace(row.Name)
-			out = append(out, row)
-		}
-		return out
-	}, func(row DomesticBondMaster) string { return row.Code })
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/kr/bonds.json", normalizeKRBondMaster, func(row DomesticBondMaster) string { return row.Code })
 	return s
 }
 
@@ -62,22 +54,17 @@ type krFOStore struct {
 	*diskJSONCatalog[DomesticFOMaster]
 }
 
+func normalizeKRFOMaster(row *DomesticFOMaster) bool {
+	if !normalizeCatalogKeyAndName(&row.Code, &row.Name) {
+		return false
+	}
+	row.StandardCode = catalogKey(row.StandardCode)
+	return true
+}
+
 func newKRFOStore(root string) *krFOStore {
 	s := &krFOStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/domestic-fo.json", func(list []DomesticFOMaster) []DomesticFOMaster {
-		out := make([]DomesticFOMaster, 0, len(list))
-		for _, row := range list {
-			code := strings.ToUpper(strings.TrimSpace(row.Code))
-			if code == "" {
-				continue
-			}
-			row.Code = code
-			row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
-			row.Name = strings.TrimSpace(row.Name)
-			out = append(out, row)
-		}
-		return out
-	}, func(row DomesticFOMaster) string { return row.Code }, func(row DomesticFOMaster) string { return row.StandardCode })
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/kr/domestic-fo.json", normalizeKRFOMaster, func(row DomesticFOMaster) string { return row.Code }, func(row DomesticFOMaster) string { return row.StandardCode })
 	return s
 }
 
@@ -115,25 +102,20 @@ type krELWStore struct {
 	*diskJSONCatalog[DomesticELWMaster]
 }
 
+func normalizeKRELWMaster(row *DomesticELWMaster) bool {
+	if !normalizeCatalogKeyAndName(&row.Code, &row.Name) {
+		return false
+	}
+	row.StandardCode = catalogKey(row.StandardCode)
+	row.IssuerName = strings.TrimSpace(row.IssuerName)
+	row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
+	row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
+	return true
+}
+
 func newKRELWStore(root string) *krELWStore {
 	s := &krELWStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/elw.json", func(list []DomesticELWMaster) []DomesticELWMaster {
-		out := make([]DomesticELWMaster, 0, len(list))
-		for _, row := range list {
-			code := strings.ToUpper(strings.TrimSpace(row.Code))
-			if code == "" {
-				continue
-			}
-			row.Code = code
-			row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
-			row.Name = strings.TrimSpace(row.Name)
-			row.IssuerName = strings.TrimSpace(row.IssuerName)
-			row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
-			row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
-			out = append(out, row)
-		}
-		return out
-	}, func(row DomesticELWMaster) string { return row.Code }, func(row DomesticELWMaster) string { return row.StandardCode })
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/kr/elw.json", normalizeKRELWMaster, func(row DomesticELWMaster) string { return row.Code }, func(row DomesticELWMaster) string { return row.StandardCode })
 	return s
 }
 

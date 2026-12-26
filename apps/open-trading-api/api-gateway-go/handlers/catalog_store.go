@@ -33,7 +33,32 @@ func newDiskJSONCatalog[T any](root, relPath string, normalize func([]T) []T, ke
 	return &diskJSONCatalog[T]{root: root, relPath: relPath, normalize: normalize, keyFuncs: keyFuncs}
 }
 
+func newNormalizedDiskJSONCatalog[T any](root, relPath string, clean func(*T) bool, keyFuncs ...func(T) string) *diskJSONCatalog[T] {
+	return newDiskJSONCatalog(root, relPath, func(list []T) []T {
+		out := make([]T, 0, len(list))
+		for _, row := range list {
+			if clean(&row) {
+				out = append(out, row)
+			}
+		}
+		return out
+	}, keyFuncs...)
+}
+
 func catalogKey(raw string) string { return strings.ToUpper(strings.TrimSpace(raw)) }
+
+func normalizeCatalogKeyField(key *string) bool {
+	*key = catalogKey(*key)
+	return *key != ""
+}
+
+func normalizeCatalogKeyAndName(key, name *string) bool {
+	if !normalizeCatalogKeyField(key) {
+		return false
+	}
+	*name = strings.TrimSpace(*name)
+	return true
+}
 
 func (c *diskJSONCatalog[T]) rebuildIndexes(rows []T) {
 	c.keyIndexes = make([]map[string]T, len(c.keyFuncs))
