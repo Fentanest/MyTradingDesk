@@ -89,7 +89,7 @@ func (c *officialCalendar) coverage() officialObject { return c.Calendar.Coverag
 type officialEvidence struct {
 	Generation string                     `json:"generation_sha256"`
 	Entry      officialObject             `json:"entry"`
-	Observed   *marketCalendarLedgerEntry `json:"observed,omitempty"`
+	Observed   *officialcal.CalendarLedgerEntry[mcalEvidence, officialEvidence] `json:"observed,omitempty"`
 	verified   bool
 	health     officialObject
 }
