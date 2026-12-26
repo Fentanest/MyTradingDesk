@@ -14,7 +14,12 @@ from pathlib import Path
 import secrets
 import stat
 import sys
-import tempfile
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _mtd_common.secret_materializer import atomic_write_secret  # noqa: E402
 
 DEFAULT_FILE = Path(__file__).resolve().parents[1] / "data/secrets/api-gateway/operator-token"
 
@@ -41,30 +46,16 @@ def prepare(target: Path, *, reset: bool = False) -> None:
         elif reset:
             raise ValueError("--reset requires an existing secret; omit it for first setup")
 
-        payload = (secrets.token_hex(32) + "\n").encode("ascii")
+        payload = secrets.token_hex(32) + "\n"
         os.fchmod(directory, 0o700)
-        fd, temporary = tempfile.mkstemp(prefix=".operator-token-", dir=target.parent)
-        try:
-            with os.fdopen(fd, "wb") as output:
-                os.fchmod(output.fileno(), 0o600)
-                # Root-operated recovery must preserve the container-readable owner.
-                current = os.fstat(output.fileno())
-                if previous and (current.st_uid, current.st_gid) != (previous.st_uid, previous.st_gid):
-                    os.fchown(output.fileno(), previous.st_uid, previous.st_gid)
-                if output.write(payload) != len(payload):
-                    raise OSError("short secret write")
-                output.flush()
-                os.fsync(output.fileno())
-            if reset:
-                os.replace(temporary, target)
-            else:
-                # Exclusive publication also refuses a file created by another tool.
-                os.link(temporary, target)
-                os.unlink(temporary)
-            os.fsync(directory)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+        # Root-operated recovery must preserve the container-readable owner.
+        owner = (previous.st_uid, previous.st_gid) if previous is not None else None
+        # Existing target is replaced only on explicit reset; first creation uses
+        # exclusive publication so a concurrently created file is never overwritten.
+        atomic_write_secret(
+            target, payload, owner=owner, exclusive=previous is None
+        )
+        os.fsync(directory)
     finally:
         os.close(directory)
 

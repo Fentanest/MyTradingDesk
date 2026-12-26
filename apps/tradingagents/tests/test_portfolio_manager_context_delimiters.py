@@ -11,20 +11,11 @@ from __future__ import annotations
 
 import pytest
 
-from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
-
-from .execution_agents_prompt_audit_test_support import (
-    make_portfolio_manager_state,
-    portfolio_manager_llm,
-)
+from .execution_agents_prompt_audit_test_support import portfolio_manager_prompt
 
 
 def _prompt() -> str:
-    captured = {}
-    create_portfolio_manager(portfolio_manager_llm(captured))(
-        make_portfolio_manager_state()
-    )
-    return captured["prompt"]
+    return portfolio_manager_prompt()
 
 
 @pytest.mark.unit

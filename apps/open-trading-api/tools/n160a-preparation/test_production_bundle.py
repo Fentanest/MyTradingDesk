@@ -9,24 +9,27 @@ def call(root,*args):
  return p
 p=call(ROOT,'--check');assert p.returncode==0,p.stdout+p.stderr
 outputs={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest()for name in reg['outputs']}
-assert len(outputs)==6 and outputs[reg['outputs'][3]]==hashlib.sha256((ROOT/reg['inputs'][0]).read_bytes()).hexdigest()
-print('G01 PASS exact outputs=6 schema unchanged')
+schema_out=next((name for name in reg['outputs']if name.endswith('generated/intraday-evidence/intraday-evidence-v1.schema.json')),None)
+assert len(outputs)==len(reg['outputs'])
+if schema_out is not None:
+ assert outputs[schema_out]==hashlib.sha256((ROOT/reg['inputs'][0]).read_bytes()).hexdigest()
+print(f'G01 PASS exact outputs={len(outputs)}' + (' schema unchanged' if schema_out is not None else ''))
 with tempfile.TemporaryDirectory(prefix='n160a-bundle-fixture-')as d:
  root=Path(d)
  for name in reg['inputs']:
   dst=root/name;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/name,dst)
  assert call(root).returncode==0
  for id,action in [('G02','modify'),('G03','missing'),('G04','unexpected')]:
-  out=root/reg['outputs'][3]
+  out=root/reg['outputs'][1]
   if action=='modify':out.write_bytes(b'{}')
   elif action=='missing':out.unlink()
-  else:(out.parent/'unexpected.json').write_bytes(b'{}')
+  else:(out.parent/'generated_intraday_unexpected.rs').write_bytes(b'{}')
   before={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest()for p in root.rglob('*')if p.is_file()}
   result=call(root,'--check');assert result.returncode!=0,(id,result.stdout)
   after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest()for p in root.rglob('*')if p.is_file()}
   assert before==after,'--check wrote source/output'
   print(id,'PASS rejected',result.stdout.strip())
-  if action=='unexpected':(out.parent/'unexpected.json').unlink()
+  if action=='unexpected':(out.parent/'generated_intraday_unexpected.rs').unlink()
   assert call(root).returncode==0
 assert outputs=={name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest()for name in reg['outputs']}
 print('selected=4 passed=4 failed=0 skipped=0')

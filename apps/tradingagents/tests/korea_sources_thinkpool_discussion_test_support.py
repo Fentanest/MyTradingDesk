@@ -1,16 +1,6 @@
-import requests
-
 from tradingagents.dataflows import korea_sources
 
-
-def _response(url: str, status_code: int, body: str, *, headers: dict[str, str] | None = None) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status_code
-    response.url = url
-    response._content = body.encode("utf-8")
-    response.encoding = "utf-8"
-    response.headers.update(headers or {})
-    return response
+from .http_test_support import build_response as _response
 
 
 LIST_HTML = """

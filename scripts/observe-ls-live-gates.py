@@ -16,6 +16,7 @@ shape plus non-secret credential identity on the next scheduled call.
 """
 
 from __future__ import annotations
+import sys
 
 import argparse
 import json
@@ -28,6 +29,13 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _mtd_common.utils import atomic_write_json as _atomic_write_json_common  # noqa: E402
+
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -40,20 +48,16 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 def atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, raw = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(
-                payload, handle, ensure_ascii=False, sort_keys=True, allow_nan=False
-            )
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(raw, path)
-    finally:
-        if os.path.exists(raw):
-            os.unlink(raw)
+    _atomic_write_json_common(
+        path,
+        payload,
+        indent=None,
+        sort_keys=True,
+        ensure_ascii=False,
+        allow_nan=False,
+        newline="\n",
+    )
+
 
 
 def read_json(path: Path, default: Any) -> Any:

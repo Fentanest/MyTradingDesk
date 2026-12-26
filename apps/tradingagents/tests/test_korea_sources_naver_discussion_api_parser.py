@@ -3,7 +3,7 @@ import json
 from tradingagents.dataflows import korea_sources
 
 from .korea_sources_naver_discussion_api_support import build_naver_discussion_api_payload
-from .korea_sources_naver_discussion_response_support import build_response
+from .http_test_support import build_response
 
 
 def test_fetch_naver_stock_discussion_api_parser_filters_non_matching_items(monkeypatch):

@@ -25,20 +25,13 @@ from .debate_prompt_audit_test_support import (
 from .execution_agents_prompt_audit_test_support import (
     make_research_manager_state,
     research_manager_llm,
+    research_manager_prompt,
 )
 
 
-def _prompt(**kwargs) -> str:
-    captured = {}
-    create_research_manager(research_manager_llm(captured))(
-        make_research_manager_state(**kwargs)
-    )
-    return captured["prompt"]
-
-
 @pytest.mark.unit
-def test_all_four_analyst_reports_reach_the_prompt():
-    prompt = _prompt()
+def test_all_four_analyst_reports_reach_theresearch_manager_prompt():
+    prompt = research_manager_prompt()
 
     for body in (MARKET_REPORT, SENTIMENT_REPORT, NEWS_REPORT, FUNDAMENTALS_REPORT):
         assert body in prompt
@@ -46,7 +39,7 @@ def test_all_four_analyst_reports_reach_the_prompt():
 
 @pytest.mark.unit
 def test_reports_are_framed_as_the_source_of_record():
-    prompt = _prompt()
+    prompt = research_manager_prompt()
 
     assert "**Analyst Reports — the source of record:**" in prompt
     assert "a number you cannot find here is a debater's own derivation" in prompt
@@ -54,7 +47,7 @@ def test_reports_are_framed_as_the_source_of_record():
 
 @pytest.mark.unit
 def test_contested_figures_must_be_adjudicated_before_the_decision():
-    prompt = _prompt()
+    prompt = research_manager_prompt()
 
     assert "adjudicate every quantity the two sides quoted differently" in prompt
     assert "may not become your decisive factor until you have ruled on that challenge" in prompt
@@ -63,7 +56,7 @@ def test_contested_figures_must_be_adjudicated_before_the_decision():
 
 @pytest.mark.unit
 def test_distinct_price_levels_may_not_be_merged_into_one():
-    prompt = _prompt()
+    prompt = research_manager_prompt()
 
     assert "Take every price level you put in the plan from the market research report" in prompt
     assert "are separate levels even when they sit close together" in prompt

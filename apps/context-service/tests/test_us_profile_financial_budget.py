@@ -1,25 +1,19 @@
+from app_context_support import capture_call
 from service.providers import us
 
 
 def test_us_bundle_profile_drives_shallower_financial_and_microstructure_arguments(monkeypatch):
     captured: dict[str, dict] = {}
 
-    def capture(name: str, return_value: str = ""):
-        def _inner(*args, **kwargs):
-            captured[name] = {"args": args, "kwargs": kwargs}
-            return return_value or f"{name} ok"
-
-        return _inner
-
-    monkeypatch.setattr(us, "get_news_yfinance", capture("company_news"))
-    monkeypatch.setattr(us, "get_global_news_yfinance", capture("global_news"))
-    monkeypatch.setattr(us, "fetch_stocktwits_messages", capture("stocktwits"))
-    monkeypatch.setattr(us, "fetch_reddit_posts", capture("reddit"))
-    monkeypatch.setattr(us, "get_fundamentals", capture("company_overview"))
-    monkeypatch.setattr(us, "get_market_microstructure_overview", capture("market_microstructure"))
-    monkeypatch.setattr(us, "get_broker_reports", capture("broker_reports"))
-    monkeypatch.setattr(us, "get_official_filing_body", capture("official_filing_body"))
-    monkeypatch.setattr(us, "get_official_note_sections", capture("official_note_sections"))
+    monkeypatch.setattr(us, "get_news_yfinance", capture_call(captured, "company_news"))
+    monkeypatch.setattr(us, "get_global_news_yfinance", capture_call(captured, "global_news"))
+    monkeypatch.setattr(us, "fetch_stocktwits_messages", capture_call(captured, "stocktwits"))
+    monkeypatch.setattr(us, "fetch_reddit_posts", capture_call(captured, "reddit"))
+    monkeypatch.setattr(us, "get_fundamentals", capture_call(captured, "company_overview"))
+    monkeypatch.setattr(us, "get_market_microstructure_overview", capture_call(captured, "market_microstructure"))
+    monkeypatch.setattr(us, "get_broker_reports", capture_call(captured, "broker_reports"))
+    monkeypatch.setattr(us, "get_official_filing_body", capture_call(captured, "official_filing_body"))
+    monkeypatch.setattr(us, "get_official_note_sections", capture_call(captured, "official_note_sections"))
 
     def fake_financials(ticker: str, analysis_date: str, *, max_lines_per_section: int = 12) -> str:
         captured["financial_statements"] = {

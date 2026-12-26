@@ -1010,6 +1010,12 @@ def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
     compose = _load_compose()
     services = compose["services"]
 
+    assert services["api-gateway"]["group_add"] == ["65532"]
+    for service_name in ("api-gateway", "core-engine", "ls-coordinator", "context-service"):
+        service = services[service_name]
+        assert service["cap_drop"] == ["ALL"]
+        assert "no-new-privileges:true" in service["security_opt"]
+
     assert "lean-backtester" not in services
     assert "backtester-ui" not in services
     assert "api-gateway" in services

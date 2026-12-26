@@ -78,6 +78,8 @@ SOURCE_ADDRESS_EXCEPTIONS = {
     "apps/open-trading-api/api-gateway-go/config/config.go": {KIS_WS},
     # Deployment owner: shared public endpoint defaults, no credentials/calls.
     ".env.example": {LS_REST, LS_WS, KIS_REST, KIS_WS, KIWOOM_REST, KIWOOM_WS, TOSS_REST},
+    # Shared Toss adapter core: public community/market readers only (no broker transport).
+    "apps/py-shared/mtd_shared/kr_toss_core.py": TOSS_PUBLIC,
 }
 # Broker sample owner: archived/reference code, excluded from active builds.
 # Enumerate existing sample roots rather than granting an examples_* wildcard.
@@ -98,6 +100,7 @@ NON_RUNTIME_SOURCES = (
     "tests/",  # Test owner: offline fixtures and assertions, not shipped services.
     "apps/context-service/tests/",
     "apps/tradingagents/tests/",
+    "apps/py-shared/tests/",  # Shared adapter unit-test fixtures, not shipped services.
     "apps/tradingagents/samples/",  # Captured HTML/JS evidence, not execution input.
     "apps/open-trading-api/contracts/fixtures/",
 )

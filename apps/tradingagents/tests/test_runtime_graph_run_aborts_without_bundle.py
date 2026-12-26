@@ -8,25 +8,15 @@
 
 from __future__ import annotations
 
-import threading
-
 import pytest
 
+from .runtime_graph_run_test_support import _Run
 from tradingagents.web.runtime_graph_run import (
     ContextBundleUnavailableError,
     execute_runtime_graph,
 )
 
 BUNDLE = {"status": "ok", "analyst_blocks": {"market": "m"}}
-
-
-class _Run:
-    def __init__(self):
-        self.lock = threading.RLock()
-        self.cancel_requested = False
-        self.messages = []
-        self.stats = {}
-        self.checkpoint_note = None
 
 
 class _Graph:

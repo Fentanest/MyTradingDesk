@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Authenticated client for the central LS REST egress.
 
 Callers submit a logical TR/body; they never choose an upstream URL or carry LS
@@ -8,26 +9,23 @@ deduplicate a lost coordinator response without duplicating broker traffic.
 from __future__ import annotations
 
 import fcntl
-import hashlib
-import hmac
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import random
-import time
-import urllib.error
+import sys
 import urllib.request
-from typing import Mapping
 from uuid import uuid4
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-class LSCoordinatedHTTPError(RuntimeError):
-    def __init__(self, tr: str, status: int, body: str, *, outcome_unknown: bool = False):
-        super().__init__(f"LS {tr} HTTP {status}: {body[:200]}")
-        self.status = status
-        self.body = body
-        self.outcome_unknown = outcome_unknown
+from _mtd_common.ls_coordinator_client import (  # noqa: E402
+    Coordinator as _SharedCoordinator,
+    LSCoordinatedHTTPError,
+    _default_secret_path,
+)
 
 
 class WSSessionError(RuntimeError):
@@ -58,105 +56,21 @@ class WSSessionError(RuntimeError):
                    snapshot if isinstance(snapshot, dict) else None, body)
 
 
-def _default_secret_path() -> Path:
-    explicit = os.environ.get("LS_COORDINATOR_AUTH_SECRET_FILE", "").strip()
-    if explicit:
-        return Path(explicit)
-    container = Path("/run/secrets/ls_coordinator_repair_operator")
-    if container.exists():
-        return container
-    return Path(__file__).resolve().parents[1] / "data" / "secrets" / "ls-coordinator" / "ls-coordinator-repair-operator.key"
+class Coordinator(_SharedCoordinator):
+    EXECUTE_PATH = "/v2/execute"
+    ORDER_TRS = frozenset(
+        {
+            "CSPAT00601",
+            "CSPAT00701",
+            "CSPAT00801",
+            "COSAT00301",
+            "COSAT00311",
+        }
+    )
+    ws_error_class = WSSessionError
 
-
-class Coordinator:
-    def __init__(self, caller: str, base_url: str | None = None):
-        self.caller = caller
-        self.base = (base_url or os.environ.get("LS_COORDINATOR_URL") or "http://127.0.0.1:2996").strip().rstrip("/")
-        if not self.base:
-            raise RuntimeError("LS_COORDINATOR_URL이 비어 있어 LS REST를 전송할 수 없음")
-        try:
-            self._secret = _default_secret_path().read_bytes().strip()
-        except OSError as exc:
-            raise RuntimeError("LS coordinator auth secret을 읽을 수 없음") from exc
-        if len(self._secret) < 32:
-            raise RuntimeError("LS coordinator auth secret이 너무 짧음")
-
-    def _post_json(self, path: str, payload: Mapping[str, object], timeout: float, *, retry: bool = True) -> dict:
-        body = json.dumps(payload, separators=(",", ":")).encode()
-        signature = hmac.new(self._secret, body, hashlib.sha256).hexdigest()
-        last_error: BaseException | None = None
-        attempts = 4 if retry else 1
-        ws_request = path == "/v2/ws-sessions" or "ws_session_schema_version" in payload
-        for attempt in range(attempts):
-            request = urllib.request.Request(
-                f"{self.base}{path}", data=body, method="POST",
-                headers={"content-type": "application/json", "X-LS-Signature": signature},
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return json.loads(response.read().decode())
-            except urllib.error.HTTPError as exc:
-                if ws_request:
-                    try:
-                        response_body = exc.read().decode(errors="replace")
-                    except (HTTPException, OSError):
-                        raise WSSessionError(exc.code, "coordinator_transport_error") from None
-                    raise WSSessionError.from_http(exc.code, response_body) from None
-                response_body = exc.read().decode(errors="replace")[:240]
-                if exc.code < 500:
-                    raise RuntimeError(f"LS coordinator {path} HTTP {exc.code}: {response_body}") from None
-                last_error = RuntimeError(f"LS coordinator {path} HTTP {exc.code}: {response_body}")
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                if ws_request:
-                    raise WSSessionError(None, "coordinator_transport_error") from None
-                last_error = exc
-            except (ValueError, HTTPException):
-                if ws_request:
-                    raise WSSessionError(None, "invalid_coordinator_response") from None
-                raise
-            if attempt + 1 >= attempts:
-                break
-            delay = min(0.2 * (2**attempt), 2.0) * random.uniform(0.8, 1.2)
-            time.sleep(delay)
-        raise RuntimeError(f"LS coordinator {path} retries exhausted: {last_error}") from None
-
-    def execute(
-        self,
-        *,
-        tr: str,
-        lane: str,
-        body: Mapping[str, object],
-        cursor: str = "",
-        work_unit: str = "",
-        continuation_key: str = "",
-        continuation: bool = False,
-        timeout: float = 45,
-    ) -> bytes:
-        request_id = f"{self.caller}-{uuid4().hex}"
-        order = tr.upper() in {"CSPAT00601", "CSPAT00701", "CSPAT00801", "COSAT00301", "COSAT00311"}
-        response = self._post_json(
-            "/v2/execute",
-            {
-                "request_id": request_id,
-                "caller": self.caller,
-                "tr": tr,
-                "lane": lane,
-                "logical_work_id": work_unit or tr,
-                "cursor": cursor,
-                "profile": "prod",
-                "continuation_key": continuation_key,
-                "continuation": continuation,
-                "body": dict(body),
-            },
-            timeout,
-            retry=not order,
-        )
-        payload = response.get("payload")
-        encoded = json.dumps(payload, separators=(",", ":")).encode() if not isinstance(payload, str) else payload.encode()
-        status = int(response.get("status") or 0)
-        if bool(response.get("outcome_unknown")) or not 200 <= status < 300:
-            raise LSCoordinatedHTTPError(tr, status, encoded.decode(errors="replace"), outcome_unknown=bool(response.get("outcome_unknown")))
-        return encoded
+    def _retry_delay(self, attempt: int) -> float:
+        return min(0.2 * (2**attempt), 2.0) * random.uniform(0.8, 1.2)
 
     def ws_session(self, action: str, *, timeout: float = 30, **fields: object) -> dict:
         return self._post_json(
@@ -178,10 +92,6 @@ class Coordinator:
             retry=ws_session_schema_version is None,
         )
 
-    def complete(self, tr: str, lane: str, work_unit: str) -> None:
-        # v2 transport reports every logical attempt terminally in the same process.
-        _ = (tr, lane, work_unit)
-
     def read(
         self,
         request: urllib.request.Request,
@@ -193,24 +103,16 @@ class Coordinator:
         timeout: float = 45,
         done: bool = False,
     ) -> bytes:
-        """Compatibility shim while host tools shed URL/header construction."""
-        _ = done
         if tr == "oauth2-token":
             return json.dumps(self.ws_token(timeout=timeout), separators=(",", ":")).encode()
-        try:
-            body = json.loads((request.data or b"{}").decode())
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise RuntimeError("LS v2 body must be JSON") from exc
-        continuation = request.get_header("tr_cont_key") or ""
-        return self.execute(
+        return super().read(
+            request,
             tr=tr,
             lane=lane,
-            body=body,
             cursor=cursor,
             work_unit=work_unit,
-            continuation_key=continuation,
-            continuation=bool(continuation),
             timeout=timeout,
+            done=done,
         )
 
 

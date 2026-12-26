@@ -29,6 +29,10 @@ COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
+RUN groupadd -g 1000 appuser && useradd -m -u 1000 -g 1000 -s /usr/sbin/nologin appuser && mkdir -p /app/data /home/appuser/.cache && chown -R 1000:1000 /app /home/appuser
+ENV HOME=/home/appuser
+USER 1000:1000
+
 EXPOSE 8003
 
 CMD ["context-service"]

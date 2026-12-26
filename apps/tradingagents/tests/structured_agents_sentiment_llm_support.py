@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 from tradingagents.agents.schemas import SentimentBand, SentimentReport
+
+from .structured_llm_test_support import structured_llm
 
 
 def structured_sentiment_llm(captured: dict, report: SentimentReport | None = None):
@@ -17,10 +17,4 @@ def structured_sentiment_llm(captured: dict, report: SentimentReport | None = No
             confidence="high",
             narrative="StockTwits 75% bullish. News constructive. Reddit upbeat.",
         )
-    structured = MagicMock()
-    structured.invoke.side_effect = lambda prompt: (
-        captured.__setitem__("prompt", prompt) or report
-    )
-    llm = MagicMock()
-    llm.with_structured_output.return_value = structured
-    return llm
+    return structured_llm(captured, report)

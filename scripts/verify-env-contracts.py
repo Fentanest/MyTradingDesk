@@ -23,13 +23,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-# 저장소 지정 환경 변수는 cwd/-C 를 무시하고 다른 저장소를 읽거나 쓴다 — 판정에 쓰는 git 호출에서 제거한다.
-_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
+from _mtd_common.utils import ContractError, git_env as _git_env, require  # noqa: E402
 
-def _git_env():
-    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ROOT_ENV = REPO_ROOT / ".env"
@@ -264,15 +263,6 @@ CONTAINER_DATA_ROOT_KEYS = frozenset(
 
 ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 TOKEN_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
-
-
-class ContractError(RuntimeError):
-    """An environment inventory or its documented exception has drifted."""
-
-
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ContractError(message)
 
 
 def relative(path: Path) -> str:

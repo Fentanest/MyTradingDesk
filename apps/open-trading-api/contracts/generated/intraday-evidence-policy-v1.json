@@ -1,6 +1,6 @@
 {
   "domain": "intraday-policy.v1",
-  "policy": "4c873d520d3f03dd4788c23e88e7e20078f9f457c22dc0836573785df6bdaae2",
+  "policy": "377493a579c4cee7d822cbc5a594b39464ab497cf0da6ea14b266e64391b1980",
   "inputs": [
     [
       "contracts/intraday-evidence-v1.schema.json",
@@ -12,7 +12,7 @@
     ],
     [
       "core-engine-rust/src/intraday_evidence.rs",
-      "ebc9968e781305511a9f6b395160e690273110c4e9db0f80cf8b98a2a01b8c97"
+      "f26290afafd05610ee8ada13af97ff07c7c13a6151df17cebf5abc3917f86ffc"
     ],
     [
       "core-engine-rust/src/intraday_json.rs",
@@ -20,7 +20,7 @@
     ],
     [
       "api-gateway-go/intraday/evidence.go",
-      "f2bb66f3a0c76608bc7d0cd6879454a61ff635929d82bad506dd5f0d221f9c89"
+      "a34af1c849c85f4119eacdb746ae09c66c82dbbcac93e976ccd1022cb96c069e"
     ],
     [
       "api-gateway-go/intraday/wire.go",
@@ -28,7 +28,7 @@
     ],
     [
       "core-engine-rust/src/intraday_generation.rs",
-      "4f5beaceb82f598a06d48db62bcc27a917857811f18def6d5b86244504c82138"
+      "96d01a9968717fb96306ffcfaf02f2c19cc755fc84fb5e113be89d0b9b73eece"
     ],
     [
       "api-gateway-go/intraday/generation.go",
@@ -36,7 +36,7 @@
     ],
     [
       "core-engine-rust/src/intraday_adapter.rs",
-      "3092e9f48e851a645b94da54c8c4fdec5a20aff6bce485093a589f00975412b5"
+      "8260e597168091100d1a8eb7ca642ef48f85e19d13001c10450b45d7668889ed"
     ],
     [
       "api-gateway-go/intraday/transport.go",
@@ -52,7 +52,7 @@
     ],
     [
       "tools/codegen/gen_intraday_evidence_bundle.py",
-      "27fad2d76968bf18b91f5b2cd8c5358a317720bd49a43e859797b0e98f901912"
+      "46d767bf0f1262f2d1173c443eab92d02f92bbbd45cae8e9279281a8bf50e867"
     ]
   ],
   "schema_sha256": "9faf30409467f54b85fa0ed3b5e26f4bd3df0caa7f6196520ce3376b9eb9842b",

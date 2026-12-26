@@ -11,37 +11,22 @@
 from __future__ import annotations
 
 import importlib
-import os
-import time as _time
+import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from tradingagents.web import _market_clock
 
-# UTC+14 를 넣는 이유: KST(+9)/UTC(0) 만 보면 부호가 같은 오류를 놓친다.
-ZONES = ["UTC", "Asia/Seoul", "America/New_York", "Pacific/Kiritimati"]
+_PY_SHARED_TESTS_DIR = Path(__file__).resolve().parents[2] / "py-shared" / "tests"
+if str(_PY_SHARED_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_PY_SHARED_TESTS_DIR))
 
-
-class _TZ:
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self._prev: str | None = None
-
-    def __enter__(self) -> None:
-        self._prev = os.environ.get("TZ")
-        os.environ["TZ"] = self.name
-        _time.tzset()
-
-    def __exit__(self, *exc: object) -> None:
-        if self._prev is None:
-            os.environ.pop("TZ", None)
-        else:
-            os.environ["TZ"] = self._prev
-        _time.tzset()
-
-
-def _utc_offset_date(hours: int) -> str:
-    return (datetime.now(timezone.utc) + timedelta(hours=hours)).date().isoformat()
+from _adapter_test_support import (  # noqa: E402
+    TZ_MATRIX_ZONES as ZONES,
+    _TZ,
+    naive_datetime_now_hour_marks,
+    utc_offset_date,
+)
 
 
 class MarketClockContractTest(unittest.TestCase):
@@ -60,7 +45,7 @@ class MarketClockContractTest(unittest.TestCase):
     def test_kr_is_utc_plus_9(self) -> None:
         with _TZ("America/New_York"):
             importlib.reload(_market_clock)
-            self.assertEqual(_market_clock.market_today_iso("kr"), _utc_offset_date(9))
+            self.assertEqual(_market_clock.market_today_iso("kr"), utc_offset_date(9))
 
     def test_us_is_new_york_not_seoul(self) -> None:
         """미장 축은 ET 다 — 고정 오프셋이 아니라 IANA 존이어야 서머타임을 견딘다."""
@@ -69,7 +54,7 @@ class MarketClockContractTest(unittest.TestCase):
             us = _market_clock.market_today_iso("us")
             kr = _market_clock.market_today_iso("kr")
         # ET 는 UTC-4(EDT) 또는 UTC-5(EST). 둘 중 하나와 반드시 같아야 한다.
-        self.assertIn(us, {_utc_offset_date(-4), _utc_offset_date(-5)})
+        self.assertIn(us, {utc_offset_date(-4), utc_offset_date(-5)})
         # KST 는 ET 보다 결코 뒤처지지 않는다(13~14시간 앞선다).
         self.assertGreaterEqual(kr, us)
 
@@ -88,10 +73,7 @@ class MarketClockContractTest(unittest.TestCase):
 
     def test_naive_now_would_have_failed(self) -> None:
         """판별 실험 — 종전 코드(naive `datetime.now()`)는 위 검사를 통과하지 못한다."""
-        seen = set()
-        for zone in ZONES:
-            with _TZ(zone):
-                seen.add(datetime.now().strftime("%Y%m%d%H"))
+        seen = naive_datetime_now_hour_marks(ZONES)
         self.assertGreater(len(seen), 1, "naive now 가 TZ 에 반응하지 않는다 — 검사 무효")
 
 

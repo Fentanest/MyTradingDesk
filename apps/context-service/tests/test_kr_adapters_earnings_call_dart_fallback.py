@@ -1,47 +1,21 @@
 from __future__ import annotations
 
 import inspect
-import json
 import logging
-import traceback
 
 import pytest
 import requests
-
-from kr_earnings_call_dart_fallback_test_support import render_earnings_call_dart_fallback
+from _adapter_test_support import (
+    FAKE_DART_KEY as _FAKE_DART_KEY,
+)
+from _adapter_test_support import (
+    _capture_failure,
+    _dart_failure_response,
+)
+from kr_earnings_call_dart_fallback_test_support import (
+    render_earnings_call_dart_fallback,
+)
 from service.providers.adapters import kr_official
-
-
-_FAKE_DART_KEY = "dart-test-key-must-not-leak"
-
-
-def _dart_failure_response(kind: str) -> requests.Response:
-    response = requests.Response()
-    response.url = (
-        "https://opendart.fss.or.kr/api/company.json"
-        f"?crtfc_key={_FAKE_DART_KEY}&corp_code=00126380"
-    )
-    response.request = requests.Request("GET", response.url).prepare()
-    response.status_code = 200 if kind == "application" else 500
-    response._content = (
-        json.dumps(
-            {
-                "status": "999",
-                "message": f"invalid crtfc_key {_FAKE_DART_KEY}",
-            }
-        ).encode()
-        if kind == "application"
-        else b"upstream failed"
-    )
-    return response
-
-
-def _capture_failure(call):
-    try:
-        call()
-    except Exception as exc:  # noqa: BLE001 - 보안 회귀에서 최종 노출 문자열을 검사한다.
-        return exc, traceback.format_exc()
-    raise AssertionError("expected request failure")
 
 
 def test_get_earnings_call_transcript_uses_dart_fallback(monkeypatch):

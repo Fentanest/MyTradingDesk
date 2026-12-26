@@ -56,7 +56,9 @@ COPY contracts/us-minute-daytime-inclusion-contract.json /app/contracts/
 COPY docker/runtime-entrypoint.sh /usr/local/bin/runtime-entrypoint.sh
 COPY backtester/templates /opt/mytradingdesk/default-templates
 
-RUN chmod +x /usr/local/bin/runtime-entrypoint.sh
+RUN chmod +x /usr/local/bin/runtime-entrypoint.sh && addgroup -g 1000 appuser && adduser -D -h /home/appuser -u 1000 -G appuser appuser && mkdir -p /app/data /home/appuser && chown -R 1000:1000 /app /opt/mytradingdesk /home/appuser
+ENV HOME=/home/appuser
+USER 1000:1000
 
 EXPOSE 2997
 ENTRYPOINT ["/usr/local/bin/runtime-entrypoint.sh"]

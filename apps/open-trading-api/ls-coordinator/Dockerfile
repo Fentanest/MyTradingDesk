@@ -14,5 +14,9 @@ ENV TZ=Asia/Seoul
 COPY --from=build /out/ls-coordinator /usr/local/bin/ls-coordinator
 COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy.json
 COPY contracts/order-response-contract.json /app/contracts/order-response-contract.json
+RUN addgroup -g 1000 appuser && adduser -D -h /home/appuser -u 1000 -G appuser appuser && mkdir -p /app/data /home/appuser && chown -R 1000:1000 /app /home/appuser
+ENV HOME=/home/appuser
+USER 1000:1000
+
 EXPOSE 2996
 ENTRYPOINT ["ls-coordinator"]

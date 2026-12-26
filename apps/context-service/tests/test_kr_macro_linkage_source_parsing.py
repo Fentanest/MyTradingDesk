@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import logging
-import traceback
 
 import pandas as pd
 import pytest
 import requests
-
+from _adapter_test_support import _capture_failure
 from service.providers.adapters import kr_macro_linkage
 from service.providers.adapters.kr_policy import BOK_ECOS_API_KEY_ENV
 
@@ -35,14 +34,6 @@ def _ecos_request_error(kind: str) -> requests.RequestException:
     except requests.RequestException as exc:
         return exc
     raise AssertionError("expected HTTP failure")
-
-
-def _capture_failure(call):
-    try:
-        call()
-    except Exception as exc:  # noqa: BLE001 - 보안 회귀에서 최종 노출 문자열을 검사한다.
-        return exc, traceback.format_exc()
-    raise AssertionError("expected request failure")
 
 
 def _ecos_payload(rows: list[dict]) -> dict:

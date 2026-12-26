@@ -18,6 +18,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+try:
+    from _mtd_common.utils import atomic_write_json as _atomic_write_json_common  # noqa: E402
+except ModuleNotFoundError:  # copied standalone into a fixture/operator checkout
+    _atomic_write_json_common = None
+
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -298,6 +308,11 @@ def write_generated(data: dict, output: Path) -> None:
     if any(p.is_symlink() for p in chain):
         raise ConfigError("생성물 경로 또는 부모가 심볼릭 링크입니다.")
     output.parent.mkdir(parents=True, exist_ok=True)
+    if _atomic_write_json_common is not None:
+        _atomic_write_json_common(
+            output, data, indent=2, ensure_ascii=True, newline="\n", mode=0o644
+        )
+        return
     fd, tmp = tempfile.mkstemp(dir=output.parent, prefix=".compose.generated.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

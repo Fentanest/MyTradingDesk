@@ -1,16 +1,1 @@
-from pathlib import Path
-
-
-REPO_ROOT = Path(__file__).resolve().parents[4]
-DOC_PATH = REPO_ROOT / "docs/implementation-plan-20260605-intraday-strategy-watchbot-signal-pack.md"
-CONSTANTS_PATH = REPO_ROOT / "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/constants.ts"
-INDICATORS_PATH = REPO_ROOT / "apps/open-trading-api/core-engine-rust/src/indicators.rs"
-DSL_PATH = REPO_ROOT / "apps/open-trading-api/core-engine-rust/src/dsl.rs"
-STRATEGY_PATH = REPO_ROOT / "apps/open-trading-api/core-engine-rust/src/indicator_map.rs"
-TEMPLATE_PATH = REPO_ROOT / "apps/open-trading-api/backtester/templates_experimental/macd_bull_divergence_3m.kis.yaml"
-HIGHER_TF_TEMPLATE_PATH = REPO_ROOT / "apps/open-trading-api/backtester/templates_experimental/higher_tf_macd_bull_divergence_atr_trail_3m.kis.yaml"
-MATRIX_PATH = REPO_ROOT / "apps/open-trading-api/backtester/validation/intraday_preset_matrix.json"
-
-
-def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+"""Retired document/source/past-report metadata assertions; executable regressions live in their domain suites."""

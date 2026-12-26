@@ -58,13 +58,11 @@ EXPECTED_ROUTES = (
 )
 
 
-class ContractError(RuntimeError):
-    """The route source and checked-in index have drifted."""
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-
-def require(condition: bool, message: str) -> None:
-    if not condition:
-        raise ContractError(message)
+from _mtd_common.spec_index import ContractError, require  # noqa: E402
 
 
 def source_routes() -> tuple[tuple[str, str], ...]:

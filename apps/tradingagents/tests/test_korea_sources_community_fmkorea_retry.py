@@ -1,7 +1,8 @@
 import requests
 
 from tradingagents.dataflows import korea_sources
-from .korea_sources_community_fmkorea_test_support import SECURITY_HTML, _response
+from .http_test_support import build_response as _response
+from .korea_sources_community_fmkorea_test_support import SECURITY_HTML
 
 
 def test_fetch_fmkorea_stock_board_retries_transient_network_errors(monkeypatch):

@@ -6,6 +6,7 @@ def build_bundle_scope_alias_payload(
     market: str,
     ticker: str,
     analysis_date: str,
+    force_refresh: bool = False,
     scope: str,
 ) -> dict:
     return {

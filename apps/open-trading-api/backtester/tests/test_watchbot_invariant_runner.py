@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import importlib.util
+from intraday_validation_test_support import load_validation_module
+
 from pathlib import Path
 
 import httpx
@@ -16,11 +17,7 @@ RUNNER_SCRIPT = BACKTESTER_ROOT / "validation" / "run_watchbot_invariant_manifes
 
 
 def _load_runner_module():
-    spec = importlib.util.spec_from_file_location("watchbot_invariant_runner", RUNNER_SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_validation_module(RUNNER_SCRIPT, "watchbot_invariant_runner")
 
 
 def test_watchbot_invariant_runner_builds_dry_run_plan_with_symbols() -> None:

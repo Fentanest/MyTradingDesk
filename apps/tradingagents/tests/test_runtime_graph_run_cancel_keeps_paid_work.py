@@ -12,23 +12,13 @@ b9bdbd20c265 은 뉴스 애널리스트 호출이 완료됐는데도 `llm_calls:
 
 from __future__ import annotations
 
-import threading
-
 import pytest
 
+from .runtime_graph_run_test_support import _Run
 from tradingagents.web.runtime_graph_run import execute_runtime_graph
 from tradingagents.web.runtime_model import RunCancelledError
 
 BUNDLE = {"status": "ok", "analyst_blocks": {"news": "n"}}
-
-
-class _Run:
-    def __init__(self):
-        self.lock = threading.RLock()
-        self.cancel_requested = False
-        self.messages = []
-        self.stats = {}
-        self.checkpoint_note = None
 
 
 class _StatsHandler:

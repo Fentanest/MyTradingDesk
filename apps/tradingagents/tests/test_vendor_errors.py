@@ -4,15 +4,18 @@ vendor slots in without new handling.
 """
 import copy
 import inspect
-import json
 import logging
-import traceback
 import unittest
 from unittest import mock
 
 import pytest
 import requests
 
+from _adapter_test_support import (
+    FAKE_DART_KEY as _FAKE_DART_KEY,
+    _capture_failure,
+    _dart_failure_response,
+)
 import tradingagents.dataflows.config as config_module
 import tradingagents.default_config as default_config
 from tradingagents.dataflows import interface, opendart
@@ -29,38 +32,6 @@ from tradingagents.dataflows.errors import (
     VendorUnavailableError,
 )
 from tradingagents.dataflows.fred import FredNotConfiguredError
-
-
-_FAKE_DART_KEY = "dart-test-key-must-not-leak"
-
-
-def _dart_failure_response(kind: str) -> requests.Response:
-    response = requests.Response()
-    response.url = (
-        "https://opendart.fss.or.kr/api/company.json"
-        f"?crtfc_key={_FAKE_DART_KEY}&corp_code=00126380"
-    )
-    response.request = requests.Request("GET", response.url).prepare()
-    response.status_code = 200 if kind == "application" else 500
-    response._content = (
-        json.dumps(
-            {
-                "status": "999",
-                "message": f"invalid crtfc_key {_FAKE_DART_KEY}",
-            }
-        ).encode()
-        if kind == "application"
-        else b"upstream failed"
-    )
-    return response
-
-
-def _capture_failure(call):
-    try:
-        call()
-    except Exception as exc:  # noqa: BLE001 - inspect every user-visible failure surface.
-        return exc, traceback.format_exc()
-    raise AssertionError("expected request failure")
 
 
 @pytest.mark.unit

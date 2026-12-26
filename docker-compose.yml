@@ -117,7 +117,7 @@ x-hardened-nonroot: &hardened-nonroot
 
 services:
   context-service:
-    <<: *service-defaults
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-context-service
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -321,7 +321,7 @@ services:
   # OAuth와 append-only 전송 원장을 한 곳에서 관리한다. 실제 WS 소켓은 feed/core가
   # 직접 열되 등록용 단기 token은 이 서비스의 /v2/ws-token으로만 받는다.
   ls-coordinator:
-    <<: *service-defaults
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-ls-coordinator
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -363,7 +363,8 @@ services:
       start_period: 60s
 
   api-gateway:
-    <<: *service-defaults
+    <<: [*service-defaults, *hardened-nonroot]
+    group_add: ["65532"]
     image: *source-image-api-gateway
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
@@ -456,7 +457,7 @@ services:
       test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:2997/health/ready" ]
 
   core-engine:
-    <<: *service-defaults
+    <<: [*service-defaults, *hardened-nonroot]
     image: *source-image-core-engine
     pull_policy: missing
     # 값 없는 owner secret 파일 지문(deploy-compose.sh가 이름·mtime·크기로 계산, 배포 스크립트
