@@ -241,7 +241,7 @@ body {
   /* 종목명은 고정폭(잘림 방지 우선) — 메타·보조 칩이 먼저 줄어든다. */
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title,
   .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-desk-symbol-title { flex: 0 0 auto; max-width: 120px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 1 auto; min-width: 120px; max-width: 190px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta,
   .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 1 auto; min-width: 0; max-width: 168px; }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn,
   .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-btn { padding-left: 6px; padding-right: 6px; white-space: nowrap; flex-shrink: 0; }

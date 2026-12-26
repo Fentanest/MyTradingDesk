@@ -20,6 +20,10 @@ const confirmSheet = readFileSync(new URL("../../../ui/DsConfirmSheet.tsx", impo
 test("BB-WTS-UI-001 & BB-WTS-UI-019: 1440px kr/us topbar rules and semantic h1 landmark", () => {
   const block = css.match(/@media \(min-width: 1400px\) and \(max-width: 1680px\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
   assert.match(block, /\[data-market="us"\] \.ds-topbar\.ds-desk-topbar/);
+  assert.match(
+    block,
+    /\[data-market="kr"\] \.ds-desk-topbar \.ds-desk-symbol-meta,\s*\.ds-desk-page-scope\[data-market="us"\] \.ds-desk-topbar \.ds-desk-symbol-meta\s*\{\s*flex:\s*0 1 auto;\s*min-width:\s*0;\s*max-width:\s*168px;\s*\}/,
+  );
   assert.match(block, /\.ds-icon-btn\s*\{\s*flex:\s*0 0 auto;/);
   assert.match(deskPage, /<h1 className="ds-topbar-title ds-desk-symbol-title">/);
 });

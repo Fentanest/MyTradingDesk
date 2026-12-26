@@ -54,7 +54,10 @@ test("D574-P2-2/P2-3/P3-1 CSS 는 KPI 줄임 방지와 768 높이 레일 간격�
   assert.match(css, /\.ds-data-lg\.ds-desk-kpi-value\s*\{[\s\S]*?font-variant-numeric: tabular-nums;[\s\S]*?white-space: nowrap;[\s\S]*?font-size: clamp\(13px, 1\.25vw, 17px\);/);
   assert.match(css, /@media \(max-width: 1200px\)[\s\S]*?\.ds-grid-4\.ds-desk-kpi-grid\s*\{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
   assert.match(css, /\.ds-desk-symbol-code\s*\{\s*flex-shrink: 0;\s*\}/);
-  assert.match(css, /min-width: 120px;\s*max-width: 190px;/);
+  assert.match(
+    css,
+    /\.ds-desk-page-scope\[data-market="kr"\] \.ds-desk-topbar \.ds-desk-symbol-meta,\s*\.ds-desk-page-scope\[data-market="us"\] \.ds-desk-topbar \.ds-desk-symbol-meta\s*\{\s*flex: 0 1 auto;\s*min-width: 0;\s*max-width: 168px;\s*\}/,
+  );
   const primitives = readFileSync(new URL("../../../../generated/frontend-shared/design/primitives.css", import.meta.url), "utf8");
   assert.match(primitives, /@media \(min-width: 901px\) and \(max-height: 820px\)/);
   assert.match(primitives, /\.ds-global-rail-home \{ height: 42px; \}/);
