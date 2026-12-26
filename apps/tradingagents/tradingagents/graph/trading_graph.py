@@ -217,7 +217,7 @@ class TradingAgentsGraph:
         A failure to read the prices is raised for the caller to report.
         """
         start = datetime.strptime(trade_date, "%Y-%m-%d")
-        market = "kr" if ticker.upper().endswith((".KS", ".KQ")) else "us"
+        market = infer_market_profile(ticker)
         today_date = datetime.strptime(market_today_iso(market), "%Y-%m-%d").date()
         # The entry and holding_days more sessions all close after the decision
         # date and before today, with a day's slack for markets east of UTC.
@@ -477,7 +477,7 @@ class TradingAgentsGraph:
         set_config({"market_profile": resolved_market_profile})
 
         # Pending memory-log entries are settled in create_run_state (v0.5.0).
-        with run_config(self.config), \
+        with run_config({**self.config, "market_profile": resolved_market_profile}), \
                 self.checkpoint_scope(company_name, trade_date, asset_type, portfolio) as checkpoint_thread_id:
             return self._run_graph(
                 company_name,

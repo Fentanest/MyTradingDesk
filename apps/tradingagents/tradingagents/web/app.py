@@ -22,7 +22,6 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
-from markdown import markdown
 from pydantic import BaseModel, ConfigDict, Field
 
 from tradingagents import default_config as _default_config
@@ -37,6 +36,7 @@ from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.net_egress import install_ipv4_only
 
 from .http_errors import install_error_handlers
+from .report_html import REPORT_HTML_CSP, render_report_html_document
 from .runtime import TradingAgentsWebManager
 from .runtime_control_service import ClientRequestConflict
 from .watch_bot_bridge import (
@@ -235,22 +235,9 @@ def api_run_report_html(run_id: str) -> HTMLResponse:
     if report_file is None or not report_file.exists():
         raise HTTPException(status_code=404, detail="Report not available")
     markdown_text = report_file.read_text(encoding="utf-8")
-    body_html = markdown(markdown_text, extensions=["tables", "fenced_code"])
     return HTMLResponse(
-        content=(
-            "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
-            f"<title>{report_file.name}</title>"
-            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-            "<style>"
-            "body{margin:0;background:#f8fafc;color:#0f172a;font-family:system-ui,sans-serif;}"
-            "main{max-width:960px;margin:0 auto;padding:40px 24px 80px;line-height:1.7;}"
-            "article{background:#fff;border:1px solid #e2e8f0;border-radius:24px;padding:32px;box-shadow:0 10px 30px rgba(15,23,42,.06);}"
-            "h1,h2,h3{line-height:1.25;}code,pre{background:#f1f5f9;border-radius:12px;}pre{padding:16px;overflow:auto;}"
-            "table{border-collapse:collapse;width:100%;margin:24px 0;}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left;}"
-            "a{color:#0f766e;}blockquote{margin:0;padding:0 16px;border-left:4px solid #94a3b8;color:#334155;}"
-            "</style></head><body><main><article>"
-            f"{body_html}</article></main></body></html>"
-        )
+        content=render_report_html_document(markdown_text, report_file.name),
+        headers={"Content-Security-Policy": REPORT_HTML_CSP},
     )
 
 

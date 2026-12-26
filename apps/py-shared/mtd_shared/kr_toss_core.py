@@ -289,7 +289,9 @@ def format_toss_public_api_comments(
         holding_status = comment["holding_status"]
         trade_lines = comment["trade_lines"]
 
-        lines.append(f"### {title or body.splitlines()[0][:80] or '(community post)'}")
+        body_lines = body.splitlines()
+        first_line = body_lines[0][:80] if body_lines else ""
+        lines.append(f"### {title or first_line or '(community post)'}")
         if author:
             lines.append(f"- Author: {author}")
         if topic:

@@ -131,7 +131,11 @@ class TradingMemoryLog:
     # --- Update path (Phase B) ---
 
     def _replace_log(self, text: str) -> None:
-        replace_file(self._log_path, lambda temp: Path(temp).write_text(text, encoding="utf-8"))
+        replace_file(
+            self._log_path,
+            lambda temp: Path(temp).write_text(text, encoding="utf-8"),
+            ignore_permission_error=False,
+        )
         # The old writer used a single shared ``<name>.tmp`` path; clean up a
         # stale copy left behind by an older process.
         self._log_path.with_suffix(".tmp").unlink(missing_ok=True)

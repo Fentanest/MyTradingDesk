@@ -315,7 +315,7 @@ def extract_sec_note_sections(
     fallback_paragraphs = [
         block["text"]
         for block in blocks
-        if block["kind"] == "paragraph" and score_paragraph(block["text"]) >= 10
+        if block["kind"] == "paragraph" and score_paragraph(block["text"], "") >= 10
     ]
     if fallback_paragraphs:
         return {"Unlabeled filing note-like disclosures": fallback_paragraphs}
