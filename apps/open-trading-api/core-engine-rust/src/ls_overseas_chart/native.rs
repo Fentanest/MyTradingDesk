@@ -425,62 +425,9 @@ pub(super) fn is_genuine_empty(data: &ChartResult) -> bool {
     data.fetch.candles.is_empty() && data.fetch.genuine_empty
 }
 
-/// 스토어 봉 + 라이브 봉을 **캘린더 버킷 키**로 병합(라이브 우선). 일봉 계열 전용.
-///
-/// ts 키를 쓰지 않는 이유는 국장 `series_fetch::merge_store_and_live_daily` 와 같다:
-/// W/M/Y 는 진행 중 버킷이 날마다 다른 ts 로 오므로 ts 로만 보면 같은 주가 두 봉으로
-/// 남는다. 미장 g3204 의 W/M/Y 스탬프 규약은 아직 미검증이라, 버킷 키로 접으면
-/// 어느 규약이든(버킷 시작/마지막 거래일) 중복이 생기지 않는다.
-pub(super) fn merge_daily_by_bucket(
-    store: Vec<OverseasCandle>,
-    live: Vec<OverseasCandle>,
-    period: &str,
-) -> Vec<OverseasCandle> {
-    if live.is_empty() {
-        return store;
-    }
-    let timeframe = crate::series_fetch::normalize_signal_timeframe(period);
-    let live_buckets: std::collections::HashSet<(i32, u32, u32)> = live
-        .iter()
-        .filter_map(|c| crate::series_fetch::calendar_bucket_key(c.ts, &timeframe))
-        .collect();
-    let mut out: Vec<OverseasCandle> = store
-        .into_iter()
-        .filter(|c| {
-            crate::series_fetch::calendar_bucket_key(c.ts, &timeframe)
-                .is_none_or(|k| !live_buckets.contains(&k))
-        })
-        .collect();
-    out.extend(live);
-    out.sort_by_key(|c| c.ts);
-    out.dedup_by_key(|c| c.ts);
-    out
-}
-
-fn next_us_open_after(now: i64) -> i64 {
-    let mut probe = now + 60;
-    let end = now + 8 * 86_400;
-    while probe <= end {
-        if us_session::at(probe).open {
-            return probe;
-        }
-        probe += 60;
-    }
-    now + 6 * 3600
-}
-
-fn next_regular_open_after(now: i64) -> i64 {
-    let mut probe = now + 60;
-    let end = now + 8 * 86_400;
-    while probe <= end {
-        let session = us_session::at(probe);
-        if session.open && session.code == us_session::REGULAR {
-            return probe;
-        }
-        probe += 60;
-    }
-    now + 24 * 3600
-}
+pub(super) use crate::ls_overseas_chart_core::{
+    current_bar_finality, merge_daily_by_bucket, next_regular_open_after, next_us_open_after,
+};
 
 /// D 현재 봉의 권위 단계가 바뀌는 다음 ET 경계(16:00)를 TTL 상한으로 돌려준다.
 /// 20:00 `provisional → final` 승격은 공용 계약(`us-daily-settlement-contract.json`)에
@@ -647,22 +594,4 @@ pub(super) fn finalize_current_bar_authority(
     }
 }
 
-fn current_bar_finality(period: &str, ncnt: Option<u32>, exists: bool, now: i64) -> String {
-    if !exists {
-        return String::new();
-    }
-    if ncnt.is_some() || period != "D" {
-        return "forming".to_string();
-    }
-    // ET 20:00 조기 `final` 승격은 제거했다. 일봉의 확정은 익일 평일 09:30 ET
-    // 재수신이며, 같은 날 `final` 을 반환하면 아직 부분치인 거래량을 확정처럼
-    // 표시하게 된다(공용 계약 `us_equity_daily_storage_settlement`).
-    let local = us_session::local_naive_from_epoch(now);
-    let minute = local.time().hour() * 60 + local.time().minute();
-    if minute < 16 * 60 {
-        "forming"
-    } else {
-        "provisional"
-    }
-    .to_string()
-}
+

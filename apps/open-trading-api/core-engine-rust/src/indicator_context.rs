@@ -57,6 +57,7 @@ impl EvalMarket {
         Self { tz: if is_us { MarketTimezone::Us } else { MarketTimezone::Kr } }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_us(&self) -> bool {
         self.tz == MarketTimezone::Us
     }

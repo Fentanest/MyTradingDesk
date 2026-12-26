@@ -8,6 +8,7 @@
     "api-gateway-go/intraday/evidence.go",
     "api-gateway-go/intraday/wire.go",
     "core-engine-rust/src/intraday_generation.rs",
+    "core-engine-rust/src/intraday_generation_core.rs",
     "api-gateway-go/intraday/generation.go",
     "core-engine-rust/src/intraday_adapter.rs",
     "api-gateway-go/intraday/transport.go",

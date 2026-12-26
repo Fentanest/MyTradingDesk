@@ -124,18 +124,7 @@ pub(crate) fn is_kr_regular_index_minute_bar_with_calendar(root: Option<&str>, s
 /// D528 (#125 piece 3): the chronological line of a strategy that selected `daytime`. Same shape
 /// as [`is_us_chronological_minute_bar`] with the weekly-daytime session admitted; `closed`
 /// (Friday 20:00 ET to Sunday 19:59 ET) and bars that straddle a trading-date boundary stay out.
-pub(crate) fn is_us_chronological_minute_bar_with_daytime(start: i64, minutes: u32) -> bool {
-    let end = chronological_minute_end(start, minutes);
-    let first = us_session::at(start);
-    let last = us_session::at(end - 1);
-    let chronological = |code| {
-        matches!(
-            code,
-            us_session::DAYTIME | us_session::PREMARKET | us_session::REGULAR | us_session::AFTER
-        )
-    };
-    chronological(first.code) && chronological(last.code) && first.trading_date == last.trading_date
-}
+pub(crate) use crate::us_minute_core::is_us_chronological_minute_bar_with_daytime;
 
 #[cfg(test)]
 mod tests {
