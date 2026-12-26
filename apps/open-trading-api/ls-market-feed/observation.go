@@ -627,55 +627,38 @@ func (s *observationStore) accountChangedRecordLocked(record *observationRecord)
 }
 
 func (s *observationStore) MarkWriteStarted(refs []observationRef) {
-	if s == nil {
-		return
-	}
-	at := s.now()
-	for _, ref := range refs {
-		s.updateRecord(ref, true, func(record *observationRecord) bool {
-			if !record.WriteStartedAt.IsZero() {
-				return false
-			}
-			record.WriteStartedAt = at
-			return true
-		})
-	}
+	s.markWritePhase(refs, "", func(r *observationRecord) *time.Time { return &r.WriteStartedAt }, nil)
 }
 
 func (s *observationStore) MarkWriteCompleted(refs []observationRef) {
-	if s == nil {
-		return
-	}
-	at := s.now()
-	for _, ref := range refs {
-		if s.updateRecord(ref, true, func(record *observationRecord) bool {
-			if !record.WriteCompletedAt.IsZero() {
-				return false
-			}
-			record.WriteCompletedAt = at
-			return true
-		}) {
-			s.logFact(ref, "registration_write_completed", at)
-		}
-	}
+	s.markWritePhase(refs, "registration_write_completed", func(r *observationRecord) *time.Time { return &r.WriteCompletedAt }, nil)
 }
 
 func (s *observationStore) MarkWriteError(refs []observationRef, kind string) {
+	s.markWritePhase(refs, "registration_write_error:"+kind, func(r *observationRecord) *time.Time { return &r.WriteErrorAt }, func(r *observationRecord) {
+		r.WriteErrorKind = kind
+		r.facts.ApplicationState = "failed"
+	})
+}
+
+func (s *observationStore) markWritePhase(refs []observationRef, factLabel string, field func(*observationRecord) *time.Time, onSet func(*observationRecord)) {
 	if s == nil {
 		return
 	}
 	at := s.now()
 	for _, ref := range refs {
 		if s.updateRecord(ref, true, func(record *observationRecord) bool {
-			if !record.WriteErrorAt.IsZero() {
+			target := field(record)
+			if !target.IsZero() {
 				return false
 			}
-			record.WriteErrorAt = at
-			record.WriteErrorKind = kind
-			record.facts.ApplicationState = "failed"
+			*target = at
+			if onSet != nil {
+				onSet(record)
+			}
 			return true
-		}) {
-			s.logFact(ref, "registration_write_error:"+kind, at)
+		}) && factLabel != "" {
+			s.logFact(ref, factLabel, at)
 		}
 	}
 }

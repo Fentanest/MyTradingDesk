@@ -502,18 +502,15 @@ func (m *Manager) ActiveMode(user, fallback string) string {
 
 // SetActiveMode stores the user-selected mode without starting cooldown.
 func (m *Manager) SetActiveMode(user, mode string) {
-	normalized, ok := normalizeMode(mode)
-	if !ok {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.activeMode[user] = normalized
-	m.sessionOn[user] = true
+	m.setActiveMode(user, mode, false)
 }
 
 // RecordModeSwitch stores the selected mode and starts the switch cooldown.
 func (m *Manager) RecordModeSwitch(user, mode string) {
+	m.setActiveMode(user, mode, true)
+}
+
+func (m *Manager) setActiveMode(user, mode string, recordSwitch bool) {
 	normalized, ok := normalizeMode(mode)
 	if !ok {
 		return
@@ -521,7 +518,9 @@ func (m *Manager) RecordModeSwitch(user, mode string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.activeMode[user] = normalized
-	m.lastSwitch[user] = time.Now()
+	if recordSwitch {
+		m.lastSwitch[user] = time.Now()
+	}
 	m.sessionOn[user] = true
 }
 

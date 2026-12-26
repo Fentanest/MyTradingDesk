@@ -609,25 +609,21 @@ func orderHistoryRowRank(row fiber.Map) int {
 	return rank
 }
 
-// formatWon / formatSignedWon show "—" for an unknown amount, never 0원.
-func formatWon(v any) string {
+func formatWonWithSign(v any, signed bool) string {
 	n, ok := parseIntOptional(v).(int)
 	if !ok {
 		return "—"
 	}
-	return formatGrouped(int64(n)) + "원"
-}
-
-func formatSignedWon(v any) string {
-	n, ok := parseIntOptional(v).(int)
-	if !ok {
-		return "—"
-	}
-	if n > 0 {
+	if signed && n > 0 {
 		return "+" + formatGrouped(int64(n)) + "원"
 	}
 	return formatGrouped(int64(n)) + "원"
 }
+
+// formatWon / formatSignedWon show "—" for an unknown amount, never 0원.
+func formatWon(v any) string { return formatWonWithSign(v, false) }
+
+func formatSignedWon(v any) string { return formatWonWithSign(v, true) }
 
 func formatGrouped(n int64) string {
 	sign := ""

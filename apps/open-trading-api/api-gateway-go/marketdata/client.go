@@ -447,22 +447,26 @@ func (c *Client) Close() error {
 	return c.rdb.Close()
 }
 
-// BatchLast fetches the latest snapshot for each code via a pipeline of HGETALL.
-func (c *Client) BatchLast(ctx context.Context, codes []string) (map[string]Quote, error) {
-	pipe := c.rdb.Pipeline()
+func batchRedisHash[T any](ctx context.Context, rdb *redis.Client, prefix string, codes []string, parse func(string, map[string]string) T) (map[string]T, error) {
+	pipe := rdb.Pipeline()
 	cmds := make(map[string]*redis.MapStringStringCmd, len(codes))
 	for _, code := range codes {
-		cmds[code] = pipe.HGetAll(ctx, "md:last:"+code)
+		cmds[code] = pipe.HGetAll(ctx, prefix+code)
 	}
 	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
 		return nil, err
 	}
-	out := make(map[string]Quote, len(codes))
+	out := make(map[string]T, len(codes))
 	for code, cmd := range cmds {
 		h, _ := cmd.Result()
-		out[code] = ParseSnapshot(code, h)
+		out[code] = parse(code, h)
 	}
 	return out, nil
+}
+
+// BatchLast fetches the latest snapshot for each code via a pipeline of HGETALL.
+func (c *Client) BatchLast(ctx context.Context, codes []string) (map[string]Quote, error) {
+	return batchRedisHash(ctx, c.rdb, "md:last:", codes, ParseSnapshot)
 }
 
 // MinuteBar is one realtime 1-minute OHLCV bar rolled up by the feed
@@ -529,20 +533,7 @@ func (c *Client) BatchCandles(ctx context.Context, codes []string) (map[string][
 
 // BatchOrderbook returns the latest orderbook for each code (md:orderbook:{code}).
 func (c *Client) BatchOrderbook(ctx context.Context, codes []string) (map[string]Orderbook, error) {
-	pipe := c.rdb.Pipeline()
-	cmds := make(map[string]*redis.MapStringStringCmd, len(codes))
-	for _, code := range codes {
-		cmds[code] = pipe.HGetAll(ctx, "md:orderbook:"+code)
-	}
-	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
-		return nil, err
-	}
-	out := make(map[string]Orderbook, len(codes))
-	for code, cmd := range cmds {
-		h, _ := cmd.Result()
-		out[code] = ParseOrderbook(code, h)
-	}
-	return out, nil
+	return batchRedisHash(ctx, c.rdb, "md:orderbook:", codes, ParseOrderbook)
 }
 
 // Session returns the current session state JSON (md:session) as a generic map.

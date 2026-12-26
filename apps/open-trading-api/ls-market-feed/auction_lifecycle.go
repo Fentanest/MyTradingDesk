@@ -174,16 +174,7 @@ func auctionInputs(session SessionState, demand map[string]time.Time, now time.T
 // selectAuctionDemand orders the filtered desk auction demand for the KIS
 // planner: latest expiry first, ties by entry key, capped at auctionSlots.
 func selectAuctionDemand(demand map[string]time.Time) []string {
-	keys := make([]string, 0, len(demand))
-	for key := range demand {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if demand[keys[i]].Equal(demand[keys[j]]) {
-			return keys[i] < keys[j]
-		}
-		return demand[keys[i]].After(demand[keys[j]])
-	})
+	keys := sortedDeskIDs(demand)
 	if len(keys) > auctionSlots {
 		keys = keys[:auctionSlots]
 	}

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -338,12 +339,7 @@ func validateSnapshotKey(broker, accountRef, scope, date string) error {
 }
 
 func validSnapshotScope(scope string) bool {
-	for _, candidate := range SnapshotScopes {
-		if scope == candidate {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(SnapshotScopes, scope)
 }
 
 func readSnapshot(path string) (Snapshot, error) {

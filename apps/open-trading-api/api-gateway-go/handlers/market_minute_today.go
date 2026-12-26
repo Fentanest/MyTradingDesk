@@ -12,6 +12,7 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -113,12 +114,7 @@ func todayQuery(raw string) (string, bool, error) {
 	return q.Get("market"), true, nil
 }
 func oneOf(value string, allowed ...string) bool {
-	for _, a := range allowed {
-		if value == a {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allowed, value)
 }
 func todayRequired(raw map[string]json.RawMessage, keys ...string) error {
 	for _, k := range keys {

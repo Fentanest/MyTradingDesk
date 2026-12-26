@@ -174,28 +174,19 @@ func lsIndexCatalogForRoot(categories []any, root string) []any {
 }
 
 func indexCategoryUnavailable(c *fiber.Ctx, reason string) error {
-	return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{
-		"rt_cd":               "1",
-		"msg_cd":              "LS_UNAVAILABLE",
-		"msg1":                reason,
-		"source":              "kis-FHPUP02140000",
-		"output2":             []any{},
-		"detail_price_status": "unavailable",
-		"unavailable":         true,
-		"unavailable_reason":  reason,
-	})
+	return writeLSIndexUnavailable(c, "kis-FHPUP02140000", reason, fiber.Map{"output2": []any{}, "detail_price_status": "unavailable"})
 }
 
 func indexCategoryQuoteUnavailable(c *fiber.Ctx, reason string) error {
-	return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{
-		"rt_cd":              "1",
-		"msg_cd":             "LS_UNAVAILABLE",
-		"msg1":               reason,
-		"source":             "kis-FHPUP02100000",
-		"output2":            []any{},
-		"unavailable":        true,
-		"unavailable_reason": reason,
-	})
+	return writeLSIndexUnavailable(c, "kis-FHPUP02100000", reason, fiber.Map{"output2": []any{}})
+}
+
+func writeLSIndexUnavailable(c *fiber.Ctx, source, reason string, extra fiber.Map) error {
+	body := fiber.Map{"rt_cd": "1", "msg_cd": "LS_UNAVAILABLE", "msg1": reason, "source": source, "unavailable": true, "unavailable_reason": reason}
+	for key, value := range extra {
+		body[key] = value
+	}
+	return writeJSONStatus(c, fiber.StatusServiceUnavailable, body)
 }
 
 func kisCategoryPricesForRoot(rows []any, root string) []any {

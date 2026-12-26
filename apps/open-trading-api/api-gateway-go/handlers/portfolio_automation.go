@@ -110,14 +110,9 @@ func (s *portfolioAutomationStore) readState() (portfolioAutomationState, error)
 }
 
 func (s *portfolioAutomationStore) writeState(state portfolioAutomationState) error {
-	if s.admission != nil {
-		payload, err := json.Marshal(state)
-		if err != nil {
-			return err
-		}
-		return s.admission.AdmitGenerationMutation(s.generationID, "portfolio.automation.state", "bundle", payload, func() error { return s.writeStatePinned(state) })
-	}
-	return s.writeStatePinned(state)
+	return portfoliomodel.AdmitJSONBundleMutation(s.admission, s.generationID, "portfolio.automation.state", "bundle", state, func() error {
+		return s.writeStatePinned(state)
+	})
 }
 
 func (s *portfolioAutomationStore) writeStatePinned(state portfolioAutomationState) error {
@@ -139,14 +134,9 @@ func (s *portfolioAutomationStore) appendLedger(record portfolioAutomationLedger
 	if err != nil {
 		return err
 	}
-	if s.admission != nil {
-		payload, err := json.Marshal(record)
-		if err != nil {
-			return err
-		}
-		return s.admission.AdmitGenerationMutation(s.generationID, "portfolio.automation.ledger", "bundle", payload, func() error { return s.appendLedgerPinned(record) })
-	}
-	return s.appendLedgerPinned(record)
+	return portfoliomodel.AdmitJSONBundleMutation(s.admission, s.generationID, "portfolio.automation.ledger", "bundle", record, func() error {
+		return s.appendLedgerPinned(record)
+	})
 }
 
 func (s *portfolioAutomationStore) applyLedgerMutation(payload json.RawMessage) error {

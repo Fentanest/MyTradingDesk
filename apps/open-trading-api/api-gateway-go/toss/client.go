@@ -114,23 +114,18 @@ func (c *Client) Available(profile string) bool {
 	return err == nil
 }
 
+func (c *Client) authParts() (*brokerauth.ClientBase, bool, func(context.Context, string) (string, error)) {
+	return &c.ClientBase, c.cfg != nil, c.tokenLocked
+}
+
 // Reconnect forces a brand-new OAuth token for the profile, discarding any cached
 // one. Used by the daily pre-open broker reconnect.
 func (c *Client) Reconnect(ctx context.Context, profile string) error {
-	if c == nil {
-		return fmt.Errorf("config not loaded")
-	}
-	return c.ClientBase.Reconnect(ctx, profile, "toss", c.cfg != nil, c.tokenLocked)
+	return brokerauth.ReconnectClient(c, ctx, profile, "toss", (*Client).authParts)
 }
 
 func (c *Client) token(ctx context.Context, profile string) (string, error) {
-	if c == nil {
-		if profilex.Normalize(profile) == "" {
-			return "", fmt.Errorf("toss paper profile is disabled; only prod is accepted")
-		}
-		return "", fmt.Errorf("config not loaded")
-	}
-	return c.ClientBase.TokenFor(ctx, profile, "toss", c.cfg != nil, c.tokenLocked)
+	return brokerauth.TokenForClient(c, ctx, profile, "toss", (*Client).authParts)
 }
 
 func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error) {

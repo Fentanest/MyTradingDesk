@@ -43,14 +43,9 @@ func (s *OverviewStore) BindGenerationAdmission(admission GenerationAdmission, g
 }
 
 func (s *OverviewStore) Write(cache OverviewCache) error {
-	if s.admission != nil {
-		payload, err := json.Marshal(cache)
-		if err != nil {
-			return err
-		}
-		return s.admission.AdmitGenerationMutation(s.generationID, "portfolio.overview", "bundle", payload, func() error { return s.WritePinned(cache) })
-	}
-	return s.WritePinned(cache)
+	return AdmitJSONBundleMutation(s.admission, s.generationID, "portfolio.overview", "bundle", cache, func() error {
+		return s.WritePinned(cache)
+	})
 }
 
 // WritePinned is for RefreshCoordinator after it admitted the whole refresh.

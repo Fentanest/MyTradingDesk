@@ -37,6 +37,12 @@ var (
 			return http.ErrUseLastResponse
 		},
 	}
+	chartCachePolicyWriteOpts = atomicfile.Options{
+		MkdirAll:    true,
+		DirMode:     0o750,
+		Mode:        0o600,
+		TempPattern: ".chart-cache-policy-*",
+	}
 )
 
 type chartCachePolicy struct {
@@ -71,17 +77,7 @@ func loadChartCachePolicy(path string) (chartCachePolicy, error) {
 }
 
 func saveChartCachePolicy(path string, policy chartCachePolicy) error {
-	raw, err := json.Marshal(policy)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	return atomicfile.WriteFile(path, raw, atomicfile.Options{
-		MkdirAll:    true,
-		DirMode:     0o750,
-		Mode:        0o600,
-		TempPattern: ".chart-cache-policy-*",
-	})
+	return atomicfile.WriteJSON(path, policy, chartCachePolicyWriteOpts)
 }
 
 func RegisterChartCache(api fiber.Router, d *Deps) {

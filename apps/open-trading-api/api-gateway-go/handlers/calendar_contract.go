@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/fentanest/mytradingdesk/pkg/svckit/calcontract"
@@ -23,12 +24,7 @@ const maxMarketLedgerBytes = 53149560
 const maxMarketLedgerEntries = 61660
 
 func calendarVersion(versions []int, v int) bool {
-	for _, allowed := range versions {
-		if v == allowed {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(versions, v)
 }
 func calendarHash(raw []byte) string { return hashutil.SHA256Hex(raw) }
 

@@ -359,30 +359,30 @@ func (r *MarketTrendRecorder) Start() {
 	}()
 }
 
-func (r *MarketTrendRecorder) SyncDomestic(userID, tradeMode string, entries []DomesticTrendWatchlistEntry) error {
+func (r *MarketTrendRecorder) syncTrendConfig(userID, tradeMode string, apply func(*marketTrendWatchlistConfig)) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	cfg := r.config[trendConfigKey(userID, tradeMode)]
+	key := trendConfigKey(userID, tradeMode)
+	cfg := r.config[key]
 	cfg.User = userID
 	cfg.Mode = tradeMode
 	cfg.UpdatedAt = time.Now().Format(time.RFC3339)
-	cfg.Domestic = r.normalizeDomestic(entries)
-	r.config[trendConfigKey(userID, tradeMode)] = cfg
+	apply(&cfg)
+	r.config[key] = cfg
 	return r.saveConfigLocked(cfg)
 }
 
-func (r *MarketTrendRecorder) SyncOverseas(userID, tradeMode string, entries []OverseasTrendWatchlistEntry) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *MarketTrendRecorder) SyncDomestic(userID, tradeMode string, entries []DomesticTrendWatchlistEntry) error {
+	return r.syncTrendConfig(userID, tradeMode, func(cfg *marketTrendWatchlistConfig) {
+		cfg.Domestic = r.normalizeDomestic(entries)
+	})
+}
 
-	cfg := r.config[trendConfigKey(userID, tradeMode)]
-	cfg.User = userID
-	cfg.Mode = tradeMode
-	cfg.UpdatedAt = time.Now().Format(time.RFC3339)
-	cfg.Overseas = normalizeOverseasTrendEntries(entries)
-	r.config[trendConfigKey(userID, tradeMode)] = cfg
-	return r.saveConfigLocked(cfg)
+func (r *MarketTrendRecorder) SyncOverseas(userID, tradeMode string, entries []OverseasTrendWatchlistEntry) error {
+	return r.syncTrendConfig(userID, tradeMode, func(cfg *marketTrendWatchlistConfig) {
+		cfg.Overseas = normalizeOverseasTrendEntries(entries)
+	})
 }
 
 // trendSeriesEntry is the normalized file identity; source watchlist formats stay separate.

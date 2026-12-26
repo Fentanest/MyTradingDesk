@@ -126,10 +126,7 @@ func lastKnownOwnClosedValue(q lastKnownPriceDTO, market, axis string, s lastKno
 }
 
 func lastKnownMarketLocation(market string) *time.Location {
-	if market == "us" {
-		return ussession.Location()
-	}
-	return kstZone
+	return mcalMarketZone(market)
 }
 
 func lastKnownReportAxisStop(d *Deps, market, axis, code string, own lastKnownPriceDTO, end time.Time, stopped bool) {

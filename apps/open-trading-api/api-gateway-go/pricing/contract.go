@@ -440,41 +440,29 @@ func axisOverlap(left, right string) bool {
 }
 
 func validateMarketOverlaps(rows []MarketChargeRow) error {
-	for i := range rows {
-		for j := i + 1; j < len(rows); j++ {
-			left, right := rows[i], rows[j]
-			if left.ComponentID == right.ComponentID && effectiveOverlap(left.ChargeFields, right.ChargeFields) &&
-				axisOverlap(left.Market, right.Market) && axisOverlap(left.ListingBoard, right.ListingBoard) &&
-				axisOverlap(left.InstrumentType, right.InstrumentType) && axisOverlap(left.Side, right.Side) {
-				return fmt.Errorf("market_charges predicate overlap: %s and %s", left.RowID, right.RowID)
-			}
-		}
-	}
-	return nil
+	return validatePredicateOverlaps("market_charges", rows, func(a, b MarketChargeRow) bool {
+		return a.ComponentID == b.ComponentID && effectiveOverlap(a.ChargeFields, b.ChargeFields) && axisOverlap(a.Market, b.Market) && axisOverlap(a.ListingBoard, b.ListingBoard) && axisOverlap(a.InstrumentType, b.InstrumentType) && axisOverlap(a.Side, b.Side)
+	}, func(row MarketChargeRow) string { return row.RowID })
 }
 
 func validateBrokerOverlaps(rows []BrokerPricingRow) error {
-	for i := range rows {
-		for j := i + 1; j < len(rows); j++ {
-			left, right := rows[i], rows[j]
-			if left.ComponentID == right.ComponentID && effectiveOverlap(left.ChargeFields, right.ChargeFields) &&
-				axisOverlap(left.Broker, right.Broker) && axisOverlap(left.Market, right.Market) &&
-				axisOverlap(left.ExecutionVenue, right.ExecutionVenue) && axisOverlap(left.InstrumentType, right.InstrumentType) &&
-				axisOverlap(left.AccountType, right.AccountType) && axisOverlap(left.Side, right.Side) {
-				return fmt.Errorf("broker_pricing predicate overlap: %s and %s", left.RowID, right.RowID)
-			}
-		}
-	}
-	return nil
+	return validatePredicateOverlaps("broker_pricing", rows, func(a, b BrokerPricingRow) bool {
+		return a.ComponentID == b.ComponentID && effectiveOverlap(a.ChargeFields, b.ChargeFields) && axisOverlap(a.Broker, b.Broker) && axisOverlap(a.Market, b.Market) && axisOverlap(a.ExecutionVenue, b.ExecutionVenue) && axisOverlap(a.InstrumentType, b.InstrumentType) && axisOverlap(a.AccountType, b.AccountType) && axisOverlap(a.Side, b.Side)
+	}, func(row BrokerPricingRow) string { return row.RowID })
 }
 
 func validateFXOverlaps(rows []FXPricingRow) error {
+	return validatePredicateOverlaps("fx_pricing", rows, func(a, b FXPricingRow) bool {
+		return a.ComponentID == b.ComponentID && effectiveOverlap(a.ChargeFields, b.ChargeFields) && axisOverlap(a.Broker, b.Broker) && axisOverlap(a.CurrencyPair, b.CurrencyPair) && axisOverlap(a.Direction, b.Direction)
+	}, func(row FXPricingRow) string { return row.RowID })
+}
+
+func validatePredicateOverlaps[T any](kind string, rows []T, overlaps func(T, T) bool, rowID func(T) string) error {
 	for i := range rows {
 		for j := i + 1; j < len(rows); j++ {
 			left, right := rows[i], rows[j]
-			if left.ComponentID == right.ComponentID && effectiveOverlap(left.ChargeFields, right.ChargeFields) &&
-				axisOverlap(left.Broker, right.Broker) && axisOverlap(left.CurrencyPair, right.CurrencyPair) && axisOverlap(left.Direction, right.Direction) {
-				return fmt.Errorf("fx_pricing predicate overlap: %s and %s", left.RowID, right.RowID)
+			if overlaps(left, right) {
+				return fmt.Errorf("%s predicate overlap: %s and %s", kind, rowID(left), rowID(right))
 			}
 		}
 	}
