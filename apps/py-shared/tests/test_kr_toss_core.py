@@ -164,3 +164,20 @@ def test_toss_deferred_and_unavailable_messages() -> None:
     unavailable = toss_community_unavailable_message()
     assert unavailable.startswith("## Toss Securities community\nStatus: unavailable")
     assert "TOSSINVEST_COMMUNITY_HTML" in unavailable
+
+
+def test_format_toss_public_api_comments_handles_empty_title_and_body() -> None:
+    rendered = format_toss_public_api_comments(
+        "005930.KS",
+        [
+            {
+                "commentId": 456,
+                "author": {"nickname": "닉"},
+                "message": {"title": "", "message": ""},
+            }
+        ],
+        subject_id="subject-empty",
+        board_topic="반도체",
+        limit=5,
+    )
+    assert "### (community post)" in rendered

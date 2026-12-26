@@ -163,3 +163,24 @@ def test_extract_sec_note_sections_default_and_source_variant() -> None:
     )
     assert fallback == {"Unlabeled filing note-like disclosures": [fallback_text]}
     assert extract_sec_note_sections([{"kind": "paragraph", "text": "plain"}]) == {}
+
+
+def test_extract_sec_note_sections_fallback_supports_strict_two_arg_scorer() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def strict_scorer(text: str, heading: str) -> int:
+        calls.append((text, heading))
+        return 12 if "disclosure" in text else 0
+
+    blocks = [
+        {"kind": "paragraph", "text": "important disclosure paragraph"},
+        {"kind": "paragraph", "text": "plain text"},
+    ]
+    sections = extract_sec_note_sections(blocks, score_paragraph=strict_scorer)
+    assert sections == {
+        "Unlabeled filing note-like disclosures": ["important disclosure paragraph"]
+    }
+    assert calls == [
+        ("important disclosure paragraph", ""),
+        ("plain text", ""),
+    ]

@@ -30,7 +30,12 @@ def build_submitted_run(
     # 문자셋은 cli/utils.is_valid_ticker_input 과 일치시켜야 한다. 정규화가
     # `XAUUSD` -> `GC=F`, `EURUSD` -> `EURUSD=X` 를 만들어내므로 `=` 를 막으면
     # 자기 정규화 결과를 되튕긴다.
-    if len(ticker) > 32 or any(ch not in "._-^=" and not ch.isalnum() for ch in ticker):
+    if (
+        len(ticker) > 32
+        or ticker in {".", ".."}
+        or not any(ch.isalnum() for ch in ticker)
+        or any(ch not in "._-^=" and not ch.isalnum() for ch in ticker)
+    ):
         raise ValueError("Ticker contains unsupported characters.")
 
     asset_type = detect_asset_type_fn(ticker)

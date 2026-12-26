@@ -213,7 +213,7 @@ def periodic_lookup_window(
     curr_date: str | None = None,
     *,
     now: datetime | None = None,
-    clamp_leap_day: bool = False,
+    clamp_leap_day: bool = True,
 ) -> tuple[str, str]:
     """Return the one-year lookback window used for periodic report lookups."""
     end = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else (now or datetime.now())
@@ -279,6 +279,7 @@ def report_business_year(
                 else fiscal_end_month
             )
             year -= int(end_month != 12 and month <= end_month)
+            return str(year)
         if preserve_period_text:
             return period.group(1)
         return str(year)

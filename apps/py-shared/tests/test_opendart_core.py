@@ -137,12 +137,12 @@ def test_collect_report_body_blocks_and_select_relevant_paragraphs() -> None:
 
 def test_periodic_lookup_window_variants() -> None:
     assert periodic_lookup_window("2026-10-20") == ("2025-10-20", "2026-10-20")
-    assert periodic_lookup_window("2024-02-29", clamp_leap_day=True) == (
+    assert periodic_lookup_window("2024-02-29") == (
         "2023-02-28",
         "2024-02-29",
     )
     with pytest.raises(ValueError):
-        periodic_lookup_window("2024-02-29")
+        periodic_lookup_window("2024-02-29", clamp_leap_day=False)
     assert periodic_lookup_window(now=datetime(2024, 3, 1)) == (
         "2023-03-01",
         "2024-03-01",
@@ -161,6 +161,11 @@ def test_report_name_helpers_period_key_and_correction() -> None:
     assert report_business_year(
         {"report_nm": "사업보고서 (2026.03)", "rcept_dt": "20260501"},
         fiscal_end_month=3,
+    ) == "2025"
+    assert report_business_year(
+        {"report_nm": "사업보고서 (2026.03)", "rcept_dt": "20260501"},
+        fiscal_end_month=3,
+        preserve_period_text=True,
     ) == "2025"
     assert report_business_year(
         {"report_nm": "분기보고서 (2025.06)", "rcept_dt": "20250814"},
