@@ -48,16 +48,32 @@ def test_manifest_rejects_external_excluded_and_protected_entries(tmp_path):
 
 
 def test_default_root_resolves_repo_root_from_different_cwd(tmp_path):
- (tmp_path / '.env').write_text('SHARED_DATA_DIR=.\n')
- proc = subprocess.run(
-  [str(SCRIPT), '--dry-run'],
-  cwd=str(tmp_path),
-  env={**os.environ, 'MIGRATE_CHOWN': '/bin/true'},
-  text=True,
-  capture_output=True,
- )
- assert proc.returncode == 0, proc.stderr
- assert 'excluded_skipped=' in proc.stdout
+ fake_repo = tmp_path / 'fake-repo'
+ fake_script = fake_repo / 'scripts/migrate-wts-data-ownership.sh'
+ fake_script.parent.mkdir(parents=True)
+ fake_script.write_bytes(SCRIPT.read_bytes())
+ fake_script.chmod(0o755)
+ target = fake_repo / 'data/api-gateway/item'
+ target.parent.mkdir(parents=True)
+ target.write_text('x')
+ other_cwd = tmp_path / 'other'
+ other_cwd.mkdir()
+ (other_cwd / '.env').write_text('SHARED_DATA_DIR=.\n')
+ env = {
+  **os.environ,
+  'MIGRATE_CHOWN': '/bin/true',
+  'MIGRATE_LSTAT_MAP': json.dumps({str(target): {'uid': 0, 'gid': 0}}),
+ }
+ for cwd in (fake_repo, other_cwd):
+  proc = subprocess.run(
+   [str(fake_script), '--dry-run'],
+   cwd=str(cwd),
+   env=env,
+   text=True,
+   capture_output=True,
+  )
+  assert proc.returncode == 0, proc.stderr
+  assert 'would_change=1' in proc.stdout
 
 
 def test_env_empty_values_inline_comments_and_ls_coordinator_secrets_override(tmp_path):
