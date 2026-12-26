@@ -585,33 +585,27 @@ export default function AgentsBoardPage() {
   };
   const visiblePending = pendingList.filter((pending) => !hiddenPending.has(pending.id));
 
-  const cancelSelected = async () => {
+  const confirmAndMutateSelected = async (
+    kind: "cancel" | "requeue",
+    confirmText: (name: string) => string,
+    successText: (name: string) => string,
+    request: (runId: string) => Promise<unknown>,
+  ) => {
     if (!selected || source !== "live") return;
     const name = tickerText(selected.ticker);
-    if (!window.confirm(`${name} 분석을 강제 중지할까요?`)) return;
+    if (!window.confirm(confirmText(name))) return;
     await mutate(
-      "cancel",
+      kind,
       async () => {
-        await cancelTradingAgentsRun(selected.run_id);
-        return `${name} 분석 중지 요청을 반영했습니다.`;
+        await request(selected.run_id);
+        return successText(name);
       },
       selected.run_id,
     );
   };
 
-  const requeueSelected = async () => {
-    if (!selected || source !== "live") return;
-    const name = tickerText(selected.ticker);
-    if (!window.confirm(`${name} 분석을 처음부터 다시 대기열에 넣을까요?`)) return;
-    await mutate(
-      "requeue",
-      async () => {
-        await requeueTradingAgentsRun(selected.run_id);
-        return `${name} 분석을 다시 대기열에 넣었습니다.`;
-      },
-      selected.run_id,
-    );
-  };
+  const cancelSelected = async () => confirmAndMutateSelected("cancel", name => `${name} 분석을 강제 중지할까요?`, name => `${name} 분석 중지 요청을 반영했습니다.`, cancelTradingAgentsRun);
+  const requeueSelected = async () => confirmAndMutateSelected("requeue", name => `${name} 분석을 처음부터 다시 대기열에 넣을까요?`, name => `${name} 분석을 다시 대기열에 넣었습니다.`, requeueTradingAgentsRun);
 
   const createWatchJob = async () => {
     if (!selected || source !== "live") return;

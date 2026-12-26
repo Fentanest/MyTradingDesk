@@ -128,35 +128,38 @@ function revalidate(forming: DeskSessionFormingBar, nowMono: number): DeskSessio
 }
 
 /** The last poll failed: state unknown. No value survives, identity context does. */
-export function connectionLostSessionForming(
-  current: DeskSessionFormingBar | null | undefined,
-): DeskSessionFormingBar | null {
+export function connectionLostSessionForming(current: DeskSessionFormingBar | null | undefined): DeskSessionFormingBar | null {
   if (!current) return null;
+  return resetSessionForming(current, {
+    state: "unavailable",
+    reason: "connection_lost",
+    dataAsOfReason: "connection_lost",
+    connection: "lost",
+    hasServerLifetime: false,
+  });
+}
+
+function resetSessionForming(
+  current: DeskSessionFormingBar,
+  patch: Pick<DeskSessionFormingBar, "state" | "reason" | "dataAsOfReason" | "hasServerLifetime"> & Partial<Pick<DeskSessionFormingBar, "connection">>,
+): DeskSessionFormingBar {
   return {
     ...current,
     bar: null,
     lastObservedPrefix: null,
-    state: "unavailable",
-    reason: "connection_lost",
     dataAsOf: null,
-    dataAsOfReason: "connection_lost",
-    connection: "lost",
-    hasServerLifetime: false,
+    ...patch,
   };
 }
 
 /** Local deadline reached: withdraw the value (the server decides the next one). */
 export function expireSessionForming(current: DeskSessionFormingBar): DeskSessionFormingBar {
-  return {
-    ...current,
-    bar: null,
-    lastObservedPrefix: null,
+  return resetSessionForming(current, {
     state: "stale",
     reason: "authority_expired",
-    dataAsOf: null,
     dataAsOfReason: "authority_expired",
     hasServerLifetime: false,
-  };
+  });
 }
 
 /** Monotonic ms until the value must be withdrawn; null = nothing to expire. */

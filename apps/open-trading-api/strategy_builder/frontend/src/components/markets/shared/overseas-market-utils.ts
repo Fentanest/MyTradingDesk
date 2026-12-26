@@ -119,23 +119,15 @@ export const TREND_BUCKET_MS = 30_000;
 export const MAX_TREND_POINTS = 2_000;
 export const OVERSEAS_CHART_ZOOM_LEVELS = [24, 40, 60, 90, 120, 180];
 
-export function readStoredSidebarFilter(): OverseasSidebarFilterMode {
-  if (typeof window === "undefined") {
-    return "all";
-  }
-  const stored = window.localStorage.getItem(SIDEBAR_FILTER_STORAGE_KEY);
-  return stored === "gainers" || stored === "losers" ? stored : "all";
+function readStoredSidebarOption<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  const stored = window.localStorage.getItem(key);
+  return allowed.find(option => option === stored) ?? fallback;
 }
 
-export function readStoredSidebarSort(): OverseasSidebarSortMode {
-  if (typeof window === "undefined") {
-    return "custom";
-  }
-  const stored = window.localStorage.getItem(SIDEBAR_SORT_STORAGE_KEY);
-  return stored === "change" || stored === "turnover" || stored === "strength"
-    ? stored
-    : "custom";
-}
+export function readStoredSidebarFilter(): OverseasSidebarFilterMode { return readStoredSidebarOption(SIDEBAR_FILTER_STORAGE_KEY, ["all", "gainers", "losers"], "all"); }
+
+export function readStoredSidebarSort(): OverseasSidebarSortMode { return readStoredSidebarOption(SIDEBAR_SORT_STORAGE_KEY, ["custom", "change", "turnover", "strength"], "custom"); }
 
 export function readStoredSidebarSearch() {
   if (typeof window === "undefined") {

@@ -626,20 +626,8 @@ export async function getWatchBotKillSwitch(
   return unwrapEnvelope(response, "킬 스위치 상태 조회 실패");
 }
 
-export async function setWatchBotKillSwitch(
-  kind: WatchBotWorkspaceKind,
-  enabled: boolean,
-): Promise<WatchBotWorkspaceFile> {
-  const workspace = watchBotWorkspaceEndpoint(kind);
-  const response = await apiPost<WatchBotEnvelope<WatchBotWorkspaceFile>>(
-    `${workspace.prefix}/kill-switch`,
-    {
-      enabled,
-      execution_provider: getStoredExecutionBroker(),
-      execution_profile: workspace.executionProfile,
-    },
-  );
-  return unwrapEnvelope(response, "킬 스위치 갱신 실패");
+export async function setWatchBotKillSwitch(kind: WatchBotWorkspaceKind, enabled: boolean): Promise<WatchBotWorkspaceFile> {
+  return postWatchBotWorkspaceMutation(kind, "kill-switch", { enabled }, "킬 스위치 갱신 실패");
 }
 
 export async function getWatchBotSettings(
@@ -652,19 +640,18 @@ export async function getWatchBotSettings(
   return unwrapEnvelope(response, "워크스페이스 설정 조회 실패");
 }
 
-export async function updateWatchBotSettings(
-  kind: WatchBotWorkspaceKind,
-  request: UpdateWatchBotWorkspaceSettingsRequest,
-): Promise<WatchBotWorkspaceSettingsData> {
+export async function updateWatchBotSettings(kind: WatchBotWorkspaceKind, request: UpdateWatchBotWorkspaceSettingsRequest): Promise<WatchBotWorkspaceSettingsData> {
+  return postWatchBotWorkspaceMutation(kind, "settings", request, "워크스페이스 설정 저장 실패");
+}
+
+async function postWatchBotWorkspaceMutation<T>(kind: WatchBotWorkspaceKind, resource: "kill-switch" | "settings", body: object, fallbackMessage: string): Promise<T> {
   const workspace = watchBotWorkspaceEndpoint(kind);
-  const response = await apiPost<
-    WatchBotEnvelope<WatchBotWorkspaceSettingsData>
-  >(`${workspace.prefix}/settings`, {
-    ...request,
+  const response = await apiPost<WatchBotEnvelope<T>>(`${workspace.prefix}/${resource}`, {
+    ...body,
     execution_provider: getStoredExecutionBroker(),
     execution_profile: workspace.executionProfile,
   });
-  return unwrapEnvelope(response, "워크스페이스 설정 저장 실패");
+  return unwrapEnvelope(response, fallbackMessage);
 }
 
 export async function rebaseWatchBotProtection(kind: WatchBotWorkspaceKind, jobId: string, stockCode: string, reason: string) {

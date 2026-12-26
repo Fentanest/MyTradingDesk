@@ -69,6 +69,7 @@ import {
 import {
   SERIES_PALETTE,
   TRADING_VIEW_THEMES,
+  candleSeriesOptions,
   directionColors,
   volumeSeriesOptions,
   withAlpha,
@@ -225,14 +226,9 @@ function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
   };
 }
 
-function tvCandleOptions(theme: ThemeName, market: MarketId) {
-  // 방향 관행은 시장을 따른다 — 국장 빨강↑, 미장 초록↑.
-  const d = directionColors(theme, market);
-  return {
-    upColor: d.up, downColor: d.down,
-    borderUpColor: d.up, borderDownColor: d.down,
-    wickUpColor: d.up, wickDownColor: d.down,
-  };
+export function tvCandleOptions(theme: ThemeName, market: MarketId) {
+  const c = candleSeriesOptions(theme, market);
+  return { ...c, borderVisible: true, borderUpColor: c.upColor, borderDownColor: c.downColor };
 }
 
 /**

@@ -114,18 +114,7 @@ export function createOverseasWatchlistEntry(input: {
   const name = (input.name ?? "").trim() || symbol;
   const sector =
     (input.sector ?? "").trim() || inferOverseasSector(symbol, name);
-  const daytimeExchange = daytimeExchangeForOverseasMarket(exchange);
-  return {
-    symbol,
-    name,
-    exchange,
-    daytimeExchange,
-    orderExchange: orderExchangeForOverseasMarket(exchange),
-    productTypeCode: productTypeForOverseasMarket(exchange),
-    sector,
-    realtimeKey: regularRealtimeKey(exchange, symbol),
-    daytimeRealtimeKey: daytimeRealtimeKey(daytimeExchange, symbol),
-  };
+  return createOverseasEntry(exchange, symbol, name, sector);
 }
 
 export function coerceOverseasWatchlistEntry(
@@ -174,82 +163,48 @@ function daytimeRealtimeKey(
   return `R${daytimeExchange}${symbol}`;
 }
 
-function nasdaqEntry(
+function createOverseasEntry(
+  exchange: OverseasWatchlistExchange,
   symbol: string,
   name: string,
   sector: string,
 ): OverseasWatchlistEntry {
+  const daytimeExchange = daytimeExchangeForOverseasMarket(exchange);
   return {
     symbol,
     name,
-    exchange: "NAS",
-    daytimeExchange: "BAQ",
-    orderExchange: "NASD",
-    productTypeCode: "512",
+    exchange,
+    daytimeExchange,
+    orderExchange: orderExchangeForOverseasMarket(exchange),
+    productTypeCode: productTypeForOverseasMarket(exchange),
     sector,
-    realtimeKey: regularRealtimeKey("NAS", symbol),
-    daytimeRealtimeKey: daytimeRealtimeKey("BAQ", symbol),
-  };
-}
-
-function nyseEntry(
-  symbol: string,
-  name: string,
-  sector: string,
-): OverseasWatchlistEntry {
-  return {
-    symbol,
-    name,
-    exchange: "NYS",
-    daytimeExchange: "BAY",
-    orderExchange: "NYSE",
-    productTypeCode: "512",
-    sector,
-    realtimeKey: regularRealtimeKey("NYS", symbol),
-    daytimeRealtimeKey: daytimeRealtimeKey("BAY", symbol),
-  };
-}
-
-function amexEntry(
-  symbol: string,
-  name: string,
-  sector: string,
-): OverseasWatchlistEntry {
-  return {
-    symbol,
-    name,
-    exchange: "AMS",
-    daytimeExchange: "BAA",
-    orderExchange: "AMEX",
-    productTypeCode: "512",
-    sector,
-    realtimeKey: regularRealtimeKey("AMS", symbol),
-    daytimeRealtimeKey: daytimeRealtimeKey("BAA", symbol),
+    realtimeKey: regularRealtimeKey(exchange, symbol),
+    daytimeRealtimeKey: daytimeRealtimeKey(daytimeExchange, symbol),
   };
 }
 
 // 데스크 이름·거래소 보정용 이름표다. 구독 목록·검색 결과·기본 관심종목으로 쓰지 않는다.
 const OVERSEAS_NAME_TABLE: OverseasWatchlistEntry[] = [
-  nasdaqEntry("AAPL", "Apple", "빅테크"),
-  nasdaqEntry("NVDA", "NVIDIA", "반도체"),
-  nasdaqEntry("MSFT", "Microsoft", "빅테크"),
-  nasdaqEntry("AMZN", "Amazon", "플랫폼"),
-  nasdaqEntry("META", "Meta", "플랫폼"),
-  nasdaqEntry("GOOGL", "Alphabet", "빅테크"),
-  nasdaqEntry("AVGO", "Broadcom", "반도체"),
-  nasdaqEntry("AMD", "AMD", "반도체"),
-  nasdaqEntry("TSLA", "Tesla", "자동차"),
-  nasdaqEntry("PLTR", "Palantir", "소프트웨어"),
-  nasdaqEntry("QQQ", "Invesco QQQ", "ETF"),
-  nasdaqEntry("SOXX", "iShares Semiconductor ETF", "ETF"),
-  nyseEntry("KO", "Coca-Cola", "소비재"),
-  nyseEntry("JPM", "JPMorgan Chase", "금융"),
-  nyseEntry("XOM", "Exxon Mobil", "에너지"),
-  nasdaqEntry("WMT", "Walmart", "소비재"),
-  nyseEntry("LLY", "Eli Lilly", "헬스케어"),
-  amexEntry("SPY", "SPDR S&P 500 ETF", "ETF"),
-  amexEntry("DIA", "SPDR Dow Jones ETF", "ETF"),
-  amexEntry("IWM", "iShares Russell 2000 ETF", "ETF"),
+  createOverseasEntry("NAS", "AAPL", "Apple", "빅테크"),
+  createOverseasEntry("NAS", "NVDA", "NVIDIA", "반도체"),
+  createOverseasEntry("NAS", "MSFT", "Microsoft", "빅테크"),
+  createOverseasEntry("NAS", "AMZN", "Amazon", "플랫폼"),
+  createOverseasEntry("NAS", "META", "Meta", "플랫폼"),
+  createOverseasEntry("NAS", "GOOGL", "Alphabet", "빅테크"),
+  createOverseasEntry("NAS", "AVGO", "Broadcom", "반도체"),
+  createOverseasEntry("NAS", "AMD", "AMD", "반도체"),
+  createOverseasEntry("NAS", "TSLA", "Tesla", "자동차"),
+  createOverseasEntry("NAS", "PLTR", "Palantir", "소프트웨어"),
+  createOverseasEntry("NAS", "QQQ", "Invesco QQQ", "ETF"),
+  createOverseasEntry("NAS", "SOXX", "iShares Semiconductor ETF", "ETF"),
+  createOverseasEntry("NYS", "KO", "Coca-Cola", "소비재"),
+  createOverseasEntry("NYS", "JPM", "JPMorgan Chase", "금융"),
+  createOverseasEntry("NYS", "XOM", "Exxon Mobil", "에너지"),
+  createOverseasEntry("NAS", "WMT", "Walmart", "소비재"),
+  createOverseasEntry("NYS", "LLY", "Eli Lilly", "헬스케어"),
+  createOverseasEntry("AMS", "SPY", "SPDR S&P 500 ETF", "ETF"),
+  createOverseasEntry("AMS", "DIA", "SPDR Dow Jones ETF", "ETF"),
+  createOverseasEntry("AMS", "IWM", "iShares Russell 2000 ETF", "ETF"),
 ];
 
 export function getSessionAwareOverseasExchange(
