@@ -72,13 +72,13 @@ func lastKnownSessionWindows(d *Deps, market, date string) ([]lastKnownSessionWi
 					if osText(w["code"]) == "pre_offhours_close" {
 						b := oo(obj["boundaries"])
 						clock := func(k string) string { n, _ := b[k].(float64); return mcalClock(int(n)) }
-						list = append(list, boundaryWindow{"pre_offhours_close", clock(osText(w["start_boundary"])), clock(osText(w["end_boundary"]))})
+						list = append(list, boundaryWindow{WindowCode: "pre_offhours_close", Start: clock(osText(w["start_boundary"])), End: clock(osText(w["end_boundary"]))})
 					}
 				}
 			}
 		} else {
 			for _, w := range ussession.Windows {
-				list = append(list, boundaryWindow{string(w.Code), mcalClock(w.StartMin * 60), mcalClock(w.EndMin * 60)})
+				list = append(list, boundaryWindow{WindowCode: string(w.Code), Start: mcalClock(w.StartMin * 60), End: mcalClock(w.EndMin * 60)})
 			}
 		}
 		var first, last time.Time

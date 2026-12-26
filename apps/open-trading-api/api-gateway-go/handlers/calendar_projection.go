@@ -343,7 +343,7 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 				if start >= end {
 					return
 				}
-				w := AuctionWindow{phase, midnight.Add(time.Duration(start) * time.Second), midnight.Add(time.Duration(end) * time.Second)}
+				w := AuctionWindow{Phase: phase, Start: midnight.Add(time.Duration(start) * time.Second), End: midnight.Add(time.Duration(end) * time.Second)}
 				windows = append(windows, w)
 				for _, edge := range []time.Time{w.Start, w.End} {
 					if edge.After(now) && (p.NextBoundary[axis].IsZero() || edge.Before(p.NextBoundary[axis])) {

@@ -6,7 +6,6 @@ package handlers
 
 import (
 	"strings"
-	"sync"
 )
 
 type DomesticBondMaster struct {
@@ -35,121 +34,42 @@ type DomesticFOMaster struct {
 
 type krBondStore struct {
 	*diskJSONCatalog[DomesticBondMaster]
-	indexMu sync.RWMutex
-	byCode  map[string]DomesticBondMaster
+}
+
+func normalizeKRBondMaster(row *DomesticBondMaster) bool {
+	return normalizeCatalogKeyAndName(&row.Code, &row.Name)
 }
 
 func newKRBondStore(root string) *krBondStore {
 	s := &krBondStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/bonds.json", func(list []DomesticBondMaster) []DomesticBondMaster {
-		out := make([]DomesticBondMaster, 0, len(list))
-		for _, row := range list {
-			code := strings.ToUpper(strings.TrimSpace(row.Code))
-			if code == "" {
-				continue
-			}
-			row.Code = code
-			row.Name = strings.TrimSpace(row.Name)
-			out = append(out, row)
-		}
-		return out
-	})
-	s.diskJSONCatalog.after = s.rebuildIndex
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/kr/bonds.json", normalizeKRBondMaster, func(row DomesticBondMaster) string { return row.Code })
 	return s
 }
 
-func (s *krBondStore) rebuildIndex(rows []DomesticBondMaster) {
-	var byCode map[string]DomesticBondMaster
-	if rows != nil {
-		byCode = make(map[string]DomesticBondMaster, len(rows))
-		for _, row := range rows {
-			if _, exists := byCode[row.Code]; !exists {
-				byCode[row.Code] = row
-			}
-		}
-	}
-	s.indexMu.Lock()
-	s.byCode = byCode
-	s.indexMu.Unlock()
-}
-
 func (s *krBondStore) find(code string) (DomesticBondMaster, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(code))
-	if upper == "" {
-		return DomesticBondMaster{}, false
-	}
-	if _, ok := s.load(); !ok {
-		return DomesticBondMaster{}, false
-	}
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	row, found := s.byCode[upper]
-	return row, found
+	return s.findByKey(code)
 }
 
 type krFOStore struct {
 	*diskJSONCatalog[DomesticFOMaster]
-	indexMu   sync.RWMutex
-	byCode    map[string]DomesticFOMaster
-	byStdCode map[string]DomesticFOMaster
+}
+
+func normalizeKRFOMaster(row *DomesticFOMaster) bool {
+	if !normalizeCatalogKeyAndName(&row.Code, &row.Name) {
+		return false
+	}
+	row.StandardCode = catalogKey(row.StandardCode)
+	return true
 }
 
 func newKRFOStore(root string) *krFOStore {
 	s := &krFOStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/domestic-fo.json", func(list []DomesticFOMaster) []DomesticFOMaster {
-		out := make([]DomesticFOMaster, 0, len(list))
-		for _, row := range list {
-			code := strings.ToUpper(strings.TrimSpace(row.Code))
-			if code == "" {
-				continue
-			}
-			row.Code = code
-			row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
-			row.Name = strings.TrimSpace(row.Name)
-			out = append(out, row)
-		}
-		return out
-	})
-	s.diskJSONCatalog.after = s.rebuildIndex
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/kr/domestic-fo.json", normalizeKRFOMaster, func(row DomesticFOMaster) string { return row.Code }, func(row DomesticFOMaster) string { return row.StandardCode })
 	return s
 }
 
-func (s *krFOStore) rebuildIndex(rows []DomesticFOMaster) {
-	var byCode, byStdCode map[string]DomesticFOMaster
-	if rows != nil {
-		byCode = make(map[string]DomesticFOMaster, len(rows))
-		byStdCode = make(map[string]DomesticFOMaster, len(rows))
-		for _, row := range rows {
-			if _, exists := byCode[row.Code]; !exists {
-				byCode[row.Code] = row
-			}
-			if row.StandardCode != "" {
-				if _, exists := byStdCode[row.StandardCode]; !exists {
-					byStdCode[row.StandardCode] = row
-				}
-			}
-		}
-	}
-	s.indexMu.Lock()
-	s.byCode, s.byStdCode = byCode, byStdCode
-	s.indexMu.Unlock()
-}
-
 func (s *krFOStore) find(code string) (DomesticFOMaster, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(code))
-	if upper == "" {
-		return DomesticFOMaster{}, false
-	}
-	if _, ok := s.load(); !ok {
-		return DomesticFOMaster{}, false
-	}
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	if row, found := s.byCode[upper]; found {
-		return row, true
-	}
-	row, found := s.byStdCode[upper]
-	return row, found
+	return s.findByKey(code)
 }
 
 func krFOProductLabel(row DomesticFOMaster) string {
@@ -180,68 +100,25 @@ type DomesticELWMaster struct {
 
 type krELWStore struct {
 	*diskJSONCatalog[DomesticELWMaster]
-	indexMu   sync.RWMutex
-	byCode    map[string]DomesticELWMaster
-	byStdCode map[string]DomesticELWMaster
+}
+
+func normalizeKRELWMaster(row *DomesticELWMaster) bool {
+	if !normalizeCatalogKeyAndName(&row.Code, &row.Name) {
+		return false
+	}
+	row.StandardCode = catalogKey(row.StandardCode)
+	row.IssuerName = strings.TrimSpace(row.IssuerName)
+	row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
+	row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
+	return true
 }
 
 func newKRELWStore(root string) *krELWStore {
 	s := &krELWStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/kr/elw.json", func(list []DomesticELWMaster) []DomesticELWMaster {
-		out := make([]DomesticELWMaster, 0, len(list))
-		for _, row := range list {
-			code := strings.ToUpper(strings.TrimSpace(row.Code))
-			if code == "" {
-				continue
-			}
-			row.Code = code
-			row.StandardCode = strings.ToUpper(strings.TrimSpace(row.StandardCode))
-			row.Name = strings.TrimSpace(row.Name)
-			row.IssuerName = strings.TrimSpace(row.IssuerName)
-			row.RightType = strings.ToUpper(strings.TrimSpace(row.RightType))
-			row.OptionClassCode = strings.TrimSpace(row.OptionClassCode)
-			out = append(out, row)
-		}
-		return out
-	})
-	s.diskJSONCatalog.after = s.rebuildIndex
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/kr/elw.json", normalizeKRELWMaster, func(row DomesticELWMaster) string { return row.Code }, func(row DomesticELWMaster) string { return row.StandardCode })
 	return s
 }
 
-func (s *krELWStore) rebuildIndex(rows []DomesticELWMaster) {
-	var byCode, byStdCode map[string]DomesticELWMaster
-	if rows != nil {
-		byCode = make(map[string]DomesticELWMaster, len(rows))
-		byStdCode = make(map[string]DomesticELWMaster, len(rows))
-		for _, row := range rows {
-			if _, exists := byCode[row.Code]; !exists {
-				byCode[row.Code] = row
-			}
-			if row.StandardCode != "" {
-				if _, exists := byStdCode[row.StandardCode]; !exists {
-					byStdCode[row.StandardCode] = row
-				}
-			}
-		}
-	}
-	s.indexMu.Lock()
-	s.byCode, s.byStdCode = byCode, byStdCode
-	s.indexMu.Unlock()
-}
-
 func (s *krELWStore) find(code string) (DomesticELWMaster, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(code))
-	if upper == "" {
-		return DomesticELWMaster{}, false
-	}
-	if _, ok := s.load(); !ok {
-		return DomesticELWMaster{}, false
-	}
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	if row, found := s.byCode[upper]; found {
-		return row, true
-	}
-	row, found := s.byStdCode[upper]
-	return row, found
+	return s.findByKey(code)
 }

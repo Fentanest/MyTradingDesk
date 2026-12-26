@@ -172,11 +172,11 @@ test("N6: 확인 전·취소 때 무호출이며 확인 때만 한 번 호출한
     viewportMode: "desktop", setConfirmation: (value: Value) => { confirmation = value; },
     confirmationSheet: { openSheet: () => { opened = true; }, closeSheet: () => { opened = false; } },
   };
-  const request = compile(`return ${variable("WatchBotJobPage.tsx", "requestConfirmation")};`, context);
+  const request = compile(`return ${variable("useWatchBotConfirmation.ts", "requestConfirmation")};`, context);
   request({ action: () => calls++ }); assert.equal(calls, 0); assert.equal(opened, true);
   context.confirmationSheet.closeSheet(); assert.equal(calls, 0);
   request({ action: () => calls++ });
-  compile(`return ${variable("WatchBotJobPage.tsx", "acceptConfirmation")};`, { ...context, confirmation })();
+  compile(`return ${variable("useWatchBotConfirmation.ts", "acceptConfirmation")};`, { ...context, confirmation })();
   assert.equal(calls, 1); assert.equal(opened, false); assert.equal(confirmation, null);
 });
 

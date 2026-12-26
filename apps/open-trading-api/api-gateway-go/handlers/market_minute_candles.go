@@ -46,14 +46,7 @@ const (
 
 // parseMinuteLimit: ?limit= → 반환 봉 수. 없거나 잘못되면 기본 3000, 최대 200k.
 func parseMinuteLimit(raw string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n <= 0 {
-		return minuteCandlesDefaultLimit
-	}
-	if n > minuteCandlesMaxLimit {
-		return minuteCandlesMaxLimit
-	}
-	return n
+	return parseBoundedQueryLimit(raw, minuteCandlesDefaultLimit, minuteCandlesMaxLimit)
 }
 
 // minuteTradingDayTail: `?days=N` → **실제로 봉이 있는 마지막 N 개 날짜**만 남긴다.

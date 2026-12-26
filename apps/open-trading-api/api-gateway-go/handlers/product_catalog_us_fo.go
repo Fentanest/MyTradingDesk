@@ -4,10 +4,7 @@ package handlers
 // core-engine-rust/src/us_fo_master.rs (LS o3101). This file performs zero
 // external HTTP calls and zero file writes.
 
-import (
-	"strings"
-	"sync"
-)
+import ()
 
 type OverseasFOMaster struct {
 	Symbol            string `json:"symbol"`
@@ -32,52 +29,18 @@ type OverseasFOMaster struct {
 
 type usFOStore struct {
 	*diskJSONCatalog[OverseasFOMaster]
-	indexMu sync.RWMutex
-	byCode  map[string]OverseasFOMaster
+}
+
+func normalizeUSFOMaster(row *OverseasFOMaster) bool {
+	return normalizeCatalogKeyAndName(&row.Symbol, &row.Name)
 }
 
 func newUSFOStore(root string) *usFOStore {
 	s := &usFOStore{}
-	s.diskJSONCatalog = newDiskJSONCatalog(root, "shared/catalog/us/overseas-fo.json", func(list []OverseasFOMaster) []OverseasFOMaster {
-		out := make([]OverseasFOMaster, 0, len(list))
-		for _, row := range list {
-			symbol := strings.ToUpper(strings.TrimSpace(row.Symbol))
-			if symbol == "" {
-				continue
-			}
-			row.Symbol = symbol
-			row.Name = strings.TrimSpace(row.Name)
-			out = append(out, row)
-		}
-		return out
-	})
-	s.diskJSONCatalog.after = func(rows []OverseasFOMaster) {
-		var byCode map[string]OverseasFOMaster
-		if rows != nil {
-			byCode = make(map[string]OverseasFOMaster, len(rows))
-			for _, row := range rows {
-				if _, exists := byCode[row.Symbol]; !exists {
-					byCode[row.Symbol] = row
-				}
-			}
-		}
-		s.indexMu.Lock()
-		s.byCode = byCode
-		s.indexMu.Unlock()
-	}
+	s.diskJSONCatalog = newNormalizedDiskJSONCatalog(root, "shared/catalog/us/overseas-fo.json", normalizeUSFOMaster, func(row OverseasFOMaster) string { return row.Symbol })
 	return s
 }
 
 func (s *usFOStore) find(symbol string) (OverseasFOMaster, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(symbol))
-	if upper == "" {
-		return OverseasFOMaster{}, false
-	}
-	if _, ok := s.load(); !ok {
-		return OverseasFOMaster{}, false
-	}
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	row, found := s.byCode[upper]
-	return row, found
+	return s.findByKey(symbol)
 }

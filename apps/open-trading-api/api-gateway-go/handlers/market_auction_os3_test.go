@@ -80,7 +80,7 @@ func os3Fields(phase string, start, end, source time.Time) map[string]string {
 func os3WindowStart(boundary, published time.Time) os3Scenario {
 	day := os3Midnight(boundary)
 	end := os3Clamp(boundary.Add(10*time.Minute), day)
-	windows := []AuctionWindow{{"closing_auction", boundary, end}}
+	windows := []AuctionWindow{{Phase: "closing_auction", Start: boundary, End: end}}
 	return os3Scenario{
 		session: map[string]any{"calendar_state": "KnownOpen", "market_trading_date": day.Format("20060102"), "krx_phase": "regular",
 			"ts_kst": published.In(kstZone).Format(time.RFC3339), "auction_windows": map[string][]AuctionWindow{"krx": windows},
@@ -103,7 +103,7 @@ func os3OverrideLeak(boundary, published time.Time) os3Scenario {
 	staleEnd := os3Clamp(boundary.Add(10*time.Minute), day)
 	return os3Scenario{
 		session: map[string]any{"calendar_state": "KnownOpen", "market_trading_date": day.Format("20060102"), "krx_phase": "opening_auction",
-			"ts_kst": published.In(kstZone).Format(time.RFC3339), "auction_windows": map[string][]AuctionWindow{"krx": {{"opening_auction", start, staleEnd}}},
+			"ts_kst": published.In(kstZone).Format(time.RFC3339), "auction_windows": map[string][]AuctionWindow{"krx": {{Phase: "opening_auction", Start: start, End: staleEnd}}},
 			"next_boundary": map[string]time.Time{"krx": boundary}},
 		calendar: os3Calendar{[]boundaryWindow{
 			{WindowCode: "opening_auction", Start: os3Clock(start, day), End: os3Clock(boundary, day)},

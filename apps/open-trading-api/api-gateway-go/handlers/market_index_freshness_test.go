@@ -105,9 +105,9 @@ func TestLatestConfirmedKRXTradingDayHonorsNonOfficialLateClose(t *testing.T) {
 		name    string
 		windows []boundaryWindow
 	}{
-		{"regular", []boundaryWindow{{"regular", "10:00:00", "16:30:00"}}},
-		{"closing_auction", []boundaryWindow{{"regular", "10:00:00", "16:20:00"}, {"closing_auction", "16:20:00", "16:30:00"}}},
-		{"single_print", []boundaryWindow{{"regular", "10:00:00", "16:20:00"}, {"closing_auction", "16:30:00", "16:30:01"}}},
+		{"regular", []boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "16:30:00"}}},
+		{"closing_auction", []boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "16:20:00"}, {WindowCode: "closing_auction", Start: "16:20:00", End: "16:30:00"}}},
+		{"single_print", []boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "16:20:00"}, {WindowCode: "closing_auction", Start: "16:30:00", End: "16:30:01"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

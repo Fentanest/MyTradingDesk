@@ -107,9 +107,9 @@ func TestTossUSStopSignedInitialStopOpensEverySessionAndNothingElse(t *testing.T
 		"after early close": {
 			"2026-11-27 17:30:00",
 			hotfixBSpecialEntry("us", "regular", "20261127", []boundaryWindow{
-				{"premarket", "04:00:00", "09:30:00"},
-				{"regular", "09:30:00", "13:00:00"},
-				{"after", "13:00:00", "17:00:00"},
+				{WindowCode: "premarket", Start: "04:00:00", End: "09:30:00"},
+				{WindowCode: "regular", Start: "09:30:00", End: "13:00:00"},
+				{WindowCode: "after", Start: "13:00:00", End: "17:00:00"},
 			}, nil),
 		},
 	} {
