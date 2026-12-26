@@ -3,7 +3,7 @@
 //! original labels and values; calendar evidence does not admit history rows.
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
-mod provider;
+pub(crate) mod provider;
 mod segments;
 mod planning;
 #[cfg(test)]

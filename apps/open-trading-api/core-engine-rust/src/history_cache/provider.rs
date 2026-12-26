@@ -11,7 +11,7 @@ pub(super) const MAX_CALLS: usize = 128;
 
 tokio::task_local! {
     pub(super) static LS_CALL_LANE: Option<&'static str>;
-    pub(super) static MAX_PAGES: Option<usize>;
+    pub(crate) static MAX_PAGES: Option<usize>;
 }
 
 // The primary cache read may extend a KIS stock minute request to validate

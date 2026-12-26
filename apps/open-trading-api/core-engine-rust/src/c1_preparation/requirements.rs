@@ -127,7 +127,7 @@ pub fn builder(
         }
         "change" => return req(1, offset, false, false, false),
         "price_source" => {
-            return if ["open", "high", "low", "close", "volume", "change"].contains(&output) {
+            return if ["open", "high", "low", "close", "volume", "change", "price", "value"].contains(&output) {
                 req(1, offset, false, false, false)
             } else {
                 Err(Unavailable::InvalidInput)
@@ -743,5 +743,18 @@ fn minute_rule_table() {
     assert!(matches!(minute_reproducibility_bars("kama", &[10.0], MinuteLine::Us, 1), Err(MinuteRule::Unconfirmed)));
     assert!(minute_reproducibility_bars("sma", &[20.0], MinuteLine::Us, 1).is_ok());
     assert!(minute_reproducibility_bars("rsi_divergence_bull", &[14.0, 3.0, 20.0], MinuteLine::Us, 1).unwrap() == 225);
+}
+
+#[test]
+fn price_source_accepts_price_and_value_outputs() {
+    let params = BTreeMap::new();
+    for output in ["open", "high", "low", "close", "volume", "change", "price", "value"] {
+        let req = builder("price_source", output, &params, 0).expect(output);
+        assert_eq!(req.bars, 1);
+    }
+    assert_eq!(
+        builder("price_source", "unknown_field", &params, 0),
+        Err(Unavailable::InvalidInput)
+    );
 }
 }

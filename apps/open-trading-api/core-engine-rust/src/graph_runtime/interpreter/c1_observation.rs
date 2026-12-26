@@ -56,29 +56,6 @@ pub(crate) fn guard_observation_dependencies(
                 .is_some_and(crate::graph_runtime::model::is_benchmark_indicator_id);
             // All current non-self targets and benchmark sources are index
             // families. Their anchor policy remains an explicit user decision.
-            let indicator_id = node
-                .data
-                .get("indicator_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let output = node
-                .data
-                .get("output")
-                .and_then(Value::as_str)
-                .unwrap_or("value");
-            let params = node
-                .data
-                .get("params")
-                .and_then(Value::as_object)
-                .map(|params| {
-                    params
-                        .iter()
-                        .map(|(name, value)| {
-                            (name.clone(), resolve_param_value(value, &plan.params))
-                        })
-                        .collect::<BTreeMap<_, _>>()
-                })
-                .unwrap_or_default();
             let requirement = crate::c1_preparation::preparation::node_requirement(node, plan, 0);
             let requirement_available = requirement.as_ref().is_ok_and(|requirement| {
                 !requirement.window_authority
