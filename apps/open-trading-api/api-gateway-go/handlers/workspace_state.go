@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/credentialstatus"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -29,10 +30,7 @@ type workspaceStoredStrategy struct {
 	State     json.RawMessage `json:"state"`
 }
 
-type workspaceStoredStock struct {
-	Code string `json:"code"`
-	Name string `json:"name"`
-}
+type workspaceStoredStock = credentialstatus.WorkspaceStoredStock
 
 type workspaceStrategyFile struct {
 	User       string                    `json:"user"`
@@ -320,30 +318,7 @@ func normalizeWorkspaceStrategies(strategies []workspaceStoredStrategy) []worksp
 	return out
 }
 
-func normalizeWorkspaceStocks(entries []workspaceStoredStock) []workspaceStoredStock {
-	if len(entries) == 0 {
-		return []workspaceStoredStock{}
-	}
-	out := make([]workspaceStoredStock, 0, len(entries))
-	indexByCode := make(map[string]int, len(entries))
-	for _, item := range entries {
-		item.Code = strings.TrimSpace(item.Code)
-		item.Name = strings.TrimSpace(item.Name)
-		if item.Code == "" {
-			continue
-		}
-		key := strings.ToUpper(item.Code)
-		if idx, ok := indexByCode[key]; ok {
-			if out[idx].Name == "" && item.Name != "" {
-				out[idx].Name = item.Name
-			}
-			continue
-		}
-		indexByCode[key] = len(out)
-		out = append(out, item)
-	}
-	return out
-}
+var normalizeWorkspaceStocks = credentialstatus.NormalizeWorkspaceStocks
 
 func loadWorkspaceJSONFile[T any](path string, emptyDefault T, normalize func(*T)) (T, error) {
 	raw, err := os.ReadFile(path)

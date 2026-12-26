@@ -86,9 +86,9 @@ func TestLIVE5HistoryLatencyWithFixedPageCounts(t *testing.T) {
 			wg.Wait()
 			wall := time.Since(start)
 			var admitted time.Duration
-			for key, metric := range c.metrics.durations {
-				if key.origin == "history_cache" && (key.trID == "FHKST03010100" || key.trID == "FHKST03010230") {
-					admitted += time.Duration(metric.sum * float64(time.Second))
+			for key, metric := range c.metrics.core.Durations {
+				if key.Origin == "history_cache" && (key.TRID == "FHKST03010100" || key.TRID == "FHKST03010230") {
+					admitted += time.Duration(metric.Sum * float64(time.Second))
 				}
 			}
 			t.Logf("LIVE5 daily_calls=%d total_calls=%d fixed_response_ms=50 pacing_ms=200 wall_ms=%d daily_ms=%d response_sum_ms=%d pacing_plus_transport_sum_ms=%d lease_plus_preparation_sum_ms=%d completions=%v", dailyCalls, len(sends), wall.Milliseconds(), elapsed[0].Milliseconds(), responseTime.Milliseconds(), (admitted - responseTime).Milliseconds(), (callElapsed - admitted).Milliseconds(), elapsed)

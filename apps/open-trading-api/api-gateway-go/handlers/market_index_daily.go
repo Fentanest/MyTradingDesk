@@ -7,22 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fentanest/mytradingdesk/pkg/svckit/symnorm"
 	"github.com/gofiber/fiber/v2"
 )
 
 // lsUpcodeForKISIndexCode: KIS 지수코드 → LS 업종코드 (core-engine
 // ls_upcode_for_kis_index_code와 동일 매핑). 매핑 없으면 "" → unavailable.
-func lsUpcodeForKISIndexCode(code string) string {
-	switch strings.TrimSpace(code) {
-	case "0001":
-		return "001"
-	case "1001":
-		return "301"
-	case "2001":
-		return "101"
-	}
-	return ""
-}
+var lsUpcodeForKISIndexCode = symnorm.LSUpcodeForKISIndexCode
 
 // Official sheet: 국내주식업종기간별시세(일_주_월_년), rows 30 and 34: U, D/W/M/Y.
 func marketIndexDailyChart(d *Deps) fiber.Handler {
