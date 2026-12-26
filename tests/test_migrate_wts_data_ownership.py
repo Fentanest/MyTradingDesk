@@ -45,3 +45,82 @@ def test_manifest_rejects_external_excluded_and_protected_entries(tmp_path):
  for row in rows:
   manifest.write_text(json.dumps([row]))
   assert run(root,'--rollback',str(manifest),'--dry-run').returncode==2
+
+
+def test_default_root_resolves_repo_root_from_different_cwd(tmp_path):
+ fake_repo = tmp_path / 'fake-repo'
+ fake_script = fake_repo / 'scripts/migrate-wts-data-ownership.sh'
+ fake_script.parent.mkdir(parents=True)
+ fake_script.write_bytes(SCRIPT.read_bytes())
+ fake_script.chmod(0o755)
+ target = fake_repo / 'data/api-gateway/item'
+ target.parent.mkdir(parents=True)
+ target.write_text('x')
+ other_cwd = tmp_path / 'other'
+ other_cwd.mkdir()
+ (other_cwd / '.env').write_text('SHARED_DATA_DIR=.\n')
+ env = {
+  **os.environ,
+  'MIGRATE_CHOWN': '/bin/true',
+  'MIGRATE_LSTAT_MAP': json.dumps({str(target): {'uid': 0, 'gid': 0}}),
+ }
+ for cwd in (fake_repo, other_cwd):
+  proc = subprocess.run(
+   [str(fake_script), '--dry-run'],
+   cwd=str(cwd),
+   env=env,
+   text=True,
+   capture_output=True,
+  )
+  assert proc.returncode == 0, proc.stderr
+  assert 'would_change=1' in proc.stdout
+
+
+def test_env_empty_values_inline_comments_and_ls_coordinator_secrets_override(tmp_path):
+ root = tmp_path
+ custom_gw = root / 'data/custom-gw/item'
+ custom_gw.parent.mkdir(parents=True)
+ custom_gw.write_text('gw')
+ custom_ctx = root / 'data/custom-ctx/item'
+ custom_ctx.parent.mkdir(parents=True)
+ custom_ctx.write_text('ctx')
+ custom_ls_norm = root / 'data/custom-ls-secrets/normal.key'
+ custom_ls_prot = root / 'data/custom-ls-secrets/protected.key'
+ custom_ls_norm.parent.mkdir(parents=True)
+ custom_ls_norm.write_text('norm')
+ custom_ls_prot.write_text('prot')
+ (root / '.env').write_text(
+  '# SHARED_DATA_DIR=.\n'
+  'SHARED_DATA_DIR=\n'
+  'OPERATIONS_DATA_DIR=   # empty with comment\n'
+  'API_GATEWAY_DATA_DIR=data/custom-gw # inline comment\n'
+  'CONTEXT_SERVICE_DATA_DIR="data/custom-ctx" # quoted inline comment\n'
+  'LS_COORDINATOR_SECRETS_DIR=data/custom-ls-secrets # override\n'
+ )
+ env = {
+  'MIGRATE_CHOWN': '/bin/true',
+  'MIGRATE_LSTAT_MAP': json.dumps({
+   str(custom_gw): {'uid': 0, 'gid': 0},
+   str(custom_ctx): {'uid': 0, 'gid': 0},
+   str(custom_ls_norm): {'uid': 0, 'gid': 0},
+   str(custom_ls_prot): {'uid': 1000, 'gid': 65532},
+  }),
+ }
+ res = run(root, '--dry-run', env=env)
+ assert res.returncode == 0, res.stderr
+ assert 'protected_65532_skipped=1' in res.stdout
+ assert 'would_change=3' in res.stdout
+
+
+def test_env_dot_and_rollback_root_are_rejected(tmp_path):
+ root = tmp_path
+ (root / '.env').write_text('SHARED_DATA_DIR=.\n')
+ res = run(root, '--dry-run')
+ assert res.returncode == 1
+ assert 'escapes root' in res.stderr
+ (root / '.env').unlink()
+ manifest = root / 'root-rollback.json'
+ manifest.write_text(json.dumps([{'path': str(root), 'uid': 0, 'gid': 0}]))
+ rb = run(root, '--rollback', str(manifest), '--dry-run')
+ assert rb.returncode == 2
+ assert 'unsafe rollback manifest entry' in rb.stderr

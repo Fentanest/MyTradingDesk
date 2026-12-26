@@ -218,6 +218,7 @@ done
 
 python_tests=(
   "${ROOT}/scripts/tests/test_check_public_push.py"
+  "${ROOT}/scripts/tests/test_mtd_common.py"
   "${ROOT}/scripts/tests/test_n14_r13_replay.py"
 )
 for python_test in "${python_tests[@]}"; do
