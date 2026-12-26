@@ -312,21 +312,27 @@ func (store *Store) SavePatchPinned(accountRef, broker, rowID string, patch map[
 	return overlay, nil
 }
 
-func (store *Store) RestoreRow(accountRef, broker, rowID string) (Overlay, error) {
-	if store.admission != nil {
-		var overlay Overlay
-		payload, err := json.Marshal(generationMutation{Action: "restore_row", Broker: broker, RowID: rowID})
-		if err != nil {
-			return Overlay{}, err
-		}
-		err = store.admission.AdmitGenerationMutation(store.generationID, "pricing.settings", accountRef, payload, func() error {
-			var err error
-			overlay, err = store.RestoreRowPinned(accountRef, broker, rowID)
-			return err
-		})
-		return overlay, err
+func (store *Store) admitOverlayMutation(accountRef string, mutation generationMutation, apply func() (Overlay, error)) (Overlay, error) {
+	if store.admission == nil {
+		return apply()
 	}
-	return store.RestoreRowPinned(accountRef, broker, rowID)
+	var overlay Overlay
+	payload, err := json.Marshal(mutation)
+	if err != nil {
+		return Overlay{}, err
+	}
+	err = store.admission.AdmitGenerationMutation(store.generationID, "pricing.settings", accountRef, payload, func() error {
+		var applyErr error
+		overlay, applyErr = apply()
+		return applyErr
+	})
+	return overlay, err
+}
+
+func (store *Store) RestoreRow(accountRef, broker, rowID string) (Overlay, error) {
+	return store.admitOverlayMutation(accountRef, generationMutation{Action: "restore_row", Broker: broker, RowID: rowID}, func() (Overlay, error) {
+		return store.RestoreRowPinned(accountRef, broker, rowID)
+	})
 }
 
 func (store *Store) RestoreRowPinned(accountRef, broker, rowID string) (Overlay, error) {
@@ -356,20 +362,9 @@ func (store *Store) RestoreRowPinned(accountRef, broker, rowID string) (Overlay,
 }
 
 func (store *Store) RestoreAll(accountRef, broker string) (Overlay, error) {
-	if store.admission != nil {
-		var overlay Overlay
-		payload, err := json.Marshal(generationMutation{Action: "restore_all", Broker: broker})
-		if err != nil {
-			return Overlay{}, err
-		}
-		err = store.admission.AdmitGenerationMutation(store.generationID, "pricing.settings", accountRef, payload, func() error {
-			var err error
-			overlay, err = store.RestoreAllPinned(accountRef, broker)
-			return err
-		})
-		return overlay, err
-	}
-	return store.RestoreAllPinned(accountRef, broker)
+	return store.admitOverlayMutation(accountRef, generationMutation{Action: "restore_all", Broker: broker}, func() (Overlay, error) {
+		return store.RestoreAllPinned(accountRef, broker)
+	})
 }
 
 func (store *Store) RestoreAllPinned(accountRef, broker string) (Overlay, error) {
@@ -390,20 +385,9 @@ func (store *Store) RestoreAllPinned(accountRef, broker string) (Overlay, error)
 }
 
 func (store *Store) SaveProfile(accountRef, broker string, profile PricingProfile) (Overlay, error) {
-	if store.admission != nil {
-		var overlay Overlay
-		payload, err := json.Marshal(generationMutation{Action: "save_profile", Broker: broker, Profile: &profile})
-		if err != nil {
-			return Overlay{}, err
-		}
-		err = store.admission.AdmitGenerationMutation(store.generationID, "pricing.settings", accountRef, payload, func() error {
-			var err error
-			overlay, err = store.SaveProfilePinned(accountRef, broker, profile)
-			return err
-		})
-		return overlay, err
-	}
-	return store.SaveProfilePinned(accountRef, broker, profile)
+	return store.admitOverlayMutation(accountRef, generationMutation{Action: "save_profile", Broker: broker, Profile: &profile}, func() (Overlay, error) {
+		return store.SaveProfilePinned(accountRef, broker, profile)
+	})
 }
 
 // ApplyGenerationMutation replays one pricing operation using the ref selected

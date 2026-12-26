@@ -521,32 +521,30 @@ func (r *AccountRefRotation) AppendMutation(oldRef, newRef string, payload json.
 	return record.LSN, r.persistState()
 }
 
-func (r *AccountRefRotation) ReplayCandidate(apply RotationApply) error {
+func (r *AccountRefRotation) replaySide(isCandidate bool, apply RotationApply) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	last, err := r.replayFrom(r.state.Candidate.AppliedLSN, true, apply)
+	target := &r.state.Old.AppliedLSN
+	if isCandidate {
+		target = &r.state.Candidate.AppliedLSN
+	}
+	last, err := r.replayFrom(*target, isCandidate, apply)
 	if err != nil {
 		return err
 	}
-	r.state.Candidate.AppliedLSN = last
+	*target = last
 	if last > r.state.NextLSN {
 		r.state.NextLSN = last
 	}
 	return r.persistState()
 }
 
+func (r *AccountRefRotation) ReplayCandidate(apply RotationApply) error {
+	return r.replaySide(true, apply)
+}
+
 func (r *AccountRefRotation) ReplayOld(apply RotationApply) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	last, err := r.replayFrom(r.state.Old.AppliedLSN, false, apply)
-	if err != nil {
-		return err
-	}
-	r.state.Old.AppliedLSN = last
-	if last > r.state.NextLSN {
-		r.state.NextLSN = last
-	}
-	return r.persistState()
+	return r.replaySide(false, apply)
 }
 
 func (r *AccountRefRotation) Advance() error {

@@ -216,12 +216,7 @@ func indexRootQuoteToKISOutput(payload map[string]any, expectedUpcode string, no
 }
 
 func indexRootQuoteUnavailable(c *fiber.Ctx, reason string) error {
-	return writeJSONStatus(c, fiber.StatusServiceUnavailable, fiber.Map{
-		"rt_cd": "1", "msg_cd": "LS_UNAVAILABLE", "msg1": reason,
-		"source": "kis-FHPUP02100000", "output": []any{}, "live_quote": nil,
-		"unavailable": true, "unavailable_reason": reason,
-		"freshness": "unavailable", "stale_reason": reason,
-	})
+	return writeLSIndexUnavailable(c, "kis-FHPUP02100000", reason, fiber.Map{"output": []any{}, "live_quote": nil, "freshness": "unavailable", "stale_reason": reason})
 }
 
 // indexMinuteCandlesToKISOutput converts the bounded history-cache window into

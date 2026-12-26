@@ -206,20 +206,8 @@ func (c *wtsSnapshotCache) validAt(now time.Time) bool {
 }
 
 func (s *WTSCalendar) sessionSnapshot() (LiveCalendarReader, error) {
-	if s.collecting.Load() {
-		// A receive is replacing the publication. Serve the last confirmed
-		// generation without touching the files it is about to rewrite.
-		cache, _ := s.cachedSnapshot()
-		if !cache.validAt(time.Now()) {
-			return nil, fmt.Errorf("wts_calendar_refreshing")
-		}
-		return cache.snapshot, nil
-	}
-	cache, err := s.snapshotAt(time.Now())
-	if err != nil {
-		return nil, err
-	}
-	return cache.snapshot, nil
+	reader, _, err := s.readinessSnapshot()
+	return reader, err
 }
 
 // Readiness needs the import flag from the same validated generation as its

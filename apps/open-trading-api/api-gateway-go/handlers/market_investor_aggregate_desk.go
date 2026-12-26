@@ -461,22 +461,30 @@ func fetchCachedInvestorAggregateKIS(
 	}
 }
 
-func fetchInvestorAggregate0440Rows(
+func fetchInvestorAggregateRows(
 	d *Deps,
 	ctx context.Context,
 	scope string,
 	metric string,
 	direction string,
+	etc string,
+	build func([]any) []fiber.Map,
 ) ([]fiber.Map, bool, string, error) {
 	payload, stale, staleReason, err := fetchCachedInvestorAggregateKIS(
 		d,
 		ctx,
-		investorAggregateKISQuery(scope, metric, direction, "0"),
+		investorAggregateKISQuery(scope, metric, direction, etc),
 	)
 	if err != nil {
 		return nil, false, "", err
 	}
-	return buildInvestorAggregate0440Rows(asArray(payload["output"]), metric), stale, staleReason, nil
+	return build(asArray(payload["output"])), stale, staleReason, nil
+}
+
+func fetchInvestorAggregate0440Rows(d *Deps, ctx context.Context, scope, metric, direction string) ([]fiber.Map, bool, string, error) {
+	return fetchInvestorAggregateRows(d, ctx, scope, metric, direction, "0", func(items []any) []fiber.Map {
+		return buildInvestorAggregate0440Rows(items, metric)
+	})
 }
 
 func buildInvestorAggregate0440Rows(items []any, metric string) []fiber.Map {
@@ -534,22 +542,8 @@ func buildInvestorAggregate0440Rows(items []any, metric string) []fiber.Map {
 
 // fetchInvestorAggregate0441Rows — 기관계(ETC=2) 순위. 화면의 수량/금액 전환을
 // 그대로 따른다(FID_DIV_CLS_CODE). 금액 기준이면 순위·값 모두 순매수 대금이다.
-func fetchInvestorAggregate0441Rows(
-	d *Deps,
-	ctx context.Context,
-	scope string,
-	metric string,
-	direction string,
-) ([]fiber.Map, bool, string, error) {
-	payload, stale, staleReason, err := fetchCachedInvestorAggregateKIS(
-		d,
-		ctx,
-		investorAggregateKISQuery(scope, metric, direction, "2"),
-	)
-	if err != nil {
-		return nil, false, "", err
-	}
-	return buildInvestorAggregate0441Rows(asArray(payload["output"])), stale, staleReason, nil
+func fetchInvestorAggregate0441Rows(d *Deps, ctx context.Context, scope, metric, direction string) ([]fiber.Map, bool, string, error) {
+	return fetchInvestorAggregateRows(d, ctx, scope, metric, direction, "2", buildInvestorAggregate0441Rows)
 }
 
 // buildInvestorAggregate0441Rows — net_qty(주)와 net_amount(원, 공식 백만원 ×1e6)를

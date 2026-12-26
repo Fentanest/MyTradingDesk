@@ -19,6 +19,26 @@ import (
 
 const generationManifestFilename = "account-ref-generation-manifest.json"
 
+// GenerationMutationAdmitter is the minimal admission seam needed by
+// AdmitJSONBundleMutation so both portfolio stores and handler-level stores
+// can share it without adding extra interface methods.
+type GenerationMutationAdmitter interface {
+	AdmitGenerationMutation(generationID, surface, oldRef string, payload json.RawMessage, fn func() error) error
+}
+
+// AdmitJSONBundleMutation marshals value and routes the write through admission
+// when present, preserving direct execution when admission is nil.
+func AdmitJSONBundleMutation(admission GenerationMutationAdmitter, generationID, surface, oldRef string, value any, apply func() error) error {
+	if admission == nil {
+		return apply()
+	}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return admission.AdmitGenerationMutation(generationID, surface, oldRef, payload, apply)
+}
+
 // GenerationAdmission is implemented by the handler-level bundle manager.
 // Store code depends only on this narrow interface, keeping packages acyclic.
 type GenerationAdmission interface {
@@ -482,11 +502,7 @@ func writeExactFile(path string, raw []byte, mode os.FileMode) error {
 }
 
 func writeIndentedJSON(path string, value any, mode os.FileMode) error {
-	raw, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeExactFile(path, append(raw, '\n'), mode)
+	return atomicfile.WriteJSONIndent(path, value, true, atomicfile.ExactFileOptions(mode, ".generation-*.tmp"))
 }
 
 func digestBytes(raw []byte) string {

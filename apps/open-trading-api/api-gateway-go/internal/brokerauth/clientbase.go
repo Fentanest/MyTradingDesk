@@ -77,3 +77,25 @@ func (b *ClientBase) TokenFor(ctx context.Context, profile, broker string, ready
 	defer b.TokenMu.Unlock()
 	return issueLocked(ctx, profile)
 }
+
+// ReconnectClient is the nil-safe entry point for broker clients that embed ClientBase.
+func ReconnectClient[C any](c *C, ctx context.Context, profile, broker string, parts func(*C) (*ClientBase, bool, func(context.Context, string) (string, error))) error {
+	if c == nil {
+		return fmt.Errorf("config not loaded")
+	}
+	b, ready, issue := parts(c)
+	return b.Reconnect(ctx, profile, broker, ready, issue)
+}
+
+// TokenForClient is the nil-safe entry point for broker clients that embed
+// ClientBase, preserving the paper-profile error even on a nil client.
+func TokenForClient[C any](c *C, ctx context.Context, profile, broker string, parts func(*C) (*ClientBase, bool, func(context.Context, string) (string, error))) (string, error) {
+	if c == nil {
+		if profilex.Normalize(profile) == "" {
+			return "", fmt.Errorf("%s paper profile is disabled; only prod is accepted", broker)
+		}
+		return "", fmt.Errorf("config not loaded")
+	}
+	b, ready, issue := parts(c)
+	return b.TokenFor(ctx, profile, broker, ready, issue)
+}

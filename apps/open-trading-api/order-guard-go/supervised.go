@@ -183,31 +183,24 @@ func (i *Issuer) check(q Claim) (*grant, error) {
 	}
 	return g, nil
 }
-func (i *Issuer) Arm(q Claim) error {
+func (i *Issuer) transitionGrant(q Claim, allowed func(*grant) bool, errMsg string, apply func(*grant)) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	g, e := i.check(q)
 	if e != nil {
 		return e
 	}
-	if g.armed || g.consumed {
-		return errors.New("n18_grant_already_armed")
+	if !allowed(g) {
+		return errors.New(errMsg)
 	}
-	g.armed = true
+	apply(g)
 	return nil
 }
+func (i *Issuer) Arm(q Claim) error {
+	return i.transitionGrant(q, func(g *grant) bool { return !g.armed && !g.consumed }, "n18_grant_already_armed", func(g *grant) { g.armed = true })
+}
 func (i *Issuer) Consume(q Claim) error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	g, e := i.check(q)
-	if e != nil {
-		return e
-	}
-	if !g.armed || g.consumed {
-		return errors.New("n18_grant_consumed_or_unapproved")
-	}
-	g.consumed = true
-	return nil
+	return i.transitionGrant(q, func(g *grant) bool { return g.armed && !g.consumed }, "n18_grant_consumed_or_unapproved", func(g *grant) { g.consumed = true })
 }
 func (i *Issuer) Halt()        { i.mu.Lock(); defer i.mu.Unlock(); i.halted = true }
 func ClaimFor(c Command) Claim { return Claim{c.ID, c.Digest(), c.IssuerBoot, c.Egress, c.EgressBoot} }

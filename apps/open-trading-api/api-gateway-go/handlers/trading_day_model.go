@@ -86,31 +86,29 @@ func latestKROpenDayBefore(days wtsCalendarSnapshot, today string) (string, bool
 	return "", false
 }
 
+func krCalendarDayAdmitted(entry marketCalendarLedgerEntry, confirmed, rule string) bool {
+	switch entry.State {
+	case confirmed:
+		return !officialTagged(entry) || officialAdmitted(entry)
+	case rule:
+		return officialAdmitted(entry) || mcalAdmitted(entry)
+	}
+	return false
+}
+
 // krCalendarDayOpen mirrors the admission rules already used by
 // previousKRXTradingDayKST and ProjectMarketSession: an official-tagged entry
 // that is not admitted is not a fact, and a rule-projected open day counts only
 // with official or imported-calendar admission.
 func krCalendarDayOpen(entry marketCalendarLedgerEntry) bool {
-	switch entry.State {
-	case calendarConfirmedOpen:
-		return !officialTagged(entry) || officialAdmitted(entry)
-	case calendarRuleOpen:
-		return officialAdmitted(entry) || mcalAdmitted(entry)
-	}
-	return false
+	return krCalendarDayAdmitted(entry, calendarConfirmedOpen, calendarRuleOpen)
 }
 
 // krCalendarDayClosed mirrors the open-side admission rules: an official-tagged
 // holiday that is not admitted is not a fact, and a rule-projected closed day
 // counts only with official or imported-calendar admission.
 func krCalendarDayClosed(entry marketCalendarLedgerEntry) bool {
-	switch entry.State {
-	case calendarConfirmedClosed:
-		return !officialTagged(entry) || officialAdmitted(entry)
-	case calendarRuleClosed:
-		return officialAdmitted(entry) || mcalAdmitted(entry)
-	}
-	return false
+	return krCalendarDayAdmitted(entry, calendarConfirmedClosed, calendarRuleClosed)
 }
 
 func krISODay(date string) string {

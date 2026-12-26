@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fentanest/mytradingdesk/pkg/svckit/hashutil"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
@@ -70,11 +69,7 @@ type sessionDeclaration struct {
 }
 
 func calendarProjectionDigest(value any) string {
-	digest, err := hashutil.SHA256JSON(value)
-	if err != nil {
-		return ""
-	}
-	return digest
+	return sha256JSONOrEmpty(value)
 }
 func confirmationScopeAt(now time.Time, zone *time.Location, boundary int) string {
 	n := now.In(zone)

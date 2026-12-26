@@ -63,24 +63,26 @@ func marketCacheKey(parts ...string) string {
 	return strings.Join(parts, "|")
 }
 
-func loadFreshMarketCache(key string) (marketCacheEntry, bool) {
+func loadMarketCache(key string, allowStale bool) (marketCacheEntry, bool) {
 	marketDataCache.mu.RLock()
 	defer marketDataCache.mu.RUnlock()
 	entry, ok := marketDataCache.items[key]
-	if !ok || time.Now().After(entry.expiresAt) {
+	deadline := entry.expiresAt
+	if allowStale {
+		deadline = entry.staleUntil
+	}
+	if !ok || time.Now().After(deadline) {
 		return marketCacheEntry{}, false
 	}
 	return entry, true
 }
 
+func loadFreshMarketCache(key string) (marketCacheEntry, bool) {
+	return loadMarketCache(key, false)
+}
+
 func loadStaleMarketCache(key string) (marketCacheEntry, bool) {
-	marketDataCache.mu.RLock()
-	defer marketDataCache.mu.RUnlock()
-	entry, ok := marketDataCache.items[key]
-	if !ok || time.Now().After(entry.staleUntil) {
-		return marketCacheEntry{}, false
-	}
-	return entry, true
+	return loadMarketCache(key, true)
 }
 
 // loadLastObservedMarketCache returns the last stored observation even after its

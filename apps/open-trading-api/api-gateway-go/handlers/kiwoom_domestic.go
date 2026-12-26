@@ -697,24 +697,23 @@ func mapFirstString(raw map[string]any, keys ...string) string {
 	return ""
 }
 
-// mapFirstOptionalInt / mapFirstOptionalFloat read the first non-blank alias.
-// Missing, blank or non-numeric values stay nil; they are never confirmed as 0.
-func mapFirstOptionalInt(raw map[string]any, keys ...string) any {
+func mapFirstOptional(raw map[string]any, parse func(any) any, keys ...string) any {
 	for _, key := range keys {
 		if value, ok := raw[key]; ok && convutil.LooseString(value) != "" {
-			return parseIntOptional(value)
+			return parse(value)
 		}
 	}
 	return nil
 }
 
+// mapFirstOptionalInt / mapFirstOptionalFloat read the first non-blank alias.
+// Missing, blank or non-numeric values stay nil; they are never confirmed as 0.
+func mapFirstOptionalInt(raw map[string]any, keys ...string) any {
+	return mapFirstOptional(raw, parseIntOptional, keys...)
+}
+
 func mapFirstOptionalFloat(raw map[string]any, keys ...string) any {
-	for _, key := range keys {
-		if value, ok := raw[key]; ok && convutil.LooseString(value) != "" {
-			return parseFloat64Optional(value)
-		}
-	}
-	return nil
+	return mapFirstOptional(raw, parseFloat64Optional, keys...)
 }
 
 // mapFirstRequiredInt reads one required aliases group.

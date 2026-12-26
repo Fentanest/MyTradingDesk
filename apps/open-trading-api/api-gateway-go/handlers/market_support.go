@@ -95,11 +95,15 @@ func normalizeStockCode(code string) string {
 // parseInt64Optional — 결측(누락·빈 문자열·숫자 아님)은 nil 로 돌려 0 과 구분한다.
 // 기존 parseInt64Loose(결측=0)는 다른 소비자가 쓰므로 그대로 둔다.
 func parseInt64Optional(value any) any {
-	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
+	return parseNumericOptional(value, func(text string) (int64, error) { return strconv.ParseInt(text, 10, 64) })
+}
+
+func parseNumericOptional[T any](value any, parse func(string) (T, error)) any {
+	text := strings.ReplaceAll(convutil.StringValue(value), ",", "")
 	if text == "" {
 		return nil
 	}
-	parsed, err := strconv.ParseInt(text, 10, 64)
+	parsed, err := parse(text)
 	if err != nil {
 		return nil
 	}
@@ -117,12 +121,8 @@ func parseMillionKRWOptional(value any) any {
 
 // parseFloat64Optional — 결측·빈 문자열·숫자 아님·NaN/Inf 는 nil. 화면·거래 입력 DTO 용.
 func parseFloat64Optional(value any) any {
-	text := strings.TrimSpace(strings.ReplaceAll(asString(value), ",", ""))
-	if text == "" {
-		return nil
-	}
-	parsed, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+	parsed, ok := parseNumericOptional(value, func(text string) (float64, error) { return strconv.ParseFloat(text, 64) }).(float64)
+	if !ok || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
 		return nil
 	}
 	return parsed

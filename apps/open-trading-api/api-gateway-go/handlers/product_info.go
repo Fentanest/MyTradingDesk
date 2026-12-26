@@ -603,17 +603,20 @@ func addDeskFact(info *DeskProductInfoResponse, key, label, value, unit string) 
 	info.Facts = append(info.Facts, DeskProductFact{Key: key, Label: label, Value: trimmed, Status: "available"})
 }
 
-func formatDeskDate(value string) string {
+func isASCIIDigits(s string, expectedLen int) bool {
+	return len(s) == expectedLen && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) == -1
+}
+
+func formatDeskDigits(value string, expectedLen int, render func(string) string) string {
 	trimmed := strings.TrimSpace(value)
-	if len(trimmed) != 8 {
+	if !isASCIIDigits(trimmed, expectedLen) {
 		return trimmed
 	}
-	for _, character := range trimmed {
-		if character < '0' || character > '9' {
-			return trimmed
-		}
-	}
-	return trimmed[:4] + "-" + trimmed[4:6] + "-" + trimmed[6:]
+	return render(trimmed)
+}
+
+func formatDeskDate(value string) string {
+	return formatDeskDigits(value, 8, func(s string) string { return s[:4] + "-" + s[4:6] + "-" + s[6:] })
 }
 
 func deskComponentsFromPayload(productType string, envelope ProductMarketDataEnvelope, err error) DeskProductComponents {
@@ -1598,16 +1601,7 @@ func validOverseasFutureSymbol(symbol string) bool {
 
 // formatDeskClock turns an LS HHMMSS time into HH:MM; other shapes pass through.
 func formatDeskClock(value string) string {
-	v := strings.TrimSpace(value)
-	if len(v) != 6 {
-		return v
-	}
-	for _, ch := range v {
-		if ch < '0' || ch > '9' {
-			return v
-		}
-	}
-	return v[:2] + ":" + v[2:4]
+	return formatDeskDigits(value, 6, func(s string) string { return s[:2] + ":" + s[2:4] })
 }
 
 func formatDeskClockRange(start, end string) string {

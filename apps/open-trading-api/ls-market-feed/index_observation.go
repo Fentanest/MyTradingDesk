@@ -300,12 +300,7 @@ func loadIndexObservationProcessBoundary(path string) (*indexObservationProcessB
 }
 
 func storeIndexObservationProcessBoundary(path string, boundary indexObservationProcessBoundary) error {
-	raw, err := json.Marshal(boundary)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	return atomicfile.WriteFile(path, raw, atomicfile.Options{
+	return atomicfile.WriteJSONIndent(path, boundary, true, atomicfile.Options{
 		Mode:        0o600,
 		TempPattern: ".index-observation-process-*",
 	})
@@ -1442,22 +1437,21 @@ func (c *indexObservationCollector) nextUnansweredUpcodeLocked(generation uint64
 	return best
 }
 
-func appendBoundedTick(items []indexObservationTick, value indexObservationTick) []indexObservationTick {
+func appendBounded[T any](items []T, value T, limit int) []T {
 	items = append(items, value)
-	if len(items) > indexObservationRecentRecordLimit {
-		copy(items, items[len(items)-indexObservationRecentRecordLimit:])
-		items = items[:indexObservationRecentRecordLimit]
+	if len(items) > limit {
+		copy(items, items[len(items)-limit:])
+		items = items[:limit]
 	}
 	return items
 }
 
+func appendBoundedTick(items []indexObservationTick, value indexObservationTick) []indexObservationTick {
+	return appendBounded(items, value, indexObservationRecentRecordLimit)
+}
+
 func appendBoundedGap(items []indexObservationGap, value indexObservationGap) []indexObservationGap {
-	items = append(items, value)
-	if len(items) > indexObservationRecentGapLimit {
-		copy(items, items[len(items)-indexObservationRecentGapLimit:])
-		items = items[:indexObservationRecentGapLimit]
-	}
-	return items
+	return appendBounded(items, value, indexObservationRecentGapLimit)
 }
 
 func (c *indexObservationCollector) appendGapLocked(value indexObservationGap) {

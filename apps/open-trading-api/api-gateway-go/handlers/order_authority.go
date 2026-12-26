@@ -458,6 +458,10 @@ func domesticReservationGuard(d *Deps) fiber.Handler {
 }
 
 func orderContentHash(value any) string {
+	return sha256JSONOrEmpty(value)
+}
+
+func sha256JSONOrEmpty(value any) string {
 	digest, err := hashutil.SHA256JSON(value)
 	if err != nil {
 		return ""

@@ -345,38 +345,42 @@ func normalizeWorkspaceStocks(entries []workspaceStoredStock) []workspaceStoredS
 	return out
 }
 
-func loadWorkspaceStrategyFile(path string) (workspaceStrategyFile, error) {
+func loadWorkspaceJSONFile[T any](path string, emptyDefault T, normalize func(*T)) (T, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return workspaceStrategyFile{Strategies: []workspaceStoredStrategy{}}, nil
+			return emptyDefault, nil
 		}
-		return workspaceStrategyFile{}, err
+		var zero T
+		return zero, err
 	}
-	var file workspaceStrategyFile
+	var file T
 	if err := json.Unmarshal(raw, &file); err != nil {
-		return workspaceStrategyFile{}, err
+		var zero T
+		return zero, err
 	}
-	if file.Strategies == nil {
-		file.Strategies = []workspaceStoredStrategy{}
+	if normalize != nil {
+		normalize(&file)
 	}
 	return file, nil
 }
 
-func loadWorkspaceStockFile(path string) (workspaceStockFile, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return workspaceStockFile{Entries: []workspaceStoredStock{}}, nil
-		}
-		return workspaceStockFile{}, err
+func ensureNonNilStrategies(file *workspaceStrategyFile) {
+	if file.Strategies == nil {
+		file.Strategies = []workspaceStoredStrategy{}
 	}
-	var file workspaceStockFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return workspaceStockFile{}, err
-	}
+}
+
+func normalizeWorkspaceStockFile(file *workspaceStockFile) {
 	file.Entries = normalizeWorkspaceStocks(file.Entries)
-	return file, nil
+}
+
+func loadWorkspaceStrategyFile(path string) (workspaceStrategyFile, error) {
+	return loadWorkspaceJSONFile(path, workspaceStrategyFile{Strategies: []workspaceStoredStrategy{}}, ensureNonNilStrategies)
+}
+
+func loadWorkspaceStockFile(path string) (workspaceStockFile, error) {
+	return loadWorkspaceJSONFile(path, workspaceStockFile{Entries: []workspaceStoredStock{}}, normalizeWorkspaceStockFile)
 }
 
 func saveWorkspaceJSONFile(path string, file any) error {

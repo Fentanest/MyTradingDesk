@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,21 +137,8 @@ func (c *Client) CallWithHeaders(
 // CallWithHeadersLimit is reserved for exact internal ingestion contracts whose
 // durable state machine owns the retry budget. It cannot widen the existing origin
 // allowlist and clamps attempts to the client's established maximum.
-func (c *Client) CallWithHeadersLimit(
-	ctx context.Context,
-	user, mode, method, path, trID string,
-	query map[string]string,
-	body any,
-	extraHeaders map[string]string,
-	maxAttempts int,
-) ([]byte, http.Header, error) {
-	if maxAttempts < 1 {
-		maxAttempts = 1
-	}
-	if maxAttempts > 4 {
-		maxAttempts = 4
-	}
-	return c.callWithHeadersLimit(ctx, user, mode, method, path, trID, query, body, extraHeaders, maxAttempts)
+func (c *Client) CallWithHeadersLimit(ctx context.Context, user, mode, method, path, trID string, query map[string]string, body any, extraHeaders map[string]string, maxAttempts int) ([]byte, http.Header, error) {
+	return c.CallWithHeadersLimitBeforeSend(ctx, user, mode, method, path, trID, query, body, extraHeaders, maxAttempts, nil)
 }
 
 // CallWithHeadersLimitBeforeSend is the narrow ingestion entrypoint for a
@@ -585,26 +573,15 @@ func allowedAutomaticMarketData(method, path, trID string) bool {
 // for page-entry balance refresh and the daily snapshot. Origin alone is not a
 // grant: method, path, and TR ID must match one of these four read-only tuples.
 // TTTC2101R is read only when CTRP6504R returned no USD row (TWR-T2).
+type kisEndpoint struct{ path, trID string }
+
 func allowedPortfolioRead(method, path, trID string) bool {
-	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {
-		return false
-	}
-	type tuple struct {
-		path string
-		trID string
-	}
-	allowed := [...]tuple{
+	return strings.ToUpper(strings.TrimSpace(method)) == http.MethodGet && slices.Contains([]kisEndpoint{
 		{"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R"},
 		{"/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R"},
 		{"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R"},
 		{"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R"},
-	}
-	for _, candidate := range allowed {
-		if path == candidate.path && trID == candidate.trID {
-			return true
-		}
-	}
-	return false
+	}, kisEndpoint{path, trID})
 }
 
 // Call invokes a KIS Open API REST endpoint.
