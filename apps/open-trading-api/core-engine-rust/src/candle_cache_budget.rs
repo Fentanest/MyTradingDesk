@@ -94,7 +94,7 @@ impl Default for BudgetState {
 }
 
 struct Resident {
-    _allocation: Arc<CandleAllocation>,
+    allocation: Arc<CandleAllocation>,
     last_access: u64,
     eviction_cleanup: Option<EvictionCleanup>,
 }
@@ -244,7 +244,7 @@ impl SharedCandleBudget {
         state.residents.insert(
             id,
             Resident {
-                _allocation: allocation.clone(),
+                allocation: allocation.clone(),
                 last_access,
                 eviction_cleanup: None,
             },
@@ -273,14 +273,13 @@ impl SharedCandleBudget {
         cleanup();
     }
 
-    #[cfg(test)]
     pub(crate) fn pin(&self, weak: &WeakCandles) -> Option<PinnedCandles> {
         let mut state = self.inner.state.lock().unwrap();
         state.clock = state.clock.saturating_add(1);
         let access = state.clock;
         let resident = state.residents.get_mut(&weak.id)?;
-        let allocation = weak._allocation.upgrade()?;
-        debug_assert!(Arc::ptr_eq(&resident._allocation, &allocation));
+        let allocation = weak.allocation.upgrade()?;
+        debug_assert!(Arc::ptr_eq(&resident.allocation, &allocation));
         resident.last_access = access;
         Some(PinnedCandles { allocation })
     }
@@ -290,13 +289,12 @@ impl SharedCandleBudget {
         drop(removed);
     }
 
-    #[cfg(test)]
     pub(crate) fn metrics(&self) -> CacheBudgetMetrics {
         let state = self.inner.state.lock().unwrap();
         let resident_bytes = state
             .residents
             .values()
-            .map(|resident| resident._allocation.charge_bytes)
+            .map(|resident| resident.allocation.charge_bytes)
             .sum::<usize>();
         CacheBudgetMetrics {
             charged_bytes: state.charged_bytes,
@@ -336,7 +334,7 @@ impl PinnedCandles {
     pub(crate) fn downgrade(&self) -> WeakCandles {
         WeakCandles {
             id: self.allocation.id,
-            _allocation: Arc::downgrade(&self.allocation),
+            allocation: Arc::downgrade(&self.allocation),
         }
     }
 }
@@ -352,7 +350,7 @@ impl Deref for PinnedCandles {
 #[derive(Clone)]
 pub(crate) struct WeakCandles {
     id: u64,
-    _allocation: Weak<CandleAllocation>,
+    allocation: Weak<CandleAllocation>,
 }
 
 impl WeakCandles {

@@ -11,16 +11,8 @@ use crate::graph_runtime::model::{
     RuntimeGraphPlan,
 };
 
+use super::observation_core::minute_tf_minutes;
 use super::requirements;
-
-fn minute_tf_minutes(timeframe: &str) -> Option<u64> {
-    let tf = normalize_series_timeframe(timeframe, "1d");
-    if !crate::indicator_context::is_intraday_timeframe(&tf) {
-        return None;
-    }
-    let n = tf[..tf.len() - 1].parse::<u64>().ok()?;
-    Some(if tf.ends_with('h') { n * 60 } else { n })
-}
 
 /// Warm-up of one indicator node. A chained indicator (`source` = another indicator's
 /// alias) starts at its parent's first finite bar, so its requirement is

@@ -1,6 +1,6 @@
 {
   "domain": "intraday-policy.v1",
-  "policy": "377493a579c4cee7d822cbc5a594b39464ab497cf0da6ea14b266e64391b1980",
+  "policy": "92ae99a7abe1106c17cda0cc9c7548a0e6fe88eafdcbcdf4acffd26836022b56",
   "inputs": [
     [
       "contracts/intraday-evidence-v1.schema.json",
@@ -28,7 +28,11 @@
     ],
     [
       "core-engine-rust/src/intraday_generation.rs",
-      "96d01a9968717fb96306ffcfaf02f2c19cc755fc84fb5e113be89d0b9b73eece"
+      "d6175ea473cbed58b30e55659fc5294b189c822ee4a8039db5037deacd1dc85b"
+    ],
+    [
+      "core-engine-rust/src/intraday_generation_core.rs",
+      "6c3b2308aecc4b0b66eeddb005981f2fb4216a63152210a52852bccde8731887"
     ],
     [
       "api-gateway-go/intraday/generation.go",
@@ -48,7 +52,7 @@
     ],
     [
       "contracts/intraday-evidence-bundle.inputs.json",
-      "ea47526a8194483b8a5607d88176fa6a609adb134af655cd4e424f237c937e33"
+      "ac8075ee995bc92d34fef71e271e7b92a4a4711576a1ff388bf9b546065a3b36"
     ],
     [
       "tools/codegen/gen_intraday_evidence_bundle.py",
