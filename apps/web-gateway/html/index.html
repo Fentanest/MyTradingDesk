@@ -57,7 +57,7 @@
       if (s.id === "backtest") backtestCard = a;
       a.className = "lp-card" + (s.danger ? " lp-card--danger" : "");
       var badge = s.danger
-        ? '<span class="ds-badge ds-badge--down">실주문</span>'
+        ? '<span class="ds-badge ds-badge--danger">실주문</span>'
         : "";
       a.innerHTML =
         '<div class="lp-card-top"><span class="lp-card-name">' + s.label + "</span>" + badge + "</div>" +
