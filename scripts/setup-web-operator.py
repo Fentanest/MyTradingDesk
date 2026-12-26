@@ -19,7 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common.secret_materializer import atomic_write_secret  # noqa: E402
+from _mtd_common.secret_materializer import atomic_write_secret  # noqa: E402
 
 DEFAULT_FILE = Path(__file__).resolve().parents[1] / "data/secrets/api-gateway/operator-token"
 

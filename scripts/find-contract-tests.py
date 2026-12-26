@@ -12,7 +12,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _common.utils import git_env as _git_env  # noqa: E402
+from _mtd_common.utils import git_env as _git_env  # noqa: E402
 
 
 root = Path(__file__).resolve().parents[1]
