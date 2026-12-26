@@ -20,11 +20,21 @@
   var retryTimer = null;
   var channel = null;
 
-  try {
-    if (window.localStorage.getItem("ds-theme") === "dark") root.setAttribute("data-theme", "dark");
-  } catch (error) {
-    // 테마 저장소를 못 읽어도 밝은 테마로 동작한다.
-  }
+  (function applyInitialTheme() {
+    var theme = "light";
+    try {
+      if (window.localStorage.getItem("ds-theme") === "dark") theme = "dark";
+    } catch (error) {
+      // 테마 저장소를 못 읽어도 밝은 테마로 동작한다.
+    }
+    if (root) root.setAttribute("data-theme", theme);
+    if (document.documentElement) {
+      document.documentElement.setAttribute("data-theme", theme);
+      if (document.documentElement.style) {
+        document.documentElement.style.colorScheme = theme;
+      }
+    }
+  })();
 
   function safeNext(value) {
     if (!value || value.length > 512) return "/";
