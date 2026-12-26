@@ -74,6 +74,92 @@ class PolymarketTransientError(PolymarketError):
     retryable = True
 
 
+class _Legal451Circuit:
+    def __init__(
+        self,
+        label: str,
+        *,
+        blocked_attr: str,
+        inflight_attr: str,
+        condition: threading.Condition | None = None,
+        log_recovery: bool = False,
+    ) -> None:
+        self.condition = condition or threading.Condition()
+        self.blocked_attr = blocked_attr
+        self.inflight_attr = inflight_attr
+        self.label = label
+        self.log_recovery = log_recovery
+
+    def enter(self) -> bool:
+        ns = globals()
+        with self.condition:
+            while ns[self.blocked_attr] > 0:
+                remaining = ns[self.blocked_attr] - time.monotonic()
+                if remaining > 0:
+                    raise PolymarketLegalRestrictionError(
+                        f"{self.label} legal 451 circuit active ({remaining:.0f}s remaining)"
+                    )
+                if not ns[self.inflight_attr]:
+                    ns[self.inflight_attr] = True
+                    if self.log_recovery:
+                        logger.warning("Polymarket 451 recovery probe started after circuit expiry")
+                    return True
+                self.condition.wait()
+            return False
+
+    def finish(self, *, succeeded: bool) -> None:
+        ns = globals()
+        with self.condition:
+            if succeeded:
+                ns[self.blocked_attr] = 0.0
+                if self.log_recovery:
+                    logger.info("Polymarket 451 recovery probe succeeded; circuit closed")
+            ns[self.inflight_attr] = False
+            self.condition.notify_all()
+
+    def open(
+        self,
+        *,
+        ttl_seconds: float = _POLYMARKET_451_TTL_SECONDS,
+        recovery_probe: bool = False,
+    ) -> None:
+        ns = globals()
+        with self.condition:
+            ns[self.blocked_attr] = max(ns[self.blocked_attr], time.monotonic() + ttl_seconds)
+            ns[self.inflight_attr] = False
+            self.condition.notify_all()
+        if self.log_recovery:
+            if recovery_probe:
+                logger.warning(
+                    "Polymarket 451 recovery probe received HTTP 451; circuit reopened for %ss",
+                    ttl_seconds,
+                )
+            else:
+                logger.warning("Polymarket HTTP 451 detected; circuit opened for %ss", ttl_seconds)
+
+    def reset(self) -> None:
+        ns = globals()
+        with self.condition:
+            ns[self.blocked_attr] = 0.0
+            ns[self.inflight_attr] = False
+            self.condition.notify_all()
+
+
+_POLYMARKET_LEGAL_CIRCUIT = _Legal451Circuit(
+    "Polymarket",
+    blocked_attr="_POLYMARKET_BLOCKED_UNTIL",
+    inflight_attr="_POLYMARKET_RECOVERY_INFLIGHT",
+    condition=_POLYMARKET_CIRCUIT_CONDITION,
+    log_recovery=True,
+)
+_GAMMA_LEGAL_CIRCUIT = _Legal451Circuit(
+    "Polymarket Gamma",
+    blocked_attr="_GAMMA_BLOCKED_UNTIL",
+    inflight_attr="_GAMMA_RECOVERY_INFLIGHT",
+    condition=_GAMMA_CIRCUIT_CONDITION,
+)
+
+
 class _FetchedPages(list[dict[str, Any]]):
     def __init__(self, pages: Iterable[dict[str, Any]], fetched_at: str):
         super().__init__(pages)
@@ -110,66 +196,20 @@ def _json_list(value: Any) -> list[Any]:
 
 
 def _reset_polymarket_circuit_for_tests() -> None:
-    global _POLYMARKET_BLOCKED_UNTIL, _POLYMARKET_RECOVERY_INFLIGHT
-    global _GAMMA_BLOCKED_UNTIL, _GAMMA_RECOVERY_INFLIGHT
-    with _POLYMARKET_CIRCUIT_CONDITION:
-        _POLYMARKET_BLOCKED_UNTIL = 0.0
-        _POLYMARKET_RECOVERY_INFLIGHT = False
-        _POLYMARKET_CIRCUIT_CONDITION.notify_all()
-    with _GAMMA_CIRCUIT_CONDITION:
-        _GAMMA_BLOCKED_UNTIL = 0.0
-        _GAMMA_RECOVERY_INFLIGHT = False
-        _GAMMA_CIRCUIT_CONDITION.notify_all()
+    _POLYMARKET_LEGAL_CIRCUIT.reset()
+    _GAMMA_LEGAL_CIRCUIT.reset()
 
 
 def _enter_polymarket_request() -> bool:
-    """451 만료 직후에는 프로세스 전체에서 recovery probe 하나만 통과시킨다."""
-    global _POLYMARKET_RECOVERY_INFLIGHT
-    with _POLYMARKET_CIRCUIT_CONDITION:
-        while True:
-            if _POLYMARKET_BLOCKED_UNTIL <= 0:
-                return False
-            remaining = _POLYMARKET_BLOCKED_UNTIL - time.monotonic()
-            if remaining > 0:
-                raise PolymarketLegalRestrictionError(
-                    f"Polymarket legal 451 circuit active ({remaining:.0f}s remaining)"
-                )
-            if not _POLYMARKET_RECOVERY_INFLIGHT:
-                _POLYMARKET_RECOVERY_INFLIGHT = True
-                logger.warning("Polymarket 451 recovery probe started after circuit expiry")
-                return True
-            _POLYMARKET_CIRCUIT_CONDITION.wait()
+    return _POLYMARKET_LEGAL_CIRCUIT.enter()
 
 
 def _finish_polymarket_recovery(*, succeeded: bool) -> None:
-    global _POLYMARKET_BLOCKED_UNTIL, _POLYMARKET_RECOVERY_INFLIGHT
-    with _POLYMARKET_CIRCUIT_CONDITION:
-        if succeeded:
-            _POLYMARKET_BLOCKED_UNTIL = 0.0
-            logger.info("Polymarket 451 recovery probe succeeded; circuit closed")
-        _POLYMARKET_RECOVERY_INFLIGHT = False
-        _POLYMARKET_CIRCUIT_CONDITION.notify_all()
+    _POLYMARKET_LEGAL_CIRCUIT.finish(succeeded=succeeded)
 
 
 def _open_polymarket_451_circuit(*, recovery_probe: bool) -> None:
-    global _POLYMARKET_BLOCKED_UNTIL, _POLYMARKET_RECOVERY_INFLIGHT
-    with _POLYMARKET_CIRCUIT_CONDITION:
-        _POLYMARKET_BLOCKED_UNTIL = max(
-            _POLYMARKET_BLOCKED_UNTIL,
-            time.monotonic() + _POLYMARKET_451_TTL_SECONDS,
-        )
-        _POLYMARKET_RECOVERY_INFLIGHT = False
-        _POLYMARKET_CIRCUIT_CONDITION.notify_all()
-    if recovery_probe:
-        logger.warning(
-            "Polymarket 451 recovery probe received HTTP 451; circuit reopened for %ss",
-            _POLYMARKET_451_TTL_SECONDS,
-        )
-    else:
-        logger.warning(
-            "Polymarket HTTP 451 detected; circuit opened for %ss",
-            _POLYMARKET_451_TTL_SECONDS,
-        )
+    _POLYMARKET_LEGAL_CIRCUIT.open(recovery_probe=recovery_probe)
 
 
 def _transient_request(
@@ -215,40 +255,15 @@ def _transient_request(
 
 
 def _enter_gamma_request() -> bool:
-    global _GAMMA_RECOVERY_INFLIGHT
-    with _GAMMA_CIRCUIT_CONDITION:
-        while True:
-            if _GAMMA_BLOCKED_UNTIL <= 0:
-                return False
-            remaining = _GAMMA_BLOCKED_UNTIL - time.monotonic()
-            if remaining > 0:
-                raise PolymarketLegalRestrictionError(
-                    f"Polymarket Gamma legal 451 circuit active ({remaining:.0f}s remaining)"
-                )
-            if not _GAMMA_RECOVERY_INFLIGHT:
-                _GAMMA_RECOVERY_INFLIGHT = True
-                return True
-            _GAMMA_CIRCUIT_CONDITION.wait()
+    return _GAMMA_LEGAL_CIRCUIT.enter()
 
 
 def _finish_gamma_recovery(*, succeeded: bool) -> None:
-    global _GAMMA_BLOCKED_UNTIL, _GAMMA_RECOVERY_INFLIGHT
-    with _GAMMA_CIRCUIT_CONDITION:
-        if succeeded:
-            _GAMMA_BLOCKED_UNTIL = 0.0
-        _GAMMA_RECOVERY_INFLIGHT = False
-        _GAMMA_CIRCUIT_CONDITION.notify_all()
+    _GAMMA_LEGAL_CIRCUIT.finish(succeeded=succeeded)
 
 
 def _open_gamma_451_circuit() -> None:
-    global _GAMMA_BLOCKED_UNTIL, _GAMMA_RECOVERY_INFLIGHT
-    with _GAMMA_CIRCUIT_CONDITION:
-        _GAMMA_BLOCKED_UNTIL = max(
-            _GAMMA_BLOCKED_UNTIL,
-            time.monotonic() + _POLYMARKET_451_TTL_SECONDS,
-        )
-        _GAMMA_RECOVERY_INFLIGHT = False
-        _GAMMA_CIRCUIT_CONDITION.notify_all()
+    _GAMMA_LEGAL_CIRCUIT.open()
 
 
 def _gamma_request(url: str, **kwargs: Any) -> requests.Response:

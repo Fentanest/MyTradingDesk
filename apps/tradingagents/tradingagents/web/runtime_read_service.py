@@ -116,13 +116,13 @@ def get_runtime_run_detail(
     )
 
 
-def _resolve_runtime_run_artifact_file(
+def _resolve_runtime_run_value[T](
     run_id: str,
     lock: Any,
     runs: MutableMapping[str, Any],
     *,
-    resolver_fn: Callable[[Any], Path | None],
-) -> Path | None:
+    resolver_fn: Callable[[Any], T | None],
+) -> T | None:
     run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
     return resolve_optional_run_value(
         run_id,
@@ -131,12 +131,15 @@ def _resolve_runtime_run_artifact_file(
     )
 
 
+_resolve_runtime_run_artifact_file = _resolve_runtime_run_value
+
+
 def resolve_runtime_report_file(
     run_id: str,
     lock: Any,
     runs: MutableMapping[str, Any],
 ) -> Path | None:
-    return _resolve_runtime_run_artifact_file(
+    return _resolve_runtime_run_value(
         run_id,
         lock,
         runs,
@@ -149,7 +152,7 @@ def resolve_runtime_report_docx_file(
     lock: Any,
     runs: MutableMapping[str, Any],
 ) -> Path | None:
-    return _resolve_runtime_run_artifact_file(
+    return _resolve_runtime_run_value(
         run_id,
         lock,
         runs,
@@ -164,10 +167,10 @@ def resolve_runtime_structured_report(
     *,
     saved_report_dir_for_run_fn: Callable[[Any], Path | None],
 ) -> dict[str, Any] | None:
-    run_snapshot, _ = snapshot_runs_and_queue(lock, runs, [], mapping=True)
-    return resolve_optional_run_value(
+    return _resolve_runtime_run_value(
         run_id,
-        run_snapshot,
+        lock,
+        runs,
         resolver_fn=lambda run: resolve_structured_report_payload(
             run,
             saved_report_dir_for_run_fn=saved_report_dir_for_run_fn,

@@ -35,6 +35,18 @@ _DEFAULT_HEADING_TAG_ORDER = ("DOCUMENT-NAME", "COVER-TITLE", "TITLE", "SUBTITLE
 _DEFAULT_PARAGRAPH_TAG_PATTERN = r"<(?:P|TD|TU)[^>]*>(.*?)</(?:P|TD|TU)>"
 
 
+def _append_block(
+    blocks: list[tuple[str, str]], seen: set[tuple[str, str]],
+    kind: str, text: str, dedupe: bool,
+) -> None:
+    key = (kind, text)
+    if not text or (dedupe and key in seen):
+        return
+    if dedupe:
+        seen.add(key)
+    blocks.append(key)
+
+
 def parse_corp_codes_zip(content: bytes) -> dict[str, dict]:
     """Parse OpenDART corpCode.xml ZIP payload into a stock-code mapping."""
     with zipfile.ZipFile(io.BytesIO(content)) as zf:
@@ -82,23 +94,15 @@ def extract_xml_regex_blocks(
     blocks: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
 
-    def _append_block(kind: str, text: str) -> None:
-        key = (kind, text)
-        if not text or (dedupe and key in seen):
-            return
-        if dedupe:
-            seen.add(key)
-        blocks.append(key)
-
     for tag_name in _DEFAULT_HEADING_TAG_ORDER:
         for match in re.findall(rf"<{tag_name}[^>]*>(.*?)</{tag_name}>", xml_text, flags=re.S):
             text = clean_xml_fragment(match)
             if text and len(text) <= max_heading_length:
-                _append_block("heading", text)
+                _append_block(blocks, seen, "heading", text, dedupe)
     for match in re.findall(_DEFAULT_PARAGRAPH_TAG_PATTERN, xml_text, flags=re.S):
         text = clean_xml_fragment(match)
         if text and min_paragraph_length <= len(text) <= max_paragraph_length:
-            _append_block("paragraph", text)
+            _append_block(blocks, seen, "paragraph", text, dedupe)
     return tuple(blocks)
 
 
@@ -121,14 +125,6 @@ def extract_xml_document_blocks(
     blocks: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
 
-    def _append_block(kind: str, text: str) -> None:
-        key = (kind, text)
-        if not text or (dedupe and key in seen):
-            return
-        if dedupe:
-            seen.add(key)
-        blocks.append(key)
-
     try:
         root = ElementTree.fromstring(xml_text.encode("utf-8"))
         heading_tag_set = {tag.upper() for tag in heading_tags}
@@ -144,12 +140,12 @@ def extract_xml_document_blocks(
             )
             if is_heading:
                 if len(text) <= max_heading_length:
-                    _append_block("heading", text)
+                    _append_block(blocks, seen, "heading", text, dedupe)
             elif (
                 tag in paragraph_tag_set
                 and min_paragraph_length <= len(text) <= max_paragraph_length
             ):
-                _append_block("paragraph", text)
+                _append_block(blocks, seen, "paragraph", text, dedupe)
     except Exception:
         blocks.extend(
             extract_xml_regex_blocks(

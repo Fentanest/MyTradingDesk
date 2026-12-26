@@ -1,4 +1,5 @@
 import os
+from typing import Any
 
 import questionary
 from rich.console import Console
@@ -467,126 +468,85 @@ def ask_openai_reasoning_effort() -> str:
     ).ask()
 
 
-def ask_anthropic_effort() -> str | None:
-    """Ask for Anthropic effort level.
+_ANTHROPIC_EFFORT_CHOICES = (
+    ("High (recommended)", "high"),
+    ("Medium (balanced)", "medium"),
+    ("Low (faster, cheaper)", "low"),
+)
+_GEMINI_THINKING_CHOICES = (
+    ("Enable Thinking (recommended)", "high"),
+    ("Minimal/Disable Thinking", "minimal"),
+)
+_GLM_REGION_CHOICES = (
+    (
+        "Z.AI — api.z.ai (international, uses ZHIPU_API_KEY)",
+        ("glm", "https://api.z.ai/api/paas/v4/"),
+    ),
+    (
+        "BigModel — open.bigmodel.cn (China, uses ZHIPU_CN_API_KEY)",
+        ("glm-cn", "https://open.bigmodel.cn/api/paas/v4/"),
+    ),
+)
+_QWEN_REGION_CHOICES = (
+    (
+        "International — dashscope-intl.aliyuncs.com (uses DASHSCOPE_API_KEY)",
+        ("qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+    ),
+    (
+        "China — dashscope.aliyuncs.com (uses DASHSCOPE_CN_API_KEY)",
+        ("qwen-cn", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    ),
+)
+_MINIMAX_REGION_CHOICES = (
+    (
+        "Global — api.minimax.io (uses MINIMAX_API_KEY)",
+        ("minimax", "https://api.minimax.io/v1"),
+    ),
+    (
+        "China — api.minimaxi.com (uses MINIMAX_CN_API_KEY)",
+        ("minimax-cn", "https://api.minimaxi.com/v1"),
+    ),
+)
 
-    Controls token usage and response thoroughness on Claude 4.5 / 4.6 / 4.7
-    models. The API also accepts "max"; we expose low/medium/high as the
-    common selection range.
-    """
-    return questionary.select(
-        "Select Effort Level:",
-        choices=[
-        questionary.Choice("High (recommended)", "high"),
-        questionary.Choice("Medium (balanced)", "medium"),
-        questionary.Choice("Low (faster, cheaper)", "low"),
-        ],
-        style=questionary.Style([
-            ("selected", "fg:cyan noinherit"),
-            ("highlighted", "fg:cyan noinherit"),
-            ("pointer", "fg:cyan noinherit"),
-        ]),
-    ).ask()
+
+def _select_choice(
+    prompt: str,
+    options: tuple[tuple[str, Any], ...],
+    *,
+    fg: str = "cyan",
+) -> Any:
+    choices = [questionary.Choice(title, value=value) for title, value in options]
+    style = questionary.Style([
+        ("selected", f"fg:{fg} noinherit"),
+        ("highlighted", f"fg:{fg} noinherit"),
+        ("pointer", f"fg:{fg} noinherit"),
+    ])
+    return questionary.select(prompt, choices=choices, style=style).ask()
+
+
+def ask_anthropic_effort() -> str | None:
+    """Ask for Anthropic effort level."""
+    return _select_choice("Select Effort Level:", _ANTHROPIC_EFFORT_CHOICES)
 
 
 def ask_gemini_thinking_config() -> str | None:
-    """Ask for Gemini thinking configuration.
-
-    Returns thinking_level: "high" or "minimal".
-    Client maps to appropriate API param based on model series.
-    """
-    return questionary.select(
-        "Select Thinking Mode:",
-        choices=[
-        questionary.Choice("Enable Thinking (recommended)", "high"),
-        questionary.Choice("Minimal/Disable Thinking", "minimal"),
-        ],
-        style=questionary.Style([
-            ("selected", "fg:green noinherit"),
-            ("highlighted", "fg:green noinherit"),
-            ("pointer", "fg:green noinherit"),
-        ]),
-    ).ask()
+    """Ask for Gemini thinking configuration."""
+    return _select_choice("Select Thinking Mode:", _GEMINI_THINKING_CHOICES, fg="green")
 
 
 def ask_glm_region() -> tuple[str, str]:
-    """Ask which GLM platform (Z.AI international vs BigModel China) to use.
-
-    Zhipu serves the same GLM models under two brands with separate
-    accounts; keys aren't interchangeable. Returns (provider_key, backend_url).
-    """
-    return questionary.select(
-        "Select GLM platform:",
-        choices=[
-            questionary.Choice(
-                "Z.AI — api.z.ai (international, uses ZHIPU_API_KEY)",
-                value=("glm", "https://api.z.ai/api/paas/v4/"),
-            ),
-            questionary.Choice(
-                "BigModel — open.bigmodel.cn (China, uses ZHIPU_CN_API_KEY)",
-                value=("glm-cn", "https://open.bigmodel.cn/api/paas/v4/"),
-            ),
-        ],
-        style=questionary.Style([
-            ("selected", "fg:cyan noinherit"),
-            ("highlighted", "fg:cyan noinherit"),
-            ("pointer", "fg:cyan noinherit"),
-        ]),
-    ).ask()
+    """Ask which GLM platform to use."""
+    return _select_choice("Select GLM platform:", _GLM_REGION_CHOICES)
 
 
 def ask_qwen_region() -> tuple[str, str]:
-    """Ask which Qwen region (international vs China) to use.
-
-    Alibaba DashScope exposes two endpoints with separate accounts —
-    a key from one region does NOT authenticate against the other
-    (fixes #758). Returns (provider_key, backend_url).
-    """
-    return questionary.select(
-        "Select Qwen region:",
-        choices=[
-            questionary.Choice(
-                "International — dashscope-intl.aliyuncs.com (uses DASHSCOPE_API_KEY)",
-                value=("qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
-            ),
-            questionary.Choice(
-                "China — dashscope.aliyuncs.com (uses DASHSCOPE_CN_API_KEY)",
-                value=("qwen-cn", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-            ),
-        ],
-        style=questionary.Style([
-            ("selected", "fg:cyan noinherit"),
-            ("highlighted", "fg:cyan noinherit"),
-            ("pointer", "fg:cyan noinherit"),
-        ]),
-    ).ask()
+    """Ask which Qwen region to use."""
+    return _select_choice("Select Qwen region:", _QWEN_REGION_CHOICES)
 
 
 def ask_minimax_region() -> tuple[str, str]:
-    """Ask which MiniMax region (global vs China) to use.
-
-    MiniMax exposes two endpoints with separate accounts — a key from
-    one region does NOT authenticate against the other. Returns
-    (provider_key, backend_url).
-    """
-    return questionary.select(
-        "Select MiniMax region:",
-        choices=[
-            questionary.Choice(
-                "Global — api.minimax.io (uses MINIMAX_API_KEY)",
-                value=("minimax", "https://api.minimax.io/v1"),
-            ),
-            questionary.Choice(
-                "China — api.minimaxi.com (uses MINIMAX_CN_API_KEY)",
-                value=("minimax-cn", "https://api.minimaxi.com/v1"),
-            ),
-        ],
-        style=questionary.Style([
-            ("selected", "fg:cyan noinherit"),
-            ("highlighted", "fg:cyan noinherit"),
-            ("pointer", "fg:cyan noinherit"),
-        ]),
-    ).ask()
+    """Ask which MiniMax region to use."""
+    return _select_choice("Select MiniMax region:", _MINIMAX_REGION_CHOICES)
 
 
 def confirm_ollama_endpoint(url: str) -> None:

@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
+from mtd_shared.us_stocktwits_core import (
+    parse_stocktwits_published_timestamp as parse_published_timestamp,
+)
+
 from ...config import get_settings
 from ...scope_profiles import parse_nonnegative_int
 
@@ -21,14 +25,15 @@ _lock = threading.Lock()
 _REDDIT_METRICS = ("score", "num_comments")
 
 
-def parse_published_timestamp(value: object) -> float | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip())
-        return parsed.timestamp() if parsed.tzinfo is not None else None
-    except (ValueError, OverflowError, OSError):
-        return None
+__all__ = [
+    "DEFAULT_SOCIAL_LOOKBACK_DAYS",
+    "SocialSource",
+    "append_records",
+    "parse_published_timestamp",
+    "publication_epoch",
+    "publication_window",
+    "read_window",
+]
 
 
 def publication_epoch(value: object) -> float | None:
