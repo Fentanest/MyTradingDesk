@@ -35,6 +35,19 @@ export interface OrderbookResponse {
   message?: string;
 }
 
+function apiGetWithQuery<T>(path: string, params: URLSearchParams, options?: ApiRequestOptions): Promise<T> {
+  const query = params.toString();
+  return apiGet<T>(`${path}${query ? `?${query}` : ""}`, options);
+}
+
+function getDomesticStockQuote<T>(resource: "orderbook" | "investor-flow", stockCode: string, query: { mode?: string; market?: SessionQuoteMarket; scope?: string }, options?: ApiRequestOptions): Promise<T> {
+  const params = new URLSearchParams();
+  if (query.mode) params.set("mode", query.mode);
+  if (query.market) params.set("market", query.market);
+  if (query.scope) params.set("scope", query.scope);
+  return apiGetWithQuery<T>(`/api/domestic-stock/quote/${resource}/${stockCode}`, params, options);
+}
+
 export interface PriceData {
   market?: SessionQuoteMarket | string;
   price: number;
@@ -459,24 +472,8 @@ export interface DailyChartKisResponse {
   output2?: DailyChartKisItem[];
 }
 
-export async function getOrderbook(
-  stockCode: string,
-  mode?: string,
-  market?: SessionQuoteMarket,
-  options?: ApiRequestOptions,
-): Promise<OrderbookResponse> {
-  const params = new URLSearchParams();
-  if (mode) {
-    params.set("mode", mode);
-  }
-  if (market) {
-    params.set("market", market);
-  }
-  const query = params.toString();
-  return apiGet<OrderbookResponse>(
-    `/api/domestic-stock/quote/orderbook/${stockCode}${query ? `?${query}` : ""}`,
-    options,
-  );
+export async function getOrderbook(stockCode: string, mode?: string, market?: SessionQuoteMarket, options?: ApiRequestOptions): Promise<OrderbookResponse> {
+  return getDomesticStockQuote<OrderbookResponse>("orderbook", stockCode, { mode, market }, options);
 }
 
 /**
@@ -759,6 +756,13 @@ function withoutRealtimeSession(options?: LsRealtimeRequestOptions): ApiRequestO
   return rest;
 }
 
+function getLsRealtimeSnapshot<T>(resource: "prices" | "orderbook", stockCodes: string[], market?: SessionQuoteMarket | "us", options?: LsRealtimeRequestOptions): Promise<T> {
+  const params = new URLSearchParams({ codes: stockCodes.join(",") });
+  if (market) params.set("market", market);
+  if (market === "us" && options?.session) params.set("session", options.session);
+  return apiGetWithQuery<T>(`/api/markets/realtime/${resource}`, params, withoutRealtimeSession(options));
+}
+
 /**
  * LS 버스 현재가 스냅샷. 국장은 `market=J|NX|UN`(거래소 축), 미장은
  * `market=us&session=<active_session>`을 넘긴다. `market` 을 넘기면 게이트웨이가
@@ -766,19 +770,8 @@ function withoutRealtimeSession(options?: LsRealtimeRequestOptions): ApiRequestO
  * bus_venue 사유). 체결 계열은 축 분해가 없어 통합값을 J 라벨로 되돌려주는
  * 사고가 나기 쉬우므로 항상 넘길 것.
  */
-export async function getLsRealtimePrices(
-  stockCodes: string[],
-  market?: SessionQuoteMarket | "us",
-  options?: LsRealtimeRequestOptions,
-): Promise<LsRealtimePricesResponse> {
-  const params = new URLSearchParams();
-  params.set("codes", stockCodes.join(","));
-  if (market) params.set("market", market);
-  if (market === "us" && options?.session) params.set("session", options.session);
-  return apiGet<LsRealtimePricesResponse>(
-    `/api/markets/realtime/prices?${params.toString()}`,
-    withoutRealtimeSession(options),
-  );
+export async function getLsRealtimePrices(stockCodes: string[], market?: SessionQuoteMarket | "us", options?: LsRealtimeRequestOptions): Promise<LsRealtimePricesResponse> {
+  return getLsRealtimeSnapshot<LsRealtimePricesResponse>("prices", stockCodes, market, options);
 }
 
 // LS realtime 통합 호가 (10-level orderbook from the LS Redis bus).
@@ -821,19 +814,8 @@ export interface LsRealtimeOrderbookResponse {
  * 프레임이 krx_/nxt_/unt_ 세 계열을 한 장에 싣기 때문에 추가 구독 없이 축이 갈린다.
  * 그 축이 없으면 다른 축으로 채우지 않고 present:false 로 온다.
  */
-export async function getLsRealtimeOrderbook(
-  stockCodes: string[],
-  market?: SessionQuoteMarket | "us",
-  options?: LsRealtimeRequestOptions,
-): Promise<LsRealtimeOrderbookResponse> {
-  const params = new URLSearchParams();
-  params.set("codes", stockCodes.join(","));
-  if (market) params.set("market", market);
-  if (market === "us" && options?.session) params.set("session", options.session);
-  return apiGet<LsRealtimeOrderbookResponse>(
-    `/api/markets/realtime/orderbook?${params.toString()}`,
-    withoutRealtimeSession(options),
-  );
+export async function getLsRealtimeOrderbook(stockCodes: string[], market?: SessionQuoteMarket | "us", options?: LsRealtimeRequestOptions): Promise<LsRealtimeOrderbookResponse> {
+  return getLsRealtimeSnapshot<LsRealtimeOrderbookResponse>("orderbook", stockCodes, market, options);
 }
 
 export type RealtimeSubscriptionState =
@@ -1221,24 +1203,8 @@ export async function getSessionQuote(
   );
 }
 
-export async function getInvestorFlow(
-  stockCode: string,
-  mode?: string,
-  scope?: string,
-  options?: ApiRequestOptions,
-): Promise<InvestorFlowResponse> {
-  const params = new URLSearchParams();
-  if (mode) {
-    params.set("mode", mode);
-  }
-  if (scope) {
-    params.set("scope", scope);
-  }
-  const query = params.toString();
-  return apiGet<InvestorFlowResponse>(
-    `/api/domestic-stock/quote/investor-flow/${stockCode}${query ? `?${query}` : ""}`,
-    options,
-  );
+export async function getInvestorFlow(stockCode: string, mode?: string, scope?: string, options?: ApiRequestOptions): Promise<InvestorFlowResponse> {
+  return getDomesticStockQuote<InvestorFlowResponse>("investor-flow", stockCode, { mode, scope }, options);
 }
 
 export async function getInvestorAggregateDesk(

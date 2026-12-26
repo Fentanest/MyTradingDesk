@@ -29,31 +29,22 @@ const DEFAULT_STATUS: AuthStatus = {
   cooldown_remaining: 0,
 };
 
-function persistTradeMode(mode: AuthMode | null) {
+function persistLocalStorageKey(key: string, value: string | null | undefined) {
   if (typeof window === "undefined") return;
   try {
-    if (mode) {
-      window.localStorage.setItem(TRADE_MODE_STORAGE_KEY, "prod");
+    if (value) {
+      window.localStorage.setItem(key, value);
       return;
     }
-    window.localStorage.removeItem(TRADE_MODE_STORAGE_KEY);
+    window.localStorage.removeItem(key);
   } catch {
     // 브라우저 저장 차단은 인증 응답의 성공/실패 판정을 바꾸지 않는다.
   }
 }
 
-function persistRealtimeUserId(userId: string | null | undefined) {
-  if (typeof window === "undefined") return;
-  try {
-    if (userId) {
-      window.localStorage.setItem(REALTIME_USER_ID_STORAGE_KEY, userId);
-      return;
-    }
-    window.localStorage.removeItem(REALTIME_USER_ID_STORAGE_KEY);
-  } catch {
-    // 보조 식별자 저장 실패는 DEFAULT_STATUS 복귀를 방해하지 않는다.
-  }
-}
+function persistTradeMode(mode: AuthMode | null) { persistLocalStorageKey(TRADE_MODE_STORAGE_KEY, mode ? "prod" : null); }
+
+function persistRealtimeUserId(userId: string | null | undefined) { persistLocalStorageKey(REALTIME_USER_ID_STORAGE_KEY, userId); }
 
 function clearLogicalUserId() {
   if (typeof window === "undefined") return;

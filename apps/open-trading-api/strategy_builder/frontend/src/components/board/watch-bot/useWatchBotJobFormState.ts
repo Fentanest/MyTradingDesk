@@ -142,77 +142,41 @@ function parseDefaultNumber(rawValue: string | undefined, fallback: number) {
 }
 
 const MAX_POSITION_LIMIT_AMOUNT = Number.MAX_SAFE_INTEGER;
+const POSITION_LIMIT_AMOUNT = { max: MAX_POSITION_LIMIT_AMOUNT, integer: true } as const;
+const POSITION_LIMIT_RATIO_PCT = { max: 100, integer: false } as const;
 
 /**
  * 주문 안전 상한 기본값 — 워치봇 투자 상한은 낮추는(강화하는) 방향만 허용한다.
  * 음수·0·비유한 fallback 은 0(무제한)으로, 양수 fallback 은 소수점 버림·u64 범위로
  * 정규화한다. 값이 없거나 0 이면 기존과 같이 무제한(0)이다.
  */
-function normalizePositionLimitAmountFallback(fallback: number): number {
-  if (!Number.isFinite(fallback) || fallback <= 0) {
-    return 0;
-  }
-  return Math.min(MAX_POSITION_LIMIT_AMOUNT, Math.floor(fallback));
+function normalizePositionLimit(value: number | undefined, fallback: number, config: { max: number; integer: boolean }): number {
+  const normalize = (candidate: number): number | undefined => !Number.isFinite(candidate) || candidate <= 0
+    ? undefined
+    : Math.min(config.max, config.integer ? Math.floor(candidate) : candidate);
+  const normalizedFallback = normalize(fallback) ?? 0;
+  return value == null ? normalizedFallback : normalize(value) ?? normalizedFallback;
 }
 
-function normalizePositionLimitAmount(
-  value: number | undefined,
-  fallback = 0,
-): number {
-  const normalizedFallback = normalizePositionLimitAmountFallback(fallback);
-  if (value == null || !Number.isFinite(value) || value <= 0) {
-    return normalizedFallback;
-  }
-  return Math.min(MAX_POSITION_LIMIT_AMOUNT, Math.floor(value));
+function normalizePositionLimitAmount(value: number | undefined, fallback = 0): number {
+  return normalizePositionLimit(value, fallback, POSITION_LIMIT_AMOUNT);
 }
 
-/** 비율 fallback 은 0 이상 100 이하로 정규화한다(>100 이 무제한 0 으로 풀리지 않게). */
-function normalizePositionLimitRatioPctFallback(fallback: number): number {
-  if (!Number.isFinite(fallback) || fallback <= 0) {
-    return 0;
-  }
-  return Math.min(100, fallback);
+function normalizePositionLimitRatioPct(value: number | undefined, fallback = 0): number {
+  return normalizePositionLimit(value, fallback, POSITION_LIMIT_RATIO_PCT);
 }
 
-function normalizePositionLimitRatioPct(
-  value: number | undefined,
-  fallback = 0,
-): number {
-  const normalizedFallback = normalizePositionLimitRatioPctFallback(fallback);
-  if (value == null || !Number.isFinite(value) || value <= 0) {
-    return normalizedFallback;
-  }
-  return Math.min(100, value);
+function parseDefaultPositionLimit(rawValue: string | undefined, fallback: number, config: { max: number; integer: boolean }): number {
+  if (rawValue == null || rawValue.trim() === "") return normalizePositionLimit(fallback, 0, config);
+  return normalizePositionLimit(Number(rawValue), fallback, config);
 }
 
-export function parseDefaultPositionLimitAmount(
-  rawValue: string | undefined,
-  fallback = 0,
-): number {
-  const normalizedFallback = normalizePositionLimitAmountFallback(fallback);
-  if (rawValue == null || rawValue.trim() === "") {
-    return normalizedFallback;
-  }
-  const parsed = Number(rawValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return normalizedFallback;
-  }
-  return Math.min(MAX_POSITION_LIMIT_AMOUNT, Math.floor(parsed));
+export function parseDefaultPositionLimitAmount(rawValue: string | undefined, fallback = 0): number {
+  return parseDefaultPositionLimit(rawValue, fallback, POSITION_LIMIT_AMOUNT);
 }
 
-export function parseDefaultPositionLimitRatioPct(
-  rawValue: string | undefined,
-  fallback = 0,
-): number {
-  const normalizedFallback = normalizePositionLimitRatioPctFallback(fallback);
-  if (rawValue == null || rawValue.trim() === "") {
-    return normalizedFallback;
-  }
-  const parsed = Number(rawValue);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return normalizedFallback;
-  }
-  return Math.min(100, parsed);
+export function parseDefaultPositionLimitRatioPct(rawValue: string | undefined, fallback = 0): number {
+  return parseDefaultPositionLimit(rawValue, fallback, POSITION_LIMIT_RATIO_PCT);
 }
 
 /**
