@@ -103,18 +103,19 @@ pub(super) fn unconfirmed_equity_gate(
 
 /// Drawdown from the equity peak, as a positive percentage (0 when at/above peak).
 pub(super) fn drawdown_pct(equity: u64, peak_equity: u64) -> f64 {
-    if peak_equity == 0 || equity >= peak_equity {
-        return 0.0;
-    }
-    ((peak_equity - equity) as f64 / peak_equity as f64) * 100.0
+    loss_pct(equity, peak_equity)
 }
 
 /// Day loss from the day-start equity, as a positive percentage (0 when flat/up).
 pub(super) fn daily_loss_pct(equity: u64, day_start_equity: u64) -> f64 {
-    if day_start_equity == 0 || equity >= day_start_equity {
+    loss_pct(equity, day_start_equity)
+}
+
+fn loss_pct(equity: u64, reference_equity: u64) -> f64 {
+    if reference_equity == 0 || equity >= reference_equity {
         return 0.0;
     }
-    ((day_start_equity - equity) as f64 / day_start_equity as f64) * 100.0
+    ((reference_equity - equity) as f64 / reference_equity as f64) * 100.0
 }
 
 /// Decide whether new entries are allowed given the configured breakers and the

@@ -422,20 +422,20 @@ fn field(fields: &BTreeMap<String, String>, candidates: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn parse_i64_field(fields: &BTreeMap<String, String>, candidates: &[&str]) -> i64 {
+fn parse_field<T: std::str::FromStr + Default>(fields: &BTreeMap<String, String>, candidates: &[&str]) -> T {
     candidates
         .iter()
         .find_map(|key| fields.get(*key))
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(0)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default()
+}
+
+fn parse_i64_field(fields: &BTreeMap<String, String>, candidates: &[&str]) -> i64 {
+    parse_field(fields, candidates)
 }
 
 fn parse_f64_field(fields: &BTreeMap<String, String>, candidates: &[&str]) -> f64 {
-    candidates
-        .iter()
-        .find_map(|key| fields.get(*key))
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(0.0)
+    parse_field(fields, candidates)
 }
 
 #[cfg(test)]

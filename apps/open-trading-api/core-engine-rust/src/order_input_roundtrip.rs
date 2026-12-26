@@ -113,17 +113,18 @@ impl Authenticated {
     }
 
     pub(crate) fn signed_venue(&self) -> Option<&str> {
-        self.0.order["venue"]
-            .as_str()
-            .map(str::trim)
-            .filter(|venue| !venue.is_empty())
+        self.signed_field("venue")
     }
 
     pub(crate) fn signed_ord_dvsn(&self) -> Option<&str> {
-        self.0.order["ord_dvsn"]
+        self.signed_field("ord_dvsn")
+    }
+
+    fn signed_field(&self, key: &str) -> Option<&str> {
+        self.0.order[key]
             .as_str()
             .map(str::trim)
-            .filter(|dvsn| !dvsn.is_empty())
+            .filter(|value| !value.is_empty())
     }
 
     pub(crate) fn bind(

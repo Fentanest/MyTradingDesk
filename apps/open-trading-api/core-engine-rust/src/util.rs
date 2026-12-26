@@ -289,19 +289,17 @@ pub fn env_u32(name: &str, default: u32) -> u32 {
 
 /// Parsed `u64` environment value, falling back to `default` when unset/invalid.
 pub fn env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(default)
+    env_parse(name, default)
 }
 
 /// Parsed `usize` environment value, falling back to `default` when unset/invalid.
 #[allow(dead_code)]
 pub fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(default)
+    env_parse(name, default)
+}
+
+fn env_parse<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name).ok().and_then(|value| value.trim().parse().ok()).unwrap_or(default)
 }
 
 /// JSON value as `f64` (numbers, numeric strings, and booleans as 1/0).

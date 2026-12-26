@@ -170,22 +170,6 @@
       "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
     },
     {
-      "file": "src/graph_runtime/interpreter.rs",
-      "symbol": "evaluate_graph_plan_for_event_with_session_context",
-      "code": "dead_code",
-      "owner": "D577 W3-RUST-CROSS",
-      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
-      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
-    },
-    {
-      "file": "src/graph_runtime/interpreter.rs",
-      "symbol": "evaluate_graph_plan_with_session_context",
-      "code": "dead_code",
-      "owner": "D577 W3-RUST-CROSS",
-      "purpose": "현재 코드에서 소비자 없는 dead_code 진단을 정확히 허용해 clippy dead_code allowlist를 실제 진단과 일치시킨다.",
-      "release_condition": "해당 심볼의 소비자를 배선하거나 제거해 진단이 사라지면 이 항목을 삭제한다."
-    },
-    {
       "file": "src/graph_runtime/model.rs",
       "symbol": "collect_forming_series_refs",
       "code": "dead_code",
