@@ -1662,9 +1662,7 @@ mod journal_reference_tests {
 mod runtime_safety_tests {
     use super::*;
 
-    fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
-        crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
-    }
+    use crate::watch_bot::test_fixtures::isolated_path;
 
     fn enabled_job(job_id: &str) -> WatchBotPersistedJob {
         let mut job: WatchBotPersistedJob = serde_json::from_value(serde_json::json!({

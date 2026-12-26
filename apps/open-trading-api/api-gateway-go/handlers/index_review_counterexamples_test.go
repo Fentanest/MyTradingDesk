@@ -80,7 +80,7 @@ func TestIndexReviewHistoryFailureRetainsLastObservation(t *testing.T) {
 		received := true
 		bar.ProviderReceived = &received
 		json.NewEncoder(w).Encode(map[string]any{"key": in.Key, "as_of": in.AsOf, "source": "LS", "health": "gap", "reason": "insufficient_closed_history", "verified": true, "bars": []chartCacheBar{bar},
-			"latest_received": map[string]any{"ts": bar.Candle.Ts, "at": "2026-09-03T15:00:00Z"},
+			"latest_received":      map[string]any{"ts": bar.Candle.Ts, "at": "2026-09-03T15:00:00Z"},
 			"observation_revision": map[string]any{"core_epoch": 1, "serial": 1}})
 	}))
 	defer server.Close()

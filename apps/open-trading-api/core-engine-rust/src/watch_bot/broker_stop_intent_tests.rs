@@ -5,12 +5,6 @@ use std::sync::{
     Arc,
 };
 
-struct TestRoot(std::path::PathBuf);
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 async fn install(state: &EngineState, workspace: WatchBotWorkspaceFile) {
     state.watch_bot.inner.lock().await.workspaces.insert(
@@ -45,13 +39,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         Json, Router,
     };
     let _consent = super::super::tests::MockLiveConsent::enable();
-    let root = std::env::temp_dir().join(format!(
-        "n30-child-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let _cleanup = TestRoot(root.clone());
+    let test_temp = crate::test_temp::TestTempDir::new("n30-child");
+    let root = test_temp.path().to_path_buf();
     let _gateway_input = super::super::gateway::GatewayInputFixture::for_root(&root);
     let at = super::super::gateway::GatewayInputFixture::at();
     let root_text = root.to_str().unwrap().to_string();
@@ -334,13 +323,8 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
         (Err(rejected), State::Rejected),
         (Err(denied), State::NotSent),
     ] {
-        let root = std::env::temp_dir().join(format!(
-            "n30-child-control-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let _cleanup = TestRoot(root.clone());
+        let test_temp = crate::test_temp::TestTempDir::new("n30-child-control");
+        let root = test_temp.path().to_path_buf();
         let text = root.to_str().unwrap();
         let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
         let mut workspace =
@@ -477,13 +461,8 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
 
 #[tokio::test]
 async fn child_persistence_failure_never_polls_the_sender() {
-    let root = std::env::temp_dir().join(format!(
-        "n30-child-save-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let _cleanup = TestRoot(root.clone());
+    let test_temp = crate::test_temp::TestTempDir::new("n30-child-save");
+    let root = test_temp.path().to_path_buf();
     let text = root.to_str().unwrap();
     let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
     let mut job = fixture_job();

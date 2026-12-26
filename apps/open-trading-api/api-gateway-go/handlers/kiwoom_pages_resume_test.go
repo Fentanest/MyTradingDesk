@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -259,8 +260,8 @@ func TestPortfolioPageKiwoomResumesAfterRequestEnds(t *testing.T) {
 			var firstCtx context.Context
 			var endFirst func()
 			if mode == "deadline" {
-				deadline := newManualDeadline(ctx)
-				firstCtx, endFirst = deadline, deadline.expire
+				deadline := testkit.NewManualDeadline(ctx)
+				firstCtx, endFirst = deadline, deadline.Expire
 			} else {
 				firstCtx, endFirst = context.WithCancel(ctx)
 				defer endFirst()

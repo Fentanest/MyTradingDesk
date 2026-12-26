@@ -96,7 +96,7 @@ func TestKiwoomRoutingConsumesOrderAuthorityWithoutMarketData(t *testing.T) {
 		},
 		{
 			name: "휴장일 차단", instant: "2026-10-06T10:00:00+09:00",
-			cal: n6Calendar{state: map[string]string{"krx": "KnownClosed", "nxt": "KnownClosed"}},
+			cal:       n6Calendar{state: map[string]string{"krx": "KnownClosed", "nxt": "KnownClosed"}},
 			orderType: "limit", wantBlock: true,
 		},
 	}

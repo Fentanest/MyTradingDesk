@@ -851,16 +851,7 @@ mod tests {
     use super::*;
     use crate::candle::Candle;
 
-    fn c(v: f64) -> Candle {
-        Candle {
-            ts: 0,
-            open: v,
-            high: v,
-            low: v,
-            close: v,
-            volume: 0.0,
-        }
-    }
+    use crate::graph_runtime_test_fixtures::c;
 
     /// `closed_offset` + `offsetBars: 0` means one closed bar back (semantics.md),
     /// same as BT; 2 stays 2. Covers both staged conversion paths.

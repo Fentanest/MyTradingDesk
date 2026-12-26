@@ -3,20 +3,18 @@ use crate::ls_rest::{EndSignal, OverseasCandle};
 use provider::{Batch, BrokerProvider, Failure, Provider};
 
 fn request() -> Request {
-    Request {
-        key: Key {
-            market: "us".into(),
-            axis: "NAS".into(),
-            symbol: "AAPL".into(),
-            timeframe: "1m".into(),
-            adjusted: false,
-            session: "all".into(),
-        },
-        from: "2026-10-01".parse().unwrap(),
-        to: "2026-10-02".parse().unwrap(),
-        as_of: "2026-10-02T13:35:00Z".parse().unwrap(),
-        min_bars: 1,
-    }
+    crate::history_cache::tests::common::request(
+        "us",
+        "NAS",
+        "AAPL",
+        "1m",
+        false,
+        "all",
+        "2026-10-01",
+        "2026-10-02",
+        "2026-10-02T13:35:00Z",
+        1,
+    )
 }
 
 #[test]
@@ -172,24 +170,15 @@ fn lane_separates_kis_and_ls_period_sources() {
     assert_eq!(unknown.provider, SourceProvider::Unsupported);
 }
 
-struct Root(std::path::PathBuf);
+struct Root(crate::test_temp::TestTempDir);
 
 impl Root {
     fn new() -> Self {
-        let path =
-            std::env::temp_dir().join(format!("w5-c1-{}", window_observation::nonce().unwrap()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(crate::test_temp::TestTempDir::new("w5-c1"))
     }
 
     fn path(&self) -> &str {
-        self.0.to_str().unwrap()
-    }
-}
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        self.0.as_str()
     }
 }
 
@@ -206,9 +195,7 @@ async fn loopback(app: axum::Router) -> (BrokerProvider, tokio::task::JoinHandle
     (provider, server)
 }
 
-fn epoch(utc: &str) -> i64 {
-    utc.parse::<DateTime<Utc>>().unwrap().timestamp()
-}
+use crate::test_support::time::epoch;
 
 #[tokio::test]
 async fn kis_index_minutes_preserve_native_rows_and_isolate_legacy_cache() {

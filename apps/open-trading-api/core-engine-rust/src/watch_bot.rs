@@ -35,6 +35,8 @@ mod protect_rebase;
 #[cfg(test)]
 mod management_tests;
 #[cfg(test)]
+mod test_fixtures;
+#[cfg(test)]
 mod d513_tests;
 #[cfg(test)]
 mod w134_p2_tests;

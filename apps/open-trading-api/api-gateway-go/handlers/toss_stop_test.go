@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -31,15 +30,8 @@ func kstInstant(t *testing.T, value string) time.Time {
 }
 
 type tossStopHarness struct {
-	t            *testing.T
-	d            *Deps
-	app          *fiber.App
-	key          []byte
-	ledger       stopLedger
-	clock        *inputClock
-	mu           sync.Mutex
+	*stopHarnessBase
 	calls        []string
-	posts        []map[string]any
 	deleteStatus int
 	lists        map[string]string
 }
@@ -47,8 +39,11 @@ type tossStopHarness struct {
 func newTossStopHarness(t *testing.T, at time.Time, calendar LiveCalendarReader) *tossStopHarness {
 	t.Helper()
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
-	h := &tossStopHarness{t: t, clock: &inputClock{now: at}, key: bytes.Repeat([]byte("k"), 64), deleteStatus: 204,
-		lists: map[string]string{}}
+	h := &tossStopHarness{
+		stopHarnessBase: &stopHarnessBase{t: t, clock: &inputClock{now: at}, key: bytes.Repeat([]byte("k"), 64)},
+		deleteStatus:    204,
+		lists:           map[string]string{},
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		h.mu.Lock()
@@ -117,22 +112,7 @@ func (h *tossStopHarness) mutations() []string {
 
 func (h *tossStopHarness) request(endpoint string, cmd stopCommand) (int, string) {
 	h.t.Helper()
-	cmd.Endpoint = endpoint
-	raw, _ := json.Marshal(cmd)
-	req := httptest.NewRequest("POST", "/internal/watch-bot/stop/"+endpoint, bytes.NewReader(raw))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-Id", "fixture")
-	req.Header.Set("X-Trade-Mode", "prod")
-	req.Header.Set("X-Execution-Broker", "toss")
-	req.Header.Set("X-Execution-Profile", "prod")
-	req.Header.Set(orderInputSignature, orderguard.Sign(h.key, orderInputPurpose, raw))
-	res, err := h.app.Test(req, -1)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
-	return res.StatusCode, string(body)
+	return h.submitStop(endpoint, "toss", cmd)
 }
 
 func (h *tossStopHarness) initialStop(id string, end int64) stopCommand {

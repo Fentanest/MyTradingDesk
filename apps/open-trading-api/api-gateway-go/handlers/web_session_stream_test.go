@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"io"
 	"net"
 	"net/http"
@@ -174,7 +175,7 @@ func readWebSSEFrame(t *testing.T, r *bufio.Reader) string {
 }
 
 func TestWebSessionSSELifetime(t *testing.T) {
-	redisURL := f2RedisURL(t)
+	redisURL := testkit.RedisURL(t)
 	md, err := marketdata.New(redisURL)
 	if err != nil {
 		t.Fatal(err)

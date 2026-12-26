@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,24 +24,6 @@ import (
 // This leg uses its exact Redis envelope with the real gateway route and a
 // loopback, DB 15 Redis. The feed publisher is exercised separately in its
 // own package; neither leg can reach a broker endpoint.
-func f2RedisURL(t *testing.T) string {
-	t.Helper()
-	raw := os.Getenv("REDIS_TEST_URL")
-	if raw == "" {
-		t.Skip("REDIS_TEST_URL required for F2 fixture")
-	}
-	opt, err := redis.ParseURL(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, port, err := net.SplitHostPort(opt.Addr)
-	if err != nil || opt.DB != 15 || (host != "localhost" && net.ParseIP(host) == nil) ||
-		(host != "localhost" && !net.ParseIP(host).IsLoopback()) || port == "6379" {
-		t.Fatalf("F2 fixture requires an isolated non-default loopback Redis port and DB 15: %q", opt.Addr)
-	}
-	return raw
-}
-
 type f2SSE struct {
 	response *http.Response
 	reader   *bufio.Reader
@@ -94,7 +77,7 @@ func (s *f2SSE) next(t *testing.T) (string, map[string]any) {
 }
 
 func TestF2FixtureGatewayRedisSSEReplayReconnect(t *testing.T) {
-	raw := f2RedisURL(t)
+	raw := testkit.RedisURL(t)
 	ctx := context.Background()
 	opt, _ := redis.ParseURL(raw)
 	rdb := redis.NewClient(opt)

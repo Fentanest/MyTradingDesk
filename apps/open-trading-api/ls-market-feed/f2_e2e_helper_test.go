@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +23,7 @@ func TestF2E2EFeedHelper(t *testing.T) {
 	if ready == "" {
 		t.Skip("F2 E2E child process only")
 	}
-	redisURL := f2FeedRedisURL(t)
+	redisURL := testkit.RedisURL(t)
 	bus, err := NewRedisBus(redisURL)
 	if err != nil {
 		t.Fatal(err)

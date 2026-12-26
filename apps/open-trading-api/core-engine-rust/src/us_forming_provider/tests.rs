@@ -2,9 +2,7 @@
 //! typed observation of the rendered base D; no broker, clock or writer.
 use super::*;
 use crate::us_session_authority::{Authority, DeskAuthorityContext, DeskSessionWindow};
-pub(crate) fn epoch(s: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp()
-}
+pub(crate) use crate::test_support::time::epoch;
 pub(crate) fn context(start: i64, at: i64, code: &str) -> DeskAuthorityContext {
     let date = crate::us_session::at(start).trading_date;
     let mut authority = Authority::empty("NAS", at, "open", "synthetic");
@@ -37,9 +35,7 @@ fn session(code: &str, start: &str, at_offset: i64) -> FormingSession {
         .unwrap()
 }
 
-fn day(date: &str) -> i64 {
-    epoch(&format!("{date}T00:00:00Z"))
-}
+use crate::test_support::time::day_ts as day;
 
 fn present(date: &str) -> ProviderDailyObservation {
     ProviderDailyObservation {

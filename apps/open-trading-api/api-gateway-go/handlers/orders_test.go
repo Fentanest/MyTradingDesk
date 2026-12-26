@@ -58,7 +58,7 @@ func TestRegisterOrdersExecuteReturnsStructuredAuthError(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, body)
 	}
@@ -90,7 +90,7 @@ func TestRegisterOrdersLiveMutationsStopAt403WithoutConfirmation(t *testing.T) {
 				t.Fatalf("protected mutation request failed: %v", err)
 			}
 			defer resp.Body.Close()
-			body := mustReadBody(t, resp.Body)
+			body := readBody(t, resp.Body)
 			if resp.StatusCode != http.StatusForbidden {
 				t.Fatalf("expected 403 before auth/session/broker, got %d body=%s", resp.StatusCode, body)
 			}
@@ -115,7 +115,7 @@ func TestRegisterOrdersCancelReturnsStructuredAuthError(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, body)
 	}
@@ -177,7 +177,7 @@ func TestRegisterOrdersExecuteDryRunReturnsSuccessWithoutLiveHeader(t *testing.T
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, body)
 	}
@@ -214,7 +214,7 @@ func TestRegisterOrdersCancelDryRunKeepsCancelContract(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, body)
 	}
@@ -263,7 +263,7 @@ func TestLSResultIndeterminateIsStructuredAndForbidsRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
 	}
@@ -301,7 +301,7 @@ func TestProxyPostTRReturnsStructuredAuthErrorAndAudit(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, body)
 	}
@@ -342,7 +342,7 @@ func TestProxyPostTRStopsAt403WithoutConfirmation(t *testing.T) {
 		t.Fatalf("protected overseas mutation request failed: %v", err)
 	}
 	defer resp.Body.Close()
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 before auth/upstream, got %d body=%s", resp.StatusCode, body)
 	}
@@ -374,7 +374,7 @@ func TestProxyPostTRDryRunReturnsSuccessWithoutLiveHeader(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, body)
 	}

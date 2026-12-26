@@ -1,32 +1,20 @@
 //! Offline synthetic WTS calendar -> real B desk_context -> F contract, no network.
 use super::*;
-use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow, Contract};
 use crate::wts_calendar::types::{CalendarState, MarketCalendarEntry};
 use crate::us_session_authority::desk_context;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static ID: AtomicU64 = AtomicU64::new(0);
-struct Fixture(PathBuf);
+struct Fixture(crate::test_temp::TestTempDir);
 impl Fixture {
     fn new(entries: Vec<MarketCalendarEntry>) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "n15-f-contract-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = Self(root);
-        result.publish(entries);
-        result
+        let fixture = Self(crate::test_temp::TestTempDir::new("n15-f-contract"));
+        fixture.publish(entries);
+        fixture
     }
     fn publish(&self, entries: Vec<MarketCalendarEntry>) {
-        crate::wts_calendar::write_fixture(&self.0, entries);
+        crate::wts_calendar::write_fixture(self.0.path(), entries);
     }
     fn context(&self, at: i64) -> Result<DeskAuthorityContext> {
         desk_context(
-            self.0.to_str().unwrap(),
+            self.0.as_str(),
             "NAS",
             at,
             &[crate::us_session::at(at).trading_date],
@@ -36,17 +24,8 @@ impl Fixture {
         from_context("AAPL", &self.context(epoch(at)).unwrap()).unwrap()
     }
 }
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-fn epoch(s: &str) -> i64 {
-    DateTime::parse_from_rfc3339(s).unwrap().timestamp()
-}
-fn date(s: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
-}
+use crate::test_support::time::epoch;
+use crate::test_support::time::date;
 fn entry(day: &str, state: CalendarState) -> MarketCalendarEntry {
     let mut e = crate::candle_expectations::tests::entry("us", "regular", date(day), state);
     e.basis = state.basis().into();
@@ -56,35 +35,7 @@ fn open(day: &str) -> MarketCalendarEntry {
     entry(day, CalendarState::ConfirmedOpen)
 }
 fn override_entry(day: &str, windows: &[(&str, &str, &str)]) -> MarketCalendarEntry {
-    let mut e = open(day);
-    let mut b = BoundaryOverrides {
-        suppressed_windows: vec![],
-        timezone: "America/New_York".into(),
-        windows: windows
-            .iter()
-            .map(|(code, start, end)| BoundaryWindow {
-                window_code: (*code).into(),
-                start: (*start).into(),
-                end: (*end).into(),
-            })
-            .collect(),
-        candle_slot_contract_sha256: Contract::load().unwrap().sha256,
-        boundary_proof_id: String::new(),
-    };
-    b.boundary_proof_id = boundary_proof_id(
-        "us",
-        "regular",
-        &e.date,
-        &b,
-        &e.proof
-            .source_refs
-            .iter()
-            .cloned()
-            .zip(e.proof.source_row_hashes.iter().cloned())
-            .collect::<Vec<_>>(),
-    );
-    e.boundary_overrides = Some(b);
-    e
+    crate::test_support::override_entry_for(open(day), "us", "America/New_York", windows)
 }
 fn request(to: Option<&str>) -> AttachmentRequest<'static> {
     AttachmentRequest {

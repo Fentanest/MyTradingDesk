@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -20,17 +21,10 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
-func auctionTestTime(s string) time.Time {
-	v, e := time.Parse(time.RFC3339, "2026-09-25T"+s+"+09:00")
-	if e != nil {
-		panic(e)
-	}
-	return v
-}
 func auctionGatewayFixture() (marketdata.AuctionSnapshot, map[string]any, time.Time) {
-	now := auctionTestTime("08:50:00")
-	session := map[string]any{"calendar_state": "KnownOpen", "market_trading_date": "20260925", "ts_kst": now.Format(time.RFC3339), "krx_phase": "opening_auction", "auction_windows": map[string][]AuctionWindow{"krx": {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}}, "unified": {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}}}}
-	fields := map[string]string{"symbol": "005930", "venue": "krx", "activation_id": "boot:7:1:1", "state": "available", "source_time": now.Format(time.RFC3339), "recv_ts": "1790293800000", "expected_price": "72400", "expected_volume": "0", "expected_ask_qty": "0", "expected_bid_qty": "0", "phase": "opening_auction", "trading_date": "20260925", "window_start": auctionTestTime("08:30:00").Format(time.RFC3339), "window_end": auctionTestTime("09:00:00").Format(time.RFC3339)}
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
+	session := map[string]any{"calendar_state": "KnownOpen", "market_trading_date": "20260925", "ts_kst": now.Format(time.RFC3339), "krx_phase": "opening_auction", "auction_windows": map[string][]AuctionWindow{"krx": {{"opening_auction", testkit.KST(2026, time.September, 25, 8, 30, 0), testkit.KST(2026, time.September, 25, 9, 0, 0)}}, "unified": {{"opening_auction", testkit.KST(2026, time.September, 25, 8, 30, 0), testkit.KST(2026, time.September, 25, 9, 0, 0)}}}}
+	fields := map[string]string{"symbol": "005930", "venue": "krx", "activation_id": "boot:7:1:1", "state": "available", "source_time": now.Format(time.RFC3339), "recv_ts": "1790293800000", "expected_price": "72400", "expected_volume": "0", "expected_ask_qty": "0", "expected_bid_qty": "0", "phase": "opening_auction", "trading_date": "20260925", "window_start": testkit.KST(2026, time.September, 25, 8, 30, 0).Format(time.RFC3339), "window_end": testkit.KST(2026, time.September, 25, 9, 0, 0).Format(time.RFC3339)}
 	fields["recv_ts"] = jsonNumber(now.UnixMilli())
 	return marketdata.AuctionSnapshot{Active: fields["activation_id"], Fields: fields}, session, now
 }
@@ -84,7 +78,7 @@ func TestN13U10PublicDTOStatesClearAllValues(t *testing.T) {
 }
 func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 	snap, session, now := auctionGatewayFixture()
-	end := auctionTestTime("09:00:00")
+	end := testkit.KST(2026, time.September, 25, 9, 0, 0)
 	session["next_boundary"] = map[string]time.Time{"krx": end}
 	session["ts_kst"] = end.Add(-time.Second).Format(time.RFC3339)
 	if got := auctionWakeDelay(session, "krx", end.Add(-100*time.Millisecond)); got != 100*time.Millisecond {
@@ -97,7 +91,7 @@ func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 		t.Fatal(out)
 	}
 	session["ts_kst"] = now.Format(time.RFC3339)
-	session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"opening_auction", auctionTestTime("09:30:00"), auctionTestTime("10:00:00")}}}
+	session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"opening_auction", testkit.KST(2026, time.September, 25, 9, 30, 0), testkit.KST(2026, time.September, 25, 10, 0, 0)}}}
 	if out := resolveAuction("005930", "krx", true, snap, session, now); out.State != "ended" {
 		t.Fatal("known override outside window", out)
 	}
@@ -107,8 +101,8 @@ func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 // the provider frame (HOUR_CLS_CODE) and the session windows, never the venue name.
 func TestAuctionNXTAndUnifiedNonAuctionClearValues(t *testing.T) {
 	nxtWindows := map[string][]AuctionWindow{
-		"krx":     {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
-		"unified": {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
+		"krx":     {{"opening_auction", testkit.KST(2026, time.September, 25, 8, 30, 0), testkit.KST(2026, time.September, 25, 9, 0, 0)}},
+		"unified": {{"opening_auction", testkit.KST(2026, time.September, 25, 8, 30, 0), testkit.KST(2026, time.September, 25, 9, 0, 0)}},
 		"nxt":     {},
 	}
 	// NXT pre-market with an empty call-auction window list.
@@ -193,8 +187,8 @@ func TestN13U10PollOffCapabilityAndNoDemand(t *testing.T) {
 	// call-auction window the shared precedence must not surface a value.
 	snap.Fields["venue"] = "nxt"
 	session["auction_windows"] = map[string][]AuctionWindow{
-		"krx":     {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
-		"unified": {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
+		"krx":     {{"opening_auction", testkit.KST(2026, time.September, 25, 8, 30, 0), testkit.KST(2026, time.September, 25, 9, 0, 0)}},
+		"unified": {{"opening_auction", testkit.KST(2026, time.September, 25, 8, 30, 0), testkit.KST(2026, time.September, 25, 9, 0, 0)}},
 		"nxt":     {},
 	}
 	nxtOut := resolveAuction("005930", "nxt", true, snap, session, now)
@@ -206,7 +200,7 @@ func TestN13U10PollDemandRefreshAndSelectedAxis(t *testing.T) {
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
 	root := t.TempDir()
 	d := &Deps{DataRoot: root}
-	now := auctionTestTime("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	noteDeskAuctionDemand(d, []string{"005930"}, "krx", now)
 	noteDeskAuctionDemand(d, []string{"005930"}, "krx", now.Add(80*time.Second))
 	raw, err := os.ReadFile(filepath.Join(root, "shared", "market-feed", "desk-auction-demand.json"))
@@ -248,7 +242,7 @@ func (auctionOverrideReader) MarketLiveEntry(market, venue, date string) (market
 	return e, nil
 }
 func TestN13U10OrderSessionExtensionAndStableRevision(t *testing.T) {
-	now := auctionTestTime("09:45:00")
+	now := testkit.KST(2026, time.September, 25, 9, 45, 0)
 	a := &OrderAuthority{Calendar: auctionOverrideReader{}, Now: func() time.Time { return now }}
 	before := a.Session("kr", now)
 	after := a.Session("kr", now.Add(time.Second))
@@ -303,7 +297,7 @@ func TestN13U10SSESnapshotAndNoFrameTransitionsMatchPoll(t *testing.T) {
 		case "unknown":
 			session = nil
 		case "ended":
-			now = auctionTestTime("09:00:00")
+			now = testkit.KST(2026, time.September, 25, 9, 0, 0)
 			session["ts_kst"] = now.Format(time.RFC3339)
 		}
 		item := resolveAuction("005930", "krx", true, snap, session, now)
@@ -337,7 +331,7 @@ func TestN13U10PreviewExecuteHTTPRevisionDryRunOffline(t *testing.T) {
 	t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", secret)
 	t.Setenv("DATA_ROOT", root)
 	cfg := &config.Config{LSProdAccount: "12345678", LSProdAccountPassword: "test-only"}
-	now := auctionTestTime("09:45:00")
+	now := testkit.KST(2026, time.September, 25, 9, 45, 0)
 	d := &Deps{DataRoot: root, Auth: authpkg.NewManager(cfg), LS: lsbroker.NewClient(cfg), OrderAuthority: &OrderAuthority{Calendar: auctionOverrideReader{}, Now: func() time.Time { return now }}}
 	app := fiber.New()
 	RegisterOrders(app.Group("/api/domestic-stock/order"), d)
@@ -385,7 +379,7 @@ func TestAuctionCalendarDiagnosticsKeepReceivedValues(t *testing.T) {
 		snap, session, now := auctionGatewayFixture()
 		session["calendar_state"] = state
 		session["market_trading_date"] = "20260924"
-		session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"closing_auction", auctionTestTime("15:20:00"), auctionTestTime("15:30:00")}}}
+		session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"closing_auction", testkit.KST(2026, time.September, 25, 15, 20, 0), testkit.KST(2026, time.September, 25, 15, 30, 0)}}}
 		// The feed's phase and time are observations, independent of the calendar.
 		out := resolveAuction("005930", "krx", true, snap, session, now)
 		if out.State != "available" || out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" || out.ExpectedVolume == nil || *out.ExpectedVolume != "0" || out.SourceTime == nil || *out.SourceTime != snap.Fields["source_time"] || out.Phase == nil || *out.Phase != "opening_auction" || out.CalendarState == nil || *out.CalendarState != state || len(out.CalendarDiagnostics) == 0 {

@@ -1,5 +1,6 @@
     mod golden;
     mod period_rootcause;
+    pub(super) mod common;
     #[test]
     fn desk_history_evening_bounds_use_trading_date() {
         let state = crate::state::EngineState::default();
@@ -15,38 +16,9 @@
         assert_eq!(request.from,chrono::NaiveDate::from_ymd_opt(2026,11,4).unwrap());
     }
     use super::*;
+    use self::common::bar;
 
-    fn n7s9_2f_h_tree_bytes(
-        root: &std::path::Path,
-    ) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
-        fn walk(
-            root: &std::path::Path,
-            at: &std::path::Path,
-            out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
-        ) {
-            let Ok(entries) = std::fs::read_dir(at) else {
-                return;
-            };
-            let mut entries = entries
-                .filter_map(std::result::Result::ok)
-                .collect::<Vec<_>>();
-            entries.sort_by_key(std::fs::DirEntry::path);
-            for entry in entries {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(root, &path, out);
-                } else if path.is_file() {
-                    out.insert(
-                        path.strip_prefix(root).unwrap().to_path_buf(),
-                        std::fs::read(path).unwrap(),
-                    );
-                }
-            }
-        }
-        let mut out = std::collections::BTreeMap::new();
-        walk(root, root, &mut out);
-        out
-    }
+    use crate::test_temp::dir_tree_bytes as n7s9_2f_h_tree_bytes;
 
     /// 단일 비행 잠금은 **캐시 키별**이다 — 같은 키는 하나를 공유해 중복 LS 콜을
     /// 접고, **다른 키는 서로를 기다리지 않는다.**
@@ -255,25 +227,6 @@
         assert!(future.unsupported);
     }
 
-    fn bar(date: &str, time: &str) -> OverseasCandle {
-        let state = us_session::from_local(date, time);
-        OverseasCandle {
-            ts: us_session::local_yyyymmdd_hhmmss_to_epoch(date, time),
-            local_date: date.to_string(),
-            local_time: time.to_string(),
-            trading_date: state
-                .as_ref()
-                .map(|s| s.trading_date.clone())
-                .unwrap_or_default(),
-            session: state.as_ref().map(|s| s.code),
-            open: 1.0,
-            high: 2.0,
-            low: 0.5,
-            close: 1.5,
-            volume: 10.0,
-            amount: 15.0,
-        }
-    }
 
     /// 조립 결과 한 개. 출처는 "스토어 없이 LS 전 구간"(= 스토어 도입 전과 같은
     /// 상태)으로 둔다 — 아래 render 테스트들은 스토어와 무관한 응답 형태를 본다.
@@ -2326,14 +2279,7 @@
     }
 
     /// 일봉 ts = 그 ET 날짜의 UTC 자정.
-    fn day_ts(y: i32, m: u32, d: u32) -> i64 {
-        chrono::NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp()
-    }
+    use crate::test_support::time::day_ts_ymd as day_ts;
 
     /// 2011-01-03 ~ 2026-08-07 의 평일(주말만 제외). 실측 3,922행에 가까운 규모이며,
     /// 검증에 필요한 성질은 "1,200일 창보다 훨씬 깊다"이다.
@@ -2512,20 +2458,6 @@
 
 // --- K2-4 / K2-5 route behaviour -------------------------------------------
 
-fn k2_minute_route_state(root: &std::path::Path, url: &str) -> Arc<EngineState> {
-    Arc::new(EngineState {
-        candles: crate::candle::CandleStore::new(),
-        fundamentals: crate::fundamentals::FundamentalsStore::new(),
-        http: reqwest::Client::new(),
-        auth: None,
-        ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(url)),
-        data_root: root.to_string_lossy().into(),
-        gateway_internal_url: "http://127.0.0.1:1".into(),
-        context_service_url: "http://127.0.0.1:1".into(),
-        realtime_hub: crate::ws::RealtimeHub::new(),
-        watch_bot: crate::watch_bot::WatchBotManager::default(),
-    })
-}
 
 fn k2_minute_query(to: Option<&str>, session: Option<&str>) -> OverseasChartQuery {
     let mut query = forming_query("1m", None, None);
@@ -2625,7 +2557,7 @@ async fn legacy_minute_read_is_not_absorbed_by_a_route_result_cache() {
     };
     let (url, server) = k2_g3203_server(rows).await;
     let test_temp = crate::test_temp::TestTempDir::new("k2-4-legacy-minute");
-    let state = k2_minute_route_state(test_temp.path(), &url);
+    let state = common::engine(test_temp.path(), &url);
     let first = ls_overseas_candles(
         State(state.clone()),
         Path("CACHEMIN".into()),
@@ -2674,7 +2606,7 @@ async fn regular_minute_session_token_becomes_one_chronological_line() {
     };
     let (url, server) = k2_g3203_server(rows).await;
     let test_temp = crate::test_temp::TestTempDir::new("k2-5-regular-minute");
-    let state = k2_minute_route_state(test_temp.path(), &url);
+    let state = common::engine(test_temp.path(), &url);
     let Json(body) = ls_overseas_candles(
         State(state),
         Path("REGMIN".into()),
@@ -2717,7 +2649,7 @@ async fn daytime_minute_session_token_keeps_its_own_filter() {
     };
     let (url, server) = k2_g3203_server(rows).await;
     let test_temp = crate::test_temp::TestTempDir::new("k2-5-daytime-minute");
-    let state = k2_minute_route_state(test_temp.path(), &url);
+    let state = common::engine(test_temp.path(), &url);
     let Json(body) = ls_overseas_candles(
         State(state),
         Path("DAYMIN".into()),
@@ -2820,7 +2752,7 @@ async fn concurrent_legacy_minute_reads_share_one_tail() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let test_temp = crate::test_temp::TestTempDir::new("k2-concurrent-minute");
-    let state = k2_minute_route_state(test_temp.path(), &url);
+    let state = common::engine(test_temp.path(), &url);
     let date = k2_last_regular_date();
     let query = || k2_minute_query(Some(&date), None);
     let warm = ls_overseas_candles(State(state.clone()), Path("CONC".into()), Query(query())).await;
@@ -2878,7 +2810,7 @@ async fn new_minute_as_of_rechecks_instead_of_reusing() {
     };
     let (url, server) = k2_g3203_server(rows).await;
     let test_temp = crate::test_temp::TestTempDir::new("k2-minute-boundary");
-    let state = k2_minute_route_state(test_temp.path(), &url);
+    let state = common::engine(test_temp.path(), &url);
     let date = chrono::NaiveDate::parse_from_str(&k2_last_regular_date(), "%Y%m%d").unwrap();
     let key = crate::history_cache::Key {
         market: "us".into(),
@@ -2966,7 +2898,7 @@ async fn queued_slot_request_keeps_its_entry_clock() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let test_temp = crate::test_temp::TestTempDir::new("k2-slot-queue-minute");
-    let state = k2_minute_route_state(test_temp.path(), &url);
+    let state = common::engine(test_temp.path(), &url);
     let date = k2_last_regular_date();
     let query = || k2_minute_query(Some(&date), None);
 

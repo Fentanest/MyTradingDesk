@@ -45,27 +45,6 @@ fn tr1_fix1_sckt_early_synthetic_and_tw_exchange() {
     assert_eq!(annotation("TW")["exchange"], "NAS");
 }
 
-// A guard declared before the owner removes only this test's unique root after
-// all owner/permit handles have dropped, including on assertion failure.
-pub(crate) struct TempRoot(pub std::path::PathBuf);
-impl TempRoot {
-    pub(crate) fn new() -> Self {
-        Self(
-            std::env::temp_dir().join(format!(
-                "tr1-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )),
-        )
-    }
-}
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn symbol_normalization_blocks_path_escapes() {

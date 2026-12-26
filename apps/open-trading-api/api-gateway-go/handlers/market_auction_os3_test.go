@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"io"
 	"net"
 	"net/http"
@@ -179,7 +180,7 @@ func os3Available(t *testing.T, where string, got AuctionDTO, price, phase strin
 func TestOS3M12ReadAuctionsRequeriesAuthorityAfterBoundary(t *testing.T) {
 	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
-	boundary := auctionTestTime("15:20:00")
+	boundary := testkit.KST(2026, time.September, 25, 15, 20, 0)
 	now := boundary.Add(500 * time.Millisecond)
 	t.Run("window_start", func(t *testing.T) {
 		sc := os3WindowStart(boundary, boundary.Add(-time.Second))
@@ -207,10 +208,10 @@ func TestOS3M12PollConsumesBoundaryRequery(t *testing.T) {
 		name     string
 		boundary time.Time
 	}{
-		{"weekday_close", auctionTestTime("15:20:00")},
+		{"weekday_close", testkit.KST(2026, time.September, 25, 15, 20, 0)},
 		// A host wall clock near KST midnight used to skip; the injected
 		// authority clock keeps the same boundary window testable at 00:00:30 KST.
-		{"kst_midnight", auctionTestTime("00:00:28")},
+		{"kst_midnight", testkit.KST(2026, time.September, 25, 0, 0, 28)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rdb, bus := os3Redis(t)
@@ -317,7 +318,7 @@ func os3Next(t *testing.T, events <-chan os3Event, within time.Duration, what st
 func TestOS3M12SSEInitialConsumesBoundaryRequery(t *testing.T) {
 	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
-	boundary := auctionTestTime("15:20:00")
+	boundary := testkit.KST(2026, time.September, 25, 15, 20, 0)
 	now := boundary.Add(2 * time.Second)
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
@@ -330,10 +331,10 @@ func TestOS3M12SSEInitialConsumesBoundaryRequery(t *testing.T) {
 func TestOS3M12SSEBoundaryTimerConsumesRequery(t *testing.T) {
 	rdb, bus := os3Redis(t)
 	t.Setenv("FEED_AUCTION_INDICATION", "on")
-	base := auctionTestTime("15:19:58")
+	base := testkit.KST(2026, time.September, 25, 15, 19, 58)
 	started := time.Now()
 	clock := func() time.Time { return base.Add(time.Since(started)) }
-	boundary := auctionTestTime("15:20:00")
+	boundary := testkit.KST(2026, time.September, 25, 15, 20, 0)
 	sc := os3WindowStart(boundary, base)
 	os3Load(t, rdb, sc)
 	events := os3Stream(t, os3Deps(t, bus, sc, clock))
@@ -372,8 +373,8 @@ func TestOS3M12SSEChangeAndTimerConsumeRequery(t *testing.T) {
 		}, func() {}
 	}
 	t.Cleanup(func() { newAuctionWakeTimer = realTimer })
-	now := auctionTestTime("15:20:02")
-	boundary := auctionTestTime("15:20:00")
+	now := testkit.KST(2026, time.September, 25, 15, 20, 2)
+	boundary := testkit.KST(2026, time.September, 25, 15, 20, 0)
 	sc := os3WindowStart(boundary, boundary.Add(-time.Second))
 	os3Load(t, rdb, sc)
 	events := os3Stream(t, os3Deps(t, bus, sc, os3FixedClock(now)))

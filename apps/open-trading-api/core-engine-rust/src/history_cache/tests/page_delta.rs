@@ -3,42 +3,31 @@ use axum::routing::{get, post};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
-pub(super) struct Scratch(std::path::PathBuf);
+pub(super) struct Scratch(crate::test_temp::TestTempDir);
 
 impl Scratch {
     pub(super) fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("w5-c2-{}", window_observation::nonce().unwrap()));
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
+        Self(crate::test_temp::TestTempDir::new("w5-c2"))
     }
 
     pub(super) fn root(&self) -> &str {
-        self.0.to_str().unwrap()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        self.0.as_str()
     }
 }
 
 pub(super) fn request(market: &str, axis: &str, symbol: &str, session: &str) -> Request {
-    Request {
-        key: Key {
-            market: market.into(),
-            axis: axis.into(),
-            symbol: symbol.into(),
-            timeframe: "1m".into(),
-            adjusted: false,
-            session: session.into(),
-        },
-        from: "2026-10-01".parse().unwrap(),
-        to: "2026-10-02".parse().unwrap(),
-        as_of: "2026-10-02T20:01:00Z".parse().unwrap(),
-        min_bars: 1,
-    }
+    crate::history_cache::tests::common::request(
+        market,
+        axis,
+        symbol,
+        "1m",
+        false,
+        session,
+        "2026-10-01",
+        "2026-10-02",
+        "2026-10-02T20:01:00Z",
+        1,
+    )
 }
 
 fn gate(root: &str) -> (Arc<Gate>, oneshot::Receiver<provider::Batch>) {

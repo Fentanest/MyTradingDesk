@@ -1,41 +1,26 @@
 //! B1 actual snapshot and HTTP route, synthetic calendar only. Fixed ET inputs
 //! certify no live provider/calendar and cannot activate the desk controller.
 use super::*;
-use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow};
 use crate::wts_calendar::types::{CalendarState, MarketCalendarEntry};
 use chrono::NaiveDate;
 use std::{
     fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
-static ID: AtomicU64 = AtomicU64::new(0);
-struct Temp(PathBuf);
+struct Temp(crate::test_temp::TestTempDir);
 impl Temp {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "n15-b1-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(p.join("shared/market-calendar")).unwrap();
-        Self(p)
+        let temp = Self(crate::test_temp::TestTempDir::new("n15-b1"));
+        fs::create_dir_all(temp.0.path().join("shared/market-calendar")).unwrap();
+        temp
     }
     fn publish(&self, entries: Vec<MarketCalendarEntry>) {
-        crate::wts_calendar::write_fixture(&self.0, entries.clone());
+        crate::wts_calendar::write_fixture(self.0.path(), entries.clone());
     }
     fn at(&self, s: &str) -> Authority {
-        evaluate(self.0.to_str().unwrap(), "NAS", epoch(s), || {})
+        evaluate(self.0.as_str(), "NAS", epoch(s), || {})
     }
 }
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-fn epoch(s: &str) -> i64 {
-    DateTime::parse_from_rfc3339(s).unwrap().timestamp()
-}
+use crate::test_support::time::epoch;
 fn entry(date: &str) -> MarketCalendarEntry {
     crate::candle_expectations::tests::entry(
         "us",
@@ -45,37 +30,10 @@ fn entry(date: &str) -> MarketCalendarEntry {
     )
 }
 fn override_entry(
-    mut e: MarketCalendarEntry,
+    entry: crate::wts_calendar::types::MarketCalendarEntry,
     windows: &[(&str, &str, &str)],
-) -> MarketCalendarEntry {
-    let mut b = BoundaryOverrides {
-        suppressed_windows: vec![],
-        timezone: "America/New_York".into(),
-        windows: windows
-            .iter()
-            .map(|(c, s, e)| BoundaryWindow {
-                window_code: (*c).into(),
-                start: (*s).into(),
-                end: (*e).into(),
-            })
-            .collect(),
-        candle_slot_contract_sha256: Contract::load().unwrap().sha256,
-        boundary_proof_id: String::new(),
-    };
-    b.boundary_proof_id = boundary_proof_id(
-        "us",
-        "regular",
-        &e.date,
-        &b,
-        &e.proof
-            .source_refs
-            .iter()
-            .cloned()
-            .zip(e.proof.source_row_hashes.iter().cloned())
-            .collect::<Vec<_>>(),
-    );
-    e.boundary_overrides = Some(b);
-    e
+) -> crate::wts_calendar::types::MarketCalendarEntry {
+    crate::test_support::override_entry_for(entry, "us", "America/New_York", windows)
 }
 #[test]
 fn n15_b1_boundaries_and_midnight_generation() {

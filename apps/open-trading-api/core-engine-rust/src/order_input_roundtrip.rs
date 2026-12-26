@@ -445,15 +445,6 @@ mod domestic_proof_tests {
     use crate::kis_rest::{OrderRequest, Side};
     use serde_json::json;
 
-    struct KeyEnv(Option<std::ffi::OsString>);
-    impl Drop for KeyEnv {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(v) => std::env::set_var("FILL_STREAM_SECRET_FILE", v),
-                None => std::env::remove_var("FILL_STREAM_SECRET_FILE"),
-            }
-        }
-    }
 
     fn proof(reason: &str, operation: Option<&str>, end: i64, input: i64, order: Value) -> Proof {
         let raw = serde_json::to_vec(&json!({
@@ -490,8 +481,7 @@ mod domestic_proof_tests {
         let temp = crate::test_temp::TestTempDir::new("kr-proof");
         let key = temp.path().join("key");
         std::fs::write(&key, vec![b'k'; 64]).unwrap();
-        let _restore = KeyEnv(std::env::var_os("FILL_STREAM_SECRET_FILE"));
-        std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+        let _restore = crate::test_support::EnvGuard::set("FILL_STREAM_SECRET_FILE", &key);
         let now = DateTime::from_timestamp(1_100, 0).unwrap();
         let order = json!({"stock_code":"005930","action":"buy","order_type":"limit",
             "quantity":3,"price":70000,"venue":"NXT"});

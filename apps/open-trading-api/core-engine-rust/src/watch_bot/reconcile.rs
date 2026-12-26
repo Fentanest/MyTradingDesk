@@ -1188,9 +1188,7 @@ mod tests {
         }
     }
 
-    fn costs() -> super::super::cost_schedule::JobCostPolicy {
-        super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0)
-    }
+    use crate::watch_bot::test_fixtures::costs;
 
     #[test]
     fn swp4f3_us_late_fill_uses_et_date_and_empty_market_is_rejected_at_ingress() {

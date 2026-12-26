@@ -4,10 +4,7 @@ use super::*;
 use crate::candle_expectations::CalendarState;
 use chrono::{DateTime, NaiveDate, Utc};
 
-pub(super) fn et(date: &str, hour: u32, minute: u32, second: u32) -> i64 {
-    let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
-    crate::us_session::local_naive_to_epoch(day.and_hms_opt(hour, minute, second).unwrap())
-}
+pub(super) use crate::test_support::time::et_ts as et;
 
 pub(super) fn at(ts: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(ts, 0).unwrap()

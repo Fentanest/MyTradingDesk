@@ -15,10 +15,7 @@ fn input(start: &str, end: &str) -> after_window::WindowInput {
         "window_start":start,"window_end":end})).unwrap()
 }
 fn kst(hms: &str) -> i64 {
-    chrono_tz::Asia::Seoul
-        .from_local_datetime(&NaiveDate::from_ymd_opt(2026, 10, 2).unwrap()
-            .and_time(chrono::NaiveTime::parse_from_str(hms, "%H%M%S").unwrap()))
-        .single().unwrap().timestamp()
+    crate::test_support::time::kst_ts("20261002", hms)
 }
 fn hms(ts: i64) -> String {
     DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono_tz::Asia::Seoul).format("%H%M%S").to_string()

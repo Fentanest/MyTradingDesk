@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -162,7 +163,7 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 	// in flight: the deadline is expired when that lookup arrives, after the
 	// first holding completed, instead of after a fixed 1s that a loaded host
 	// could spend before core is ever called.
-	ctx := newManualDeadline(context.Background())
+	ctx := testkit.NewManualDeadline(context.Background())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var input struct {
@@ -174,7 +175,7 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 			return
 		}
 		if input.Key.Symbol != firstSymbol {
-			ctx.expire()
+			ctx.Expire()
 			select {
 			case <-r.Context().Done():
 			case <-time.After(testWaitLimit(t)):
@@ -200,7 +201,7 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 	defer server.Close()
 	deps.RustEngine = server.URL
 	// An expiring parent deadline exercises the same shared request budget without a 30s test.
-	defer ctx.expire()
+	defer ctx.Expire()
 	app := fiber.New()
 	app.Post("/projection", func(c *fiber.Ctx) error { c.SetUserContext(ctx); return projectPortfolioCostsAt(c, deps, at) })
 	request := n14IProjectionRequest(ref, "J", "kr", "J", "closed")

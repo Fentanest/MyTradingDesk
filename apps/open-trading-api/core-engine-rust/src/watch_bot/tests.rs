@@ -1,5 +1,4 @@
 use super::*;
-use chrono::TimeZone;
 use std::collections::BTreeMap;
 
 // Share the existing process-wide fixture lock with disabled endpoint readers
@@ -100,12 +99,7 @@ async fn sw_p17_saved_daily_invalid_period_rejects_preview_start_and_run_now() {
     drop(state);
 }
 
-fn ts(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
-    Utc.with_ymd_and_hms(year, month, day, hour, minute, 0)
-        .single()
-        .expect("valid timestamp")
-        .timestamp()
-}
+use crate::test_support::time::utc_ts as ts;
 
 #[test]
 fn strategy_fill_tracks_buy_and_sell_pnl() {

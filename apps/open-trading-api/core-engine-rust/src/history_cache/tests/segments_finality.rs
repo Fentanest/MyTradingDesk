@@ -52,7 +52,7 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
             source.row_received.insert(ts - 86400, early);
         }
         write_received(
-            &root.0,
+            &root.root,
             &r,
             &source,
             Some(Coverage {
@@ -63,7 +63,7 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
             }),
         )
         .unwrap();
-        let saved = load_window(&root.0, &r.key, r.from, r.to, true)
+        let saved = load_window(&root.root, &r.key, r.from, r.to, true)
             .unwrap()
             .unwrap();
         assert_eq!(saved.saved.received_at, [(ts, early)].into());
@@ -71,13 +71,13 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
         // Receiving the corrected row before 06:00 still does not close it.
         r.as_of = boundary - chrono::Duration::seconds(1);
         write_received(
-            &root.0,
+            &root.root,
             &r,
             &received(row(ts, 208000.), Some(r.as_of)),
             None,
         )
         .unwrap();
-        let saved = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        let saved = load_native(&root.root, &r.key, false).unwrap().unwrap();
         assert_eq!(state(&r, &saved, ts), PeriodState::Forming);
         r.as_of = boundary;
         assert_eq!(
@@ -86,17 +86,17 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
             "time alone is not a receipt"
         );
         write_received(
-            &root.0,
+            &root.root,
             &r,
             &received(row(ts, 208000.), Some(boundary)),
             None,
         )
         .unwrap();
-        let saved = load_recent(&root.0, &r.key, 1).unwrap().unwrap();
+        let saved = load_recent(&root.root, &r.key, 1).unwrap().unwrap();
         assert_eq!(saved.saved.received_at, [(ts, boundary)].into());
         assert_eq!(state(&r, &saved, ts), PeriodState::Closed);
         if tf == "D" {
-            let all = load_native(&root.0, &r.key, false).unwrap().unwrap();
+            let all = load_native(&root.root, &r.key, false).unwrap().unwrap();
             assert_eq!(
                 all.saved.received_at[&(ts - 86400)],
                 early,
@@ -105,7 +105,7 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
         }
 
         // Recreate a valid v1 generation from before row receipt metadata existed.
-        let dir = directory(&root.0, &r.key).unwrap();
+        let dir = directory(&root.root, &r.key).unwrap();
         let mut index = read_index(&dir, &r.key).unwrap().unwrap();
         let (bucket, info) = index.parts.iter_mut().find(|(_, p)| p.last == ts).unwrap();
         let mut part: serde_json::Value =
@@ -117,7 +117,7 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
         std::fs::write(dir.join(&info.file), raw).unwrap();
         index.observed_at = Some(boundary + chrono::Duration::hours(1));
         atomic(&index_at(&dir), &serde_json::to_vec(&index).unwrap()).unwrap();
-        let old = load_native(&root.0, &r.key, true).unwrap().unwrap();
+        let old = load_native(&root.root, &r.key, true).unwrap().unwrap();
         assert!(old.saved.received_at.is_empty());
         assert_eq!(
             state(&r, &old, ts),
@@ -126,15 +126,15 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
         );
         let fresh = boundary + chrono::Duration::minutes(1);
         r.as_of = fresh;
-        write_received(&root.0, &r, &received(row(ts, 208500.), Some(fresh)), None).unwrap();
-        let repaired = load_window(&root.0, &r.key, r.from, r.to, false)
+        write_received(&root.root, &r, &received(row(ts, 208500.), Some(fresh)), None).unwrap();
+        let repaired = load_window(&root.root, &r.key, r.from, r.to, false)
             .unwrap()
             .unwrap();
         assert_eq!(repaired.saved.bars[0].close, 208500.);
         assert_eq!(repaired.saved.received_at, [(ts, fresh)].into());
         assert_eq!(state(&r, &repaired, ts), PeriodState::Closed);
-        write_received(&root.0, &r, &received(row(ts, 209000.), None), None).unwrap();
-        let unknown = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        write_received(&root.root, &r, &received(row(ts, 209000.), None), None).unwrap();
+        let unknown = load_native(&root.root, &r.key, false).unwrap().unwrap();
         assert!(!unknown.saved.received_at.contains_key(&ts));
         assert_eq!(
             state(&r, &unknown, ts),
@@ -159,8 +159,8 @@ fn kr_minute_segment_window_does_not_wait_for_daily_finality_or_receipts() {
             .collect(),
         ..Default::default()
     };
-    write_received(&root.0, &r, &source, None).unwrap();
-    let saved = load_window(&root.0, &r.key, r.from, r.to, false)
+    write_received(&root.root, &r, &source, None).unwrap();
+    let saved = load_window(&root.root, &r.key, r.from, r.to, false)
         .unwrap()
         .unwrap();
     assert_eq!(

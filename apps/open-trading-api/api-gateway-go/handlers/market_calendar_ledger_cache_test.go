@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,7 +183,7 @@ func TestMarketLedgerCacheSignatureFailureAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Equal size and mtime still detect an atomic replacement by inode.
-	cal0ReplaceRuleFile(t, path, []byte(strings.Replace(string(raw), "confirmed_open", "confirmed_bad ", 1)), info.ModTime())
+	testkit.ReplaceFileContent(t, path, []byte(strings.Replace(string(raw), "confirmed_open", "confirmed_bad ", 1)), info.ModTime())
 	if _, err := s.readMarketLedger(); err != nil {
 		t.Fatal(err)
 	}

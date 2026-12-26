@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,7 +147,7 @@ func TestWriterJournalReplayIsIdempotentAndDropsOnlyATornTail(t *testing.T) {
 	path := filepath.Join(dir, writerAuthorityJournalName)
 	record := writerLedgerRecord{Counter: 1, Token: "ns:1", Sink: authorityTestSink("__r__"), OwnerID: "o1", AuthorityEpochID: "e1", AllocatedAt: "2026-09-24T00:00:00Z"}
 	lines := []string{
-		`{"op":"allocate","counter":1,"records":[` + mustJSON(t, record) + `]}`,
+		`{"op":"allocate","counter":1,"records":[` + testkit.MustJSONString(t, record) + `]}`,
 		`{"op":"bind","token":"ns:1","owner_id":"o1","process_boot_id":"b","shard_id":1,"socket_generation":3,"registration_revision":4}`,
 		`{"op":"activate","token":"ns:1","owner_id":"o1","at":"2026-09-24T00:00:01Z"}`,
 	}
@@ -201,15 +201,6 @@ func TestGenerationEndReasonSeparatesAuthorityFromSocketFailures(t *testing.T) {
 			t.Fatalf("%v -> %q want %q", tc.err, got, tc.want)
 		}
 	}
-}
-
-func mustJSON(t *testing.T, value any) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
 }
 
 // The 9/24 production ledger held 19,646 unretired records of dead processes

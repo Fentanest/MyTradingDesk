@@ -5,10 +5,6 @@ import (
 	"time"
 )
 
-func kstAt(y int, m time.Month, d, h, min int) time.Time {
-	return time.Date(y, m, d, h, min, 0, 0, kstZone)
-}
-
 // md:last / md:orderbook TTL 을 26h 로 늘린 뒤 **TTL 은 더 이상 거래일 경계가 아니다**.
 // 다음 거래일 개장 시점에 전일 스냅샷이 살아 있으므로, 전일 값이 오늘 실시간으로
 // 새어 나가지 않는지가 이 가드의 존재 이유다.

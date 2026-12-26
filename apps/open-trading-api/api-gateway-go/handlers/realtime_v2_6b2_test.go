@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,20 +24,6 @@ const rt3Code = "005930"
 
 var rt3Now = time.Date(2026, 12, 1, 10, 10, 10, 0, kstZone)
 
-func rt3Map(t *testing.T, app *fiber.App, path string) map[string]any {
-	t.Helper()
-	resp, err := app.Test(httptest.NewRequest("GET", path, nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var doc map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil || resp.StatusCode != 200 {
-		t.Fatalf("%s: status=%d response=%v error=%v", path, resp.StatusCode, doc, err)
-	}
-	return doc
-}
-
 func rt3Coord(axis string) marketdata.RealtimeCoordinate {
 	// Deliberately seed KOSDAQ in this synthetic catalog so a hardcoded
 	// KOSPI route cannot accidentally pass with the common example code.
@@ -45,7 +32,7 @@ func rt3Coord(axis string) marketdata.RealtimeCoordinate {
 
 func rt3Fixture(t *testing.T) (*redis.Client, *Deps, *fiber.App) {
 	t.Helper()
-	raw := f2RedisURL(t)
+	raw := testkit.RedisURL(t)
 	opts, _ := redis.ParseURL(raw)
 	rdb := redis.NewClient(opts)
 	bus, err := marketdata.New(raw)
@@ -167,14 +154,14 @@ func TestRT3GatewayThreeAxisConsumers(t *testing.T) {
 					t.Fatalf("%s: got %v want %v", source, got, want)
 				}
 			}
-			assert(rt3First(t, rt3Map(t, app, "/prices"+query), "quotes")["price"], want, "/prices")
-			assert(rt3First(t, rt3Map(t, app, "/orderbook"+query), "orderbooks")["ask_prices"].([]any)[0], want+1, "/orderbook")
-			assert(rt3First(t, rt3Map(t, app, "/prices"+query+"&include_stale=true"), "quotes")["price"], want, "last-known price")
-			assert(rt3First(t, rt3Map(t, app, "/orderbook"+query+"&include_stale=true"), "orderbooks")["ask_prices"].([]any)[0], want+1, "last-known book")
-			assert(rt3First(t, rt3Map(t, app, "/batch"+query)["data"].(map[string]any), "prices")["price"], want, "/batch")
-			assert(rt3Map(t, app, "/quote/"+rt3Code+query)["data"].(map[string]any)["price"], want, "/quote")
-			assert(rt3Map(t, app, "/book/"+rt3Code+query)["data"].(map[string]any)["current_price"], want, "/book")
-			assert(rt3First(t, rt3Map(t, app, "/candles"+query)["candles"].(map[string]any), rt3Code)["c"], want, "/candles")
+			assert(rt3First(t, fiberGetJSONOK(t, app, "/prices"+query), "quotes")["price"], want, "/prices")
+			assert(rt3First(t, fiberGetJSONOK(t, app, "/orderbook"+query), "orderbooks")["ask_prices"].([]any)[0], want+1, "/orderbook")
+			assert(rt3First(t, fiberGetJSONOK(t, app, "/prices"+query+"&include_stale=true"), "quotes")["price"], want, "last-known price")
+			assert(rt3First(t, fiberGetJSONOK(t, app, "/orderbook"+query+"&include_stale=true"), "orderbooks")["ask_prices"].([]any)[0], want+1, "last-known book")
+			assert(rt3First(t, fiberGetJSONOK(t, app, "/batch"+query)["data"].(map[string]any), "prices")["price"], want, "/batch")
+			assert(fiberGetJSONOK(t, app, "/quote/"+rt3Code+query)["data"].(map[string]any)["price"], want, "/quote")
+			assert(fiberGetJSONOK(t, app, "/book/"+rt3Code+query)["data"].(map[string]any)["current_price"], want, "/book")
+			assert(rt3First(t, fiberGetJSONOK(t, app, "/candles"+query)["candles"].(map[string]any), rt3Code)["c"], want, "/candles")
 			body := fmt.Sprintf(`{"codes":["%s"],"listings":{"%s":"kosdaq"},"market_session":"%s","venue":"%s","trading_date":"2026-12-01","as_of":"%s","max_bars":10}`,
 				rt3Code, rt3Code, strings.ToLower(tc.market), tc.axis, rt3Now.Format(time.RFC3339))
 			req := httptest.NewRequest("POST", "/candles/batch", strings.NewReader(body))
@@ -252,7 +239,7 @@ func TestRT3GatewayThreeAxisConsumers(t *testing.T) {
 			}
 		})
 	}
-	defaultPrices := rt3Map(t, app, "/prices?codes="+rt3Code)
+	defaultPrices := fiberGetJSONOK(t, app, "/prices?codes="+rt3Code)
 	if price := rt3First(t, defaultPrices, "quotes")["price"]; price != 300.0 {
 		t.Fatalf("default quote %v", price)
 	}
@@ -331,11 +318,11 @@ func TestRT3GatewaySSETradeOrderAndOverflow(t *testing.T) {
 	if err := rdb.HSet(ctx, "md:feed:status", "demand_overflow_tuples", overflow).Err(); err != nil {
 		t.Fatal(err)
 	}
-	prices := rt3Map(t, app, "/prices?codes=005930&market=J")
+	prices := fiberGetJSONOK(t, app, "/prices?codes=005930&market=J")
 	if prices["subscription_state"] != "demand_overflow" || prices["data_state"] != "last_known_absent" {
 		t.Fatalf("independent states: %v", prices)
 	}
-	book := rt3Map(t, app, "/orderbook?codes=005930&market=J")
+	book := fiberGetJSONOK(t, app, "/orderbook?codes=005930&market=J")
 	if book["subscription_state"] != "axis_pending" {
 		t.Fatalf("trade overflow leaked into book: %v", book)
 	}
@@ -426,10 +413,10 @@ func TestRT3GatewayRollbackMarker(t *testing.T) {
 	if err := rdb.HSet(ctx, "md:feed:status", "observed_at_unix_ms", rt3Now.Add(time.Millisecond).UnixMilli(), "feed_mode", "unified").Err(); err != nil {
 		t.Fatal(err)
 	}
-	if price := rt3First(t, rt3Map(t, app, "/prices?codes=005930"), "quotes")["price"]; price != 300.0 {
+	if price := rt3First(t, fiberGetJSONOK(t, app, "/prices?codes=005930"), "quotes")["price"]; price != 300.0 {
 		t.Fatalf("rollback REST used retained coordinate: %v", price)
 	}
-	if p := rt3First(t, rt3Map(t, app, "/prices?codes=005930&market=NX"), "quotes")["present"]; p != false {
+	if p := rt3First(t, fiberGetJSONOK(t, app, "/prices?codes=005930&market=NX"), "quotes")["present"]; p != false {
 		t.Fatalf("legacy bus served an explicit other axis: %v", p)
 	}
 	if event, doc, err := next(open); doc != nil || err != nil {
@@ -457,7 +444,7 @@ func TestRT3GatewayRollbackMarker(t *testing.T) {
 	if err := rdb.Set(ctx, "md:writer-authority:incarnation", "different", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if price := rt3First(t, rt3Map(t, app, "/prices?codes=005930"), "quotes")["price"]; price != 300.0 {
+	if price := rt3First(t, fiberGetJSONOK(t, app, "/prices?codes=005930"), "quotes")["price"]; price != 300.0 {
 		t.Fatalf("invalid incarnation was accepted: %v", price)
 	}
 }
@@ -489,7 +476,7 @@ func TestRT3GatewayPreciseSafetyDTO(t *testing.T) {
 	if err := rdb.HSet(ctx, "md:feed:status", "entry_safety", safety).Err(); err != nil {
 		t.Fatal(err)
 	}
-	viDoc := rt3Map(t, app, "/vi")
+	viDoc := fiberGetJSONOK(t, app, "/vi")
 	rows := viDoc["active"].([]any)
 	if len(rows) != 3 {
 		t.Fatalf("wrong VI row count: %v", rows)
@@ -515,7 +502,7 @@ func TestRT3GatewayPreciseSafetyDTO(t *testing.T) {
 	if !exchanges["1"] || !exchanges["2"] {
 		t.Fatalf("one exchange was lost: %v", rows)
 	}
-	marketDoc := rt3Map(t, app, "/market-status")
+	marketDoc := fiberGetJSONOK(t, app, "/market-status")
 	if row := rt3First(t, marketDoc, "markets"); row["business_date"] != today || row["axis"] != "krx" || row["market"] != "kospi" {
 		t.Fatalf("market facts lost: %v", row)
 	}
@@ -595,7 +582,7 @@ func TestRT3GatewayInternalCallsDoNotWriteDeskDemand(t *testing.T) {
 	if err := rdb.HSet(ctx, key, rt3Trade("krx", 100, rt3Now)).Err(); err != nil {
 		t.Fatal(err)
 	}
-	rt3Map(t, app, "/orderbook?market=J&codes=005930")
+	fiberGetJSONOK(t, app, "/orderbook?market=J&codes=005930")
 	base := rt3Server(t, app)
 	sse := rt3Open(t, base+"/stream?market=krx&codes=005930&tab_id=should-not-write",
 		"X-User-Id", "fixture", "X-Trade-Mode", "real")
@@ -631,7 +618,7 @@ func TestRT3GatewayUSListingAndSession(t *testing.T) {
 		session string
 		present bool
 	}{{"regular", true}, {"premarket", false}} {
-		got := rt3First(t, rt3Map(t, app, "/prices?codes=TEST&market=us&session="+tc.session), "quotes")
+		got := rt3First(t, fiberGetJSONOK(t, app, "/prices?codes=TEST&market=us&session="+tc.session), "quotes")
 		if got["present"] != tc.present || tc.present && got["price"] != 201.0 {
 			t.Fatalf("US %s: %v", tc.session, got)
 		}
@@ -658,8 +645,8 @@ func TestRT3GatewayManualWatchlistsExcludeGlobalBotDemand(t *testing.T) {
 	}
 	app := fiber.New()
 	RegisterMarketTrends(app.Group(""), d)
-	kr := rt3First(t, rt3Map(t, app, "/watchlists/domestic")["data"].(map[string]any), "entries")
-	us := rt3First(t, rt3Map(t, app, "/watchlists/overseas")["data"].(map[string]any), "entries")
+	kr := rt3First(t, fiberGetJSONOK(t, app, "/watchlists/domestic")["data"].(map[string]any), "entries")
+	us := rt3First(t, fiberGetJSONOK(t, app, "/watchlists/overseas")["data"].(map[string]any), "entries")
 	if kr["code"] != "A005930" || us["symbol"] != "IBM" {
 		t.Fatalf("manual watchlists changed: KR=%v US=%v", kr, us)
 	}

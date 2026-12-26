@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,15 +30,6 @@ type fixtureMetadata struct {
 	Source        string `json:"source"`
 	DerivedFrom   string `json:"derived_from,omitempty"`
 	MutationField string `json:"mutation_field,omitempty"`
-}
-
-func fixtureJSON(t *testing.T, value any) []byte {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return append(raw, '\n')
 }
 
 func fixturePublisher(t *testing.T, configure func(*n17ReceiptPublisher)) fixtureFiles {
@@ -169,7 +161,7 @@ func writeFixtureFiles(t *testing.T, name string, files fixtureFiles, metadata f
 	if err := os.WriteFile(filepath.Join(dir, writerReceiptEnvelopeName), files.envelopeRaw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, fixtureMetadataName), fixtureJSON(t, metadata), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, fixtureMetadataName), append(testkit.MustJSON(t, metadata), '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -212,7 +204,7 @@ func writeDerivedRejectionFixture(t *testing.T, name, mutationField string, sour
 	} else if len(changed) != 1 || changed[0] != mutationField {
 		t.Fatalf("fixture %s mutation fields=%v want=[%s]", name, changed, mutationField)
 	}
-	derived := fixtureFiles{bodyRaw: append([]byte(nil), source.bodyRaw...), envelopeRaw: fixtureJSON(t, envelope)}
+	derived := fixtureFiles{bodyRaw: append([]byte(nil), source.bodyRaw...), envelopeRaw: append(testkit.MustJSON(t, envelope), '\n')}
 	writeFixtureFiles(t, name, derived, fixtureMetadata{
 		Source: "derived_rejection", DerivedFrom: "normal_observed", MutationField: mutationField,
 	}, omitBody)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"testing"
 	"time"
 )
@@ -39,7 +40,7 @@ func TestN13R6FixIOLeavesRegistrationDecisionsFree(t *testing.T) {
 			s.system = true
 			sub := Sub{"YS3", "005930"}
 			s.auction.selected = []Sub{sub}
-			now := auctionInstant("08:50:00")
+			now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 			if op != "start" && op != "socket" {
 				beginTestAuction(t, s, sub, 1, now)
 			}
@@ -68,7 +69,7 @@ func TestN13R6FixIOLeavesRegistrationDecisionsFree(t *testing.T) {
 				case "no_frame":
 					s.maintainAuctions(context.Background(), now.Add(16*time.Second))
 				case "ended":
-					s.maintainAuctions(context.Background(), auctionInstant("09:00:00"))
+					s.maintainAuctions(context.Background(), testkit.KST(2026, time.September, 25, 9, 0, 0))
 				case "socket":
 					_ = s.sendAuctionRegistration(context.Background(), sub, 1, func() error { return store.block("socket") })
 				}
@@ -181,7 +182,7 @@ func TestN13R6FixReaderExitJoinOnlyOn(t *testing.T) {
 }
 
 func TestN13R6FixAuthorityBoundaryWake(t *testing.T) {
-	edge := auctionInstant("08:30:00")
+	edge := testkit.KST(2026, time.September, 25, 8, 30, 0)
 	state := SessionState{TsKST: edge.Add(-time.Second).Format(time.RFC3339), NextBoundary: map[string]time.Time{"krx": edge}}
 	if got := sessionBoundaryDelay(state, edge.Add(-100*time.Millisecond)); got != 100*time.Millisecond {
 		t.Fatal(got)

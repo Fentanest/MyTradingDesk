@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net"
 	"os"
 	"testing"
@@ -17,7 +18,7 @@ func TestF2E2EGatewayHelper(t *testing.T) {
 	if ready == "" {
 		t.Skip("F2 E2E child process only")
 	}
-	redisURL := f2RedisURL(t)
+	redisURL := testkit.RedisURL(t)
 	bus, err := marketdata.New(redisURL)
 	if err != nil {
 		t.Fatal(err)

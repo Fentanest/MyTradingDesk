@@ -1465,15 +1465,7 @@ mod tests {
             .expect("event")
     }
 
-    async fn wait_until(check: impl Fn() -> bool) {
-        for _ in 0..200 {
-            if check() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("condition not reached");
-    }
+    
 
     async fn token() -> Result<String, String> {
         Ok("fixture-token".to_string())
@@ -1566,7 +1558,7 @@ mod tests {
         assert!(
             matches!(next_event(&mut first).await,LsFillEvent::Closed(error) if error==LS_TOKEN_REJECTED)
         );
-        wait_until(|| {
+        crate::test_support::wait_until(Duration::from_secs(2), || {
             ls.disconnected.load(Ordering::SeqCst) == 1 && hub.sessions.available_permits() == 1
         })
         .await;
@@ -1670,7 +1662,7 @@ mod tests {
         assert!(
             matches!(next_event(&mut first).await, LsFillEvent::Closed(error) if error == LS_TOKEN_REJECTED)
         );
-        wait_until(|| {
+        crate::test_support::wait_until(Duration::from_secs(2), || {
             ls.disconnected.load(Ordering::SeqCst) == 1 && hub.sessions.available_permits() == 1
         })
         .await;
@@ -1802,7 +1794,7 @@ mod tests {
             "one subscriber still holds it"
         );
         drop(second);
-        wait_until(|| ls.disconnected.load(Ordering::SeqCst) == 1).await;
+        crate::test_support::wait_until(Duration::from_secs(2), || ls.disconnected.load(Ordering::SeqCst) == 1).await;
         // The aborted task releases the session once it is dropped.
         let mut again = None;
         for _ in 0..100 {
@@ -1835,7 +1827,7 @@ mod tests {
             }
         }
         let _retry = hub.subscribe(&ls.url, "XX1", token()).await.unwrap();
-        wait_until(|| {
+        crate::test_support::wait_until(Duration::from_secs(2), || {
             ls.registrations
                 .lock()
                 .unwrap()

@@ -29,7 +29,7 @@ func writeAuctionDemand(t *testing.T, path string, entries map[string]time.Time)
 }
 
 func auctionDemandSession(now time.Time, start, end time.Time) SessionState {
-	w := auctionWindow{KrxOpeningAuction, start, end}
+	w := auctionWindow{Phase: KrxOpeningAuction, Start: start, End: end}
 	return SessionState{
 		CalendarState:     "KnownOpen",
 		MarketTradingDate: now.In(kstZone).Format("20060102"),

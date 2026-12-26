@@ -46,7 +46,7 @@ func TestRestoreR57KISAccessTokenNeverLeavesGatewayResponsesOrAudit(t *testing.T
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		raw := mustReadBody(t, resp.Body)
+		raw := readBody(t, resp.Body)
 		for name, values := range resp.Header {
 			raw += "\n" + name + ": " + strings.Join(values, ",")
 		}

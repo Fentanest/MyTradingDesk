@@ -117,21 +117,6 @@ func f2Bus(t *testing.T, rows map[string][]string) *marketdata.Client {
 	return bus
 }
 
-func f2JSON(t *testing.T, app *fiber.App, path string) (int, map[string]any) {
-	t.Helper()
-	resp, err := app.Test(httptest.NewRequest("GET", path, nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var out map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("wire %s HTTP %d %v", path, resp.StatusCode, out)
-	return resp.StatusCode, out
-}
-
 // KRX uses the 15:30 evidence rather than the untimed or after-hours D value.
 func TestSWP12F2KRXUsesRegularCloseInsteadOfDailyValue(t *testing.T) {
 	day := time.Date(2026, 10, 20, 0, 0, 0, 0, kstZone)
@@ -169,7 +154,7 @@ func TestSWP12F2KRXUsesRegularCloseInsteadOfDailyValue(t *testing.T) {
 		now := day.Add(time.Duration(minutes) * time.Minute)
 		deps.OrderAuthority.Now = func() time.Time { return now }
 		for _, path := range []string{"/prices?codes=009150", "/price/009150?x=1"} {
-			status, out := f2JSON(t, app, path+"&market=J&include_stale=true")
+			status, out := fiberGetJSON(t, app, path+"&market=J&include_stale=true")
 			row := out["data"]
 			if row == nil {
 				row = out["quotes"].([]any)[0]
@@ -291,7 +276,7 @@ func TestSWP12F2FundamentalsFailureKeepsQuote(t *testing.T) {
 			delete(marketDataCache.items, key)
 		}
 		marketDataCache.mu.Unlock()
-		status, out := f2JSON(t, app, "/price/009150?market=UN")
+		status, out := fiberGetJSON(t, app, "/price/009150?market=UN")
 		data := out["data"].(map[string]any)
 		if status != 200 || out["status"] != "success" || data["price"] != float64(1125000) || data["volume"] != float64(100) || data["turnover"] != float64(112500000) || data["high"] != float64(1206000) || data["query_failed"] == true {
 			t.Fatal(out)
@@ -342,7 +327,7 @@ func TestSWP12F2USMinutePartialFailure(t *testing.T) {
 		if c.feedFail {
 			deps.MarketData = nil
 		}
-		status, out := f2JSON(t, app, "/minute/AAPL?market=us&exchange=NAS&session=regular&from=20261020&to=20261020")
+		status, out := fiberGetJSON(t, app, "/minute/AAPL?market=us&exchange=NAS&session=regular&from=20261020&to=20261020")
 		if status != c.status || out["store_query_failed"] != c.storeFail || out["feed_query_failed"] != c.feedFail || out["partial"] != (c.storeFail || c.feedFail) {
 			t.Fatal(status, out)
 		}
@@ -387,7 +372,7 @@ func TestSWP12F2SafetyFailureKeepsPrimaryRows(t *testing.T) {
 		app.Get("/vi", marketRedisVI(deps))
 		app.Get("/status", marketRedisMarketStatus(deps))
 		for _, c := range []struct{ path, field string }{{"/vi", "active"}, {"/status", "markets"}} {
-			status, out := f2JSON(t, app, c.path)
+			status, out := fiberGetJSON(t, app, c.path)
 			if status != 200 || len(out[c.field].([]any)) != 1 || out["entry_safety_query_failed"] != failed || out["entry_safety"].(map[string]any)["connected"] != !failed {
 				t.Fatal(status, out)
 			}

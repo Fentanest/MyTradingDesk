@@ -18,18 +18,7 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
     .unwrap();
     let key = root.join("key");
     std::fs::write(&key, vec![b'k'; 64]).unwrap();
-    struct Restore(Option<std::ffi::OsString>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Some(v) = self.0.take() {
-                std::env::set_var("FILL_STREAM_SECRET_FILE", v)
-            } else {
-                std::env::remove_var("FILL_STREAM_SECRET_FILE")
-            }
-        }
-    }
-    let _restore = Restore(std::env::var_os("FILL_STREAM_SECRET_FILE"));
-    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+    let _restore = crate::test_support::EnvGuard::set("FILL_STREAM_SECRET_FILE", &key);
     for (route, at) in [
         ("order", "2026-10-06T09:44:59-04:00"),
         ("daytime-order", "2026-10-06T02:44:59-04:00"),

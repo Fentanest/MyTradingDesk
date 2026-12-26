@@ -21,14 +21,6 @@ func krDayMap(states map[string]string) wtsCalendarSnapshot {
 	return out
 }
 
-func kstAt(y int, m time.Month, d, h, min int) time.Time {
-	return time.Date(y, m, d, h, min, 0, 0, kstZone)
-}
-
-func etAt(y int, m time.Month, d, h, min int) time.Time {
-	return time.Date(y, m, d, h, min, 0, 0, ussession.Location())
-}
-
 // The daily-close reader needs the most recent confirmed daily row. Before the
 // 08:00 boundary, on weekends and on holidays that is the previous verified
 // open day — this is separate from the live snapshot gate.
@@ -210,7 +202,7 @@ func TestTrendRecorderDoesNotWritePreviousPriceOnHoliday(t *testing.T) {
 // B2: the model is chosen by the snapshot's own zone, not the request's market
 // string. A market-less US quote must still use the ET session day.
 func TestMarketlessUSSnapshotUsesItsOwnZone(t *testing.T) {
-	now := etAt(2026, 8, 8, 12, 0)
+	now := atET(2026, 8, 8, 12, 0)
 	// A fresh recv_ts makes this a real discriminator: a wrong KR model would fall
 	// to the 12-hour recv_ts fallback and pass, while the US model rejects Friday.
 	friday := marketdata.Quote{
