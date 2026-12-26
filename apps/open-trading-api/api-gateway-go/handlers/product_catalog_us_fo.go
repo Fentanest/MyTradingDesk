@@ -6,7 +6,6 @@ package handlers
 
 import (
 	"strings"
-	"sync"
 )
 
 type OverseasFOMaster struct {
@@ -32,8 +31,6 @@ type OverseasFOMaster struct {
 
 type usFOStore struct {
 	*diskJSONCatalog[OverseasFOMaster]
-	indexMu sync.RWMutex
-	byCode  map[string]OverseasFOMaster
 }
 
 func newUSFOStore(root string) *usFOStore {
@@ -50,34 +47,10 @@ func newUSFOStore(root string) *usFOStore {
 			out = append(out, row)
 		}
 		return out
-	})
-	s.diskJSONCatalog.after = func(rows []OverseasFOMaster) {
-		var byCode map[string]OverseasFOMaster
-		if rows != nil {
-			byCode = make(map[string]OverseasFOMaster, len(rows))
-			for _, row := range rows {
-				if _, exists := byCode[row.Symbol]; !exists {
-					byCode[row.Symbol] = row
-				}
-			}
-		}
-		s.indexMu.Lock()
-		s.byCode = byCode
-		s.indexMu.Unlock()
-	}
+	}, func(row OverseasFOMaster) string { return row.Symbol })
 	return s
 }
 
 func (s *usFOStore) find(symbol string) (OverseasFOMaster, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(symbol))
-	if upper == "" {
-		return OverseasFOMaster{}, false
-	}
-	if _, ok := s.load(); !ok {
-		return OverseasFOMaster{}, false
-	}
-	s.indexMu.RLock()
-	defer s.indexMu.RUnlock()
-	row, found := s.byCode[upper]
-	return row, found
+	return s.findByKey(symbol)
 }

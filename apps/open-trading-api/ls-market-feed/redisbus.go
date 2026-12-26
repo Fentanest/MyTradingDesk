@@ -134,22 +134,7 @@ var tradeFieldAliases = []struct {
 	{"strength", []string{"chdegree", "cpower"}},
 }
 
-func toStr(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case bool:
-		return strconv.FormatBool(x)
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(x)
-	}
-}
+func toStr(v any) string { return convutil.AnyText(v) }
 
 // firstStr 은 별칭 중 처음으로 실린 값을 돌려주고, 하나도 없으면 빈 문자열이다.
 // (pickField 와 달리 "있음/없음"을 구분하지 않는 자리 — 종전 toStr(body[x]) 를

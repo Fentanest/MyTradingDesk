@@ -954,7 +954,7 @@ func buildWTSCalendar(c slotContract, table wtsOfficialTable, kisDays map[string
 			if market == "us" && status == "open" {
 				if close, ok := table.USEarlyClose[date]; ok {
 					status = "early_close"
-					windows = []boundaryWindow{{"regular", "09:30:00", close}}
+					windows = []boundaryWindow{{WindowCode: "regular", Start: "09:30:00", End: close}}
 				}
 			}
 			if special, ok := table.Special[market+"/"+venue+"/"+date]; ok && (status == "open" || status == "early_close") {

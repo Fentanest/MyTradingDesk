@@ -218,7 +218,7 @@ func wtsOrdinaryWindows(d officialObject, venue, date string) []boundaryWindow {
 			old := oo(oo(selector["legacy_overrides"])["krx_window"])
 			code, start, end = osText(old["code"]), osText(old["start_boundary"]), osText(old["end_boundary"])
 		}
-		want = append(want, boundaryWindow{code, clock(start), clock(end)})
+		want = append(want, boundaryWindow{WindowCode: code, Start: clock(start), End: clock(end)})
 	}
 	return want
 }

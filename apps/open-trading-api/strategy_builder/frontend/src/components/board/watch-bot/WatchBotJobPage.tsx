@@ -43,7 +43,6 @@ import { watchBotSizingOverrideNotice } from "./useWatchBotJobFormState";
 import { useWatchBotWorkspaceController } from "./useWatchBotWorkspaceController";
 import {
   useWatchBotConfirmation,
-  type WatchBotConfirmation,
   type WatchBotJobAction,
 } from "./useWatchBotConfirmation";
 
@@ -57,8 +56,6 @@ const TAB_LABEL: Record<Tab, string> = {
   settings: "설정",
   events: "이벤트",
 };
-
-type JobConfirmation = WatchBotConfirmation;
 
 function Overview({
   job,
@@ -613,8 +610,9 @@ function JobDetail({ jobId }: { jobId: string }) {
   const isLive = controller.kind === "live-order";
   const {
     confirmation,
-    setConfirmation,
     confirmationSheet,
+    requestConfirmation,
+    acceptConfirmation,
     pendingDryAction,
     setPendingDryAction,
     requestJobAction: requestQueuedJobAction,
@@ -636,16 +634,6 @@ function JobDetail({ jobId }: { jobId: string }) {
       scroll: false,
     });
   const running = job?.runtime.status === "running";
-  const requestConfirmation = (request: JobConfirmation) => {
-    setConfirmation(request);
-    confirmationSheet.openSheet();
-  };
-  const acceptConfirmation = () => {
-    const action = confirmation?.action;
-    setConfirmation(null);
-    confirmationSheet.closeSheet();
-    action?.();
-  };
   const requestJobAction = (action: WatchBotJobAction) =>
     requestQueuedJobAction(jobId, action);
 

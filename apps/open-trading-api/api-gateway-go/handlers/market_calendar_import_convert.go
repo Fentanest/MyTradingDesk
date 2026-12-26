@@ -115,7 +115,7 @@ func (d mcalDeclaration) required(venue, date string) []boundaryWindow {
 	for _, w := range d.OfficialWindows[venue] {
 		for _, code := range mcalRequiredCodes[venue] {
 			if w.Code == code {
-				out = append(out, boundaryWindow{code, mcalClock(second(w.Start)), mcalClock(second(w.End))})
+				out = append(out, boundaryWindow{WindowCode: code, Start: mcalClock(second(w.Start)), End: mcalClock(second(w.End))})
 			}
 		}
 	}
@@ -157,7 +157,7 @@ func mcalNormalizeKR(contract mcalProjectionContract, venue string, sessions []m
 		if code == "closing_auction" {
 			closingStart = s.Start
 		}
-		out = append(out, boundaryWindow{code, s.Start, s.End})
+		out = append(out, boundaryWindow{WindowCode: code, Start: s.Start, End: s.End})
 	}
 	for i := range out {
 		if out[i].WindowCode == "regular" && closingStart != "" && out[i].End > closingStart {
@@ -265,7 +265,7 @@ func mcalCollapseSplitRegular(windows []boundaryWindow) ([]boundaryWindow, strin
 			collapsed = append(collapsed, w)
 		}
 	}
-	collapsed = append(collapsed, boundaryWindow{"regular", first.Start, second.End})
+	collapsed = append(collapsed, boundaryWindow{WindowCode: "regular", Start: first.Start, End: second.End})
 	sort.SliceStable(collapsed, func(i, j int) bool { return collapsed[i].Start < collapsed[j].Start })
 	previous := -1
 	for _, w := range collapsed {
@@ -560,11 +560,11 @@ func mcalConvertUS(contract mcalProjectionContract, index map[[2]string]mcalRow,
 		o.Row.Status = "early_close"
 		windows := []boundaryWindow{}
 		if view.start == "09:30:00" && view.end == contract.After.Start {
-			windows = append(windows, boundaryWindow{"premarket", "04:00:00", "09:30:00"})
+			windows = append(windows, boundaryWindow{WindowCode: "premarket", Start: "04:00:00", End: "09:30:00"})
 		}
-		windows = append(windows, boundaryWindow{"regular", view.start, view.end})
+		windows = append(windows, boundaryWindow{WindowCode: "regular", Start: view.start, End: view.end})
 		if view.end == contract.After.Start {
-			windows = append(windows, boundaryWindow{"after", contract.After.Start, contract.After.End})
+			windows = append(windows, boundaryWindow{WindowCode: "after", Start: contract.After.Start, End: contract.After.End})
 		}
 		o.Row.Entry.BoundaryOverrides = &boundaryOverrides{Timezone: "America/New_York", Windows: windows}
 	}

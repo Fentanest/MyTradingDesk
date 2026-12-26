@@ -20,7 +20,6 @@ import (
 	"github.com/fentanest/mytradingdesk/pkg/svckit/atomicfile"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/et"
 	"github.com/fentanest/mytradingdesk/pkg/svckit/fsutil"
-	"github.com/fentanest/mytradingdesk/pkg/svckit/kst"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
@@ -492,17 +491,4 @@ func lastKnownQuotedAt(snap map[string]string, kind string) *string {
 	return &value
 }
 
-func lastKnownZone(zone string) *time.Location {
-	switch strings.TrimSpace(zone) {
-	case "Asia/Seoul":
-		return kst.Location()
-	case "America/New_York":
-		return et.Location()
-	default:
-		location, err := time.LoadLocation(strings.TrimSpace(zone))
-		if err != nil {
-			return nil
-		}
-		return location
-	}
-}
+func lastKnownZone(zone string) *time.Location { return et.MarketLocation(zone) }

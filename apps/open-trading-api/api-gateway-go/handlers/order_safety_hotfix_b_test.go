@@ -35,9 +35,9 @@ func hotfixBEarlyCloseUS(date string) wtsCalendarSnapshot {
 			BoundaryOverrides: &boundaryOverrides{
 				Timezone: "America/New_York",
 				Windows: []boundaryWindow{
-					{"premarket", "04:00:00", "09:30:00"},
-					{"regular", "09:30:00", "13:00:00"},
-					{"after", "13:00:00", "17:00:00"},
+					{WindowCode: "premarket", Start: "04:00:00", End: "09:30:00"},
+					{WindowCode: "regular", Start: "09:30:00", End: "13:00:00"},
+					{WindowCode: "after", Start: "13:00:00", End: "17:00:00"},
 				},
 			},
 		},
@@ -151,7 +151,7 @@ func hotfixBSpecialEntry(market, venue, date string, windows []boundaryWindow, s
 func TestOrderSafetyHotfixBProjectionSuppressedWindows(t *testing.T) {
 	nxtAt, _ := time.Parse(time.RFC3339, "2026-12-07T17:00:00+09:00")
 	nxt := hotfixBSpecialEntry("kr", "nxt", "20261207",
-		[]boundaryWindow{{"after_execution", "15:40:00", "20:00:00"}},
+		[]boundaryWindow{{WindowCode: "after_execution", Start: "15:40:00", End: "20:00:00"}},
 		[]string{"after_execution"})
 	if p := ProjectMarketSession(nxt, "kr", nxtAt); p.Venues["nxt"].Phase != "closed" {
 		t.Fatalf("suppressed after_execution stayed open: %+v", p.Venues["nxt"])
@@ -160,7 +160,7 @@ func TestOrderSafetyHotfixBProjectionSuppressedWindows(t *testing.T) {
 	usAt, _ := time.Parse(time.RFC3339, "2026-12-07T21:00:00-05:00") // 21:00 EST daytime
 	usDate := strings.ReplaceAll(ussession.TradingDateAt(usAt), "-", "")
 	us := hotfixBSpecialEntry("us", "regular", usDate,
-		[]boundaryWindow{{"daytime_previous", "20:00:00", "04:00:00"}},
+		[]boundaryWindow{{WindowCode: "daytime_previous", Start: "20:00:00", End: "04:00:00"}},
 		[]string{"daytime_previous"})
 	if p := ProjectMarketSession(us, "us", usAt); p.Venues["regular"].Phase != "closed" {
 		t.Fatalf("suppressed daytime_previous stayed open: %+v", p.Venues["regular"])
@@ -171,7 +171,7 @@ func TestOrderSafetyHotfixBProjectionCorruptBoundaryClock(t *testing.T) {
 	at, _ := time.Parse(time.RFC3339, "2026-12-07T10:00:00+09:00")
 	for _, clock := range [][2]string{{"99:99:99", "15:30:00"}, {"bad", "15:30:00"}, {"09:00:00", "bad"}} {
 		snapshot := hotfixBSpecialEntry("kr", "krx", "20261207",
-			[]boundaryWindow{{"regular", clock[0], clock[1]}}, nil)
+			[]boundaryWindow{{WindowCode: "regular", Start: clock[0], End: clock[1]}}, nil)
 		p := ProjectMarketSession(snapshot, "kr", at)
 		got := p.Venues["krx"]
 		if got.State != "Unknown" || got.Phase != "unknown" || got.Reason != "boundary_history_unverified" {

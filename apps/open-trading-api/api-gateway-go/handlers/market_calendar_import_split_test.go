@@ -25,7 +25,7 @@ func TestMcalConvertKRXSplitRegularSessions(t *testing.T) {
 	if o.Row.Status != "special_open" || o.Row.Entry.State != calendarConfirmedOpen {
 		t.Fatalf("19860106 not confirmed open: %s %s %+v", o.Row.Status, o.Row.Entry.State, o.Reason)
 	}
-	want := []boundaryWindow{{"regular", "10:00:00", "15:30:00"}}
+	want := []boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "15:30:00"}}
 	if o.Row.Entry.BoundaryOverrides == nil || !sameWindows(o.Row.Entry.BoundaryOverrides.Windows, want) {
 		t.Fatalf("19860106 envelope: %+v", o.Row.Entry.BoundaryOverrides)
 	}
@@ -39,7 +39,7 @@ func TestMcalConvertKRXSplitRegularSessions(t *testing.T) {
 	o = mcalTestConvert(t, b, f)[[3]string{"kr", "krx", "19890104"}]
 	if o.Row.Status != "special_open" || o.Row.Entry.State != calendarConfirmedOpen || o.Row.Entry.Proof.Import == nil ||
 		o.Row.Entry.Proof.Import.RegularBreak != "13:00:00/13:20:00" ||
-		!sameWindows(o.Row.Entry.BoundaryOverrides.Windows, []boundaryWindow{{"regular", "11:00:00", "15:20:00"}}) {
+		!sameWindows(o.Row.Entry.BoundaryOverrides.Windows, []boundaryWindow{{WindowCode: "regular", Start: "11:00:00", End: "15:20:00"}}) {
 		t.Fatalf("19890104: %+v %+v", o.Row, o.Reason)
 	}
 }
@@ -53,7 +53,7 @@ func TestMcalConvertKRXLegacyRegularBreakUnchanged(t *testing.T) {
 	o := mcalTestConvert(t, b, f)[[3]string{"kr", "krx", "19851226"}]
 	if o.Row.Status != "special_open" || o.Row.Entry.Proof.Import == nil ||
 		o.Row.Entry.Proof.Import.RegularBreak != "12:00:00/13:30:00" ||
-		!sameWindows(o.Row.Entry.BoundaryOverrides.Windows, []boundaryWindow{{"regular", "10:00:00", "15:30:00"}}) {
+		!sameWindows(o.Row.Entry.BoundaryOverrides.Windows, []boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "15:30:00"}}) {
 		t.Fatalf("legacy note row: %+v %+v", o.Row, o.Reason)
 	}
 }

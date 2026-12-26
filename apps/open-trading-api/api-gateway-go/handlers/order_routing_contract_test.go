@@ -75,8 +75,8 @@ func TestOrderRoutingContractD3CalendarProjection(t *testing.T) {
 	at0835, _ := time.Parse(time.RFC3339, "2026-10-06T08:35:00+09:00")
 	for _, reversed := range []bool{false, true} {
 		windows := []boundaryWindow{
-			{"opening_auction", "08:30:00", "09:00:00"},
-			{"pre_offhours_close", "08:30:00", "08:40:00"},
+			{WindowCode: "opening_auction", Start: "08:30:00", End: "09:00:00"},
+			{WindowCode: "pre_offhours_close", Start: "08:30:00", End: "08:40:00"},
 		}
 		if reversed {
 			windows[0], windows[1] = windows[1], windows[0]
@@ -92,8 +92,8 @@ func TestOrderRoutingContractD3CalendarProjection(t *testing.T) {
 	at1535, _ := time.Parse(time.RFC3339, "2026-10-06T15:35:00+09:00")
 	for _, reversed := range []bool{false, true} {
 		windows := []boundaryWindow{
-			{"after_order_entry", "15:30:00", "20:00:00"},
-			{"closing_price", "15:30:00", "16:00:00"},
+			{WindowCode: "after_order_entry", Start: "15:30:00", End: "20:00:00"},
+			{WindowCode: "closing_price", Start: "15:30:00", End: "16:00:00"},
 		}
 		if reversed {
 			windows[0], windows[1] = windows[1], windows[0]
@@ -108,7 +108,7 @@ func TestOrderRoutingContractD3CalendarProjection(t *testing.T) {
 	// NXT restricted_order_entry must remain closed for venueOpen.
 	at1525, _ := time.Parse(time.RFC3339, "2026-10-06T15:25:00+09:00")
 	restrictedSnap := hotfixBSpecialEntry("kr", "nxt", "20261006",
-		[]boundaryWindow{{"restricted_order_entry", "15:20:00", "15:30:00"}}, nil)
+		[]boundaryWindow{{WindowCode: "restricted_order_entry", Start: "15:20:00", End: "15:30:00"}}, nil)
 	pRestricted := ProjectMarketSession(restrictedSnap, "kr", at1525)
 	if pRestricted.Venues["nxt"].Phase != "restricted_order_entry" || venueOpen(pRestricted.Venues["nxt"]) {
 		t.Fatalf("restricted nxt=%+v", pRestricted.Venues["nxt"])
@@ -120,7 +120,7 @@ func TestOrderRoutingContractD1SuneungAndStopReconcile(t *testing.T) {
 	// must route Kiwoom to KRX/0 (NOT 81) and pass stop reconcile forwarding.
 	suneungAt, _ := time.Parse(time.RFC3339, "2026-11-19T15:50:00+09:00")
 	suneungSnap := hotfixBSpecialEntry("kr", "krx", "20261119",
-		[]boundaryWindow{{"regular", "10:00:00", "16:30:00"}}, nil)
+		[]boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "16:30:00"}}, nil)
 
 	suneungDeps := &Deps{
 		OrderAuthority: &OrderAuthority{Calendar: suneungSnap, Now: func() time.Time { return suneungAt }},

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -19,14 +20,54 @@ type diskJSONCatalog[T any] struct {
 	cachedMtime int64
 	// normalize filters and canonicalizes decoded rows before caching.
 	normalize func([]T) []T
+	// keyFuncs build ordered O(1) indexes from the normalized catalog rows.
+	keyFuncs   []func(T) string
+	keyIndexes []map[string]T
 	// after runs under the catalog write lock whenever cache is replaced/cleared.
 	after func([]T)
 	// keepCacheOnMissing keeps the previous cache when the file disappears.
 	keepCacheOnMissing bool
 }
 
-func newDiskJSONCatalog[T any](root, relPath string, normalize func([]T) []T) *diskJSONCatalog[T] {
-	return &diskJSONCatalog[T]{root: root, relPath: relPath, normalize: normalize}
+func newDiskJSONCatalog[T any](root, relPath string, normalize func([]T) []T, keyFuncs ...func(T) string) *diskJSONCatalog[T] {
+	return &diskJSONCatalog[T]{root: root, relPath: relPath, normalize: normalize, keyFuncs: keyFuncs}
+}
+
+func catalogKey(raw string) string { return strings.ToUpper(strings.TrimSpace(raw)) }
+
+func (c *diskJSONCatalog[T]) rebuildIndexes(rows []T) {
+	c.keyIndexes = make([]map[string]T, len(c.keyFuncs))
+	for i, keyFunc := range c.keyFuncs {
+		index := make(map[string]T, len(rows))
+		for _, row := range rows {
+			key := catalogKey(keyFunc(row))
+			if key != "" {
+				if _, exists := index[key]; !exists {
+					index[key] = row
+				}
+			}
+		}
+		c.keyIndexes[i] = index
+	}
+}
+
+func (c *diskJSONCatalog[T]) findByKey(raw string) (T, bool) {
+	var zero T
+	key := catalogKey(raw)
+	if key == "" {
+		return zero, false
+	}
+	if _, ok := c.load(); !ok {
+		return zero, false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, index := range c.keyIndexes {
+		if row, found := index[key]; found {
+			return row, true
+		}
+	}
+	return zero, false
 }
 
 // path resolves the catalog path under DATA_ROOT (default /app/data).
@@ -75,6 +116,7 @@ func (c *diskJSONCatalog[T]) load() ([]T, bool) {
 		if os.IsNotExist(statErr) && !c.keepCacheOnMissing {
 			c.cache = nil
 			c.cachedMtime = 0
+			c.rebuildIndexes(nil)
 			if c.after != nil {
 				c.after(nil)
 			}
@@ -88,6 +130,7 @@ func (c *diskJSONCatalog[T]) load() ([]T, bool) {
 	}
 	c.cache = list
 	c.cachedMtime = mtime
+	c.rebuildIndexes(list)
 	if c.after != nil {
 		c.after(list)
 	}

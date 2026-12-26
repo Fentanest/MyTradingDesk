@@ -86,15 +86,19 @@ func normalizeDailyPeriod(raw string) string {
 	}
 }
 
-func parseDailyLiveLimit(raw string) int {
+func parseBoundedQueryLimit(raw string, defaultLimit, maxLimit int) int {
 	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || n <= 0 {
-		return dailyLiveDefaultLimit
+		return defaultLimit
 	}
-	if n > dailyLiveMaxLimit {
-		return dailyLiveMaxLimit
+	if n > maxLimit {
+		return maxLimit
 	}
 	return n
+}
+
+func parseDailyLiveLimit(raw string) int {
+	return parseBoundedQueryLimit(raw, dailyLiveDefaultLimit, dailyLiveMaxLimit)
 }
 
 func fetchDailyLiveCandles(d *Deps, code, venue, period string, limit int, from, to string) ([]dailyLiveCandle, string, string, engineSeriesFacts) {

@@ -148,12 +148,12 @@ func TestMcalConvertKRNormalizesOrdinaryAndSpecial(t *testing.T) {
 		}
 	}
 	krx := out[[3]string{"kr", "krx", "20260102"}].Row
-	want := []boundaryWindow{{"opening_auction", "09:30:00", "10:00:00"}, {"regular", "10:00:00", "15:20:00"}, {"closing_auction", "15:20:00", "15:30:00"}}
+	want := []boundaryWindow{{WindowCode: "opening_auction", Start: "09:30:00", End: "10:00:00"}, {WindowCode: "regular", Start: "10:00:00", End: "15:20:00"}, {WindowCode: "closing_auction", Start: "15:20:00", End: "15:30:00"}}
 	if krx.Status != "special_open" || krx.Entry.BoundaryOverrides == nil || !sameWindows(krx.Entry.BoundaryOverrides.Windows, want) {
 		t.Fatalf("krx special: %+v", krx)
 	}
 	nxt := out[[3]string{"kr", "nxt", "20260102"}].Row
-	if nxt.Entry.BoundaryOverrides == nil || !sameWindows(nxt.Entry.BoundaryOverrides.Windows, []boundaryWindow{{"main", "10:00:30", "15:20:00"}, {"after_execution", "15:40:00", "20:00:00"}}) {
+	if nxt.Entry.BoundaryOverrides == nil || !sameWindows(nxt.Entry.BoundaryOverrides.Windows, []boundaryWindow{{WindowCode: "main", Start: "10:00:30", End: "15:20:00"}, {WindowCode: "after_execution", Start: "15:40:00", End: "20:00:00"}}) {
 		t.Fatalf("nxt special: %+v", nxt)
 	}
 	for _, k := range [][3]string{{"kr", "krx", "20261119"}, {"kr", "nxt", "20261119"}} {
@@ -174,7 +174,7 @@ func TestMcalConvertUSMergeRules(t *testing.T) {
 	b, f := mcalTestBundle(2026, rows, validScope("nyse", 2026, checked), validScope("nasdaq", 2026, checked))
 	out := mcalTestConvert(t, b, f)
 	early := out[[3]string{"us", "regular", "20261127"}]
-	want := []boundaryWindow{{"premarket", "04:00:00", "09:30:00"}, {"regular", "09:30:00", "13:00:00"}, {"after", "13:00:00", "17:00:00"}}
+	want := []boundaryWindow{{WindowCode: "premarket", Start: "04:00:00", End: "09:30:00"}, {WindowCode: "regular", Start: "09:30:00", End: "13:00:00"}, {WindowCode: "after", Start: "13:00:00", End: "17:00:00"}}
 	if early.Row.Status != "early_close" || !sameWindows(early.Row.Entry.BoundaryOverrides.Windows, want) {
 		t.Fatalf("early close: %+v", early.Row)
 	}
@@ -379,7 +379,7 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 				}
 				if date == "20261224" {
 					windows := []boundaryWindow{
-						{"premarket", "04:00:00", "09:30:00"}, {"regular", "09:30:00", "13:00:00"}, {"after", "13:00:00", "17:00:00"},
+						{WindowCode: "premarket", Start: "04:00:00", End: "09:30:00"}, {WindowCode: "regular", Start: "09:30:00", End: "13:00:00"}, {WindowCode: "after", Start: "13:00:00", End: "17:00:00"},
 					}
 					if out.Row.Status != "early_close" || entry.BoundaryOverrides == nil || !sameWindows(entry.BoundaryOverrides.Windows, windows) {
 						t.Fatalf("%s did not retain the early-close windows: %+v", date, out)
@@ -527,7 +527,7 @@ func TestMcalV2USHeldWithoutUnpublishedFailsClosed(t *testing.T) {
 }
 
 func TestMcalShadowCompareKinds(t *testing.T) {
-	special := &boundaryOverrides{Windows: []boundaryWindow{{"regular", "10:00:00", "15:20:00"}}}
+	special := &boundaryOverrides{Windows: []boundaryWindow{{WindowCode: "regular", Start: "10:00:00", End: "15:20:00"}}}
 	op := wtsCalendarSnapshot{
 		{"us", "regular", "20261201"}: {Market: "us", Venue: "regular", Date: "20261201", State: calendarRuleOpen, Basis: "rule_projected", Proof: marketCalendarProof{ProofID: "p"}},
 		{"us", "regular", "20261202"}: {Market: "us", Venue: "regular", Date: "20261202", State: calendarRuleOpen, Basis: "rule_projected", Proof: marketCalendarProof{ProofID: "p"}},
@@ -554,7 +554,7 @@ func TestMcalShadowUSEarlyCloseMatchesProjector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	windows := []boundaryWindow{{"premarket", "04:00:00", "09:30:00"}, {"regular", "09:30:00", "13:00:00"}, {"after", "13:00:00", "17:00:00"}}
+	windows := []boundaryWindow{{WindowCode: "premarket", Start: "04:00:00", End: "09:30:00"}, {WindowCode: "regular", Start: "09:30:00", End: "13:00:00"}, {WindowCode: "after", Start: "13:00:00", End: "17:00:00"}}
 	entry := func(source string) marketCalendarLedgerEntry {
 		return marketCalendarLedgerEntry{Market: "us", Venue: "regular", Date: "20261127", State: calendarConfirmedOpen, Basis: "confirmed", Source: source,
 			Proof:             marketCalendarProof{ProofID: "p"},
