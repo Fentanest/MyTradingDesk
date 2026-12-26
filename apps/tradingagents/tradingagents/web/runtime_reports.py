@@ -106,65 +106,33 @@ def _report_build_kwargs(
     }
 
 
-def load_or_build_report_manifest(
+def _load_or_build_report(
+    load_fn: Callable[[Path], dict[str, Any] | None],
+    build_fn: Callable[..., Any],
+    params: dict[str, Any],
     *,
-    result_dir: str | None,
-    final_state: dict[str, Any],
-    ticker: str,
-    analysis_date: str,
-    generated_at: str,
-    run_id: str,
-    market_profile: str,
-    signal: str | None,
-    report_file: str | None,
-    report_docx_file: str | None,
-) -> dict[str, Any]:
-    build_kwargs = _report_build_kwargs(
-        ticker=ticker,
-        analysis_date=analysis_date,
-        generated_at=generated_at,
-        run_id=run_id,
-        market_profile=market_profile,
-        signal=signal,
-        report_file=report_file,
-        report_docx_file=report_docx_file,
-    )
+    extra_build_kwargs: dict[str, Any] | None = None,
+) -> Any:
+    params = dict(params)
+    result_dir = params.pop("result_dir")
+    final_state = params.pop("final_state")
+    build_kwargs = _report_build_kwargs(**params)
+    build_kwargs.update(extra_build_kwargs or {})
     return _load_or_build_report_artifact(
         result_dir,
-        load_fn=load_report_manifest,
-        build_fn=lambda: build_report_manifest(final_state, **build_kwargs),
+        load_fn=load_fn,
+        build_fn=lambda: build_fn(final_state, **build_kwargs),
     )
 
 
-def load_or_build_structured_report(
-    *,
-    result_dir: str | None,
-    final_state: dict[str, Any],
-    ticker: str,
-    analysis_date: str,
-    generated_at: str,
-    run_id: str,
-    market_profile: str,
-    signal: str | None,
-    report_file: str | None,
-    report_docx_file: str | None,
-) -> dict[str, Any] | None:
-    build_kwargs = _report_build_kwargs(
-        ticker=ticker,
-        analysis_date=analysis_date,
-        generated_at=generated_at,
-        run_id=run_id,
-        market_profile=market_profile,
-        signal=signal,
-        report_file=report_file,
-        report_docx_file=report_docx_file,
-    )
-    return _load_or_build_report_artifact(
-        result_dir,
-        load_fn=load_structured_report,
-        build_fn=lambda: build_structured_report(
-            final_state,
-            **build_kwargs,
-            context_bundle=None,
-        ),
-    )
+def load_or_build_report_manifest(*, result_dir: str | None, final_state: dict[str, Any],
+    ticker: str, analysis_date: str, generated_at: str, run_id: str, market_profile: str,
+    signal: str | None, report_file: str | None, report_docx_file: str | None) -> dict[str, Any]:
+    return _load_or_build_report(load_report_manifest, build_report_manifest, locals())
+
+
+def load_or_build_structured_report(*, result_dir: str | None, final_state: dict[str, Any],
+    ticker: str, analysis_date: str, generated_at: str, run_id: str, market_profile: str,
+    signal: str | None, report_file: str | None, report_docx_file: str | None) -> dict[str, Any] | None:
+    return _load_or_build_report(
+        load_structured_report, build_structured_report, locals(), extra_build_kwargs={"context_bundle": None})

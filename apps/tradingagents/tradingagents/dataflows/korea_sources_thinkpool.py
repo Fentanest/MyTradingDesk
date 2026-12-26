@@ -28,20 +28,39 @@ def _fetch_thinkpool_payload(
     )
 
 
+def _fetch_thinkpool_dict(
+    stock_code: str, url: str, *, fetch_json: Callable[..., Any],
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = _fetch_thinkpool_payload(
+        stock_code, url, fetch_json=fetch_json, extra_params=extra_params
+    )
+    return payload if isinstance(payload, dict) else {}
+
+
+def _fetch_thinkpool_list(
+    stock_code: str, url: str, *, fetch_json: Callable[..., Any],
+    extra_params: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    payload = _fetch_thinkpool_payload(
+        stock_code, url, fetch_json=fetch_json, extra_params=extra_params
+    )
+    if not isinstance(payload, list):
+        return []
+    return [item for item in payload if isinstance(item, dict)]
+
+
 def _fetch_thinkpool_issue_keywords(
     stock_code: str,
     *,
     fetch_json: Callable[..., Any],
     thinkpool_issue_keyword_url: str,
 ) -> list[dict[str, Any]]:
-    payload = _fetch_thinkpool_payload(
+    return _fetch_thinkpool_list(
         stock_code,
         thinkpool_issue_keyword_url,
         fetch_json=fetch_json,
     )
-    if not isinstance(payload, list):
-        return []
-    return [item for item in payload if isinstance(item, dict)]
 
 
 def _fetch_thinkpool_analysis_summary(
@@ -50,14 +69,11 @@ def _fetch_thinkpool_analysis_summary(
     fetch_json: Callable[..., Any],
     thinkpool_analysis_summary_url: str,
 ) -> dict[str, Any]:
-    payload = _fetch_thinkpool_payload(
+    return _fetch_thinkpool_dict(
         stock_code,
         thinkpool_analysis_summary_url,
         fetch_json=fetch_json,
     )
-    if not isinstance(payload, dict):
-        return {}
-    return payload
 
 
 def _fetch_thinkpool_upjong(
@@ -66,14 +82,11 @@ def _fetch_thinkpool_upjong(
     fetch_json: Callable[..., Any],
     thinkpool_analysis_upjong_url: str,
 ) -> dict[str, Any]:
-    payload = _fetch_thinkpool_payload(
+    return _fetch_thinkpool_dict(
         stock_code,
         thinkpool_analysis_upjong_url,
         fetch_json=fetch_json,
     )
-    if not isinstance(payload, dict):
-        return {}
-    return payload
 
 
 def _fetch_thinkpool_modules(
@@ -82,15 +95,12 @@ def _fetch_thinkpool_modules(
     fetch_json: Callable[..., Any],
     thinkpool_analysis_module_url: str,
 ) -> list[dict[str, Any]]:
-    payload = _fetch_thinkpool_payload(
+    return _fetch_thinkpool_list(
         stock_code,
         thinkpool_analysis_module_url,
         fetch_json=fetch_json,
         extra_params={"pno": 1},
     )
-    if not isinstance(payload, list):
-        return []
-    return [item for item in payload if isinstance(item, dict)]
 
 
 def fetch_thinkpool_issue_news_report_snapshot(
