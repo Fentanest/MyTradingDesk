@@ -52,3 +52,18 @@ def test_production_includes_outside_src_are_copied_into_builder() -> None:
         if (context_rel, container.as_posix()) not in copies:
             missing.append(f"{source.relative_to(ROOT)}: {literal} -> COPY {context_rel} {container}")
     assert not missing, "core Dockerfile builder stage lacks:\n" + "\n".join(missing)
+
+
+def test_wts_runtime_users_and_tradingagents_gosu_boundary() -> None:
+    for relative in (
+        "apps/open-trading-api/api-gateway-go/Dockerfile",
+        "apps/open-trading-api/core-engine-rust/Dockerfile",
+        "apps/open-trading-api/ls-coordinator/Dockerfile",
+        "apps/context-service/Dockerfile",
+    ):
+        text = (ROOT / relative).read_text()
+        assert re.search(r"^USER 1000:1000$", text, re.M), relative
+        assert re.search(r"^ENV HOME=/home/appuser$", text, re.M), relative
+    tradingagents = (ROOT / "apps/tradingagents/Dockerfile").read_text()
+    assert not re.search(r"^USER\s", tradingagents, re.M)
+    assert "gosu " in tradingagents
