@@ -213,11 +213,11 @@ func brokerFor(provider string) AccountBroker {
 	case "kis":
 		return kisBroker{}
 	case "kiwoom":
-		return kiwoomBroker{overseasProductBrokerBase: overseasProductBrokerBase{provider: "kiwoom"}}
+		return kiwoomBroker{}
 	case "ls":
-		return lsBroker{overseasProductBrokerBase: overseasProductBrokerBase{provider: "ls"}}
+		return lsBroker{}
 	case "toss":
-		return tossBroker{overseasProductBrokerBase: overseasProductBrokerBase{provider: "toss"}}
+		return tossBroker{}
 	default:
 		return unavailableBroker{provider: provider}
 	}

@@ -574,8 +574,13 @@ func lsExtractOrderID(raw map[string]any, block string) string {
 // lsBroker implements AccountBroker over the existing LS adapter funcs.
 // LS open-API has no broker-resident stop TR (CSPAT00601 = limit/market only),
 // so BrokerResidentStop is false → D2 소프트스톱으로 처리.
-type lsBroker struct {
-	overseasProductBrokerBase
+type lsBroker struct{}
+
+func (b lsBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, _ fiber.Handler) error {
+	return dispatchOverseasProduct(c, d, b, product, operation, handleOverseasBrokerOrder)
+}
+func (b lsBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, _ fiber.Handler) error {
+	return dispatchOverseasProduct(c, d, b, product, operation, handleOverseasBrokerAccount)
 }
 
 func (lsBroker) Name() string { return "ls" }

@@ -137,6 +137,10 @@ func (c *diskJSONCatalog[T]) load() ([]T, bool) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	info, statErr = os.Stat(path)
+	if statErr == nil && info.ModTime().UnixNano() == c.cachedMtime && len(c.cache) > 0 {
+		return c.cache, true
+	}
 	if statErr != nil {
 		if os.IsNotExist(statErr) && !c.keepCacheOnMissing {
 			c.cache = nil

@@ -207,36 +207,16 @@ func (b unavailableBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerP
 	return unsupportedProduct(c, b.provider, product, operation)
 }
 
-// overseasProductBrokerBase implements ProductBroker for brokers whose product
-// surface is limited to overseas stocks. The outer broker embeds it with its
-// provider name initialized by brokerFor.
-type overseasProductBrokerBase struct {
-	provider string
-}
-
-func (b overseasProductBrokerBase) Name() string { return b.provider }
-
-func (b overseasProductBrokerBase) Capabilities() BrokerCapabilities {
-	return BrokerCapabilities{}
-}
-
 type overseasProductBrokerIdentity interface {
 	Name() string
 	Capabilities() BrokerCapabilities
 }
 
-func (b overseasProductBrokerBase) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
+func dispatchOverseasProduct(c *fiber.Ctx, d *Deps, broker overseasProductBrokerIdentity, product BrokerProduct, operation string, handle func(*fiber.Ctx, *Deps, overseasProductBrokerIdentity, string) error) error {
 	if product != OverseasStock {
-		return unsupportedProduct(c, b.provider, product, operation)
+		return unsupportedProduct(c, broker.Name(), product, operation)
 	}
-	return handleOverseasBrokerOrder(c, d, b, operation)
-}
-
-func (b overseasProductBrokerBase) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, kis fiber.Handler) error {
-	if product != OverseasStock {
-		return unsupportedProduct(c, b.provider, product, operation)
-	}
-	return handleOverseasBrokerAccount(c, d, b, operation)
+	return handle(c, d, broker, operation)
 }
 
 // serveDomesticPendingOrders owns the shared cache/merge/stale/error envelope
