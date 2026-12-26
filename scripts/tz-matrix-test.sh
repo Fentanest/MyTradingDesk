@@ -153,6 +153,7 @@ FAST=(feed gateway context agents)
 SLOW=(engine context-full agents-full)
 
 TZ_MATRIX_GATEWAY_CORE_PREBUILD=1
+TZ_MATRIX_REDIS_SUITES="feed gateway"
 TZ_MATRIX_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/tz-matrix-core.sh
 source "${TZ_MATRIX_SCRIPT_DIR}/lib/tz-matrix-core.sh"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-exec python3 - "$@" <<'PYTHON'
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec env MIGRATE_DEFAULT_ROOT="$REPO_ROOT" python3 - "$@" <<'PYTHON'
 """Safely migrate the WTS state ownership without following symlinks."""
 import argparse
 import json
@@ -19,7 +20,18 @@ TARGETS = ("data/api-gateway", "data/core-engine", "data/context-service", "data
 ENV_KEYS = {"API_GATEWAY_DATA_DIR": "data/api-gateway", "CORE_ENGINE_DATA_DIR": "data/core-engine",
             "CONTEXT_SERVICE_DATA_DIR": "data/context-service", "OPERATIONS_DATA_DIR": "data/operations",
             "DIAGNOSTICS_DATA_DIR": "data/diagnostics", "STRATEGY_BUILDER_DATA_DIR": "data/strategy-builder",
-            "SHARED_DATA_DIR": "data/shared"}
+            "SHARED_DATA_DIR": "data/shared",
+            "LS_COORDINATOR_SECRETS_DIR": "data/secrets/ls-coordinator"}
+
+def _parse_env_value(raw_val):
+    s = raw_val.strip()
+    if not s:
+        return ""
+    if s[0] in ("'", '"'):
+        q = s[0]
+        end = s.find(q, 1)
+        return s[1:end].strip() if end != -1 else s[1:].strip()
+    return s.split("#", 1)[0].strip()
 
 def main():
     ap = argparse.ArgumentParser()
@@ -27,7 +39,7 @@ def main():
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
     ap.add_argument("--rollback")
-    ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--root", default=os.environ.get("MIGRATE_DEFAULT_ROOT") or str(Path(__file__).resolve().parent.parent))
     ap.add_argument("--uid", type=int, default=1000); ap.add_argument("--gid", type=int, default=1000)
     ap.add_argument("--manifest")
     a = ap.parse_args(); root = Path(a.root).resolve(strict=True)
@@ -39,6 +51,7 @@ def main():
             len(parts) >= 2 and parts[0] == "data" and parts[1].startswith("m2-migration-"))
     def safe(p):
         if ".." in p.parts or not p.is_absolute(): return False
+        if p == root: return False
         try: p.relative_to(root)
         except ValueError: return False
         return not excluded(p)
@@ -74,8 +87,13 @@ def main():
     cfg={}
     try:
         for line in (root/'.env').read_text().splitlines():
-            k,sep,v=line.partition('=')
-            if sep and k in ENV_KEYS: cfg[k]=v.strip().strip("'\"")
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'): continue
+            k,sep,v=stripped.partition('=')
+            k=k.strip()
+            if not sep or k not in ENV_KEYS: continue
+            val=_parse_env_value(v)
+            if val: cfg[k]=val
     except FileNotFoundError: pass
     paths=[root/x for x in TARGETS]
     for k,default in ENV_KEYS.items():

@@ -17,5 +17,5 @@ if [[ "${MTD_TEST_PYTHON}" == "${REPO_ROOT}/scripts/container-python.sh" ]]; the
         (cd "apps/open-trading-api/${module}" && GOWORK=off go mod download)
     done
 fi
-"${MTD_TEST_PYTHON}" -m pytest tests/architecture -q
+"${MTD_TEST_PYTHON}" -m pytest tests/architecture tests/test_migrate_wts_data_ownership.py -q
 (cd apps/open-trading-api/backtester && "${MTD_TEST_PYTHON}" -m pytest tests -q)
