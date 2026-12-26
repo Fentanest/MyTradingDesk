@@ -46,6 +46,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 mod backfill_util;
 mod c1_preparation;
 mod calendar_contract;
+mod calendar_contract_core;
 mod calendar_rules;
 mod candle;
 mod candlestick;
@@ -77,7 +78,9 @@ mod ls_api;
 mod ls_coordinator;
 mod ls_socket_sessions;
 mod ls_overseas_chart;
+mod ls_overseas_chart_core;
 mod ls_rest;
+mod ls_rest_parser_core;
 mod master;
 mod n16_writer_receipt_adapter;
 mod net_egress;
@@ -99,6 +102,7 @@ mod session;
 mod session_authority_core;
 mod session_authority;
 mod session_evaluation;
+mod session_eval_core;
 mod state;
 #[cfg(test)]
 mod test_temp;
@@ -118,6 +122,7 @@ mod strategy_import_validate;
 mod us_master;
 // 미장 세션 시간표 정본(ET 기준) — 국장 전용 `session.rs` 와 분리된다.
 mod us_session;
+mod us_session_core;
 mod us_session_authority;
 // 미장 분봉 ET 격자·chronological 판정. 라우트 모듈 밖의 최하위 공용 시계.
 mod us_minute;

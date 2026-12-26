@@ -2,7 +2,7 @@
   "schema_version": 1,
   "entries": [
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "T8451MetadataKind",
       "code": "dead_code",
       "owner": "W-N18S",
@@ -10,7 +10,7 @@
       "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "T8451MetadataState",
       "code": "dead_code",
       "owner": "W-N18S",
@@ -18,7 +18,7 @@
       "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "parse_t8451_metadata_field",
       "code": "dead_code",
       "owner": "W-N18S",
@@ -26,7 +26,7 @@
       "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "parse_t8451_session_metadata",
       "code": "dead_code",
       "owner": "W-N18S",
@@ -34,7 +34,7 @@
       "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "valid_hhmmss",
       "code": "dead_code",
       "owner": "W-N18S",
@@ -42,7 +42,7 @@
       "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "T8451MetadataField",
       "code": "dead_code",
       "owner": "W-N18S",
@@ -50,7 +50,7 @@
       "release_condition": "W-N18S가 t8451 응답 metadata를 세션 소비자에 배선해 진단이 사라지면 삭제한다."
     },
     {
-      "file": "src/ls_rest.rs",
+      "file": "src/ls_rest_parser_core.rs",
       "symbol": "T8451SessionMetadata",
       "code": "dead_code",
       "owner": "W-N18S",
