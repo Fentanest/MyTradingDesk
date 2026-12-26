@@ -92,7 +92,7 @@ pub(crate) fn default_minute_days(ncnt: u32) -> u32 {
 
 /// 조회할 **현지 거래일 수**. 미지정이면 [`default_minute_days`], 상한은
 /// [`max_minute_days`] 다.
-pub(super) fn normalize_minute_days(raw: Option<u32>, ncnt: u32) -> u32 {
+pub(crate) fn normalize_minute_days(raw: Option<u32>, ncnt: u32) -> u32 {
     raw.unwrap_or_else(|| default_minute_days(ncnt))
         .clamp(1, max_minute_days(ncnt))
 }
@@ -115,6 +115,7 @@ pub(crate) fn minute_max_pages(ncnt: u32, days: u32) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MinuteRangePlan { pub(super) from: chrono::NaiveDate, pub(super) to: chrono::NaiveDate }
 
+#[cfg(test)]
 pub(super) fn minute_range_plan(edate: &str, days: u32, include_today: bool, now_ts: i64) -> Result<MinuteRangePlan, String> {
     let requested_end = chrono::NaiveDate::parse_from_str(edate, "%Y%m%d").map_err(|e| e.to_string())?;
     let clock = us_session::at(now_ts);
@@ -133,6 +134,71 @@ pub(super) fn minute_range_plan(edate: &str, days: u32, include_today: bool, now
     for _ in 0..days.max(1) {
         from=from.pred_opt().ok_or("date overflow")?;
         while matches!(from.weekday(),chrono::Weekday::Sat|chrono::Weekday::Sun) {from=from.pred_opt().ok_or("date overflow")?;}
+    }
+    Ok(MinuteRangePlan { from, to })
+}
+
+pub(super) fn minute_range_plan_with_calendar(
+    calendar_root: Option<&std::path::Path>,
+    edate: &str,
+    days: u32,
+    include_today: bool,
+    now_ts: i64,
+) -> Result<MinuteRangePlan, String> {
+    let requested_end =
+        chrono::NaiveDate::parse_from_str(edate, "%Y%m%d").map_err(|e| e.to_string())?;
+    let clock = us_session::at(now_ts);
+    let trading_date = chrono::NaiveDate::parse_from_str(&clock.trading_date, "%Y-%m-%d")
+        .map_err(|e| e.to_string())?;
+    let mut to = requested_end;
+    if requested_end == trading_date {
+        if include_today && clock.open {
+            to = trading_date;
+        }
+        if !include_today {
+            to = trading_date.pred_opt().ok_or("date overflow")?;
+            while matches!(to.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                to = to.pred_opt().ok_or("date overflow")?;
+            }
+        }
+    }
+    let calendar = calendar_root
+        .and_then(|root| root.to_str())
+        .and_then(|root| crate::wts_calendar::load(root).ok());
+    let mut from = to;
+    if let Some(snapshot) = calendar {
+        let target_open_days = days.max(1);
+        let mut open_days = 0u32;
+        while open_days < target_open_days {
+            from = from.pred_opt().ok_or("date overflow")?;
+            if matches!(from.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                continue;
+            }
+            let yyyymmdd = from.format("%Y%m%d").to_string();
+            let confirmed_closed = snapshot
+                .entry("us", "regular", &yyyymmdd)
+                .ok()
+                .is_some_and(|entry| {
+                    entry.state == crate::wts_calendar::types::CalendarState::ConfirmedClosed
+                });
+            if !confirmed_closed {
+                open_days += 1;
+            }
+        }
+    } else {
+        let extra = if (requested_end == trading_date && !clock.open)
+            || matches!(to.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun)
+        {
+            2
+        } else {
+            0
+        };
+        for _ in 0..days.max(1).saturating_add(extra) {
+            from = from.pred_opt().ok_or("date overflow")?;
+            while matches!(from.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                from = from.pred_opt().ok_or("date overflow")?;
+            }
+        }
     }
     Ok(MinuteRangePlan { from, to })
 }

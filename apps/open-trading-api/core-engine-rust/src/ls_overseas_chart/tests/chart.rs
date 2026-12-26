@@ -2950,3 +2950,184 @@ async fn queued_slot_request_keeps_its_entry_clock() {
     server.abort();
     reset_cache_for_test();
 }
+
+#[tokio::test]
+async fn bb_be_002_saturday_after_christmas_returns_dec24_bars_without_range_unavailable() {
+    use axum::{routing::post, Router};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+
+    // 2026-12-26 (Sat), the day after 2026-12-25 Christmas holiday.
+    let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20261226", "120000");
+    let plan = minute_range_plan_with_calendar(None, "20261226", 1, true, now).unwrap();
+    assert!(
+        plan.from <= chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(),
+        "fallback range must reach 2026-12-24, got {:?}",
+        plan
+    );
+    assert_eq!(
+        plan.to,
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap()
+    );
+
+    let app = Router::new().route("/v2/execute", post(|| async move {
+        let rows = (0..4)
+            .map(|i| {
+                json!({
+                    "date": "20261224",
+                    "loctime": format!("09{:02}00", 33 + i * 3),
+                    "open": 100.0 + i as f64,
+                    "high": 102.0 + i as f64,
+                    "low": 99.0,
+                    "close": 101.0 + i as f64,
+                    "exevol": 10
+                })
+            })
+            .collect::<Vec<_>>();
+        Json(json!({
+            "status": 200,
+            "headers": {"tr_cont": "N"},
+            "attempts": 1,
+            "result": "success",
+            "outcome_unknown": false,
+            "payload": {
+                "rsp_cd": "00000",
+                "g3203OutBlock": {
+                    "s_time": "200000",
+                    "e_time": "180000",
+                    "timediff": "-14"
+                },
+                "g3203OutBlock1": rows
+            }
+        }))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let test_temp = crate::test_temp::TestTempDir::new("bb-be-002-xmas-sat");
+    let state = common::engine(test_temp.path(), &url);
+    let ls_auth = crate::ls_rest::LsAuth::test_fixture_at(&url);
+
+    let result = build_chart_at(
+        now,
+        &state,
+        Some(&ls_auth),
+        "AAPL",
+        "82",
+        "1m",
+        Some(3),
+        "20261226",
+        Some(1),
+        true,
+        MINUTE_BUDGET,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        !result.fetch.candles.is_empty(),
+        "2026-12-24 bars must be returned on 2026-12-26"
+    );
+    assert!(
+        result
+            .fetch
+            .candles
+            .iter()
+            .all(|bar| bar.trading_date == "2026-12-24"),
+        "all returned bars must belong to 2026-12-24"
+    );
+    assert_ne!(result.prov.provider_error_class, "range_unavailable");
+    assert_eq!(result.prov.live_leg_outcome, "bars");
+    assert!(!result.fetch.truncated);
+
+    server.abort();
+    reset_cache_for_test();
+}
+
+#[tokio::test]
+async fn bb_be_002_single_page_3m_tr_cont_y_past_source_start_completes_without_truncation() {
+    use axum::{routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+
+    let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20261226", "120000");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route("/v2/execute", post(move || {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let rows = (0..4)
+                .map(|i| {
+                    json!({
+                        "date": "20261224",
+                        "loctime": format!("09{:02}00", 33 + i * 3),
+                        "open": 100.0 + i as f64,
+                        "high": 102.0 + i as f64,
+                        "low": 99.0,
+                        "close": 101.0 + i as f64,
+                        "exevol": 10
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(json!({
+                "status": 200,
+                "headers": {"tr_cont": "Y", "tr_cont_key": "NEXTKEY1"},
+                "attempts": 1,
+                "result": "success",
+                "outcome_unknown": false,
+                "payload": {
+                    "rsp_cd": "00000",
+                    "g3203OutBlock": {
+                        "s_time": "200000",
+                        "e_time": "180000",
+                        "timediff": "-14",
+                        "cts_date": "20261215",
+                        "cts_time": "155700"
+                    },
+                    "g3203OutBlock1": rows
+                }
+            }))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let test_temp = crate::test_temp::TestTempDir::new("bb-be-002-3m-tr-cont-y");
+    let state = common::engine(test_temp.path(), &url);
+    let ls_auth = crate::ls_rest::LsAuth::test_fixture_at(&url);
+
+    let result = build_chart_at(
+        now,
+        &state,
+        Some(&ls_auth),
+        "AAPL",
+        "82",
+        "1m",
+        Some(3),
+        "20261226",
+        Some(1),
+        true,
+        MINUTE_BUDGET,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "must stop after exactly 1 page when cts_date < source_start"
+    );
+    assert!(
+        !result.fetch.truncated,
+        "must complete with truncated=false when cts_date < source_start"
+    );
+    assert!(result.prov.provider_error_class.is_empty());
+    assert!(!result.fetch.candles.is_empty());
+
+    server.abort();
+    reset_cache_for_test();
+}

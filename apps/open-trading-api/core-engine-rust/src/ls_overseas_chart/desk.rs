@@ -31,12 +31,17 @@ pub(super) enum DeskMinuteDispatch {
     Native,
 }
 
-pub(crate) fn prepare_history_request(_state: &EngineState, request: &mut crate::history_cache::Request, desk: &DeskHistoryRequest) -> anyhow::Result<()> {
+pub(crate) fn prepare_history_request(state: &EngineState, request: &mut crate::history_cache::Request, desk: &DeskHistoryRequest) -> anyhow::Result<()> {
     anyhow::ensure!(request.key.all_sessions() && (1..=200_000).contains(&desk.limit), "invalid desk request");
     let edate = desk.to.clone().unwrap_or_else(|| us_session::trading_date_yyyymmdd(request.as_of.timestamp()));
     let n = crate::candle_time::minute_ncnt(&request.key.timeframe).ok_or_else(|| anyhow::anyhow!("invalid minute"))?;
-    let range = minute_range_plan(&edate, normalize_minute_days(desk.days, n), desk.include_today,
-        request.as_of.timestamp()).map_err(anyhow::Error::msg)?;
+    let range = minute_range_plan_with_calendar(
+        Some(std::path::Path::new(&state.data_root)),
+        &edate,
+        normalize_minute_days(desk.days, n),
+        desk.include_today,
+        request.as_of.timestamp(),
+    ).map_err(anyhow::Error::msg)?;
     request.from = range.from;
     request.to = range.to;
     Ok(())

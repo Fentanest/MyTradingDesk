@@ -110,7 +110,13 @@ pub(super) async fn build_chart_at(
     let mut result = match ncnt {
         Some(n) => {
             let days = normalize_minute_days(days_arg, n);
-            let range = minute_range_plan(edate, days, include_today, now)?;
+            let range = minute_range_plan_with_calendar(
+                Some(std::path::Path::new(&state.data_root)),
+                edate,
+                days,
+                include_today,
+                now,
+            )?;
             let max_pages = minute_max_pages(n, days);
             let mut prov = Provenance {
                 source: "ls_g3203".into(),
@@ -136,7 +142,13 @@ pub(super) async fn build_chart_at(
                         Box::pin(crate::history_cache::fetch_daytime_observation(state, &request, budget))
                             .await.map_err(|e| e.to_string())
                     } else {
-                        tokio::time::timeout(budget, Box::pin(crate::history_cache::fetch(state, &request))).await
+                        tokio::time::timeout(
+                            budget,
+                            crate::history_cache::provider::MAX_PAGES.scope(
+                                Some(max_pages as usize),
+                                Box::pin(crate::history_cache::fetch(state, &request)),
+                            ),
+                        ).await
                             .map_err(|_| format!("LS 예산({budget:?}) 초과"))
                             .and_then(|r| r.map_err(|e| e.to_string()))
                             .and_then(|r| r.observation.ok_or_else(|| r.reason.unwrap_or_else(|| "provider_query_failed".into())))
