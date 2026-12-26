@@ -619,7 +619,7 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 	}, nil
 }
 
-func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker interface{ Name() string }, operation string) error {
+func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker overseasProductBrokerIdentity, operation string) error {
 	profile := executionProfile(c, d)
 	var payload fiber.Map
 	var err error

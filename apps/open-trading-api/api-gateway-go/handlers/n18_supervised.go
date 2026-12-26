@@ -384,7 +384,7 @@ func n18Unavailable(c *fiber.Ctx) error {
 }
 func (o *OperatorControl) n18Replay(binding OperatorBinding) *OperatorIdempotencyReplay {
 	normalized, e := binding.normalized()
-	if e != nil || !o.Available() {
+	if e != nil || !o.operationsReady() {
 		return nil
 	}
 	key, e := operatorLedgerKey(normalized)

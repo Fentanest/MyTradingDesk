@@ -352,8 +352,13 @@ func applyKiwoomBrokerStop(body map[string]any, req brokerOrderExecuteRequest, o
 }
 
 // kiwoomBroker implements AccountBroker over the existing Kiwoom adapter funcs.
-type kiwoomBroker struct {
-	overseasProductBrokerBase
+type kiwoomBroker struct{}
+
+func (b kiwoomBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, _ fiber.Handler) error {
+	return dispatchOverseasProduct(c, d, b, product, operation, handleOverseasBrokerOrder)
+}
+func (b kiwoomBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, _ fiber.Handler) error {
+	return dispatchOverseasProduct(c, d, b, product, operation, handleOverseasBrokerAccount)
 }
 
 func (kiwoomBroker) Name() string { return "kiwoom" }

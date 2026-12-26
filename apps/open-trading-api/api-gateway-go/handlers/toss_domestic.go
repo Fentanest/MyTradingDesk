@@ -628,8 +628,13 @@ func tossClientOrderID(c *fiber.Ctx) string {
 // tossBroker implements AccountBroker over the existing Toss adapter funcs.
 // 일반 주문은 LIMIT/MARKET만(세션은 토스 서버가 처리). 증권사 손절은 조건주문
 // (POST /api/v1/conditional-orders, 국내는 KRX 정규장 한정)으로 toss_stop.go 가 맡는다.
-type tossBroker struct {
-	overseasProductBrokerBase
+type tossBroker struct{}
+
+func (b tossBroker) ProductOrder(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, _ fiber.Handler) error {
+	return dispatchOverseasProduct(c, d, b, product, operation, handleOverseasBrokerOrder)
+}
+func (b tossBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduct, operation string, _ fiber.Handler) error {
+	return dispatchOverseasProduct(c, d, b, product, operation, handleOverseasBrokerAccount)
 }
 
 func (tossBroker) Name() string { return "toss" }
