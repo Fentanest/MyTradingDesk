@@ -2,7 +2,6 @@ use super::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
 
     fn approx(a: f64, b: f64, eps: f64) -> bool {
         if a.is_nan() || b.is_nan() {
@@ -11,12 +10,7 @@ mod tests {
         (a - b).abs() < eps
     }
 
-    fn ts(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
-        let naive = NaiveDate::from_ymd_opt(year, month, day)
-            .and_then(|date| date.and_hms_opt(hour, minute, 0))
-            .expect("valid KST wall clock");
-        crate::candle::kst_naive_to_epoch(naive)
-    }
+    use crate::test_support::time::minute_ts as ts;
 
     #[test]
     fn vwap_uses_typical_price_volume_and_guards_warmup_and_zero_volume() {
@@ -416,20 +410,14 @@ mod tests {
         assert!(approx(ratio[4], 0.9, 1e-9));
     }
 
-    fn et_ts(day: u32, hour: u32, minute: u32) -> i64 {
-        use chrono::TimeZone;
-        chrono_tz::America::New_York
-            .with_ymd_and_hms(2024, 7, day, hour, minute, 0)
-            .unwrap()
-            .timestamp()
-    }
+
 
     /// 5-minute US bars from `from` (day, h, m) for `count` bars; the high encodes
     /// the bar index (`base + i`) and the low is `high - 1`.
     fn us_bars(from: (u32, u32, u32), count: usize, base: f64) -> Vec<Candle> {
         (0..count)
             .map(|i| {
-                let ts = et_ts(from.0, from.1, from.2) + 300 * i as i64;
+                let ts = crate::test_support::time::et_ymd(2024, 7, from.0, from.1, from.2, 0) + 300 * i as i64;
                 let high = base + i as f64;
                 Candle::new(ts, high - 0.5, high, high - 1.0, high - 0.5, 10.0)
             })
@@ -994,18 +982,12 @@ mod structural_count_tests {
 #[cfg(test)]
 mod slice_a_tests {
     use super::*;
-    use chrono::NaiveDate;
 
     fn approx(a: f64, b: f64, eps: f64) -> bool {
         !a.is_nan() && !b.is_nan() && (a - b).abs() < eps
     }
 
-    fn ts(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
-        let naive = NaiveDate::from_ymd_opt(year, month, day)
-            .and_then(|date| date.and_hms_opt(hour, minute, 0))
-            .expect("valid KST wall clock");
-        crate::candle::kst_naive_to_epoch(naive)
-    }
+    use crate::test_support::time::minute_ts as ts;
 
     fn same_series(a: &[f64], b: &[f64], eps: f64) {
         assert_eq!(a.len(), b.len());

@@ -944,19 +944,7 @@ watch_bot:
         assert_eq!((view.strategy_buy_sizing_basis, view.strategy_buy_sizing_value), (None, None));
     }
 
-    fn direct_doc(percent: Option<f64>, basis: Option<&str>) -> crate::parser::KisStrategy {
-        let doc = json!({
-            "metadata": {"name": "t127x130"},
-            "strategy": {"id": "t127x130", "indicators": [],
-                "entry": {"logic": "AND", "conditions": [{"indicator": "close", "operator": "greater_than", "value": 0}]}},
-            "risk": {"stop_loss": {"enabled": true, "percent": 2.0, "basis": "equity_pct"}}
-        });
-        let mut strategy = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap();
-        let stop = strategy.risk.as_mut().unwrap().stop_loss.as_mut().unwrap();
-        stop.percent = percent;
-        stop.basis = basis.map(str::to_string);
-        strategy
-    }
+    use crate::watch_bot::test_fixtures::direct_stop_doc as direct_doc;
 
     #[test]
     fn effective_stop_loss_policy_is_fail_closed_for_127_x_130() {

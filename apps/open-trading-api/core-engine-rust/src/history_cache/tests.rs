@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 mod daily_latency;
 mod golden;
+pub(crate) mod common;
 mod structure;
 mod kr_daily_finality;
 mod daily_anchor;
@@ -509,7 +510,7 @@ async fn analysis_sox_ls_zero_volume_index_fixture() {
 }
 
 struct FixtureRoot {
-    root: std::path::PathBuf,
+    root: crate::test_temp::TestTempDir,
     _owner_test_guard: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -671,12 +672,7 @@ async fn p8_f1_actual_year_and_special_minutes() {
 impl FixtureRoot {
     fn new() -> Self {
         let guard = lock_owner_tests();
-        let root = std::env::temp_dir().join(format!(
-            "split-p3a-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_temp::TestTempDir::new("split-p3a");
         // The calendar input is identical across these fixtures. Each test
         // still gets its own file and keeps the process-wide owner lock.
         static ENTRIES: std::sync::OnceLock<Vec<crate::wts_calendar::types::MarketCalendarEntry>> =
@@ -710,7 +706,7 @@ impl FixtureRoot {
         }
     }
     fn root(&self) -> &str {
-        self.root.to_str().unwrap()
+        self.root.as_str()
     }
     fn path(&self, key: &Key) -> std::path::PathBuf {
         self.root
@@ -718,26 +714,19 @@ impl FixtureRoot {
             .join(format!("{}.json", key.file_id().unwrap()))
     }
 }
-impl Drop for FixtureRoot {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.root).unwrap();
-    }
-}
 fn request(tf: &str) -> Request {
-    Request {
-        key: Key {
-            market: "kr".into(),
-            axis: "J".into(),
-            symbol: "005930".into(),
-            timeframe: tf.into(),
-            adjusted: !tf.ends_with('m'),
-            session: "J".into(),
-        },
-        from: NaiveDate::from_ymd_opt(2026, 9, 28).unwrap(),
-        to: NaiveDate::from_ymd_opt(2026, 10, 2).unwrap(),
-        as_of: if tf.ends_with('m') { "2026-10-03T00:00:00Z" } else { "2026-10-05T11:10:00Z" }.parse().unwrap(),
-        min_bars: 3,
-    }
+    common::request(
+        "kr",
+        "J",
+        "005930",
+        tf,
+        !tf.ends_with('m'),
+        "J",
+        "2026-09-28",
+        "2026-10-02",
+        if tf.ends_with('m') { "2026-10-03T00:00:00Z" } else { "2026-10-05T11:10:00Z" },
+        3,
+    )
 }
 fn candle(ts: i64, price: f64) -> Candle {
     Candle::new(ts, price, price + 1.0, price - 1.0, price, 10.0)

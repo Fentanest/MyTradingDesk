@@ -157,6 +157,6 @@ func TestLiveOrdersTrueAllowsOrderMock(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 || calls != 1 {
-		t.Fatalf("status=%d mock calls=%d body=%s", resp.StatusCode, calls, mustReadBody(t, resp.Body))
+		t.Fatalf("status=%d mock calls=%d body=%s", resp.StatusCode, calls, readBody(t, resp.Body))
 	}
 }

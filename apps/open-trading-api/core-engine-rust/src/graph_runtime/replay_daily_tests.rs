@@ -3,19 +3,11 @@ use crate::graph_runtime::model::{build_plan_from_strategy, RuntimeSeriesRef};
 use chrono::{DateTime, NaiveDate, Utc};
 use std::collections::{BTreeMap, HashMap};
 
-struct FixtureRoot(std::path::PathBuf);
-
-impl Drop for FixtureRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn probe(date: &str, us_offset: &str, after_settlement: bool) {
-    let fixture = FixtureRoot(std::env::temp_dir().join(format!(
-        "sw-p25-preview-{date}-{after_settlement}-{}", std::process::id()
-    )));
-    let root = &fixture.0;
+    let fixture = crate::test_temp::TestTempDir::new(&format!(
+        "sw-p25-preview-{date}-{after_settlement}"
+    ));
+    let root = fixture.path();
     let today: NaiveDate = date.parse().unwrap();
     let yesterday = today.pred_opt().unwrap();
     crate::wts_calendar::write_fixture(root, [yesterday, today].into_iter().flat_map(|date| {

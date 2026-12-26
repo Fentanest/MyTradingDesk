@@ -1905,21 +1905,15 @@ mod m1a_tests {
     use serde_json::{json, Value};
     use std::sync::Mutex;
 
-    pub(super) struct Root(std::path::PathBuf);
+    pub(super) struct Root(crate::test_temp::TestTempDir);
 
     impl Root {
         pub(super) fn new() -> Self {
-            Self(std::env::temp_dir().join(format!("w5-m1a-{}", window_observation::nonce().unwrap())))
+            Self(crate::test_temp::TestTempDir::new("w5-m1a"))
         }
 
         pub(super) fn path(&self) -> &str {
-            self.0.to_str().unwrap()
-        }
-    }
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            if self.0.exists() { std::fs::remove_dir_all(&self.0).unwrap(); }
+            self.0.as_str()
         }
     }
 
@@ -1980,7 +1974,7 @@ mod m1a_tests {
     }
 
     pub(super) fn utc(clock: &str) -> i64 {
-        format!("2026-10-02T{clock}Z").parse::<DateTime<Utc>>().unwrap().timestamp()
+        crate::test_support::time::epoch(&format!("2026-10-02T{clock}Z"))
     }
 
     pub(super) fn starts(response: &Response) -> Vec<i64> {
@@ -2173,23 +2167,18 @@ mod m1a_tests {
 mod warmed_all_filter_tests {
     use super::*;
 
-    struct Root(std::path::PathBuf);
+    struct Root(crate::test_temp::TestTempDir);
     impl Root {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!("w125-warmed-{}", window_observation::nonce().unwrap())))
+            Self(crate::test_temp::TestTempDir::new("w125-warmed"))
         }
         fn path(&self) -> &str {
-            self.0.to_str().unwrap()
-        }
-    }
-    impl Drop for Root {
-        fn drop(&mut self) {
-            if self.0.exists() { std::fs::remove_dir_all(&self.0).unwrap(); }
+            self.0.as_str()
         }
     }
 
     fn et(date: &str, clock: &str, offset: &str) -> i64 {
-        format!("{date}T{clock}{offset}").parse::<DateTime<Utc>>().unwrap().timestamp()
+        crate::test_support::time::epoch(&format!("{date}T{clock}{offset}"))
     }
 
     fn files(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {

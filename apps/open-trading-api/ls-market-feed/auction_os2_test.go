@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"sync"
 	"testing"
 	"time"
@@ -124,13 +125,13 @@ func TestOS2FailedFrameWriteAdvancesNothing(t *testing.T) {
 	ctx := context.Background()
 	sub := Sub{"YS3", "005930"}
 	// Registered before the window: the frame alone would set Window.
-	beginTestAuction(t, s, sub, 1, auctionInstant("08:29:59"))
-	s.auctionACK(ctx, 9, "YS3", "99999", auctionInstant("08:30:00")) // other connection: retry only
+	beginTestAuction(t, s, sub, 1, testkit.KST(2026, time.September, 25, 8, 29, 59))
+	s.auctionACK(ctx, 9, "YS3", "99999", testkit.KST(2026, time.September, 25, 8, 30, 0)) // other connection: retry only
 	if _, ok := os2Retry(s, "YS3"); !ok {
 		t.Fatal("setup retry")
 	}
 	store.fail = errOS2RedisDown
-	now := auctionInstant("08:50:01")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 1)
 	if testAuctionFrame(s, sub, 1, "085001", now) {
 		t.Fatal("failed write reported as accepted")
 	}
@@ -174,7 +175,7 @@ func TestOS2LateFrameWriteNeverRollsBackNewerState(t *testing.T) {
 		check  func(t *testing.T, s *Shard, sub Sub, late error, adopted bool)
 	}
 	ctx := context.Background()
-	base := auctionInstant("08:50:00")
+	base := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	scenarios := []scenario{{
 		name: "no_frame",
 		during: func(t *testing.T, s *Shard, sub Sub) Sub {
@@ -316,7 +317,7 @@ func TestOS2RevisionRejectedFrameIsNotAdoptedRedis(t *testing.T) {
 	store.inner = &RedisBus{rdb: rdb}
 	s.auction.store = store
 	sub := Sub{"YS3", code}
-	base := auctionInstant("08:50:00")
+	base := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	beginTestAuction(t, s, sub, 1, base)
 	finish := startGatedFrame(t, s, store, sub, 1, "085001", base.Add(time.Second))
 	s.maintainAuctions(ctx, base.Add(auctionNoFrameTimeout+time.Second)) // higher revision lands first

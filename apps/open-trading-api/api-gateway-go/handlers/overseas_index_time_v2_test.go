@@ -19,7 +19,7 @@ func l7g2OverseasApp(t *testing.T) (*fiber.App, *Deps, *redis.Client) {
 
 func TestL7G2OverseasOrderbookUsesV2Coordinate(t *testing.T) {
 	app, _, _ := l7g2OverseasApp(t)
-	status, doc := l7g2Get(t, app, "/overseas/orderbook/TEST")
+	status, doc := fiberGetJSON(t, app, "/overseas/orderbook/TEST")
 	if status != 200 {
 		t.Fatalf("status=%d doc=%v", status, doc)
 	}
@@ -61,7 +61,7 @@ func TestL7G2OverseasOrderbookListingFailureShape(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rdb.Del(ctx, quoteKey, bookKey).Err() })
 
-	status, doc := l7g2Get(t, app, "/overseas/orderbook/NOPE")
+	status, doc := fiberGetJSON(t, app, "/overseas/orderbook/NOPE")
 	if status != 503 {
 		t.Fatalf("listing-less symbol must not fall back to the legacy key: status=%d doc=%v", status, doc)
 	}
@@ -75,7 +75,7 @@ func TestL7G2OverseasOrderbookListingFailureShape(t *testing.T) {
 
 func TestL7G2OverseasOrderbookLegacyCompatible(t *testing.T) {
 	app, _, _ := l7g2OverseasApp(t)
-	status, doc := l7g2Get(t, app, "/overseas/orderbook/TEST")
+	status, doc := fiberGetJSON(t, app, "/overseas/orderbook/TEST")
 	if status != 200 || doc["status"] != "success" {
 		t.Fatalf("no-session legacy call: status=%d doc=%v", status, doc)
 	}
@@ -83,12 +83,12 @@ func TestL7G2OverseasOrderbookLegacyCompatible(t *testing.T) {
 	if asks, _ := data["ask_prices"].([]any); len(asks) != 1 {
 		t.Fatalf("legacy response shape: %v", data)
 	}
-	if status, doc := l7g2Get(t, app, "/overseas/orderbook/TEST?session=pre"); status != 400 {
+	if status, doc := fiberGetJSON(t, app, "/overseas/orderbook/TEST?session=pre"); status != 400 {
 		t.Fatalf("pre alias must be rejected, not normalized: status=%d doc=%v", status, doc)
 	}
 	// The route now accepts an optional session; it must actually filter the
 	// book, not merely validate the token. Only a regular row is seeded.
-	if status, doc := l7g2Get(t, app, "/overseas/orderbook/TEST?session=premarket"); status != 503 {
+	if status, doc := fiberGetJSON(t, app, "/overseas/orderbook/TEST?session=premarket"); status != 503 {
 		t.Fatalf("foreign session must not reuse the regular book: status=%d doc=%v", status, doc)
 	}
 }

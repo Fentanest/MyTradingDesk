@@ -207,18 +207,7 @@ type lsOverseasSearchBody struct {
 
 func lsOverseasSearch(t *testing.T, app *fiber.App, query string) (int, lsOverseasSearchBody) {
 	t.Helper()
-	// The handler itself bounds its probe wait (lsOverseasProbeWait); the
-	// caller limit only catches a hang, so host load cannot decide the verdict.
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?"+query, nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var body lsOverseasSearchBody
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
-	return response.StatusCode, body
+	return fiberGetJSONAs[lsOverseasSearchBody](t, app, "/search?"+query)
 }
 
 // An expired master whose refresh failed still answers as the older complete

@@ -1,14 +1,5 @@
 use super::*;
 
-fn engine(root: &std::path::Path, url: &str) -> Arc<EngineState> {
-    Arc::new(EngineState {
-        candles:crate::candle::CandleStore::new(),fundamentals:crate::fundamentals::FundamentalsStore::new(),
-        http:reqwest::Client::new(),auth:None,ls_auth:Some(crate::ls_rest::LsAuth::test_fixture_at(url)),
-        data_root:root.to_string_lossy().into(),gateway_internal_url:"http://127.0.0.1:1".into(),
-        context_service_url:"http://127.0.0.1:1".into(),realtime_hub:crate::ws::RealtimeHub::new(),
-        watch_bot:crate::watch_bot::WatchBotManager::default(),
-    })
-}
 
 #[tokio::test]
 async fn period_rootcause_trading_date_is_the_sent_provider_bound() {
@@ -23,7 +14,7 @@ async fn period_rootcause_trading_date_is_the_sent_provider_bound() {
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let url=format!("http://{}",listener.local_addr().unwrap());
     let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
     let test_temp = crate::test_temp::TestTempDir::new("period-rootcause-bound");
-    let root = test_temp.path().to_path_buf();let state=engine(&root,&url);
+    let root = test_temp.path().to_path_buf();let state=super::common::engine(&root,&url);
     for (date,time,expected) in [
         ("20261111","195900","20261111"),("20261111","200000","20261112"),
         ("20261111","235900","20261112"),("20261112","000000","20261112"),
@@ -66,7 +57,7 @@ async fn period_rootcause_default_501_weeks_and_capped_500_prefix_survive() {
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let url=format!("http://{}",listener.local_addr().unwrap());
     let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
     let test_temp = crate::test_temp::TestTempDir::new("period-rootcause-pages");
-    let root = test_temp.path().to_path_buf();let state=engine(&root,&url);
+    let root = test_temp.path().to_path_buf();let state=super::common::engine(&root,&url);
     let mut query=forming_query("W",None,Some("NAS"));query.days=None;query.include_today=Some("true".into());query.validation=None;
     let Json(body)=ls_overseas_candles(State(state.clone()),Path("WEEKROOT".into()),Query(query)).await.unwrap();
     assert_eq!(body["count"],501,"{body}");assert_eq!(body["truncated"],false);
@@ -125,7 +116,7 @@ async fn period_page2_failure_returns_rows_without_cache_and_retry_recovers() {
     let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
     let test_temp = crate::test_temp::TestTempDir::new("period-page2");
     let root = test_temp.path().to_path_buf();
-    let state = engine(&root,&url);
+    let state = super::common::engine(&root,&url);
     for (kind, expected) in [
         (0,"provider_query_failed: g3204/W HTTP 500 IGW00201"),
         (1,"provider_query_failed: g3204/W HTTP 200 IGW00201"),

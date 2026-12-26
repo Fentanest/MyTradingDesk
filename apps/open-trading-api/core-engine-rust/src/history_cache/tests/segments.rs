@@ -1,44 +1,39 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Root(String);
+use std::sync::atomic::Ordering;
+struct Root {
+    root: String,
+    _temp: crate::test_temp::TestTempDir,
+}
 impl Root {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "chart-native-segments-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path.to_string_lossy().into_owned())
+        let temp = crate::test_temp::TestTempDir::new("chart-native-segments");
+        let root = temp.as_str().to_owned();
+        Self { root, _temp: temp }
     }
 }
 impl Drop for Root {
     fn drop(&mut self) {
         let mut pins = PINS.lock().unwrap();
-        pins.active.retain(|(root, _), _| root != &self.0);
-        pins.views.retain(|(root, _), _| root != &self.0);
-        pins.job_owners.retain(|(root, _), _| root != &self.0);
+        pins.active.retain(|(root, _), _| root != &self.root);
+        pins.views.retain(|(root, _), _| root != &self.root);
+        pins.job_owners.retain(|(root, _), _| root != &self.root);
         drop(pins);
-        STATUS.lock().unwrap().remove(&self.0);
-        std::fs::remove_dir_all(&self.0).unwrap();
+        STATUS.lock().unwrap().remove(&self.root);
     }
 }
 fn request(symbol: &str) -> Request {
-    Request {
-        key: Key {
-            market: "us".into(),
-            axis: "NAS".into(),
-            symbol: symbol.into(),
-            timeframe: "1m".into(),
-            adjusted: false,
-            session: "all".into(),
-        },
-        from: "2026-11-05".parse().unwrap(),
-        to: "2026-11-12".parse().unwrap(),
-        as_of: "2026-11-13T00:00:00Z".parse().unwrap(),
-        min_bars: 1,
-    }
+    crate::history_cache::tests::common::request(
+        "us",
+        "NAS",
+        symbol,
+        "1m",
+        false,
+        "all",
+        "2026-11-05",
+        "2026-11-12",
+        "2026-11-13T00:00:00Z",
+        1,
+    )
 }
 fn batch(count: usize) -> provider::Batch {
     let start = crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261105", "100000");
@@ -85,7 +80,7 @@ fn batch_from(start: i64, count: usize) -> provider::Batch {
 }
 
 fn sparse_legacy(root: &Root, key: &Key, bytes: u64) -> PathBuf {
-    let dir = Path::new(&root.0).join("history-cache");
+    let dir = Path::new(&root.root).join("history-cache");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{}.json", key.file_id().unwrap()));
     std::fs::File::create(&path).unwrap().set_len(bytes).unwrap();
@@ -122,7 +117,7 @@ fn received_period(row: Candle, receipt: Option<DateTime<Utc>>) -> provider::Bat
 }
 
 fn read_period_bar(root: &Root, r: &Request) -> (Saved, Bar) {
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let (saved, missing) =
@@ -165,7 +160,7 @@ fn period_native_price_never_borrows_the_legacy_row_receipt() {
         .unwrap();
     let fresh = period_row(&r, 105.);
     for receipt in [Some(early), None] {
-        write_received(&root.0, &r, &received_period(fresh, receipt), None).unwrap();
+        write_received(&root.root, &r, &received_period(fresh, receipt), None).unwrap();
         let (saved, bar) = read_period_bar(&root, &r);
         assert_eq!(bar.candle, fresh);
         assert_eq!(bar.bar_observed_at, receipt);
@@ -174,7 +169,7 @@ fn period_native_price_never_borrows_the_legacy_row_receipt() {
         assert_eq!(saved.received_at.get(&old_row.ts), Some(&late));
         assert_eq!(saved.covered_from, coverage_start);
         assert_eq!(saved.krx_finality_version, 2);
-        let native = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        let native = load_native(&root.root, &r.key, false).unwrap().unwrap();
         assert_eq!(native.saved.covered_from, coverage_start);
         assert_eq!(native.saved.received_at.get(&row.ts).copied(), receipt);
     }
@@ -188,8 +183,8 @@ fn period_file_mtime_cannot_close_rows_without_receipts() {
         r.as_of = "2026-11-12T22:00:00Z".parse().unwrap(); // 07:00 KST
         let row = period_row(&r, 100.);
         let path = if native {
-            write_received(&root.0, &r, &received_period(row, None), None).unwrap();
-            let dir = directory(&root.0, &r.key).unwrap();
+            write_received(&root.root, &r, &received_period(row, None), None).unwrap();
+            let dir = directory(&root.root, &r.key).unwrap();
             let index = read_index(&dir, &r.key).unwrap().unwrap();
             dir.join(&index.parts["2026"].file)
         } else {
@@ -242,7 +237,7 @@ fn period_receipts_follow_the_six_am_kst_boundary_on_each_axis() {
                     as_of: r.as_of,
                     complete: true,
                 });
-                write_received(&root.0, &r, &received_period(row, Some(r.as_of)), coverage)
+                write_received(&root.root, &r, &received_period(row, Some(r.as_of)), coverage)
                     .unwrap();
                 let (saved, bar) = read_period_bar(&root, &r);
                 assert_eq!(saved.covered_from, Some(r.from), "{axis}/{tf}");
@@ -273,9 +268,9 @@ fn period_receipts_follow_the_six_am_kst_boundary_on_each_axis() {
             assert_eq!(start, format!("{year}-01-01").parse::<NaiveDate>().unwrap());
             assert_eq!(end, format!("{year}-12-31").parse::<NaiveDate>().unwrap());
             for snapshot in [
-                load_window(&root.0, &r.key, r.from, r.to, false),
-                load_native(&root.0, &r.key, false),
-                load_recent(&root.0, &r.key, 1),
+                load_window(&root.root, &r.key, r.from, r.to, false),
+                load_native(&root.root, &r.key, false),
+                load_recent(&root.root, &r.key, 1),
             ] {
                 let saved = snapshot.unwrap().unwrap().saved;
                 assert_eq!(saved.bars, [row], "{axis}/{tf}");
@@ -288,7 +283,7 @@ fn period_receipts_follow_the_six_am_kst_boundary_on_each_axis() {
                 .1
                 .succ_opt()
                 .unwrap();
-            let before = load_before(&root.0, &r.key, next_period, 1).unwrap();
+            let before = load_before(&root.root, &r.key, next_period, 1).unwrap();
             assert_eq!(before, [(row, Some(r.as_of))], "{axis}/{tf}");
         }
     }
@@ -344,11 +339,11 @@ fn check_official_period_window(tf: &str, labels: &[&str], from: &str, to: &str)
         as_of: r.as_of,
         complete: true,
     };
-    write_received(&root.0, &r, &source, Some(coverage)).unwrap();
+    write_received(&root.root, &r, &source, Some(coverage)).unwrap();
     r.from = from.parse().unwrap();
     r.to = to.parse().unwrap();
     let selected = &rows[1..rows.len() - 1];
-    let snapshot = load_window(&root.0, &r.key, r.from, r.to, false)
+    let snapshot = load_window(&root.root, &r.key, r.from, r.to, false)
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.saved.bars, selected);
@@ -366,7 +361,7 @@ fn check_official_period_window(tf: &str, labels: &[&str], from: &str, to: &str)
     assert_eq!(clipped.as_of, r.as_of);
     assert!(clipped.complete);
     assert_eq!(
-        load_before(&root.0, &r.key, r.from, 2).unwrap(),
+        load_before(&root.root, &r.key, r.from, 2).unwrap(),
         [(rows[0], receipt)]
     );
 
@@ -376,7 +371,7 @@ fn check_official_period_window(tf: &str, labels: &[&str], from: &str, to: &str)
     saved.bars = rows;
     saved.received_at = source.row_received;
     std::fs::write(&legacy_path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    let native_path = Path::new(&root.0)
+    let native_path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     for planning in [false, true] {
@@ -456,7 +451,7 @@ async fn official_weekly_read_persists_all_2100_rows() {
     for window in rows.chunks(700) {
         r.from = provider::bar_date(&r.key, window[0].ts).unwrap();
         r.to = provider::bar_date(&r.key, window.last().unwrap().ts).unwrap();
-        let response = super::super::read(&root.0, &r, &mut p).await.unwrap();
+        let response = super::super::read(&root.root, &r, &mut p).await.unwrap();
         assert!(response.verified);
         assert_eq!(response.provider_calls, 1);
         assert_eq!(
@@ -465,14 +460,14 @@ async fn official_weekly_read_persists_all_2100_rows() {
         );
     }
     assert_eq!(
-        load_native(&root.0, &r.key, false)
+        load_native(&root.root, &r.key, false)
             .unwrap()
             .unwrap()
             .saved
             .bars,
         rows
     );
-    let legacy_path = Path::new(&root.0)
+    let legacy_path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     assert!(!legacy_path.exists());
@@ -497,13 +492,13 @@ async fn official_wmy_read_persists_the_actual_post_boundary_receipt() {
                 source: received_period(row, Some(early)),
                 requests: vec![],
             };
-            let first = super::super::read(&root.0, &r, &mut p).await.unwrap();
+            let first = super::super::read(&root.root, &r, &mut p).await.unwrap();
             assert_eq!(first.bars[0].state, PeriodState::Forming, "{axis}/{tf}");
             assert_eq!(first.bars[0].bar_observed_at, Some(early));
 
             r.as_of = boundary + chrono::Duration::hours(1);
             p.source = provider::Batch::default();
-            let stale = super::super::read(&root.0, &r, &mut p).await.unwrap();
+            let stale = super::super::read(&root.root, &r, &mut p).await.unwrap();
             assert_eq!(stale.provider_calls, 1);
             assert!(!stale.verified);
             assert_eq!(stale.bars[0].candle, row);
@@ -512,10 +507,10 @@ async fn official_wmy_read_persists_the_actual_post_boundary_receipt() {
 
             p.source = received_period(row, Some(late));
             p.source.received_at = Some(boundary - chrono::Duration::minutes(1));
-            let fresh = super::super::read(&root.0, &r, &mut p).await.unwrap();
+            let fresh = super::super::read(&root.root, &r, &mut p).await.unwrap();
             assert!(fresh.verified && fresh.bars[0].provider_received);
             assert_eq!(fresh.bars[0].state, PeriodState::Closed, "{axis}/{tf}");
-            let snapshot = load_window(&root.0, &r.key, r.from, r.to, false)
+            let snapshot = load_window(&root.root, &r.key, r.from, r.to, false)
                 .unwrap()
                 .unwrap();
             assert_eq!(snapshot.observed_at, Some(late));
@@ -562,32 +557,32 @@ async fn daily_native_window_keeps_2500_rows_and_rechecks_only_the_tail() {
         },
         requests: vec![],
     };
-    let cold = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    let cold = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(cold.provider_calls, 1);
     assert!(cold.verified);
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let stored = super::super::load(&path, &r.key).unwrap().unwrap();
     assert_eq!(stored.bars.len(), 2500);
     assert_eq!(stored.bars, rows[..2500]);
     assert!(!path.exists());
-    let native = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    let native = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert_eq!(native.saved.bars, rows[..2500]);
 
     let old_json = serde_json::to_vec(&serde_json::json!({"key":r.key, "bars":[rows[0]]})).unwrap();
     std::fs::write(&path, &old_json).unwrap();
     let old_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let untouched = dir.join(&index.parts.first_key_value().unwrap().1.file);
-    let held = Path::new(&root.0).join("held-part");
+    let held = Path::new(&root.root).join("held-part");
     std::fs::rename(&untouched, &held).unwrap();
     std::fs::create_dir(&untouched).unwrap();
     r.from = days[2495];
     // Scrollback strictly before the verified tail needs no provider call.
     r.to = days[2498];
-    let warm = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    let warm = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(warm.provider_calls, 0);
     assert!(warm.verified);
     assert_eq!(
@@ -615,7 +610,7 @@ async fn daily_native_window_keeps_2500_rows_and_rechecks_only_the_tail() {
         .values_mut()
         .for_each(|receipt| *receipt = r.as_of);
     p.source.row_received.insert(rows[2500].ts, r.as_of);
-    let updated = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    let updated = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(updated.provider_calls, 1);
     assert!(updated.verified);
     assert_eq!(p.requests[1], (days[2498], days[2500]));
@@ -633,7 +628,7 @@ async fn daily_native_window_keeps_2500_rows_and_rechecks_only_the_tail() {
     std::fs::remove_dir(&untouched).unwrap();
     std::fs::rename(held, untouched).unwrap();
     assert_eq!(
-        load_native(&root.0, &r.key, false)
+        load_native(&root.root, &r.key, false)
             .unwrap()
             .unwrap()
             .saved
@@ -656,22 +651,22 @@ async fn daily_covered_krx_window_requires_a_receipt_after_six_am() {
         as_of: r.as_of,
         complete: true,
     };
-    write_received(&root.0, &r, &source, Some(coverage)).unwrap();
+    write_received(&root.root, &r, &source, Some(coverage)).unwrap();
     let mut p = DailyFixture {
         source,
         requests: vec![],
     };
-    let old = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    let old = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(old.provider_calls, 1);
     assert_eq!(old.bars[0].state, PeriodState::Forming);
     assert_eq!(old.bars[0].bar_observed_at, Some(early));
     p.source = received_period(row, Some(r.as_of));
-    let fresh = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    let fresh = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(fresh.provider_calls, 1);
     assert_eq!(fresh.bars[0].state, PeriodState::Closed);
     assert_eq!(fresh.bars[0].bar_observed_at, Some(r.as_of));
     // The newest verified day is always rechecked once.
-    let tail = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    let tail = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(tail.provider_calls, 1);
     let next = Coverage {
         from: r.from,
@@ -679,11 +674,11 @@ async fn daily_covered_krx_window_requires_a_receipt_after_six_am() {
         as_of: r.as_of,
         complete: true,
     };
-    write_received(&root.0, &r, &p.source, Some(next)).unwrap();
-    let cached = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    write_received(&root.root, &r, &p.source, Some(next)).unwrap();
+    let cached = super::super::read(&root.root, &r, &mut p).await.unwrap();
     assert_eq!(cached.provider_calls, 0);
     for (watch, periodic) in [(true, false), (false, true)] {
-        let fresh = read_with_intent(&root.0, &r, &mut p, watch, periodic)
+        let fresh = read_with_intent(&root.root, &r, &mut p, watch, periodic)
             .await
             .unwrap();
         assert_eq!(fresh.provider_calls, 1);
@@ -715,8 +710,8 @@ fn traded_daily_uses_segment_prices_and_clocks_without_writing() {
     source.bars.extend([(prior.ts, prior), (empty.ts, empty)]);
     source.row_received.insert(prior.ts, row_at);
     source.received_at = Some(r.as_of);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let native = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let native = directory(&root.root, &r.key).unwrap();
     let inventory = || {
         std::fs::read_dir(&native)
             .unwrap()
@@ -735,11 +730,11 @@ fn traded_daily_uses_segment_prices_and_clocks_without_writing() {
     let before = inventory();
     let read = |key: &Key, before, limit| {
         super::super::traded_snapshot::read_for_test(
-            &root.0,
+            &root.root,
             serde_json::json!({"key":key,"as_of":r.as_of,"before":before,"limit":limit}),
         )
     };
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let check = |snapshot: Response| {
@@ -775,7 +770,7 @@ fn traded_daily_uses_segment_prices_and_clocks_without_writing() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(meta.metadata().unwrap().modified().unwrap(), mtime);
     assert_eq!(inventory(), before);
-    assert!(!Path::new(&root.0).join("history-cache/usage-v1").exists());
+    assert!(!Path::new(&root.root).join("history-cache/usage-v1").exists());
     std::fs::write(index_at(&native), b"torn").unwrap();
     assert!(read(&r.key, None, 2).is_err());
 }
@@ -804,18 +799,18 @@ fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     std::fs::write(&legacy_path, &legacy_bytes).unwrap();
     std::fs::File::open(&legacy_path).unwrap().set_modified(old_mtime).unwrap();
 
-    write_received(&root.0, &v1, &batch(2), None).unwrap();
-    let v1_dir = directory(&root.0, &v1.key).unwrap();
+    write_received(&root.root, &v1, &batch(2), None).unwrap();
+    let v1_dir = directory(&root.root, &v1.key).unwrap();
     let v1_files = || std::fs::read_dir(&v1_dir).unwrap().map(|entry| {
         let entry = entry.unwrap();
         (entry.file_name(), std::fs::read(entry.path()).unwrap())
     }).collect::<BTreeMap<_, _>>();
     let v1_bytes = v1_files();
-    assert!(!base_v2(&root.0).exists());
-    assert!(load_v2_report(&root.0, &v2.key, None, None).unwrap().0.is_none());
+    assert!(!base_v2(&root.root).exists());
+    assert!(load_v2_report(&root.root, &v2.key, None, None).unwrap().0.is_none());
 
-    write_received_v2(&root.0, &v2, &received, None).unwrap();
-    let v2_dir = Path::new(&root.0).join("history-cache/segments-v2").join(v2.key.file_id().unwrap());
+    write_received_v2(&root.root, &v2, &received, None).unwrap();
+    let v2_dir = Path::new(&root.root).join("history-cache/segments-v2").join(v2.key.file_id().unwrap());
     let index = read_index(&v2_dir, &v2.key).unwrap().unwrap();
     assert_eq!(index.latest_ts, Some(bar.ts));
     assert_eq!(index.first_supplied_ts, Some(bar.ts));
@@ -823,18 +818,18 @@ fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
     assert_eq!(std::fs::metadata(&legacy_path).unwrap().modified().unwrap(), old_mtime);
     assert_eq!(v1_files(), v1_bytes);
-    assert!(!directory(&root.0, &v2.key).unwrap().exists());
+    assert!(!directory(&root.root, &v2.key).unwrap().exists());
 
-    STATUS.lock().unwrap().remove(&root.0);
+    STATUS.lock().unwrap().remove(&root.root);
     for (limit, range) in [(None, None), (Some(1), None), (None, Some((v2.from, v2.to)))] {
-        let (saved, missing) = load_v2_report(&root.0, &v2.key, limit, range).unwrap();
+        let (saved, missing) = load_v2_report(&root.root, &v2.key, limit, range).unwrap();
         assert_eq!(saved.unwrap().bars, vec![bar]);
         assert!(missing.is_empty());
     }
     let outside = v2.from.pred_opt().unwrap();
-    assert!(load_v2_report(&root.0, &v2.key, None, Some((outside, outside)))
+    assert!(load_v2_report(&root.root, &v2.key, None, Some((outside, outside)))
         .unwrap().0.unwrap().bars.is_empty());
-    assert_eq!(load_native(&root.0, &v1.key, false).unwrap().unwrap().saved.bars,
+    assert_eq!(load_native(&root.root, &v1.key, false).unwrap().unwrap().saved.bars,
         batch(2).bars.into_values().collect::<Vec<_>>());
     {
         let _store = STORE.lock().unwrap();
@@ -844,14 +839,14 @@ fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     }
 
     let view = "view:s1:minute";
-    attach_view_owner(&root.0, view, 1, std::slice::from_ref(&v1.key)).unwrap();
-    set_job_owner(&root.0, "s1-direct", std::slice::from_ref(&v2.key)).unwrap();
+    attach_view_owner(&root.root, view, 1, std::slice::from_ref(&v1.key)).unwrap();
+    set_job_owner(&root.root, "s1-direct", std::slice::from_ref(&v2.key)).unwrap();
     let padding = v2_dir.join("sparse-budget-fixture");
     std::fs::File::create(padding).unwrap().set_len(MAX_DISK_BYTES).unwrap();
     let corrupt_path = index_at(&v2_dir);
     std::fs::write(&corrupt_path, b"{garbage").unwrap();
-    assert!(load_v2_report(&root.0, &v2.key, None, None).unwrap().0.is_none());
-    let stats = attach_view_owner(&root.0, view, 1, std::slice::from_ref(&v1.key)).unwrap().status;
+    assert!(load_v2_report(&root.root, &v2.key, None, None).unwrap().0.is_none());
+    let stats = attach_view_owner(&root.root, view, 1, std::slice::from_ref(&v1.key)).unwrap().status;
     assert_eq!(stats.limit_bytes, 4 * 1024 * 1024 * 1024);
     let v1_size = v1_bytes.values().map(|b| b.len() as u64).sum::<u64>();
     assert!(stats.quarantined_bytes > MAX_DISK_BYTES);
@@ -860,8 +855,8 @@ fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     assert!(stats.protected_overflow && stats.budget_overflow);
     assert!(v1_dir.exists() && v2_dir.exists() && legacy_path.exists());
 
-    set_job_owner(&root.0, "s1-direct", &[]).unwrap();
-    let stats = status(&root.0);
+    set_job_owner(&root.root, "s1-direct", &[]).unwrap();
+    let stats = status(&root.root);
     assert!(!stats.protected_overflow && !stats.budget_overflow);
     assert_eq!(stats.quarantined_bytes, 0);
     assert_eq!(stats.protected_bytes, v1_size);
@@ -871,7 +866,7 @@ fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     assert!(!v2_dir.exists());
     assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
     assert_eq!(v1_files(), v1_bytes);
-    assert_eq!(detach_view_owner(&root.0, view, 1).unwrap().status.protected_bytes, 0);
+    assert_eq!(detach_view_owner(&root.root, view, 1).unwrap().status.protected_bytes, 0);
 }
 
 #[test]
@@ -891,12 +886,12 @@ fn pin_and_owners_protect_only_the_resolved_source_and_existing_kr_legacy() {
             session: session.into(), adjusted, timeframe: timeframe.into() };
         let source = Key { timeframe: expected.into(), ..key.clone() };
         let expected_ids = BTreeSet::from([source.file_id().unwrap()]);
-        let pin = pin(&root.0, &key).unwrap();
-        assert_eq!(protected(&root.0, now), expected_ids, "{key:?}");
+        let pin = pin(&root.root, &key).unwrap();
+        assert_eq!(protected(&root.root, now), expected_ids, "{key:?}");
         drop(pin);
-        let view = attach_view_owner_at(&root.0, "view:s:chart", 1, &[key], now).unwrap();
+        let view = attach_view_owner_at(&root.root, "view:s:chart", 1, &[key], now).unwrap();
         assert_eq!(view.protected_ids, expected_ids);
-        assert!(detach_view_owner_at(&root.0, "view:s:chart", 1, now).unwrap().detached);
+        assert!(detach_view_owner_at(&root.root, "view:s:chart", 1, now).unwrap().detached);
     }
     let kr = Key { market: "kr".into(), axis: "UN".into(), symbol: "005930".into(),
         timeframe: "5m".into(), adjusted: false, session: "UN".into() };
@@ -904,9 +899,9 @@ fn pin_and_owners_protect_only_the_resolved_source_and_existing_kr_legacy() {
     let legacy = sparse_legacy(&root, &kr, 100);
     let native = sparse_legacy(&root, &source, 100);
     let unused = sparse_legacy(&root, &Key { axis: "J".into(), session: "J".into(), ..source }, 100);
-    set_job_owner(&root.0, "bot", &[kr]).unwrap();
+    set_job_owner(&root.root, "bot", &[kr]).unwrap();
     let _store = STORE.lock().unwrap();
-    let capacity = make_room_at(&root.0, 0, 200, now).unwrap();
+    let capacity = make_room_at(&root.root, 0, 200, now).unwrap();
     assert_eq!(capacity.protected_bytes, 200);
     assert!(native.exists() && legacy.exists() && !unused.exists());
 }
@@ -920,25 +915,25 @@ fn view_generation_survives_pin_drop_and_rejects_late_operations() {
     let owner = "view:session:chart";
     let old_file = sparse_legacy(&root, &old, 100);
     let new_file = sparse_legacy(&root, &new, 100);
-    let pin = pin(&root.0, &new).unwrap();
-    attach_view_owner_at(&root.0, owner, 1, std::slice::from_ref(&old), now).unwrap();
-    attach_view_owner_at(&root.0, owner, 2, std::slice::from_ref(&new), now).unwrap();
+    let pin = pin(&root.root, &new).unwrap();
+    attach_view_owner_at(&root.root, owner, 1, std::slice::from_ref(&old), now).unwrap();
+    attach_view_owner_at(&root.root, owner, 2, std::slice::from_ref(&new), now).unwrap();
     drop(pin);
-    let stale = attach_view_owner_at(&root.0, owner, 1, &[old], now).unwrap();
+    let stale = attach_view_owner_at(&root.root, owner, 1, &[old], now).unwrap();
     assert!(!stale.attached && stale.stale);
     assert_eq!(stale.generation, 2);
     assert_eq!(stale.protected_ids, BTreeSet::from([new.file_id().unwrap()]));
-    let late = renew_view_owner_at(&root.0, owner, 1, now).unwrap();
+    let late = renew_view_owner_at(&root.root, owner, 1, now).unwrap();
     assert!(!late.renewed && !late.expired && late.stale);
-    assert!(!detach_view_owner_at(&root.0, owner, 1, now).unwrap().detached);
+    assert!(!detach_view_owner_at(&root.root, owner, 1, now).unwrap().detached);
     {
         let _store = STORE.lock().unwrap();
-        assert_eq!(make_room_at(&root.0, 0, 100, now).unwrap().protected_bytes, 100);
+        assert_eq!(make_room_at(&root.root, 0, 100, now).unwrap().protected_bytes, 100);
     }
     assert!(!old_file.exists() && new_file.exists());
-    assert!(detach_view_owner_at(&root.0, owner, 2, now).unwrap().detached);
+    assert!(detach_view_owner_at(&root.root, owner, 2, now).unwrap().detached);
     let _store = STORE.lock().unwrap();
-    assert_eq!(make_room_at(&root.0, 0, 0, now).unwrap().protected_bytes, 0);
+    assert_eq!(make_room_at(&root.root, 0, 0, now).unwrap().protected_bytes, 0);
     assert!(!new_file.exists());
 }
 
@@ -957,18 +952,18 @@ fn view_lease_boundary_reclaims_only_the_disconnected_view() {
         sparse_legacy(&root, key, 100);
     }
     // An identical owner string is allowed across the two disjoint lifetimes.
-    set_job_owner(&root.0, "view:s:tab", std::slice::from_ref(&job)).unwrap();
-    attach_view_owner_at(&root.0, "view:s:tab", 1, std::slice::from_ref(&expired), t).unwrap();
-    attach_view_owner_at(&root.0, "view:s:keep", 1, std::slice::from_ref(&renewed), t).unwrap();
-    attach_view_owner_at(&root.0, "view:s2:tab", 1, std::slice::from_ref(&other), t179).unwrap();
-    assert!(protected(&root.0, t179).contains(&expired.file_id().unwrap()));
+    set_job_owner(&root.root, "view:s:tab", std::slice::from_ref(&job)).unwrap();
+    attach_view_owner_at(&root.root, "view:s:tab", 1, std::slice::from_ref(&expired), t).unwrap();
+    attach_view_owner_at(&root.root, "view:s:keep", 1, std::slice::from_ref(&renewed), t).unwrap();
+    attach_view_owner_at(&root.root, "view:s2:tab", 1, std::slice::from_ref(&other), t179).unwrap();
+    assert!(protected(&root.root, t179).contains(&expired.file_id().unwrap()));
 
     // A heartbeat must succeed with no cache directory available to scan.
     let dir = expired_path.parent().unwrap();
     let parked = dir.with_extension("parked");
     std::fs::rename(dir, &parked).unwrap();
     std::fs::write(dir, b"not a directory").unwrap();
-    let live = renew_view_owner_at(&root.0, "view:s:keep", 1, t179).unwrap();
+    let live = renew_view_owner_at(&root.root, "view:s:keep", 1, t179).unwrap();
     assert!(live.renewed && !live.expired && !live.stale);
     assert_eq!(live.expires_at_ms, Some((t179 + chrono::TimeDelta::seconds(180)).timestamp_millis()));
     std::fs::remove_file(dir).unwrap();
@@ -976,19 +971,19 @@ fn view_lease_boundary_reclaims_only_the_disconnected_view() {
 
     {
         let _store = STORE.lock().unwrap();
-        assert_eq!(make_room_at(&root.0, 0, 300, t180).unwrap().protected_bytes, 300);
+        assert_eq!(make_room_at(&root.root, 0, 300, t180).unwrap().protected_bytes, 300);
     }
     assert!(!expired_path.exists());
-    let late = renew_view_owner_at(&root.0, "view:s:tab", 1, t180).unwrap();
+    let late = renew_view_owner_at(&root.root, "view:s:tab", 1, t180).unwrap();
     assert!(!late.renewed && late.expired && !late.stale);
-    assert!(attach_view_owner_at(&root.0, "view:s:tab", 2, std::slice::from_ref(&expired), t180)
+    assert!(attach_view_owner_at(&root.root, "view:s:tab", 2, std::slice::from_ref(&expired), t180)
         .unwrap().attached);
     let ids = |keys: &[&Key]| keys.iter().map(|key| key.file_id().unwrap()).collect::<BTreeSet<_>>();
-    assert_eq!(protected(&root.0, t180), ids(&[&expired, &renewed, &other, &job]));
-    assert!(detach_view_prefix_at(&root.0, "view:s:", t180).unwrap().detached);
-    assert_eq!(protected(&root.0, t180), ids(&[&other, &job]));
-    set_job_owner(&root.0, "view:s:tab", &[]).unwrap();
-    assert_eq!(protected(&root.0, t180), ids(&[&other]));
+    assert_eq!(protected(&root.root, t180), ids(&[&expired, &renewed, &other, &job]));
+    assert!(detach_view_prefix_at(&root.root, "view:s:", t180).unwrap().detached);
+    assert_eq!(protected(&root.root, t180), ids(&[&other, &job]));
+    set_job_owner(&root.root, "view:s:tab", &[]).unwrap();
+    assert_eq!(protected(&root.root, t180), ids(&[&other]));
 }
 
 #[test]
@@ -1001,7 +996,7 @@ fn legacy_file_count_evicts_unprotected_files_before_active_coordinates() {
     for n in 1..MAX_FILES {
         std::fs::write(dir.join(format!("unused-{n}.json")), b"unused").unwrap();
     }
-    attach_view_owner(&root.0, "view:s:chart", 1, &[key]).unwrap();
+    attach_view_owner(&root.root, "view:s:chart", 1, &[key]).unwrap();
     let saved = Saved { key: request("NEW").key, bars: vec![], pending_before: None,
         covered_from: None, first_supplied_ts: None, krx_finality_version: 0, received_at: BTreeMap::new() };
     save(dir, &dir.join(format!("{}.json", saved.key.file_id().unwrap())), &saved).unwrap();
@@ -1016,7 +1011,7 @@ async fn protection_http_retains_overflow_and_validates_view_boundaries() {
     let root = Root::new();
     let key = request("LARGE").key;
     let file = sparse_legacy(&root, &key, MAX_DISK_BYTES + 1);
-    let app = control::owner_routes::<()>(root.0.clone());
+    let app = control::owner_routes::<()>(root.root.clone());
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/history-cache", socket.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
@@ -1077,7 +1072,7 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
     let root = Root::new();
     let r = request("KEEP");
     let source = batch(5000);
-    let dir = Path::new(&root.0).join("history-cache");
+    let dir = Path::new(&root.root).join("history-cache");
     std::fs::create_dir_all(&dir).unwrap();
     let old_path = dir.join(format!("{}.json", r.key.file_id().unwrap()));
     let old = Saved {
@@ -1099,7 +1094,7 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
     let old_bytes = serde_json::to_vec(&old).unwrap();
     std::fs::write(&old_path, &old_bytes).unwrap();
     write_received(
-        &root.0,
+        &root.root,
         &r,
         &source,
         Some(Coverage {
@@ -1110,9 +1105,9 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
         }),
     )
     .unwrap();
-    let snapshot = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    let snapshot = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert_eq!(snapshot.saved.bars.len(), 5000);
-    let index = read_index(&directory(&root.0, &r.key).unwrap(), &r.key)
+    let index = read_index(&directory(&root.root, &r.key).unwrap(), &r.key)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1120,7 +1115,7 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
             .parts
             .values()
             .map(
-                |info| read_part(&directory(&root.0, &r.key).unwrap(), &r.key, info)
+                |info| read_part(&directory(&root.root, &r.key).unwrap(), &r.key, info)
                     .unwrap()
                     .observation
                     .unwrap()
@@ -1132,7 +1127,7 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
         "native observations are stored once, not duplicated into every date"
     );
     assert_eq!(
-        load_recent(&root.0, &r.key, MAX_BARS)
+        load_recent(&root.root, &r.key, MAX_BARS)
             .unwrap()
             .unwrap()
             .saved
@@ -1162,19 +1157,19 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
         5001,
         "legacy and new rows both remain readable"
     );
-    let read = index_at(&directory(&root.0, &r.key).unwrap());
+    let read = index_at(&directory(&root.root, &r.key).unwrap());
     let before = std::fs::read(&read).unwrap();
     let stamp = std::fs::metadata(&read).unwrap().modified().unwrap();
-    let _ = load_native(&root.0, &r.key, false).unwrap();
+    let _ = load_native(&root.root, &r.key, false).unwrap();
     assert_eq!(std::fs::read(&read).unwrap(), before);
     assert_eq!(
         std::fs::metadata(&read).unwrap().modified().unwrap(),
         stamp,
         "readonly observations never write LRU metadata"
     );
-    let _ = load_native(&root.0, &r.key, true).unwrap();
+    let _ = load_native(&root.root, &r.key, true).unwrap();
     assert_eq!(
-        load_native(&root.0, &r.key, false)
+        load_native(&root.root, &r.key, false)
             .unwrap()
             .unwrap()
             .observed_at,
@@ -1189,50 +1184,50 @@ fn segment_store_lru_excludes_live_view_and_job_pins_and_reports_overflow() {
     let b = request("BBB");
     let c = request("CCC");
     let received = batch(20);
-    write_with_limit(&root.0, &a, &received, None, u64::MAX).unwrap();
-    write_with_limit(&root.0, &b, &received, None, u64::MAX).unwrap();
-    let limit = scan(&root.0).unwrap().iter().map(|c| c.bytes).sum::<u64>() + 1024;
-    let mut index = read_index(&directory(&root.0, &b.key).unwrap(), &b.key)
+    write_with_limit(&root.root, &a, &received, None, u64::MAX).unwrap();
+    write_with_limit(&root.root, &b, &received, None, u64::MAX).unwrap();
+    let limit = scan(&root.root).unwrap().iter().map(|c| c.bytes).sum::<u64>() + 1024;
+    let mut index = read_index(&directory(&root.root, &b.key).unwrap(), &b.key)
         .unwrap()
         .unwrap();
     index.last_used_at = "2020-01-01T00:00:00Z".parse().unwrap();
     atomic(
-        &index_at(&directory(&root.0, &b.key).unwrap()),
+        &index_at(&directory(&root.root, &b.key).unwrap()),
         &serde_json::to_vec(&index).unwrap(),
     )
     .unwrap();
-    load_native(&root.0, &a.key, true).unwrap();
-    write_with_limit(&root.0, &c, &received, None, limit).unwrap();
-    assert!(load_native(&root.0, &a.key, false).unwrap().is_some());
+    load_native(&root.root, &a.key, true).unwrap();
+    write_with_limit(&root.root, &c, &received, None, limit).unwrap();
+    assert!(load_native(&root.root, &a.key, false).unwrap().is_some());
     assert!(
-        load_native(&root.0, &b.key, false).unwrap().is_none(),
+        load_native(&root.root, &b.key, false).unwrap().is_none(),
         "least recently used unpinned coordinate must go first"
     );
-    assert!(load_native(&root.0, &c.key, false).unwrap().is_some());
-    STATUS.lock().unwrap().remove(&root.0); // A new process has no usage samples yet.
-    attach_view_owner(&root.0, "view:session:first", 1, std::slice::from_ref(&a.key)).unwrap();
+    assert!(load_native(&root.root, &c.key, false).unwrap().is_some());
+    STATUS.lock().unwrap().remove(&root.root); // A new process has no usage samples yet.
+    attach_view_owner(&root.root, "view:session:first", 1, std::slice::from_ref(&a.key)).unwrap();
     assert!(
-        status(&root.0).used_bytes > 0,
+        status(&root.root).used_bytes > 0,
         "pin registration must account for existing disk data without a new provider write"
     );
-    set_history_owner(&root.0, "job", std::slice::from_ref(&c.key)).unwrap();
-    attach_view_owner(&root.0, "view:session:second", 1, std::slice::from_ref(&b.key)).unwrap();
-    write_with_limit(&root.0, &b, &received, None, limit).unwrap();
-    assert!(status(&root.0).protected_overflow);
+    set_history_owner(&root.root, "job", std::slice::from_ref(&c.key)).unwrap();
+    attach_view_owner(&root.root, "view:session:second", 1, std::slice::from_ref(&b.key)).unwrap();
+    write_with_limit(&root.root, &b, &received, None, limit).unwrap();
+    assert!(status(&root.root).protected_overflow);
     for r in [&a, &b, &c] {
         assert!(
-            load_native(&root.0, &r.key, false).unwrap().is_some(),
+            load_native(&root.root, &r.key, false).unwrap().is_some(),
             "active coordinate evicted"
         );
     }
     let mut n = c.key.clone();
     n.timeframe = "3m".into();
-    set_job_owner(&root.0, "job", std::slice::from_ref(&n)).unwrap();
-    let ids = protected(&root.0, Utc::now());
+    set_job_owner(&root.root, "job", std::slice::from_ref(&n)).unwrap();
+    let ids = protected(&root.root, Utc::now());
     assert!(ids.contains(&n.file_id().unwrap()));
     assert!(!ids.contains(&c.key.file_id().unwrap()), "US stock uses the requested minute source");
     assert!(
-        write_received(&root.0, &Request { key: n, ..c }, &received, None).is_err(),
+        write_received(&root.root, &Request { key: n, ..c }, &received, None).is_err(),
         "new storage must reject derived N-minute rows as native input"
     );
 }
@@ -1243,15 +1238,15 @@ fn segment_store_size_and_first_source_clock_are_explicit() {
     let root = Root::new();
     let r = request("CLOCK");
     let source = batch(20);
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     let mut older = source.clone();
     older
         .bars
         .retain(|ts, _| *ts < *source.bars.last_key_value().unwrap().0);
     older.received_at = Some(r.as_of + chrono::Duration::hours(1));
-    write_received(&root.0, &r, &older, None).unwrap();
+    write_received(&root.root, &r, &older, None).unwrap();
     assert_eq!(
-        load_native(&root.0, &r.key, false)
+        load_native(&root.root, &r.key, false)
             .unwrap()
             .unwrap()
             .observed_at,
@@ -1265,7 +1260,7 @@ fn segment_store_failed_index_commit_keeps_old_rows_and_clock() {
     let root = Root::new();
     let r = request("ATOMIC");
     let source = batch(20);
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     let mut changed = source.clone();
     changed.received_at = Some(r.as_of + chrono::Duration::minutes(1));
     for row in changed.bars.values_mut() {
@@ -1274,19 +1269,19 @@ fn segment_store_failed_index_commit_keeps_old_rows_and_clock() {
     for row in &mut changed.observation.as_mut().unwrap().candles {
         row.close = 101.5;
     }
-    let dir = directory(&root.0, &r.key).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let blocked = index_at(&dir);
     FAIL_WRITE.lock().unwrap().push(blocked.clone());
-    assert!(write_received(&root.0, &r, &changed, None).is_err());
-    let old = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    assert!(write_received(&root.root, &r, &changed, None).is_err());
+    let old = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert_eq!(
         old.saved.bars,
         source.bars.values().copied().collect::<Vec<_>>()
     );
     assert_eq!(old.observed_at, source.received_at);
     FAIL_WRITE.lock().unwrap().retain(|p| p != &blocked);
-    write_received(&root.0, &r, &changed, None).unwrap();
-    let new = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    write_received(&root.root, &r, &changed, None).unwrap();
+    let new = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert_eq!(
         new.saved.bars,
         changed.bars.values().copied().collect::<Vec<_>>()
@@ -1308,8 +1303,8 @@ fn segment_store_quarantined_duplicate_cannot_replace_official_row() {
     let mut rejected = source.observation.as_ref().unwrap().candles[0].clone();
     rejected.close = 101.5;
     source.observation.as_mut().unwrap().candles.push(rejected);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let cached = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let cached = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert_eq!(cached.saved.bars[0].close, 101.0);
     assert_eq!(cached.observation.unwrap().candles[0].close, 101.0);
 }
@@ -1321,20 +1316,20 @@ fn rv_p1_corrupt_index_isolated_from_other_writes_and_owner() {
     let a = request("BROKEN");
     let b = request("HEALTHY");
     let source = batch(20);
-    write_received(&root.0, &a, &source, None).unwrap();
-    let broken = index_at(&directory(&root.0, &a.key).unwrap());
+    write_received(&root.root, &a, &source, None).unwrap();
+    let broken = index_at(&directory(&root.root, &a.key).unwrap());
     std::fs::write(&broken, b"{garbage").unwrap();
-    write_received(&root.0, &b, &source, None).unwrap();
-    set_history_owner(&root.0, "watch-job", std::slice::from_ref(&b.key)).unwrap();
+    write_received(&root.root, &b, &source, None).unwrap();
+    set_history_owner(&root.root, "watch-job", std::slice::from_ref(&b.key)).unwrap();
     assert_eq!(
-        load_native(&root.0, &b.key, false)
+        load_native(&root.root, &b.key, false)
             .unwrap()
             .unwrap()
             .saved
             .bars,
         source.bars.values().copied().collect::<Vec<_>>()
     );
-    assert!(status(&root.0)
+    assert!(status(&root.root)
         .issues
         .iter()
         .any(|i| i.kind == "corrupt_index"));
@@ -1346,16 +1341,16 @@ fn rv_p2_touch_failure_returns_rows_and_reports_io_without_deletion() {
     let root = Root::new();
     let r = request("TOUCH");
     let source = batch(20);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let before = std::fs::read(index_at(&dir)).unwrap();
     FAIL_WRITE.lock().unwrap().push(index_at(&dir));
-    let value = load_native(&root.0, &r.key, true).unwrap().unwrap();
+    let value = load_native(&root.root, &r.key, true).unwrap().unwrap();
     assert_eq!(
         value.saved.bars,
         source.bars.values().copied().collect::<Vec<_>>()
     );
-    let legacy = Path::new(&root.0)
+    let legacy = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     assert_eq!(
@@ -1363,7 +1358,7 @@ fn rv_p2_touch_failure_returns_rows_and_reports_io_without_deletion() {
         value.saved.bars
     );
     assert_eq!(std::fs::read(index_at(&dir)).unwrap(), before);
-    assert!(status(&root.0).issues.iter().any(|i| i.kind == "usage_io"));
+    assert!(status(&root.root).issues.iter().any(|i| i.kind == "usage_io"));
     assert!(read_index(&dir, &r.key)
         .unwrap()
         .unwrap()
@@ -1377,8 +1372,8 @@ fn rv_p3_coverage_unions_and_symmetric_index_limit() {
     let root = Root::new();
     let r = request("EVIDENCE");
     let source = batch(20);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let mut index = read_index(&dir, &r.key).unwrap().unwrap();
     for n in 0..10802 {
         index.coverage.push(Coverage {
@@ -1403,7 +1398,7 @@ fn rv_p3_coverage_unions_and_symmetric_index_limit() {
     assert_eq!(index.coverage[0].from, r.from);
     assert_eq!(index.coverage[0].to, r.to + chrono::Duration::days(10801));
     write_received(
-        &root.0,
+        &root.root,
         &r,
         &source,
         Some(Coverage {
@@ -1421,7 +1416,7 @@ fn rv_p3_coverage_unions_and_symmetric_index_limit() {
         "the production writer must compact evidence too"
     );
     assert_eq!(
-        load_native(&root.0, &r.key, false)
+        load_native(&root.root, &r.key, false)
             .unwrap()
             .unwrap()
             .saved
@@ -1437,7 +1432,7 @@ fn damaged_or_missing_segment_only_excludes_its_range() {
         let r = request("POWERLOSS");
         let source = batch(5000);
         write_received(
-            &root.0,
+            &root.root,
             &r,
             &source,
             Some(Coverage {
@@ -1448,7 +1443,7 @@ fn damaged_or_missing_segment_only_excludes_its_range() {
             }),
         )
         .unwrap();
-        let dir = directory(&root.0, &r.key).unwrap();
+        let dir = directory(&root.root, &r.key).unwrap();
         let index = read_index(&dir, &r.key).unwrap().unwrap();
         let bad = index.parts.values().nth(1).unwrap();
         let healthy = index
@@ -1462,7 +1457,7 @@ fn damaged_or_missing_segment_only_excludes_its_range() {
         } else {
             std::fs::write(dir.join(&bad.file), b"torn").unwrap()
         }
-        let read = load_native(&root.0, &r.key, true).unwrap().unwrap();
+        let read = load_native(&root.root, &r.key, true).unwrap().unwrap();
         assert_eq!(read.saved.bars.len(), 5000 - bad.rows);
         assert_eq!(
             read.missing,
@@ -1496,8 +1491,8 @@ fn damaged_or_missing_segment_only_excludes_its_range() {
             .unwrap()
             .candles
             .retain(|c| repair.bars.contains_key(&c.ts));
-        write_received(&root.0, &r, &repair, None).unwrap();
-        let read = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        write_received(&root.root, &r, &repair, None).unwrap();
+        let read = load_native(&root.root, &r.key, false).unwrap().unwrap();
         assert!(read.missing.is_empty());
         assert_eq!(
             read.saved.bars,
@@ -1526,7 +1521,7 @@ fn legacy_merge_prefers_new_values_and_lru_reads_preserve_price_bytes() {
     prefix.high = 7.;
     prefix.low = 7.;
     old.insert(0, prefix);
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1542,7 +1537,7 @@ fn legacy_merge_prefers_new_values_and_lru_reads_preserve_price_bytes() {
     .unwrap();
     std::fs::write(&path, &bytes).unwrap();
     let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     let joined = super::super::load(&path, &r.key).unwrap().unwrap();
     assert_eq!(
         joined
@@ -1554,10 +1549,10 @@ fn legacy_merge_prefers_new_values_and_lru_reads_preserve_price_bytes() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), stamp);
-    let usage = usage_path(&root.0, &r.key.file_id().unwrap());
+    let usage = usage_path(&root.root, &r.key.file_id().unwrap());
     assert!(usage.exists());
     assert!(
-        scan(&root.0)
+        scan(&root.root)
             .unwrap()
             .iter()
             .find(|c| c.id == r.key.file_id().unwrap())
@@ -1582,7 +1577,7 @@ fn release_storage_240k_timing() {
                 .insert(ts, Candle::new(ts, 100., 102., 99., 101., 10.));
         }
     }
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     let day = provider::bar_date(&r.key, *source.bars.last_key_value().unwrap().0).unwrap();
     let expected = source
         .bars
@@ -1593,13 +1588,13 @@ fn release_storage_240k_timing() {
     let (all, full) = {
         let _store = STORE.lock().unwrap();
         let at = std::time::Instant::now();
-        let value = load_locked(&root.0, &r.key, false).unwrap().unwrap();
+        let value = load_locked(&root.root, &r.key, false).unwrap().unwrap();
         (value, at.elapsed())
     };
     let (selected, range) = {
         let _store = STORE.lock().unwrap();
         let at = std::time::Instant::now();
-        let value = load_window_locked(&root.0, &r.key, day, day, false)
+        let value = load_window_locked(&root.root, &r.key, day, day, false)
             .unwrap()
             .unwrap();
         (value, at.elapsed())
@@ -1607,7 +1602,7 @@ fn release_storage_240k_timing() {
     let (recent, tail) = {
         let _store = STORE.lock().unwrap();
         let at = std::time::Instant::now();
-        let value = load_locked_limit(&root.0, &r.key, false, Some(2048))
+        let value = load_locked_limit(&root.root, &r.key, false, Some(2048))
             .unwrap()
             .unwrap();
         (value, at.elapsed())
@@ -1644,12 +1639,12 @@ fn legacy_read_is_newer_for_eviction_without_rewriting_observation() {
     legacy.key.timeframe = "D".into();
     let native = request("OLD_UNUSED");
     let source = batch(20);
-    write_received(&root.0, &native, &source, None).unwrap();
-    let native_dir = directory(&root.0, &native.key).unwrap();
+    write_received(&root.root, &native, &source, None).unwrap();
+    let native_dir = directory(&root.root, &native.key).unwrap();
     let mut index = read_index(&native_dir, &native.key).unwrap().unwrap();
     index.last_used_at = "2020-01-01T00:00:00Z".parse().unwrap();
     atomic(&index_at(&native_dir), &serde_json::to_vec(&index).unwrap()).unwrap();
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", legacy.key.file_id().unwrap()));
     let bytes = serde_json::to_vec(&Saved {
@@ -1671,7 +1666,7 @@ fn legacy_read_is_newer_for_eviction_without_rewriting_observation() {
         .set_times(std::fs::FileTimes::new().set_modified(old_stamp))
         .unwrap();
     super::super::load(&path, &legacy.key).unwrap();
-    let candidates = scan(&root.0).unwrap();
+    let candidates = scan(&root.root).unwrap();
     let active = candidates
         .iter()
         .find(|c| c.id == legacy.key.file_id().unwrap())
@@ -1681,7 +1676,7 @@ fn legacy_read_is_newer_for_eviction_without_rewriting_observation() {
         .find(|c| c.id == native.key.file_id().unwrap())
         .unwrap();
     assert!(active.used > unused.used);
-    make_room(&root.0, 0, active.bytes + 1).unwrap();
+    make_room(&root.root, 0, active.bytes + 1).unwrap();
     assert!(!native_dir.exists());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(
@@ -1694,15 +1689,15 @@ fn temporary_part_read_io_propagates_without_deleting_any_range() {
     let root = Root::new();
     let r = request("READ_IO");
     let source = batch(5000);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let part = index.parts.values().next().unwrap();
     let path = dir.join(&part.file);
     let bytes = std::fs::read(&path).unwrap();
     std::fs::rename(&path, path.with_extension("held")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let error = match load_native(&root.0, &r.key, true) {
+    let error = match load_native(&root.root, &r.key, true) {
         Err(e) => e,
         Ok(_) => panic!("I/O must remain visible"),
     };
@@ -1751,8 +1746,8 @@ async fn damaged_oldest_segment_fetches_only_tail_and_that_date() {
             source.bars.insert(c.ts, c);
         }
     }
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let oldest = index.parts.values().next().unwrap();
     std::fs::write(dir.join(&oldest.file), b"torn").unwrap();
@@ -1762,7 +1757,7 @@ async fn damaged_oldest_segment_fetches_only_tail_and_that_date() {
         source: source.clone(),
         requests: vec![],
     };
-    let response = super::super::read_owned(&root.0, &r, &mut p, false, false)
+    let response = super::super::read_owned(&root.root, &r, &mut p, false, false)
         .await
         .unwrap();
     assert_eq!(p.requests, vec![(r.to, r.to), (r.from, r.from)]);
@@ -1772,7 +1767,7 @@ async fn damaged_oldest_segment_fetches_only_tail_and_that_date() {
         source.bars.values().copied().collect::<Vec<_>>()
     );
     assert_eq!(std::fs::read(dir.join(&middle.file)).unwrap(), healthy);
-    assert!(load_native(&root.0, &r.key, false)
+    assert!(load_native(&root.root, &r.key, false)
         .unwrap()
         .unwrap()
         .missing
@@ -1785,10 +1780,10 @@ fn r3_rv2_a_damaged_index_is_cold_then_refetch_replaces_only_its_directory() {
         let root = Root::new();
         let r = request("RECOVER");
         let neighbor = request("NEIGHBOR");
-        write_received(&root.0, &r, &batch(5000), None).unwrap();
-        write_received(&root.0, &neighbor, &batch(20), None).unwrap();
-        let dir = directory(&root.0, &r.key).unwrap();
-        let other = directory(&root.0, &neighbor.key).unwrap();
+        write_received(&root.root, &r, &batch(5000), None).unwrap();
+        write_received(&root.root, &neighbor, &batch(20), None).unwrap();
+        let dir = directory(&root.root, &r.key).unwrap();
+        let other = directory(&root.root, &neighbor.key).unwrap();
         let neighbor_bytes = std::fs::read_dir(&other)
             .unwrap()
             .map(|e| {
@@ -1809,10 +1804,10 @@ fn r3_rv2_a_damaged_index_is_cold_then_refetch_replaces_only_its_directory() {
         };
         std::fs::write(index_at(&dir), &raw).unwrap();
         assert!(
-            load_native(&root.0, &r.key, true).unwrap().is_none(),
+            load_native(&root.root, &r.key, true).unwrap().is_none(),
             "{damage}: damaged index is a refetch target"
         );
-        assert!(status(&root.0)
+        assert!(status(&root.root)
             .issues
             .iter()
             .any(|i| i.kind == "corrupt_index"));
@@ -1821,8 +1816,8 @@ fn r3_rv2_a_damaged_index_is_cold_then_refetch_replaces_only_its_directory() {
             c.close = 101.5;
         }
         received.observation = None;
-        write_received(&root.0, &r, &received, None).unwrap();
-        let recovered = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        write_received(&root.root, &r, &received, None).unwrap();
+        let recovered = load_native(&root.root, &r.key, false).unwrap().unwrap();
         assert_eq!(
             recovered.saved.bars,
             received.bars.values().copied().collect::<Vec<_>>(),
@@ -1835,7 +1830,7 @@ fn r3_rv2_a_damaged_index_is_cold_then_refetch_replaces_only_its_directory() {
             "orphan generations only in this coordinate are reclaimed"
         );
         assert!(
-            status(&root.0)
+            status(&root.root)
                 .issues
                 .iter()
                 .any(|i| i.kind == "recovered_index"),
@@ -1855,8 +1850,8 @@ fn r3_oversize_segment_is_missing_then_received_date_recovers() {
     let root = Root::new();
     let r = request("BIG_PART");
     let source = batch(5000);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let bad = index.parts.values().nth(1).unwrap();
     let good = index
@@ -1866,7 +1861,7 @@ fn r3_oversize_segment_is_missing_then_received_date_recovers() {
         .map(|p| (p.file.clone(), std::fs::read(dir.join(&p.file)).unwrap()))
         .collect::<BTreeMap<_, _>>();
     std::fs::write(dir.join(&bad.file), vec![b'x'; SEGMENT_BYTES + 1]).unwrap();
-    let partial = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    let partial = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert_eq!(partial.saved.bars.len(), 5000 - bad.rows);
     assert_eq!(
         partial.missing,
@@ -1875,7 +1870,7 @@ fn r3_oversize_segment_is_missing_then_received_date_recovers() {
             provider::bar_date(&r.key, bad.last).unwrap()
         )]
     );
-    assert!(status(&root.0)
+    assert!(status(&root.root)
         .issues
         .iter()
         .any(|i| i.kind == "corrupt_segment"));
@@ -1889,8 +1884,8 @@ fn r3_oversize_segment_is_missing_then_received_date_recovers() {
         .unwrap()
         .candles
         .retain(|c| repair.bars.contains_key(&c.ts));
-    write_received(&root.0, &r, &repair, None).unwrap();
-    let recovered = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    write_received(&root.root, &r, &repair, None).unwrap();
+    let recovered = load_native(&root.root, &r.key, false).unwrap().unwrap();
     assert!(recovered.missing.is_empty());
     assert_eq!(
         recovered.saved.bars,
@@ -1908,15 +1903,15 @@ fn r3_rv2_c_quarantine_does_not_evict_all_healthy_coordinates() {
         let h1 = request("HEALTHY1");
         let h2 = request("HEALTHY2");
         let source = batch(20);
-        write_received(&root.0, &broken, &source, None).unwrap();
-        let broken_dir = directory(&root.0, &broken.key).unwrap();
+        write_received(&root.root, &broken, &source, None).unwrap();
+        let broken_dir = directory(&root.root, &broken.key).unwrap();
         std::fs::write(index_at(&broken_dir), vec![b'x'; 830408]).unwrap();
-        write_received(&root.0, &h1, &source, None).unwrap();
+        write_received(&root.root, &h1, &source, None).unwrap();
         if pinned {
-            attach_view_owner(&root.0, "view:session:broken", 1, std::slice::from_ref(&broken.key)).unwrap();
+            attach_view_owner(&root.root, "view:session:broken", 1, std::slice::from_ref(&broken.key)).unwrap();
         }
-        write_with_limit(&root.0, &h2, &source, None, 1000).unwrap();
-        let healthy = load_native(&root.0, &h1.key, false).unwrap();
+        write_with_limit(&root.root, &h2, &source, None, 1000).unwrap();
+        let healthy = load_native(&root.root, &h1.key, false).unwrap();
         assert!(
             healthy.is_some(),
             "normal cache must not chase an impossible protected budget"
@@ -1925,7 +1920,7 @@ fn r3_rv2_c_quarantine_does_not_evict_all_healthy_coordinates() {
             healthy.unwrap().saved.bars,
             source.bars.values().copied().collect::<Vec<_>>()
         );
-        let state = status(&root.0);
+        let state = status(&root.root);
         assert!(state.budget_overflow && state.protected_overflow);
         if pinned {
             assert!(broken_dir.exists());
@@ -1975,20 +1970,20 @@ fn r3_index_io_is_not_content_damage_or_an_eviction_target() {
     let h1 = request("IO_NEIGHBOR");
     let h2 = request("IO_INCOMING");
     let source = batch(20);
-    write_received(&root.0, &io, &source, None).unwrap();
-    let dir = directory(&root.0, &io.key).unwrap();
+    write_received(&root.root, &io, &source, None).unwrap();
+    let dir = directory(&root.root, &io.key).unwrap();
     std::fs::remove_file(index_at(&dir)).unwrap();
     std::fs::create_dir(index_at(&dir)).unwrap();
-    let error = match load_native(&root.0, &io.key, false) {
+    let error = match load_native(&root.root, &io.key, false) {
         Err(e) => e,
         Ok(_) => panic!("real I/O must remain an error"),
     };
     assert!(!error.is::<Corrupt>());
     assert!(error.downcast_ref::<std::io::Error>().is_some());
-    write_received(&root.0, &h1, &source, None).unwrap();
-    write_with_limit(&root.0, &h2, &source, None, 1000).unwrap();
+    write_received(&root.root, &h1, &source, None).unwrap();
+    write_with_limit(&root.root, &h2, &source, None, 1000).unwrap();
     assert_eq!(
-        load_native(&root.0, &h1.key, false)
+        load_native(&root.root, &h1.key, false)
             .unwrap()
             .unwrap()
             .saved
@@ -1996,8 +1991,8 @@ fn r3_index_io_is_not_content_damage_or_an_eviction_target() {
         source.bars.values().copied().collect::<Vec<_>>()
     );
     assert!(dir.exists());
-    assert!(status(&root.0).unreclaimable_bytes > 0);
-    assert!(status(&root.0).issues.iter().any(|i| i.kind == "index_io"));
+    assert!(status(&root.root).unreclaimable_bytes > 0);
+    assert!(status(&root.root).issues.iter().any(|i| i.kind == "index_io"));
 }
 
 #[test]
@@ -2006,28 +2001,28 @@ fn r4_damage_is_evicted_before_an_older_healthy_coordinate() {
     let bad = request("PRIORITY_BAD");
     let healthy = request("PRIORITY_HEALTHY");
     let source = batch(20);
-    write_received(&root.0, &bad, &source, None).unwrap();
-    write_received(&root.0, &healthy, &source, None).unwrap();
-    let good_dir = directory(&root.0, &healthy.key).unwrap();
+    write_received(&root.root, &bad, &source, None).unwrap();
+    write_received(&root.root, &healthy, &source, None).unwrap();
+    let good_dir = directory(&root.root, &healthy.key).unwrap();
     let mut index = read_index(&good_dir, &healthy.key).unwrap().unwrap();
     index.last_used_at = Utc::now() - chrono::Duration::hours(1);
     atomic(&index_at(&good_dir), &serde_json::to_vec(&index).unwrap()).unwrap();
-    let bad_dir = directory(&root.0, &bad.key).unwrap();
+    let bad_dir = directory(&root.root, &bad.key).unwrap();
     std::fs::write(index_at(&bad_dir), b"{garbage").unwrap();
-    let limit = scan(&root.0)
+    let limit = scan(&root.root)
         .unwrap()
         .iter()
         .filter(|c| c.id == healthy.key.file_id().unwrap())
         .map(|c| c.bytes)
         .sum::<u64>()
         + 1;
-    make_room(&root.0, 0, limit).unwrap();
+    make_room(&root.root, 0, limit).unwrap();
     assert!(
         !bad_dir.exists(),
         "damaged data must leave before older usable data"
     );
     assert_eq!(
-        load_native(&root.0, &healthy.key, false)
+        load_native(&root.root, &healthy.key, false)
             .unwrap()
             .unwrap()
             .saved
@@ -2042,24 +2037,24 @@ fn r4_recovery_and_eviction_history_survives_later_reads_and_writes() {
         let r = request("HISTORY");
         let other = request("HISTORY_OTHER");
         let source = batch(20);
-        write_received(&root.0, &r, &source, None).unwrap();
-        let path = index_at(&directory(&root.0, &r.key).unwrap());
+        write_received(&root.root, &r, &source, None).unwrap();
+        let path = index_at(&directory(&root.root, &r.key).unwrap());
         std::fs::write(&path, b"{garbage").unwrap();
         if kind == "recovered_index" {
-            write_received(&root.0, &r, &source, None).unwrap()
+            write_received(&root.root, &r, &source, None).unwrap()
         } else {
-            make_room(&root.0, 0, 0).unwrap();
+            make_room(&root.root, 0, 0).unwrap();
         }
-        assert!(status(&root.0)
+        assert!(status(&root.root)
             .issues
             .iter()
             .any(|i| i.path == path.to_string_lossy() && i.kind == kind));
-        write_received(&root.0, &r, &source, None).unwrap();
-        load_native(&root.0, &r.key, true).unwrap();
-        write_received(&root.0, &other, &source, None).unwrap();
-        load_native(&root.0, &r.key, true).unwrap();
+        write_received(&root.root, &r, &source, None).unwrap();
+        load_native(&root.root, &r.key, true).unwrap();
+        write_received(&root.root, &other, &source, None).unwrap();
+        load_native(&root.root, &r.key, true).unwrap();
         assert!(
-            status(&root.0)
+            status(&root.root)
                 .issues
                 .iter()
                 .any(|i| i.path == path.to_string_lossy() && i.kind == kind),
@@ -2073,13 +2068,13 @@ fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
     let r = request("LEGACY_GOOD");
     let old = request("OLDER_NORMAL");
     let source = batch(20);
-    write_received(&root.0, &r, &source, None).unwrap();
-    write_received(&root.0, &old, &source, None).unwrap();
-    let old_dir = directory(&root.0, &old.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    write_received(&root.root, &old, &source, None).unwrap();
+    let old_dir = directory(&root.root, &old.key).unwrap();
     let mut index = read_index(&old_dir, &old.key).unwrap().unwrap();
     index.last_used_at = Utc::now() - chrono::Duration::hours(1);
     atomic(&index_at(&old_dir), &serde_json::to_vec(&index).unwrap()).unwrap();
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let bytes = serde_json::to_vec(&Saved {
@@ -2094,18 +2089,18 @@ fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
     .unwrap();
     std::fs::write(&path, &bytes).unwrap();
     super::super::load_legacy(&path, &r.key).unwrap();
-    let native = directory(&root.0, &r.key).unwrap();
+    let native = directory(&root.root, &r.key).unwrap();
     std::fs::write(index_at(&native), b"{garbage").unwrap();
-    let usage = usage_path(&root.0, &r.key.file_id().unwrap());
+    let usage = usage_path(&root.root, &r.key.file_id().unwrap());
     let legacy_bytes =
         std::fs::metadata(&path).unwrap().len() + std::fs::metadata(&usage).unwrap().len();
-    let old_bytes = scan(&root.0)
+    let old_bytes = scan(&root.root)
         .unwrap()
         .iter()
         .filter(|c| c.id == old.key.file_id().unwrap())
         .map(|c| c.bytes)
         .sum::<u64>();
-    make_room(&root.0, 0, old_bytes + legacy_bytes + 1).unwrap();
+    make_room(&root.root, 0, old_bytes + legacy_bytes + 1).unwrap();
     assert!(!native.exists());
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -2114,13 +2109,13 @@ fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
     );
     assert!(old_dir.exists());
     assert!(usage.exists());
-    make_room(&root.0, 0, legacy_bytes + 1).unwrap();
+    make_room(&root.root, 0, legacy_bytes + 1).unwrap();
     assert!(
         !old_dir.exists(),
         "legacy sidecar belongs to its own normal LRU order"
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    make_room(&root.0, 0, 0).unwrap();
+    make_room(&root.root, 0, 0).unwrap();
     assert!(
         !path.exists() && !usage.exists(),
         "legacy remains eligible for normal unprotected LRU"
@@ -2141,7 +2136,7 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
     observation.candles = older;
     source.observation = Some(observation);
     write_received(
-        &root.0,
+        &root.root,
         &r,
         &source,
         Some(Coverage {
@@ -2152,7 +2147,7 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
         }),
     )
     .unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let (bucket, latest_part) = index.parts.last_key_value().unwrap();
     let day = bucket_span(&r.key, bucket).unwrap().0;
@@ -2172,7 +2167,7 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
         .copied()
         .collect::<Vec<_>>();
     assert_eq!(expected.len(), 80);
-    let value = load_window(&root.0, &r.key, day, day, false)
+    let value = load_window(&root.root, &r.key, day, day, false)
         .unwrap()
         .unwrap();
     assert_eq!(value.saved.bars, expected);
@@ -2187,24 +2182,24 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
             .collect::<Vec<_>>(),
         expected.iter().map(|c| c.ts).collect::<Vec<_>>()
     );
-    assert!(!status(&root.0)
+    assert!(!status(&root.root)
         .issues
         .iter()
         .any(|i| i.path == blocked.to_string_lossy()));
     // The original whole-coordinate path really cannot read this fixture.
-    assert!(load_native(&root.0, &r.key, false).is_err());
-    let path = Path::new(&root.0)
+    assert!(load_native(&root.root, &r.key, false).is_err());
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let returned = super::super::display_acquisition::persist_received(
-        &root.0,
+        &root.root,
         &r,
         &provider::Batch::default(),
         None,
     )
     .unwrap();
     assert_eq!(returned, expected);
-    let expired = super::super::display_acquisition::received_after_expiry(&root.0, &r).unwrap();
+    let expired = super::super::display_acquisition::received_after_expiry(&root.root, &r).unwrap();
     assert_eq!(
         expired.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
         expected
@@ -2218,7 +2213,7 @@ fn r5_window_merge_keeps_new_values_and_all_other_stored_rows() {
     let root = Root::new();
     let mut r = request("RANGE_MERGE");
     let source = batch(5000);
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     let day = provider::bar_date(&r.key, *source.bars.last_key_value().unwrap().0).unwrap();
     r.from = day;
     r.to = day;
@@ -2233,7 +2228,7 @@ fn r5_window_merge_keeps_new_values_and_all_other_stored_rows() {
     duplicate.high = 90.;
     duplicate.low = 90.;
     duplicate.close = 90.;
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let old = Saved {
@@ -2253,7 +2248,7 @@ fn r5_window_merge_keeps_new_values_and_all_other_stored_rows() {
     );
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     assert_eq!(
-        load_native(&root.0, &r.key, false)
+        load_native(&root.root, &r.key, false)
             .unwrap()
             .unwrap()
             .saved
@@ -2266,14 +2261,14 @@ fn r5_window_edges_preserve_boundary_witnesses_and_year_filtering() {
     let root = Root::new();
     let mut r = request("EDGES");
     let source = batch(5000);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let index = read_index(&directory(&root.0, &r.key).unwrap(), &r.key)
+    write_received(&root.root, &r, &source, None).unwrap();
+    let index = read_index(&directory(&root.root, &r.key).unwrap(), &r.key)
         .unwrap()
         .unwrap();
     let day = bucket_span(&r.key, index.parts.keys().nth(2).unwrap())
         .unwrap()
         .0;
-    let exact = load_window(&root.0, &r.key, day, day, false)
+    let exact = load_window(&root.root, &r.key, day, day, false)
         .unwrap()
         .unwrap();
     assert!(exact
@@ -2281,7 +2276,7 @@ fn r5_window_edges_preserve_boundary_witnesses_and_year_filtering() {
         .bars
         .iter()
         .all(|c| provider::bar_date(&r.key, c.ts).unwrap() == day));
-    let edges = load_window_edges(&root.0, &r.key, day, day)
+    let edges = load_window_edges(&root.root, &r.key, day, day)
         .unwrap()
         .unwrap();
     assert!(provider::bar_date(&r.key, edges.saved.bars.first().unwrap().ts).unwrap() < day);
@@ -2301,9 +2296,9 @@ fn r5_window_edges_preserve_boundary_witnesses_and_year_filtering() {
             .bars
             .insert(ts, Candle::new(ts, 100., 102., 99., 101., 10.));
     }
-    write_received(&root.0, &r, &daily, None).unwrap();
+    write_received(&root.root, &r, &daily, None).unwrap();
     let day = "2026-01-01".parse().unwrap();
-    let selected = load_window(&root.0, &r.key, day, day, false)
+    let selected = load_window(&root.root, &r.key, day, day, false)
         .unwrap()
         .unwrap();
     assert_eq!(selected.saved.bars.len(), 1);
@@ -2317,18 +2312,18 @@ fn r5_invalid_bucket_is_recoverable_index_damage() {
     let root = Root::new();
     let r = request("BUCKET");
     let source = batch(20);
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let mut index = read_index(&dir, &r.key).unwrap().unwrap();
     let (_, part) = index.parts.pop_first().unwrap();
     index.parts.insert("invalid-date".into(), part);
     atomic(&index_at(&dir), &serde_json::to_vec(&index).unwrap()).unwrap();
-    assert!(load_window(&root.0, &r.key, r.from, r.to, false)
+    assert!(load_window(&root.root, &r.key, r.from, r.to, false)
         .unwrap()
         .is_none());
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     assert_eq!(
-        load_window(&root.0, &r.key, r.from, r.to, false)
+        load_window(&root.root, &r.key, r.from, r.to, false)
             .unwrap()
             .unwrap()
             .saved
@@ -2359,8 +2354,8 @@ async fn r5_after_window_uses_only_its_date_and_boundary_dates() {
             .bars
             .insert(ts, Candle::new(ts, 100., 102., 99., 101., 10.));
     }
-    write_received(&root.0, &r, &source, None).unwrap();
-    let dir = directory(&root.0, &r.key).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let old = index.parts.first_key_value().unwrap().1;
     let blocked = dir.join(&old.file);
@@ -2384,15 +2379,15 @@ async fn r5_after_window_uses_only_its_date_and_boundary_dates() {
         hi:DateTime::parse_from_rfc3339("2026-11-12T20:00:00+09:00").unwrap().timestamp(),
         until:DateTime::parse_from_rfc3339("2026-11-12T20:00:00+09:00").unwrap().timestamp() };
     let rows=source.bars.values().filter(|c|c.ts>=scope.lo&&c.ts<scope.hi).copied().collect::<Vec<_>>();
-    let material=window_observation::Material {id:observation_id(&root.0,&r.key).unwrap(),rows:rows.clone()};
-    window_observation::publish(&root.0,window_observation::Frame {scope,rows,covered:true},Some(&material),None).unwrap();
+    let material=window_observation::Material {id:observation_id(&root.root,&r.key).unwrap(),rows:rows.clone()};
+    window_observation::publish(&root.root,window_observation::Frame {scope,rows,covered:true},Some(&material),None).unwrap();
     let broker = provider::BrokerProvider {
         http: reqwest::Client::new(),
         gateway: "http://127.0.0.1:1".into(),
         coordinator: None,
         deadline: None,
     };
-    let result = super::super::after_window::read(&root.0, &input, &broker)
+    let result = super::super::after_window::read(&root.root, &input, &broker)
         .await
         .unwrap();
     assert_eq!(result.provider_calls, 0);
@@ -2449,7 +2444,7 @@ async fn r6_weekend_start_keeps_original_tail_day_and_provider_page_count() {
         let root = Root::new();
         let mut r = r6_request();
         let source = r6_seed_minutes();
-        write_received(&root.0, &r, &source, None).unwrap();
+        write_received(&root.root, &r, &source, None).unwrap();
         r.from = from.parse().unwrap();
         let rows = Arc::new(source.bars.clone());
         let pages = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -2473,7 +2468,7 @@ async fn r6_weekend_start_keeps_original_tail_day_and_provider_page_count() {
             coordinator: None,
             deadline: None,
         };
-        let response = super::super::read_owned(&root.0, &r, &mut broker, false, false)
+        let response = super::super::read_owned(&root.root, &r, &mut broker, false, false)
             .await
             .unwrap();
         server.abort();
@@ -2497,8 +2492,8 @@ fn r6_exact_window_matches_whole_then_cut_for_105_windows() {
     let root = Root::new();
     let mut r = r6_request();
     let source = r6_seed_minutes();
-    write_received(&root.0, &r, &source, None).unwrap();
-    let path = Path::new(&root.0)
+    write_received(&root.root, &r, &source, None).unwrap();
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     let whole = super::super::load(&path, &r.key).unwrap().unwrap();
@@ -2548,9 +2543,9 @@ fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
         let day = provider::bar_date(&r.key, c.ts).unwrap();
         day == dates[0] || day == dates[1] || *ts == newest
     });
-    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.root, &r, &source, None).unwrap();
     // A farther unreadable bucket is not needed once real nearest witnesses exist.
-    let dir = directory(&root.0, &r.key).unwrap();
+    let dir = directory(&root.root, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
     let blocked = dir.join(&index.parts.first_key_value().unwrap().1.file);
     std::fs::remove_file(&blocked).unwrap();
@@ -2563,7 +2558,7 @@ fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
         .take(2)
         .copied()
         .collect::<Vec<_>>();
-    let path = Path::new(&root.0)
+    let path = Path::new(&root.root)
         .join("history-cache")
         .join(format!("{}.json", r.key.file_id().unwrap()));
     for (from, to, needed) in [
@@ -2622,12 +2617,12 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
         sparse_legacy(&root, &request(&format!("OLD{i}")).key, 1024);
     }
     let r = request("PERF");
-    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    segments::write_received(&root.root, &r, &batch(50), None).unwrap();
     // Let the directory mtimes age past the racy window; the first make_room
     // after that builds the index and later writes must only update entries.
     std::thread::sleep(std::time::Duration::from_millis(200));
-    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
-    let scans_of = || FULL_SCANS.lock().unwrap().get(&root.0).copied().unwrap_or(0);
+    segments::write_received(&root.root, &r, &batch(50), None).unwrap();
+    let scans_of = || FULL_SCANS.lock().unwrap().get(&root.root).copied().unwrap_or(0);
     let scans = scans_of();
     let heartbeat = || {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2659,7 +2654,7 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     // One untimed call first: the shared HTTP client and the TLS roots build lazily
     // on first use, which is one-time process start-up work, not cache I/O.
     {
-        let state = crate::state::EngineState { data_root: root.0.clone(), ..Default::default() };
+        let state = crate::state::EngineState { data_root: root.root.clone(), ..Default::default() };
         provider::TEST_COORDINATOR
             .scope(client.clone(), super::super::repair_watch_minutes(&state, &repair_request, repair_from, repair_until,
                 tokio::time::Instant::now() + std::time::Duration::from_secs(20)))
@@ -2671,7 +2666,7 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     for _ in 0..40 {
         let t = std::time::Instant::now();
         // The production async entry the watch bot uses: it offloads the store write itself.
-        let state = crate::state::EngineState { data_root: root.0.clone(), ..Default::default() };
+        let state = crate::state::EngineState { data_root: root.root.clone(), ..Default::default() };
         provider::TEST_COORDINATOR
             .scope(client.clone(), super::super::repair_watch_minutes(&state, &repair_request, repair_from, repair_until,
                 tokio::time::Instant::now() + std::time::Duration::from_secs(20)))
@@ -2701,7 +2696,7 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     let mut upkeep = (0..40)
         .map(|_| {
             let t = std::time::Instant::now();
-            make_room(&root.0, 0, MAX_DISK_BYTES).unwrap();
+            make_room(&root.root, 0, MAX_DISK_BYTES).unwrap();
             t.elapsed()
         })
         .collect::<Vec<_>>();
@@ -2714,7 +2709,7 @@ async fn page_writes_over_a_thousand_files_never_rescan_or_stall_async_workers()
     let mut full = (0..5)
         .map(|_| {
             let t = std::time::Instant::now();
-            scan_full(&root.0).unwrap();
+            scan_full(&root.root).unwrap();
             t.elapsed()
         })
         .collect::<Vec<_>>();
@@ -2732,18 +2727,18 @@ fn our_own_mutations_never_trigger_a_full_rescan() {
         sparse_legacy(&root, key, 1024);
     }
     let r = request("MIXPAGE");
-    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
+    segments::write_received(&root.root, &r, &batch(50), None).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
-    segments::write_received(&root.0, &r, &batch(50), None).unwrap();
-    let scans = || FULL_SCANS.lock().unwrap().get(&root.0).copied().unwrap_or(0);
+    segments::write_received(&root.root, &r, &batch(50), None).unwrap();
+    let scans = || FULL_SCANS.lock().unwrap().get(&root.root).copied().unwrap_or(0);
     let base_scans = scans();
     for round in 0..6 {
-        segments::write_received(&root.0, &r, &batch(40 + round), None).unwrap();
+        segments::write_received(&root.root, &r, &batch(40 + round), None).unwrap();
         let key = &keys[round];
-        let path = Path::new(&root.0).join("history-cache").join(format!("{}.json", key.file_id().unwrap()));
+        let path = Path::new(&root.root).join("history-cache").join(format!("{}.json", key.file_id().unwrap()));
         segments::touch_legacy(&path, key).unwrap();
-        segments::write_received(&root.0, &request(&format!("MIXNEW{round}")), &batch(10), None).unwrap();
-        segments::write_received(&root.0, &r, &batch(30), None).unwrap();
+        segments::write_received(&root.root, &request(&format!("MIXNEW{round}")), &batch(10), None).unwrap();
+        segments::write_received(&root.root, &r, &batch(30), None).unwrap();
     }
     assert_eq!(scans(), base_scans, "own page/legacy-touch/new-coordinate writes must not rescan");
 }
@@ -2751,7 +2746,7 @@ fn our_own_mutations_never_trigger_a_full_rescan() {
 #[test]
 fn crashed_temp_files_are_removed_by_the_next_scan_and_own_ones_are_kept() {
     let root = Root::new();
-    let usage = Path::new(&root.0).join("history-cache/usage-v1");
+    let usage = Path::new(&root.root).join("history-cache/usage-v1");
     std::fs::create_dir_all(&usage).unwrap();
     // Old PID-only format (pre-nonce crash leftover): decimal PID, no boot nonce.
     let old_pid_format = usage.join(format!(".x.tmp-{}-1", std::process::id().wrapping_add(7)));
@@ -2768,7 +2763,7 @@ fn crashed_temp_files_are_removed_by_the_next_scan_and_own_ones_are_kept() {
     std::fs::write(&old_pid_format, b"1").unwrap();
     std::fs::write(&same_pid_old_nonce, b"1").unwrap();
     std::fs::write(&own, b"1").unwrap();
-    scan_full(&root.0).unwrap();
+    scan_full(&root.root).unwrap();
     assert!(!old_pid_format.exists(), "old PID-only format must be removed");
     assert!(!same_pid_old_nonce.exists(), "same-PID but different-nonce file must be removed");
     assert!(own.exists(), "own nonce file must be kept");
@@ -2778,15 +2773,15 @@ fn crashed_temp_files_are_removed_by_the_next_scan_and_own_ones_are_kept() {
 fn a_failed_commit_resyncs_the_capacity_index() {
     let root = Root::new();
     let r = request("FAILSYNC");
-    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
+    segments::write_received(&root.root, &r, &batch(5), None).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
-    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
-    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    segments::write_received(&root.root, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.root).join(r.key.file_id().unwrap());
     FAIL_WRITE.lock().unwrap().push(index_at(&dir));
-    assert!(segments::write_received(&root.0, &r, &batch(9), None).is_err());
+    assert!(segments::write_received(&root.root, &r, &batch(9), None).is_err());
     FAIL_WRITE.lock().unwrap().clear();
-    let indexed = scan_protected(&root.0, &BTreeSet::new()).unwrap();
-    let truth = scan_full(&root.0).unwrap();
+    let indexed = scan_protected(&root.root, &BTreeSet::new()).unwrap();
+    let truth = scan_full(&root.root).unwrap();
     let sum = |v: &mut dyn Iterator<Item = u64>| v.sum::<u64>();
     assert_eq!(sum(&mut indexed.iter().map(|c| c.bytes)), sum(&mut truth.values().map(|c| c.bytes)));
 }
@@ -2795,8 +2790,8 @@ fn a_failed_commit_resyncs_the_capacity_index() {
 async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_it() {
     let root = Root::new();
     let r = request("CANCELHOLD");
-    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
-    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    segments::write_received(&root.root, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.root).join(r.key.file_id().unwrap());
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     *HOLD_WRITE.lock().unwrap() = Some((r.key.file_id().unwrap(), entered_tx, release.clone()));
@@ -2818,7 +2813,7 @@ async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_i
         request_id: "cancel-hold".into(), owner_id: "cancel-hold-owner".into(),
         started_at_ms: now, deadline_ms: now + 20_000,
     };
-    let owner = ownership::owner(&root.0, &r.key).unwrap();
+    let owner = ownership::owner(&root.root, &r.key).unwrap();
     let lease = Arc::new(ownership::Lease::new(owner.clone(), Arc::new(ownership::Timing::default())));
     lease.acquire(None).await.unwrap();
     let write_completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2834,7 +2829,7 @@ async fn a_cancel_ack_waits_for_the_running_store_write_and_the_lease_outlives_i
     }
     let _wait_guard = WaitGuard(wait_key);
     let work = ownership::LEASE.scope(lease.clone(), {
-        let (root_s, r2, done) = (root.0.clone(), r.clone(), write_completed.clone());
+        let (root_s, r2, done) = (root.root.clone(), r.clone(), write_completed.clone());
         async move {
             let respond = Response::new(&r2);
             super::super::blocking(move || {
@@ -2887,9 +2882,9 @@ fn a_legacy_store_caps_the_stored_copy_but_the_response_keeps_every_received_bar
     for i in 0..n as i64 {
         b.bars.insert(i * 86_400, Candle::new(i * 86_400, 1., 2., 1., 1., 1.));
     }
-    let returned = super::super::display_acquisition::store_received(&root.0, &r, &b, None).unwrap();
+    let returned = super::super::display_acquisition::store_received(&root.root, &r, &b, None).unwrap();
     assert_eq!(returned.len(), n, "response bars must not be cut by the stored-copy cap");
-    let path = Path::new(&root.0).join("history-cache").join(format!("{}.json", r.key.file_id().unwrap()));
+    let path = Path::new(&root.root).join("history-cache").join(format!("{}.json", r.key.file_id().unwrap()));
     let stored = super::super::load_request(&path, &r).unwrap().unwrap();
     assert_eq!((stored.bars.len(), stored.bars[0].ts), (MAX_BARS, 100 * 86_400));
 }
@@ -2907,12 +2902,12 @@ fn legacy_bar_cap_reports_every_dropped_row_and_keeps_the_newest() {
 fn atomic_write_leaves_no_unique_temp_file_and_a_new_empty_coordinate_is_not_created() {
     let root = Root::new();
     let r = request("TMPCHK");
-    segments::write_received(&root.0, &r, &batch(5), None).unwrap();
-    let dir = segments::base(&root.0).join(r.key.file_id().unwrap());
+    segments::write_received(&root.root, &r, &batch(5), None).unwrap();
+    let dir = segments::base(&root.root).join(r.key.file_id().unwrap());
     assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".tmp-")));
     let empty = request("EMPTYCHK");
-    segments::write_received(&root.0, &empty, &provider::Batch::default(), None).unwrap();
-    assert!(!segments::base(&root.0).join(empty.key.file_id().unwrap()).exists());
+    segments::write_received(&root.root, &empty, &provider::Batch::default(), None).unwrap();
+    assert!(!segments::base(&root.root).join(empty.key.file_id().unwrap()).exists());
 }
 
 // M1c: a closure passed to blocking() must not be called when the request was

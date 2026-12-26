@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,29 +19,6 @@ func readHTTPFixture() ExecuteRequest {
 	req := executeFixture("t8454", "interactive-market-data", map[string]any{"t8454InBlock": map[string]any{"shcode": "005930"}})
 	req.MaxPhysicalAttempts = 1
 	return req
-}
-
-func executeHTTP(t *testing.T, handler http.Handler, ctx context.Context, req ExecuteRequest) *httptest.ResponseRecorder {
-	t.Helper()
-	body, err := json.Marshal(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v2/execute", bytes.NewReader(body)).WithContext(ctx))
-	return response
-}
-
-func assertHTTPError(t *testing.T, response *httptest.ResponseRecorder, status int, code, reason string) {
-	t.Helper()
-	var payload struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || response.Code != status ||
-		payload.Code != code || !strings.Contains(payload.Message, reason) {
-		t.Fatalf("want %d %s (%s); got %d %s", status, code, reason, response.Code, response.Body)
-	}
 }
 
 func TestExecuteHTTPStalledLedger(t *testing.T) {
@@ -150,8 +128,8 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 				readCtx, cancel = context.WithCancel(ctx)
 				defer cancel()
 			case "refresh-deadline":
-				deadline := newManualDeadline(ctx)
-				readCtx, cancel = deadline, deadline.expire
+				deadline := testkit.NewManualDeadline(ctx)
+				readCtx, cancel = deadline, deadline.Expire
 			}
 			request := readHTTPFixture()
 			ended := make(chan *httptest.ResponseRecorder, 1)

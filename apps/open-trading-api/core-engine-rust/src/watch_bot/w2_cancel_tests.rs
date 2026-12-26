@@ -150,21 +150,9 @@ async fn w2_cancel_fail_closed_cases_never_reach_the_gateway() {
 }
 
 fn fill(status: &str) -> WatchBotFill {
-    WatchBotFill {
-        id: "f".into(),
-        timestamp: "2026-12-08T11:00:00-05:00".into(),
-        stock_code: "AAPL".into(),
-        side: "BUY".into(),
-        order_id: Some("0000000001".into()),
-        signal_key: Some("s".into()),
-        order_type: Some("limit".into()),
-        submitted_quantity: Some(10),
-        remaining_quantity: Some(10),
-        reconciliation_status: Some(status.into()),
-        order_session: Some("regular".into()),
-        venue: Some("NASD".into()),
-        ..Default::default()
-    }
+    let mut f = crate::watch_bot::test_fixtures::fill_at(status, "2026-12-08T11:00:00-05:00");
+    f.order_id = Some("0000000001".into());
+    f
 }
 
 fn cancellation(fill: &WatchBotFill) -> super::execution_policy::TimeoutCancellation {
@@ -193,9 +181,7 @@ fn history(fill: &WatchBotFill, filled: u64, cancelled: bool) -> super::GatewayO
     }
 }
 
-fn costs() -> super::cost_schedule::JobCostPolicy {
-    super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0)
-}
+use super::test_fixtures::costs;
 
 #[tokio::test]
 async fn w2_cancel_end_to_end_ack_then_broker_reconciliation() {

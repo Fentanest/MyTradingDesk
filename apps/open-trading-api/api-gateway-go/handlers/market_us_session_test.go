@@ -17,14 +17,6 @@ import (
 
 // 전부 **고정 시각 주입**이다. time.Now() 에 의존하는 테스트는 계절이 바뀌면
 // 조용히 다른 경로를 타서 회귀를 놓친다(이 파일이 고치는 버그가 정확히 그거였다).
-func atET(y int, m time.Month, d, h, min int) time.Time {
-	return time.Date(y, m, d, h, min, 0, 0, ussession.Location())
-}
-
-func atKST(y int, m time.Month, d, h, min int) time.Time {
-	return time.Date(y, m, d, h, min, 0, 0, time.FixedZone("KST", 9*3600))
-}
-
 // ★ 종전 구현의 확정 버그: weekday 는 ET, minutes 는 KST 로 기준이 섞여 있어서
 // 한국 월요일 주간거래(= ET 일요일 저녁)가 weekday==Sunday 에 걸려 통째로
 // 누락됐다. 30초마다 도는 레코더가 매주 월요일 오전을 통째로 빠뜨렸다는 뜻이다.
@@ -35,10 +27,10 @@ func TestOverseasTrendSessionCoversKoreanMondayDaytime(t *testing.T) {
 		code ussession.Code
 		date string
 	}{
-		{"한국 월요일 09:00 KST (= ET 일요일 20:00) 주간거래 개시", atKST(2026, 8, 10, 9, 0), ussession.Daytime, "2026-08-10"},
-		{"한국 월요일 10:00 KST (= ET 일요일 21:00)", atKST(2026, 8, 10, 10, 0), ussession.Daytime, "2026-08-10"},
-		{"한국 월요일 13:00 KST (= ET 월요일 00:00) — 자정을 넘겨도 같은 거래일", atKST(2026, 8, 10, 13, 0), ussession.Daytime, "2026-08-10"},
-		{"한국 월요일 17:00 KST (= ET 월요일 04:00) 프리마켓", atKST(2026, 8, 10, 17, 0), ussession.Premarket, "2026-08-10"},
+		{"한국 월요일 09:00 KST (= ET 일요일 20:00) 주간거래 개시", kstAt(2026, 8, 10, 9, 0), ussession.Daytime, "2026-08-10"},
+		{"한국 월요일 10:00 KST (= ET 일요일 21:00)", kstAt(2026, 8, 10, 10, 0), ussession.Daytime, "2026-08-10"},
+		{"한국 월요일 13:00 KST (= ET 월요일 00:00) — 자정을 넘겨도 같은 거래일", kstAt(2026, 8, 10, 13, 0), ussession.Daytime, "2026-08-10"},
+		{"한국 월요일 17:00 KST (= ET 월요일 04:00) 프리마켓", kstAt(2026, 8, 10, 17, 0), ussession.Premarket, "2026-08-10"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.why, func(t *testing.T) {

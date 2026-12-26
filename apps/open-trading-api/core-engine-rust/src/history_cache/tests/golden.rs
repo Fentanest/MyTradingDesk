@@ -1,37 +1,16 @@
 use super::*;
-use serde_json::{json, Value};
+use serde_json::json;
 
 const AS_OF: &str = "2026-12-01T15:00:00Z";
 
+use crate::test_support::{golden_path as golden_path_in, normalize_golden};
 fn golden_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/history_cache/tests/golden")
-        .join(format!("{name}.json"))
-}
-
-/// Only fields that still read the live wall clock are normalized, and only when
-/// they carry a value. A `null` stays `null` so null↔value changes are caught
-/// (`L7-K2-PLAN.md` §4-5-2).
-fn normalize(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                match key.as_str() {
-                    "observed_at" | "evaluated_at" if !child.is_null() => {
-                        *child = json!("<normalized>")
-                    }
-                    _ => normalize(child),
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(normalize),
-        _ => {}
-    }
+    golden_path_in("src/history_cache", name)
 }
 
 fn check(name: &str, body: &Response) {
     let mut body = serde_json::to_value(body).unwrap();
-    normalize(&mut body);
+    normalize_golden(&mut body);
     let actual = serde_json::to_string_pretty(&body).unwrap();
     let expected = std::fs::read_to_string(golden_path(name))
         .unwrap_or_else(|e| panic!("missing golden {name}: {e}"));
@@ -39,20 +18,18 @@ fn check(name: &str, body: &Response) {
 }
 
 fn request(market: &str, symbol: &str, timeframe: &str, session: &str) -> Request {
-    Request {
-        key: Key {
-            market: market.into(),
-            axis: if market == "kr" { "J" } else { "NAS" }.into(),
-            symbol: symbol.into(),
-            timeframe: timeframe.into(),
-            adjusted: market == "kr",
-            session: session.into(),
-        },
-        from: "2026-11-28".parse().unwrap(),
-        to: "2026-12-01".parse().unwrap(),
-        as_of: AS_OF.parse().unwrap(),
-        min_bars: 1,
-    }
+    super::common::request(
+        market,
+        if market == "kr" { "J" } else { "NAS" },
+        symbol,
+        timeframe,
+        market == "kr",
+        session,
+        "2026-11-28",
+        "2026-12-01",
+        AS_OF,
+        1,
+    )
 }
 
 fn bar(ts: i64, close: f64, current: bool) -> Bar {

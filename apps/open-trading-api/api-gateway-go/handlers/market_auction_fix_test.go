@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"testing"
 	"time"
 )
@@ -23,8 +24,8 @@ func TestN13R6FixGatewayRefreshesAtAuthorityBoundary(t *testing.T) {
 		venue, phase string
 		edge         time.Time
 	}{
-		{"krx", "opening_auction", auctionTestTime("09:30:00")},
-		{"unified", "closing_auction", auctionTestTime("15:20:00")},
+		{"krx", "opening_auction", testkit.KST(2026, time.September, 25, 9, 30, 0)},
+		{"unified", "closing_auction", testkit.KST(2026, time.September, 25, 15, 20, 0)},
 	} {
 		t.Run(tc.venue+tc.phase, func(t *testing.T) {
 			authority := &OrderAuthority{Calendar: auctionOverrideReader{}}
@@ -65,7 +66,14 @@ func TestAuctionDisplayUsesReceiptAgeAndKnownCalendar(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snap, session, _ := auctionGatewayFixture()
-			source, at := auctionTestTime(tc.source), auctionTestTime(tc.at)
+			parseClock := func(value string) time.Time {
+				parsed, err := time.Parse("15:04:05", value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return testkit.KST(2026, time.September, 25, parsed.Hour(), parsed.Minute(), parsed.Second())
+			}
+			source, at := parseClock(tc.source), parseClock(tc.at)
 			snap.Fields["source_time"], snap.Fields["recv_ts"] = source.Format(time.RFC3339), jsonNumber(source.UnixMilli())
 			session["calendar_state"], session["ts_kst"] = tc.calendar, at.Format(time.RFC3339)
 			out := resolveAuction("005930", "krx", true, snap, session, at)
@@ -81,7 +89,7 @@ func TestAuctionDisplayUsesReceiptAgeAndKnownCalendar(t *testing.T) {
 
 func TestAuctionOutsideWindowWithStaleAuthorityKeepsObservation(t *testing.T) {
 	snap, session, _ := auctionGatewayFixture()
-	source, at := auctionTestTime("08:59:58"), auctionTestTime("09:05:00")
+	source, at := testkit.KST(2026, time.September, 25, 8, 59, 58), testkit.KST(2026, time.September, 25, 9, 5, 0)
 	snap.Fields["source_time"], snap.Fields["recv_ts"] = source.Format(time.RFC3339), jsonNumber(source.UnixMilli())
 	session["ts_kst"] = at.Add(-16 * time.Second).Format(time.RFC3339)
 	out := resolveAuction("005930", "krx", true, snap, session, at)

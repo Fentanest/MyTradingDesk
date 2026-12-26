@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,20 +12,6 @@ import (
 
 // Same-size replacements preserve mtime deliberately: inode identity must also
 // invalidate a warm cache. All writes are confined to the fixture's temp root.
-func cal0ReplaceRuleFile(t *testing.T, path string, raw []byte, stamp time.Time) {
-	t.Helper()
-	next := path + ".next"
-	if err := os.WriteFile(next, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(next, stamp, stamp); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(next, path); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCAL0GoRuleCacheInvalidation(t *testing.T) {
 	for _, target := range []string{"projection", "raw"} {
 		for _, change := range []string{"replace", "mtime", "size", "missing"} {
@@ -63,7 +50,7 @@ func TestCAL0GoRuleCacheInvalidation(t *testing.T) {
 				damaged := bytes.Repeat([]byte("x"), len(raw))
 				switch change {
 				case "replace":
-					cal0ReplaceRuleFile(t, path, damaged, info.ModTime())
+					testkit.ReplaceFileContent(t, path, damaged, info.ModTime())
 				case "mtime":
 					if err = os.WriteFile(path, damaged, 0600); err != nil {
 						t.Fatal(err)
@@ -101,7 +88,7 @@ func TestCAL0GoRuleCacheInvalidation(t *testing.T) {
 						t.Fatalf("historical date: %+v %v", e, err)
 					}
 				}
-				cal0ReplaceRuleFile(t, path, raw, info.ModTime())
+				testkit.ReplaceFileContent(t, path, raw, info.ModTime())
 				good()
 				if s.ruleCache == generation {
 					t.Fatal("replacement did not create a new generation")

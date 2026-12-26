@@ -2,7 +2,7 @@
 //! 미확인·지연일 때 신규 매수 차단, 낡은 값 삭제, 보유 종목 보류 경고, 정상 청산 유지.
 //! 게이트웨이는 로컬 mock(실브로커 0건). 주문 POST 는 경로별로 센다.
 use super::super::*;
-use super::tests::{instant, root, RestoreEnvironment};
+use super::tests::{instant, root};
 use axum::{http::Method, Json, Router};
 use serde_json::{json, Value};
 use std::sync::{
@@ -34,13 +34,13 @@ async fn cycle(equity: Equity, held_first: bool, protective_sell: bool) -> Outco
 
 async fn cycle_with_result(equity: Equity, held_first: bool, protective_sell: bool, mutate: impl FnOnce(&mut Value)) -> Result<Outcome, (String, usize)> {
     let _consent = super::super::tests::MockLiveConsent::enable();
-    let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let _account = crate::test_support::EnvGuard::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let at = instant("2026-11-12T01:05:30Z");
     let test_temp = root();
     let root = test_temp.path().to_path_buf();
     let key = root.join("fixture-key");
     std::fs::write(&key, [b'k'; 64]).unwrap();
-    let _key = RestoreEnvironment::set("FILL_STREAM_SECRET_FILE", key);
+    let _key = crate::test_support::EnvGuard::set("FILL_STREAM_SECRET_FILE", key);
     let order_ack = crate::order_response::classify(
         "kiwoom", "", "kt10001", 200, br#"{"return_code":0,"ord_no":"7654321"}"#, true,
     );
@@ -449,13 +449,13 @@ const US_STALE_AT: &str = "2026-11-11T18:50:00Z";
 
 async fn us_cycle(equity: UsEquity) -> Outcome {
     let _consent = super::super::tests::MockLiveConsent::enable();
-    let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let _account = crate::test_support::EnvGuard::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let at = instant(US_NOW);
     let test_temp = root();
     let root = test_temp.path().to_path_buf();
     let key = root.join("fixture-key");
     std::fs::write(&key, [b'k'; 64]).unwrap();
-    let _key = RestoreEnvironment::set("FILL_STREAM_SECRET_FILE", key);
+    let _key = crate::test_support::EnvGuard::set("FILL_STREAM_SECRET_FILE", key);
     // 일봉 캐시: 월·화 확정 봉(종가 100). 수요일 진행 봉은 after_settlement 기준으로 쓰이지 않는다.
     let (mon, tue) = (instant("2026-11-09T00:00:00Z").timestamp(), instant("2026-11-10T00:00:00Z").timestamp());
     // 일봉 신호용 미국 달력: 최근 한 달 평일 전부(주말은 장이 없는 날이라 제외).

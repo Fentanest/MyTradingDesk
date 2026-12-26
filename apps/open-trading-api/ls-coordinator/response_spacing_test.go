@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"os"
 	"sync"
@@ -174,8 +175,8 @@ func TestCallerCanceledOnlyExcludesHealthAndRetainsReport(t *testing.T) {
 			var ctx context.Context = parent
 			endCall := func() { cancel() }
 			if kind == "deadline" {
-				deadline := newManualDeadline(parent)
-				ctx, endCall = deadline, deadline.expire
+				deadline := testkit.NewManualDeadline(parent)
+				ctx, endCall = deadline, deadline.Expire
 			}
 			egress, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/oauth2/token" {

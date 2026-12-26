@@ -6,6 +6,7 @@ package main
 // existing LS lifecycle, by axis, without touching the orderbook path.
 import (
 	"context"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"maps"
 	"sync"
 	"testing"
@@ -58,7 +59,7 @@ func auctionKISShard(t *testing.T) (*Shard, *recordingAuctionStore) {
 	s := NewKISShard(7, Config{AuctionIndication: true, FeedMode: "unified", KISWSURL: "ws://fixture.invalid"}, key,
 		newKISApprovals("http://fixture.invalid"), []Symbol{{Shcode: "005930", Market: "kospi"}}, nil, nil,
 		func() string { return "본장" })
-	w := auctionWindow{KrxOpeningAuction, auctionInstant("08:30:00"), auctionInstant("09:00:00")}
+	w := auctionWindow{Phase: KrxOpeningAuction, Start: testkit.KST(2026, time.September, 25, 8, 30, 0), End: testkit.KST(2026, time.September, 25, 9, 0, 0)}
 	s.domesticSession = func() SessionState {
 		return SessionState{CalendarState: "KnownOpen", MarketTradingDate: "20260925", KrxPhase: KrxOpeningAuction,
 			AuctionWindows: map[string][]auctionWindow{"krx": {w}, "unified": {w}}}
@@ -106,7 +107,7 @@ func decodeKISAuctionFrame(t *testing.T, s *Shard, tr string, columns []string, 
 // auction names, and publishing yields one activation with ANTC_CNQN (never
 // ANTC_VOL) as the expected volume.
 func TestKISAuctionPublishesExpectedExecutionForEveryAxis(t *testing.T) {
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	axes := []struct {
 		tr, venue string
 		columns   []string
@@ -163,7 +164,7 @@ func TestKISAuctionPublishesExpectedExecutionForEveryAxis(t *testing.T) {
 // regular-market frames do no extra writes.
 func TestKISAuctionSentinelAndImmediateRetire(t *testing.T) {
 	s, store := auctionKISShard(t)
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	frame := decodeKISAuctionFrame(t, s, kisKRXQuoteTR, kisKRXQuoteColumns, kisAuctionValues("B", "0", "0", ""))
 	sub := Sub{kisKRXQuoteTR, "005930"}
 	ctx := context.Background()
@@ -195,7 +196,7 @@ func TestKISAuctionOffLeavesOrderbookUntouched(t *testing.T) {
 		func() string { return "본장" })
 	store := &recordingAuctionStore{}
 	s.auction.store = store
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	frame := decodeKISAuctionFrame(t, s, kisKRXQuoteTR, kisKRXQuoteColumns, kisAuctionValues("B", "72400", "1500", ""))
 	snap := normalizeQuoteAt("005930", "kospi", frame.body, "unified", now)
 	if snap["ask_prices"] == "" || !validObservationPayload(frame.trCd, frame.body, snap) {
@@ -221,7 +222,7 @@ func TestKISAuctionDispatchesThroughHandleFrame(t *testing.T) {
 	// PublishOrderbook returns before touching Redis when authority is attached
 	// and no writer receipt exists; it must not affect the auction assertion.
 	s.bus = &RedisBus{authority: &WriterAuthority{}}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	for tr, columns := range map[string][]string{
 		kisKRXQuoteTR:      kisKRXQuoteColumns,
 		kisNXTQuoteTR:      kisNXTQuoteColumns,
@@ -249,7 +250,7 @@ func TestKISAuctionReleasedFrameDoesNotRevive(t *testing.T) {
 	s.bus = &RedisBus{authority: &WriterAuthority{}}
 	s.handoffs = &registrationHandoffs{claims: map[string]registrationClaim{}}
 	writers := &writerGeneration{receipts: map[Sub]WriterReceipt{}, active: map[string]bool{}}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	frame := decodeKISAuctionFrame(t, s, kisKRXQuoteTR, kisKRXQuoteColumns, kisAuctionValues("B", "72400", "1500", ""))
 	if err := s.handleFrame(context.Background(), 1, writers, frame.trCd, frame.header, frame.body, now); err != nil {
 		t.Fatalf("released frame must be dropped, not fail the socket: %v", err)
@@ -289,7 +290,7 @@ func TestKISAuctionReleaseAndConnectionEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, store := auctionKISShard(t)
-			now := auctionInstant("08:50:00")
+			now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 			frame := decodeKISAuctionFrame(t, s, kisKRXQuoteTR, kisKRXQuoteColumns, kisAuctionValues("B", "72400", "1500", ""))
 			sub := Sub{kisKRXQuoteTR, "005930"}
 			s.handleKISAuctionFrame(context.Background(), 1, frame.trCd, frame.header, frame.body, now)

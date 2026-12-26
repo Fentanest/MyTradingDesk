@@ -331,7 +331,6 @@ mod tests {
 
     use serde_json::json;
 
-    const DAY: i64 = 86_400;
     /// 2026-11-02 00:00 UTC (a Monday); bar `i` is the i-th calendar day.
     const FIRST: i64 = 1_793_577_600;
 
@@ -387,8 +386,8 @@ mod tests {
     fn lines_come_from_cached_bars_only_with_overlay_and_oscillator_split() {
         let dir = crate::test_temp::TestTempDir::new("series-ok");
         // 10 closed bars plus one dated after `now` (not closed yet: never plotted)
-        let mut bars = (0..10).map(|i| (FIRST + i * DAY, 100.0 + (i * i) as f64)).collect::<Vec<_>>();
-        bars.push((now().timestamp() + 5 * DAY, 500.0));
+        let mut bars = (0..10).map(|i| (FIRST + i * crate::test_support::time::DAY, 100.0 + (i * i) as f64)).collect::<Vec<_>>();
+        bars.push((now().timestamp() + 5 * crate::test_support::time::DAY, 500.0));
         seed_daily(dir.path(), &bars);
         // a state with no gateway/broker: any broker call would fail the evaluation, none is made
         let state = state_at(dir.path());
@@ -399,17 +398,17 @@ mod tests {
         let rsi = response.series.iter().find(|l| l.node_id == "rsi").expect("rsi line");
         assert_eq!((ma.placement, rsi.placement), ("overlay", "oscillator"));
         // sma(3) is first defined on the 3rd bar: warm-up bars are omitted, not 0
-        assert_eq!(ma.points.first().map(|p| p.time), Some(FIRST + 2 * DAY));
+        assert_eq!(ma.points.first().map(|p| p.time), Some(FIRST + 2 * crate::test_support::time::DAY));
         assert_eq!(ma.points.first().map(|p| p.value), Some((100.0 + 101.0 + 104.0) / 3.0));
         assert!(ma.points.iter().chain(&rsi.points).all(|p| p.value.is_finite()));
         // the not-yet-closed bar is not in any line
         assert!(ma.points.iter().all(|p| p.time < now().timestamp()));
-        assert_eq!(ma.points.last().map(|p| p.time), Some(FIRST + 9 * DAY));
+        assert_eq!(ma.points.last().map(|p| p.time), Some(FIRST + 9 * crate::test_support::time::DAY));
         // the limit keeps the newest bars
         let limited = build_response(&state, &graph_job("1d"), "005930", None, Some(4), now());
         let ma = limited.series.iter().find(|l| l.node_id == "ma").unwrap();
         assert_eq!(ma.points.len(), 4);
-        assert_eq!(ma.points.first().map(|p| p.time), Some(FIRST + 6 * DAY));
+        assert_eq!(ma.points.first().map(|p| p.time), Some(FIRST + 6 * crate::test_support::time::DAY));
     }
 
     #[test]
@@ -419,7 +418,7 @@ mod tests {
         let empty = build_response(&state, &graph_job("1d"), "005930", Some("D"), None, now());
         assert!(!empty.available && empty.series.is_empty());
         assert!(empty.reason.as_deref().is_some_and(|r| r.contains("봉")), "{:?}", empty.reason);
-        seed_daily(dir.path(), &[(FIRST, 100.0), (FIRST + DAY, 101.0)]);
+        seed_daily(dir.path(), &[(FIRST, 100.0), (FIRST + crate::test_support::time::DAY, 101.0)]);
         let other = build_response(&state, &graph_job("1d"), "005930", Some("5m"), None, now());
         assert!(!other.available);
         assert_eq!((other.timeframe.as_str(), other.evaluated_timeframe.as_str()), ("5m", "1d"));
@@ -440,7 +439,7 @@ mod tests {
         job.config.builder_state = None;
         job.config.strategy_id = "snap-sma".into();
         // without a snapshot the job reads the file
-        seed_daily(dir.path(), &(0..10).map(|i| (FIRST + i * DAY, 100.0 + i as f64)).collect::<Vec<_>>());
+        seed_daily(dir.path(), &(0..10).map(|i| (FIRST + i * crate::test_support::time::DAY, 100.0 + i as f64)).collect::<Vec<_>>());
         super::super::decision::capture_strategy_snapshot(&state, &mut job.config).unwrap();
         std::fs::remove_file(&path).unwrap();
         let pinned = build_response(&state, &job, "005930", None, None, now());
@@ -538,7 +537,7 @@ mod tests {
     fn chart_indicator_lines_with_investor_flow_renders_all_nine_outputs() {
         let candles: Vec<Candle> = (0..10)
             .map(|i| {
-                let ts = FIRST + i * DAY;
+                let ts = FIRST + i * crate::test_support::time::DAY;
                 let close = 100.0 + i as f64;
                 Candle::new(ts, close, close + 1.0, close - 1.0, close, 10.0)
             })
@@ -629,7 +628,7 @@ mod tests {
     #[test]
     fn live_watch_bot_chart_reads_investor_flow_cache_for_all_nine_outputs() {
         let dir = crate::test_temp::TestTempDir::new("series-flow");
-        let bars: Vec<(i64, f64)> = (0..10).map(|i| (FIRST + i * DAY, 100.0 + i as f64)).collect();
+        let bars: Vec<(i64, f64)> = (0..10).map(|i| (FIRST + i * crate::test_support::time::DAY, 100.0 + i as f64)).collect();
         seed_daily(dir.path(), &bars);
         let dates: Vec<String> = bars.iter().map(|(ts, _)| daily_date(*ts)).collect();
         seed_investor_flow_cache(dir.path(), &dates);

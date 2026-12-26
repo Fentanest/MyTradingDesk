@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -226,12 +227,12 @@ func TestN14AKISOAuthDeadlinePreventsBusinessSend(t *testing.T) {
 	// The caller deadline passes while the OAuth request is in flight: it is
 	// expired when the request arrives, not after a fixed 20ms that a loaded
 	// host can spend before the OAuth send even starts.
-	deadline := newManualDeadline(auth.WithKISOrigin(context.Background(), "calendar"))
+	deadline := testkit.NewManualDeadline(auth.WithKISOrigin(context.Background(), "calendar"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/tokenP" {
 			oauth.Add(1)
 			// MK-4 removes short token retries; cancel an actual in-flight OAuth request.
-			deadline.expire()
+			deadline.Expire()
 			select {
 			case <-r.Context().Done():
 			case <-time.After(100 * time.Millisecond):

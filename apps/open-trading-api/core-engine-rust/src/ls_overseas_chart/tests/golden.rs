@@ -5,41 +5,16 @@ const FIXED_NOW: &str = "2026-12-01T15:00:00Z";
 /// Frozen daily-chart wall clock: 2026-12-01 17:00 ET (after session).
 const FIXED_DAILY_NOW: &str = "2026-12-01T22:00:00Z";
 
-fn epoch(at: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .unwrap()
-        .timestamp()
-}
+use crate::test_support::time::epoch;
 
+use crate::test_support::{golden_path as golden_path_in, normalize_golden};
 fn golden_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/ls_overseas_chart/tests/golden")
-        .join(format!("{name}.json"))
-}
-
-/// Only fields that still read the live wall clock are normalized, and only when
-/// they carry a value. A `null` stays `null` so null↔value changes are caught
-/// (`L7-K2-PLAN.md` §4-5-2).
-fn normalize(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                match key.as_str() {
-                    "observed_at" | "evaluated_at" if !child.is_null() => {
-                        *child = json!("<normalized>")
-                    }
-                    _ => normalize(child),
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(normalize),
-        _ => {}
-    }
+    golden_path_in("src/ls_overseas_chart", name)
 }
 
 fn check(name: &str, body: Value) {
     let mut body = body;
-    normalize(&mut body);
+    normalize_golden(&mut body);
     let actual = serde_json::to_string_pretty(&body).unwrap();
     let expected = std::fs::read_to_string(golden_path(name))
         .unwrap_or_else(|e| panic!("missing golden {name}: {e}"));
@@ -414,20 +389,6 @@ fn daily_rows(period: &str) -> Vec<Value> {
         .collect()
 }
 
-fn daily_engine(root: &std::path::Path, url: &str) -> Arc<EngineState> {
-    Arc::new(EngineState {
-        candles: crate::candle::CandleStore::new(),
-        fundamentals: crate::fundamentals::FundamentalsStore::new(),
-        http: reqwest::Client::new(),
-        auth: None,
-        ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(url)),
-        data_root: root.to_string_lossy().into(),
-        gateway_internal_url: "http://127.0.0.1:1".into(),
-        context_service_url: "http://127.0.0.1:1".into(),
-        realtime_hub: crate::ws::RealtimeHub::new(),
-        watch_bot: crate::watch_bot::WatchBotManager::default(),
-    })
-}
 
 async fn daily_server(period: &'static str) -> (String, tokio::task::JoinHandle<()>) {
     let app = axum::Router::new().route(
@@ -458,7 +419,7 @@ async fn daily_wire_is_byte_identical() {
     for period in ["D", "W", "M", "Y"] {
         let (url, server) = daily_server(period).await;
         let test_temp = crate::test_temp::TestTempDir::new("l7-k2-golden-daily");
-        let state = daily_engine(test_temp.path(), &url);
+        let state = super::common::engine(test_temp.path(), &url);
         let now = epoch(FIXED_DAILY_NOW);
         let result = build_chart_at(
             now,

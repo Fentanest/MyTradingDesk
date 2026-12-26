@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,7 @@ import (
 
 func preparedFixture(t *testing.T, base string) (*PreparedBook, *Issuer, Submission, *fixtureClock) {
 	t.Helper()
-	clock := &fixtureClock{wall: fixtureTime(t, "2026-09-14T07:00:00Z")}
+	clock := &fixtureClock{wall: testkit.MustRFC3339(t, "2026-09-14T07:00:00Z")}
 	store, err := NewEvidenceStore(filepath.Join(t.TempDir(), "evidence"), clock)
 	if err != nil {
 		t.Fatal(err)
@@ -589,7 +590,7 @@ func TestN18RepairConsumeCannotMutateOwnedWire(t *testing.T) {
 }
 
 func TestOrderWindowIssuerDoesNotShareMutableWindow(t *testing.T) {
-	clock := &fixtureClock{wall: fixtureTime(t, "2026-09-14T07:00:00Z")}
+	clock := &fixtureClock{wall: testkit.MustRFC3339(t, "2026-09-14T07:00:00Z")}
 	issuer, _ := NewIssuer(fixturePolicy(t), clock)
 	command := fixtureCommand(t, issuer, "fixture-boot")
 	claim := ClaimFor(command)

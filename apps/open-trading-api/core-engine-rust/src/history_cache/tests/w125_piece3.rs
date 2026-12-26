@@ -35,18 +35,7 @@ fn daytime_request(symbol: &str, timeframe: &str, to: NaiveDate, as_of: i64, min
     request_for(key(symbol, timeframe, "all_with_daytime"), to, as_of, min_bars)
 }
 
-fn provider(base: &str, deadline: Option<tokio::time::Instant>) -> provider::BrokerProvider {
-    provider::BrokerProvider {
-        http: provider::PAGE_HTTP.clone(),
-        gateway: base.to_string(),
-        coordinator: Some(crate::ls_coordinator::Client::test_fixture(base.to_string())),
-        deadline,
-    }
-}
-
-fn thursday() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 10, 8).unwrap()
-}
+use super::common::{provider, thursday};
 
 /// Adjacent bars are one step apart, or the gap is the weekend closure (Friday 20:00 ET to
 /// Sunday 20:00 ET): the stored line has no hole inside the trading week.

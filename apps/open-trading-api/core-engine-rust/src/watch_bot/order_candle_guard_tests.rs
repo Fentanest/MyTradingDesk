@@ -4,9 +4,7 @@ use std::sync::{
     Arc,
 };
 
-pub(super) fn instant(value: &str) -> DateTime<Utc> {
-    value.parse().unwrap()
-}
+pub(super) use crate::test_support::time::instant;
 pub(super) async fn install_fixture_workspace(
     manager: &super::super::WatchBotManager,
     mut workspace: super::super::WatchBotWorkspaceFile,
@@ -277,22 +275,6 @@ pub(in crate::watch_bot) enum StopEvaluation {
     CrashProtected,
 }
 
-pub(super) struct RestoreEnvironment(&'static str, Option<std::ffi::OsString>);
-impl RestoreEnvironment {
-    pub(super) fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(name);
-        std::env::set_var(name, value);
-        Self(name, previous)
-    }
-}
-impl Drop for RestoreEnvironment {
-    fn drop(&mut self) {
-        match &self.1 {
-            Some(value) => std::env::set_var(self.0, value),
-            None => std::env::remove_var(self.0),
-        }
-    }
-}
 
 pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluation) {
     use super::super::model::broker_stop::Phase;
@@ -303,7 +285,7 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
 
     let _consent = tests::MockLiveConsent::enable();
     // MockLiveConsent owns the environment fixture lock.
-    let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let _account = crate::test_support::EnvGuard::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let partial_exit = matches!(case, StopEvaluation::Accepted | StopEvaluation::AcceptedReattachUnknown);
     let reattach_unknown = case == StopEvaluation::AcceptedReattachUnknown;
     let fresh = case != StopEvaluation::Stale;
@@ -315,7 +297,7 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     let root = test_temp.path().to_path_buf();
     let key = root.join("fixture-key");
     std::fs::write(&key, [b'k'; 64]).unwrap();
-    let _key = RestoreEnvironment::set("FILL_STREAM_SECRET_FILE", key);
+    let _key = crate::test_support::EnvGuard::set("FILL_STREAM_SECRET_FILE", key);
 
     let cancel_ack =
         crate::order_response::classify("kiwoom", "", "kt10003", 200, br#"{"return_code":0,"ord_no":"1234567"}"#, true);
@@ -1080,7 +1062,7 @@ async fn watch_bot_evaluation_uses_closed_and_forming_rows_and_the_quote_receipt
     use std::sync::atomic::Ordering;
 
     let _consent = tests::MockLiveConsent::enable();
-    let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let _account = crate::test_support::EnvGuard::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let test_temp = root();
     let root = test_temp.path().to_path_buf();
     let at = instant("2026-11-12T01:05:30Z");

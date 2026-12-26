@@ -146,7 +146,7 @@ func uoDo(t *testing.T, app *fiber.App, method, path, provider string, body any)
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	raw := []byte(mustReadBody(t, resp.Body))
+	raw := []byte(readBody(t, resp.Body))
 	var parsed map[string]any
 	_ = json.Unmarshal(raw, &parsed)
 	return resp.StatusCode, parsed, raw

@@ -319,9 +319,7 @@ mod tests {
         serde_json::from_str(include_str!("../../../contracts/order-reconcile-v1.json")).unwrap()
     }
 
-    fn costs() -> super::super::cost_schedule::JobCostPolicy {
-        super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0)
-    }
+    use crate::watch_bot::test_fixtures::costs;
 
     fn owned_fill() -> WatchBotFill {
         WatchBotFill {

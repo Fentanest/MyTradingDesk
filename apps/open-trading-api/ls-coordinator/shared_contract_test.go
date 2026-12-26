@@ -496,26 +496,26 @@ func TestSharedContractExecuteHTTPStatusMapping(t *testing.T) {
 	t.Run("invalid", func(t *testing.T) {
 		egress := sharedContractEgress(t, func(http.ResponseWriter, *http.Request) {})
 		request := sharedContractRequest("unknown", "interactive-market-data", "api-gateway", readBody)
-		response := sharedContractExecuteHTTP(t, coordinatorHandler(egress.coordinator, egress), context.Background(), request)
-		sharedContractAssertHTTP(t, response, statuses["invalid_request"], "validation_error", "no transport allowlist entry")
+		response := executeHTTP(t, coordinatorHandler(egress.coordinator, egress), context.Background(), request)
+		assertHTTPError(t, response, statuses["invalid_request"], "validation_error", "no transport allowlist entry")
 	})
 
 	t.Run("canceled", func(t *testing.T) {
 		egress := sharedContractEgress(t, func(http.ResponseWriter, *http.Request) {})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		response := sharedContractExecuteHTTP(t, coordinatorHandler(egress.coordinator, egress), ctx,
+		response := executeHTTP(t, coordinatorHandler(egress.coordinator, egress), ctx,
 			sharedContractRequest("t8454", "interactive-market-data", "api-gateway", readBody))
-		sharedContractAssertHTTP(t, response, statuses["unavailable_or_canceled"], "service_unavailable", "context canceled")
+		assertHTTPError(t, response, statuses["unavailable_or_canceled"], "service_unavailable", "context canceled")
 	})
 
 	t.Run("deadline", func(t *testing.T) {
 		egress := sharedContractEgress(t, func(http.ResponseWriter, *http.Request) {})
 		deadline, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
-		response := sharedContractExecuteHTTP(t, coordinatorHandler(egress.coordinator, egress), deadline,
+		response := executeHTTP(t, coordinatorHandler(egress.coordinator, egress), deadline,
 			sharedContractRequest("t8454", "interactive-market-data", "api-gateway", readBody))
-		sharedContractAssertHTTP(t, response, statuses["deadline_exceeded"], "upstream_timeout", "context deadline exceeded")
+		assertHTTPError(t, response, statuses["deadline_exceeded"], "upstream_timeout", "context deadline exceeded")
 	})
 
 	t.Run("internal-fallback", func(t *testing.T) {
@@ -535,7 +535,7 @@ func TestSharedContractExecuteHTTPStatusMapping(t *testing.T) {
 		handler := coordinatorHandler(egress.coordinator, egress)
 		request := sharedContractRequest("t8454", "interactive-market-data", "api-gateway", readBody)
 		first := make(chan *httptest.ResponseRecorder, 1)
-		go func() { first <- sharedContractExecuteHTTP(t, handler, context.Background(), request) }()
+		go func() { first <- executeHTTP(t, handler, context.Background(), request) }()
 		select {
 		case <-entered:
 		case <-time.After(testWaitLimit(t)):
@@ -544,8 +544,8 @@ func TestSharedContractExecuteHTTPStatusMapping(t *testing.T) {
 		// The unclassified fallback branch of coordinatorHandler maps an error
 		// that is neither validation, unavailability nor ctx cancellation to 500.
 		fault := sharedContractFaultContext{Context: context.Background(), err: errors.New("shared contract internal fault")}
-		response := sharedContractExecuteHTTP(t, handler, fault, request)
-		sharedContractAssertHTTP(t, response, statuses["internal_error"], "internal_error", "shared contract internal fault")
+		response := executeHTTP(t, handler, fault, request)
+		assertHTTPError(t, response, statuses["internal_error"], "internal_error", "shared contract internal fault")
 		close(release)
 		select {
 		case completed := <-first:
@@ -718,29 +718,6 @@ func sharedContractEgress(t *testing.T, handler http.HandlerFunc) *Egress {
 	// allowlisted owner (egress_test.go) instead of adding env literals here.
 	egress, _ := testEgress(t, handler)
 	return egress
-}
-
-func sharedContractExecuteHTTP(t *testing.T, handler http.Handler, ctx context.Context, request ExecuteRequest) *httptest.ResponseRecorder {
-	t.Helper()
-	body, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v2/execute", strings.NewReader(string(body))).WithContext(ctx))
-	return response
-}
-
-func sharedContractAssertHTTP(t *testing.T, response *httptest.ResponseRecorder, status int, code, reason string) {
-	t.Helper()
-	var payload struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || response.Code != status ||
-		payload.Code != code || !strings.Contains(payload.Message, reason) {
-		t.Fatalf("want %d %s (%s); got %d %s", status, code, reason, response.Code, response.Body)
-	}
 }
 
 type sharedContractFaultContext struct {

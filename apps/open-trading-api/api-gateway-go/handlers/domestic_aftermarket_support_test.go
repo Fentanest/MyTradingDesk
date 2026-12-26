@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,7 +92,7 @@ func TestN18A1FOrderCapabilityCarriesSupportInRevisionWithoutChangingEligibility
 	if got, want := capability.CapabilityRevision, orderContentHash(withSupport); got != want {
 		t.Fatalf("capability revision=%s want %s", got, want)
 	}
-	if stringMustJSON(t, capability.AftermarketSupport) == "null" ||
+	if testkit.MustJSONString(t, capability.AftermarketSupport) == "null" ||
 		len(capability.AllowedVenues) != len(allowed) || capability.BlockReason != blockReason {
 		t.Fatalf("support changed eligibility: %+v", capability)
 	}
@@ -175,13 +175,4 @@ func TestWTS104AftermarketSupportTimeAxis(t *testing.T) {
 			}
 		})
 	}
-}
-
-func stringMustJSON(t *testing.T, value any) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
 }

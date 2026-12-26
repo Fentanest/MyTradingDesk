@@ -2,6 +2,7 @@ package orderguard
 
 import (
 	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"os"
 	"path/filepath"
 	"sync"
@@ -32,14 +33,6 @@ func fixturePolicy(t *testing.T) Policy {
 	}
 	return p
 }
-func fixtureTime(t *testing.T, value string) time.Time {
-	t.Helper()
-	v, e := time.Parse(time.RFC3339, value)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return v
-}
 func TestN18PolicyBoundaryAndFailure(t *testing.T) {
 	p := fixturePolicy(t)
 	raw, err := os.ReadFile("../contracts/fixtures/n18-boundaries.json")
@@ -56,7 +49,7 @@ func TestN18PolicyBoundaryAndFailure(t *testing.T) {
 		t.Fatal("shared boundary fixture", err)
 	}
 	for _, row := range fixture.Cases {
-		now := fixtureTime(t, row.UTC)
+		now := testkit.MustRFC3339(t, row.UTC)
 		for _, op := range []Operation{New, Increase, Revise, Protect, Reserve} {
 			if got := p.Check(now, Domestic, op) != nil; got != row.Blocked {
 				t.Fatalf("%s %s blocked=%v want=%v", row.UTC, op, got, row.Blocked)
@@ -75,7 +68,7 @@ func TestN18PolicyBoundaryAndFailure(t *testing.T) {
 		}
 	}
 	for _, value := range []string{"2026-09-13T23:59:59+09:00", "2026-09-14T00:00:00+09:00"} {
-		if p.Check(fixtureTime(t, value), Domestic, New) != nil {
+		if p.Check(testkit.MustRFC3339(t, value), Domestic, New) != nil {
 			t.Fatal("midnight is outside evening")
 		}
 	}
@@ -120,7 +113,7 @@ func fixtureCommand(t *testing.T, i *Issuer, boot string) Command {
 	return c
 }
 func TestN18IssuerSingleConsumeTamperClockAndRestart(t *testing.T) {
-	clock := &fixtureClock{wall: fixtureTime(t, "2026-09-14T07:00:00Z")}
+	clock := &fixtureClock{wall: testkit.MustRFC3339(t, "2026-09-14T07:00:00Z")}
 	i, _ := NewIssuer(fixturePolicy(t), clock)
 	c := fixtureCommand(t, i, "egress-boot")
 	q := ClaimFor(c)
@@ -171,7 +164,7 @@ func TestN18IssuerSingleConsumeTamperClockAndRestart(t *testing.T) {
 	t.Log("16 concurrent consumers: exactly one; 11 bound fields rejected; monotonic expiry and restart closed")
 }
 func TestN18EvidenceDurableMarkerFailureAndRestart(t *testing.T) {
-	clock := &fixtureClock{wall: fixtureTime(t, "2026-09-14T07:00:00Z")}
+	clock := &fixtureClock{wall: testkit.MustRFC3339(t, "2026-09-14T07:00:00Z")}
 	root := filepath.Join(t.TempDir(), "evidence")
 	s, e := NewEvidenceStore(root, clock)
 	if e != nil {

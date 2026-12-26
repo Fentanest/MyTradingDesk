@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"github.com/gorilla/websocket"
 	"io"
 	"net"
@@ -21,15 +22,8 @@ import (
 	"time"
 )
 
-func auctionInstant(s string) time.Time {
-	t, err := time.Parse(time.RFC3339, "2026-09-25T"+s+"+09:00")
-	if err != nil {
-		panic(err)
-	}
-	return t
-}
 func auctionTestShard() (*Shard, *SessionState) {
-	w := auctionWindow{KrxOpeningAuction, auctionInstant("08:30:00"), auctionInstant("09:00:00")}
+	w := auctionWindow{Phase: KrxOpeningAuction, Start: testkit.KST(2026, time.September, 25, 8, 30, 0), End: testkit.KST(2026, time.September, 25, 9, 0, 0)}
 	state := &SessionState{CalendarState: "KnownOpen", MarketTradingDate: "20260925", KrxPhase: KrxOpeningAuction, AuctionWindows: map[string][]auctionWindow{"krx": {w}, "unified": {w}}, NextBoundary: map[string]time.Time{"krx": w.End, "unified": w.End}}
 	s := NewShard(7, Config{AuctionIndication: true, Subscribe: []string{"trade"}, FeedMode: "unified"}, "", []Symbol{{Shcode: "005930", Market: "kospi"}, {Shcode: "000660", Market: "kospi"}}, nil, nil, false)
 	s.domesticSession = func() SessionState { return *state }
@@ -54,10 +48,10 @@ func TestN13U10SelectionBudgetAndBotOwnership(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		sym := Symbol{Shcode: fmt.Sprintf("%06d", i), Market: "kospi"}
 		s.AddSymbols([]Symbol{sym})
-		demand["kr:"+sym.Shcode+"|krx"] = auctionInstant("08:50:00").Add(time.Duration(i) * time.Second)
+		demand["kr:"+sym.Shcode+"|krx"] = testkit.KST(2026, time.September, 25, 8, 50, 0).Add(time.Duration(i) * time.Second)
 	}
-	demand["kr:005930|unified"] = auctionInstant("08:59:00")
-	demand["kr:005930|nxt"] = auctionInstant("08:59:01")
+	demand["kr:005930|unified"] = testkit.KST(2026, time.September, 25, 8, 59, 0)
+	demand["kr:005930|nxt"] = testkit.KST(2026, time.September, 25, 8, 59, 1)
 	s.setAuctionDemand(demand)
 	if len(s.auctionSubscriptions()) != 5 || s.auctionSubscriptions()[0].TrCd != "UYS" {
 		t.Fatal(s.auctionSubscriptions())
@@ -99,7 +93,7 @@ func TestN13U10KeylessACKNeverClaimsSymbolAndNoFrame(t *testing.T) {
 	s, _ := auctionTestShard()
 	a, b := Sub{"YS3", "005930"}, Sub{"YS3", "000660"}
 	ctx := context.Background()
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	beginTestAuction(t, s, a, 1, now)
 	beginTestAuction(t, s, b, 1, now)
 	s.auctionACK(ctx, 1, "YS3", registerOK, now)
@@ -146,7 +140,7 @@ func TestN13U10FourOrderingCounterexamples(t *testing.T) {
 	ctx := context.Background()
 	s, _ := auctionTestShard()
 	a, b := Sub{"YS3", "005930"}, Sub{"YS3", "000660"}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	beginTestAuction(t, s, a, 1, now)
 	s.retireAuction(ctx, a, "selection_changed")
 	beginTestAuction(t, s, b, 1, now.Add(time.Second))
@@ -182,7 +176,7 @@ func TestN13U10TimeAndValueBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := auctionTestShard()
 			sub := Sub{"YS3", "005930"}
-			now := auctionInstant("08:50:00")
+			now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 			beginTestAuction(t, s, sub, 1, now)
 			if !testAuctionFrame(s, sub, 1, "085000", now) {
 				t.Fatal("setup")
@@ -198,7 +192,7 @@ func TestN13U10TimeAndValueBoundaries(t *testing.T) {
 	for _, qty := range []string{"", "-1", "NaN", "bad"} {
 		s, _ := auctionTestShard()
 		sub := Sub{"YS3", "005930"}
-		now := auctionInstant("08:50:00")
+		now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 		beginTestAuction(t, s, sub, 1, now)
 		body := auctionTestBody("005930", "085000")
 		body["yevolume"] = qty
@@ -209,7 +203,7 @@ func TestN13U10TimeAndValueBoundaries(t *testing.T) {
 	}
 	s, _ := auctionTestShard()
 	sub := Sub{"YS3", "005930"}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	beginTestAuction(t, s, sub, 1, now)
 	body := auctionTestBody("005930", "085000")
 	body["yeprice"] = "0"
@@ -249,7 +243,7 @@ func TestN13U10OfficialAndSyntheticFixtures(t *testing.T) {
 				t.Fatal(sub)
 			}
 			s, state := auctionTestShard()
-			now, err := auctionSourceTime(toStr(fixture.Frame.Body["hotime"]), auctionInstant("08:50:00"))
+			now, err := auctionSourceTime(toStr(fixture.Frame.Body["hotime"]), testkit.KST(2026, time.September, 25, 8, 50, 0))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,7 +251,7 @@ func TestN13U10OfficialAndSyntheticFixtures(t *testing.T) {
 			// infer a schedule from it: only an explicit override admits this fixture.
 			if tr == "UYS" {
 				state.KrxPhase = KrxClosingAuction
-				state.AuctionWindows["unified"] = []auctionWindow{{KrxClosingAuction, auctionInstant("15:20:00"), auctionInstant("15:31:00")}}
+				state.AuctionWindows["unified"] = []auctionWindow{{Phase: KrxClosingAuction, Start: testkit.KST(2026, time.September, 25, 15, 20, 0), End: testkit.KST(2026, time.September, 25, 15, 31, 0)}}
 			}
 			beginTestAuction(t, s, sub, 1, now)
 			if !s.auctionFrame(context.Background(), 1, tr, fixture.Frame.Header, fixture.Frame.Body, now) {
@@ -294,7 +288,7 @@ func TestN13U10OverrideProjectionSurvivesFeedSessionPublication(t *testing.T) {
 	client := &http.Client{Transport: auctionRoundTripper(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
 	})}
-	state := readOrderSession(context.Background(), client, "http://fixture.invalid/order-session", auctionInstant("09:45:00"), kstZone)
+	state := readOrderSession(context.Background(), client, "http://fixture.invalid/order-session", testkit.KST(2026, time.September, 25, 9, 45, 0), kstZone)
 	raw, _ := json.Marshal(state)
 	var published SessionState
 	_ = json.Unmarshal(raw, &published)
@@ -304,19 +298,19 @@ func TestN13U10OverrideProjectionSurvivesFeedSessionPublication(t *testing.T) {
 	s, _ := auctionTestShard()
 	s.domesticSession = func() SessionState { return published }
 	sub := Sub{"YS3", "005930"}
-	beginTestAuction(t, s, sub, 1, auctionInstant("09:44:59"))
-	if !testAuctionFrame(s, sub, 1, "094500", auctionInstant("09:45:00")) {
+	beginTestAuction(t, s, sub, 1, testkit.KST(2026, time.September, 25, 9, 44, 59))
+	if !testAuctionFrame(s, sub, 1, "094500", testkit.KST(2026, time.September, 25, 9, 45, 0)) {
 		t.Fatal("override lost")
 	}
-	if testAuctionFrame(s, sub, 1, "085000", auctionInstant("09:45:00")) {
+	if testAuctionFrame(s, sub, 1, "085000", testkit.KST(2026, time.September, 25, 9, 45, 0)) {
 		t.Fatal("old phase frame")
 	}
-	s.maintainAuctions(context.Background(), auctionInstant("10:00:00"))
+	s.maintainAuctions(context.Background(), testkit.KST(2026, time.September, 25, 10, 0, 0))
 	if s.auction.active[sub].Fields["expected_price"] != "70000" {
 		t.Fatal("calendar edge hid observation")
 	}
 	published.CalendarState = "Unknown"
-	s.maintainAuctions(context.Background(), auctionInstant("10:00:01"))
+	s.maintainAuctions(context.Background(), testkit.KST(2026, time.September, 25, 10, 0, 1))
 	if s.auction.active[sub].Fields["expected_price"] != "70000" {
 		t.Fatal("unknown calendar hid observation")
 	}
@@ -466,7 +460,7 @@ func TestN13U10WriterSerialReleaseAndNoACKResend(t *testing.T) {
 func TestN13U10AmbiguousReactivationStaysUnconfirmedUntilReconnect(t *testing.T) {
 	s, _ := auctionTestShard()
 	sub := Sub{"YS3", "005930"}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	beginTestAuction(t, s, sub, 1, now)
 	s.retireAuction(context.Background(), sub, "selection_changed")
 	beginTestAuction(t, s, sub, 1, now.Add(time.Second))
@@ -519,7 +513,7 @@ func TestAuctionReceivedValuesSurviveMissingAndClosedCalendar(t *testing.T) {
 		t.Run(calendar, func(t *testing.T) {
 			s, state := auctionTestShard()
 			*state = SessionState{CalendarState: calendar}
-			now := auctionInstant("08:50:00")
+			now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 			sub := Sub{"YS3", "005930"}
 			beginTestAuction(t, s, sub, 1, now)
 			if !testAuctionFrame(s, sub, 1, "085000", now) {

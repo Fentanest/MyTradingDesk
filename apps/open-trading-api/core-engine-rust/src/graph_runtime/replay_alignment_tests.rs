@@ -1,18 +1,14 @@
 //! SW-P25-F2: settlement visibility across the preview's operand paths.
 use super::*;
 use crate::graph_runtime::model::{build_plan_from_strategy, RuntimeSeriesRef};
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate};
 use std::collections::{BTreeMap, HashMap};
 
-fn ts(s: &str) -> i64 {
-    s.parse::<DateTime<Utc>>().unwrap().timestamp()
-}
+use crate::test_support::time::epoch as ts;
 fn bar(at: i64, price: f64) -> Candle {
     Candle::new(at, price, price, price, price, 1000.)
 }
-fn day(s: &str) -> i64 {
-    ts(&format!("{s}T00:00:00Z"))
-}
+use crate::test_support::time::day_ts as day;
 fn fixture(tag: &str) -> crate::test_temp::TestTempDir {
     let test_temp = crate::test_temp::TestTempDir::new(&format!("sw-p25-f2-{tag}"));
     let root = test_temp.path().to_path_buf();

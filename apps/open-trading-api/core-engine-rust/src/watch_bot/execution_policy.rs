@@ -733,21 +733,7 @@ mod tests {
     }
 
     fn us_fill(status: &str) -> super::super::WatchBotFill {
-        super::super::WatchBotFill {
-            id: "f".into(),
-            timestamp: "1970-01-01T00:00:00+00:00".into(),
-            stock_code: "AAPL".into(),
-            side: "BUY".into(),
-            order_id: Some("o".into()),
-            signal_key: Some("s".into()),
-            order_type: Some("limit".into()),
-            submitted_quantity: Some(10),
-            remaining_quantity: Some(10),
-            reconciliation_status: Some(status.into()),
-            order_session: Some("regular".into()),
-            venue: Some("NASD".into()),
-            ..Default::default()
-        }
+        crate::watch_bot::test_fixtures::fill_at(status, "1970-01-01T00:00:00+00:00")
     }
 
     fn us_replace_policy(max: Option<u32>) -> WatchBotExecutionPolicy {

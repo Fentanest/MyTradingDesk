@@ -376,9 +376,7 @@ fn kr_period_request(tf: &str, from: &str, to: &str, as_of: &str) -> Request {
         as_of: as_of.parse().unwrap(), min_bars: 1,
     }
 }
-fn day_ts(d: &str) -> i64 {
-    format!("{d}T00:00:00Z").parse::<DateTime<Utc>>().unwrap().timestamp()
-}
+use crate::test_support::time::day_ts;
 fn at(s: &str) -> DateTime<Utc> { s.parse().unwrap() }
 fn kr_batch(rows: &[(&str, &str, f64)]) -> Batch {
     let mut batch = Batch::default();

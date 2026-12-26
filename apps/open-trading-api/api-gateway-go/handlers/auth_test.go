@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +27,7 @@ func TestRegisterAuthLoginReturnsStructuredConfigMissingError(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, body)
 	}
@@ -55,7 +54,7 @@ func TestRegisterAuthLoginReturnsStructuredMissingCredentialsError(t *testing.T)
 	}
 	defer resp.Body.Close()
 
-	body := mustReadBody(t, resp.Body)
+	body := readBody(t, resp.Body)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d body=%s", resp.StatusCode, body)
 	}
@@ -86,15 +85,6 @@ func TestRegisterAuthLoginWritesAuditEvent(t *testing.T) {
 	assertBodyContains(t, body, `"category":"auth"`)
 	assertBodyContains(t, body, `"operation":"login"`)
 	assertBodyContains(t, body, `"outcome":"error"`)
-}
-
-func mustReadBody(t *testing.T, body io.Reader) string {
-	t.Helper()
-	raw, err := io.ReadAll(body)
-	if err != nil {
-		t.Fatalf("read body failed: %v", err)
-	}
-	return string(raw)
 }
 
 func assertBodyContains(t *testing.T, body string, needle string) {

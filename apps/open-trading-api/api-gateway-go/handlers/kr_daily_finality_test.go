@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"net/http"
 	"net/http/httptest"
@@ -266,7 +267,7 @@ func TestClosedKRDailyFinalityReturnsPendingThenReportsDetachedOutcome(t *testin
 			var failing atomic.Bool
 			failing.Store(fail)
 			entered, release := make(chan struct{}), make(chan struct{})
-			ctx := newManualDeadline(context.Background())
+			ctx := testkit.NewManualDeadline(context.Background())
 			var unblock sync.Once
 			openGate := func() { unblock.Do(func() { close(release) }) }
 			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +285,7 @@ func TestClosedKRDailyFinalityReturnsPendingThenReportsDetachedOutcome(t *testin
 					if len(in.Retained) == 0 {
 						if calls.Add(1) == 1 {
 							close(entered)
-							ctx.expire()
+							ctx.Expire()
 							<-release
 						}
 						if failing.Load() {
@@ -309,7 +310,7 @@ func TestClosedKRDailyFinalityReturnsPendingThenReportsDetachedOutcome(t *testin
 					t.Fatalf("price=%v source=%s reason=%s failed=%t, want %.0f/%s/%s/%t", got.Price, got.Source, got.DailyCloseReason, got.QueryFailed, want, source, reason, failed)
 				}
 			}
-			// Wait strictly on ctx.expire() (fired after Core receives the detached
+			// Wait strictly on ctx.Expire() (fired after Core receives the detached
 			// collection) so host speed never races the 50ms display wait budget.
 			dailyFinalityWait = chartCoreTimeout
 			check(ctx, now, 100, "daily_observation", dailyFinalityPending, false)

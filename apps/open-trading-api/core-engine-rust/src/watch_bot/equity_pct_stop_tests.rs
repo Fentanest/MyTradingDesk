@@ -221,19 +221,7 @@ fn us_live_account_equity_from_gateway_output2_fires_stop_on_same_bar_as_bt() {
     assert_eq!(wts_first_sell(now.to_rfc3339(), "partial"), None);
 }
 
-fn direct_stop_doc(percent: Option<f64>, basis: Option<&str>) -> crate::parser::KisStrategy {
-    let doc = json!({
-        "metadata": {"name": "t127x130"},
-        "strategy": {"id": "t127x130", "indicators": [],
-            "entry": {"logic": "AND", "conditions": [{"indicator": "close", "operator": "greater_than", "value": 0}]}},
-        "risk": {"stop_loss": {"enabled": true, "percent": 2.0, "basis": "equity_pct"}}
-    });
-    let mut strategy = crate::parser::parse_yaml_str(&serde_yaml::to_string(&doc).unwrap()).unwrap();
-    let stop = strategy.risk.as_mut().unwrap().stop_loss.as_mut().unwrap();
-    stop.percent = percent;
-    stop.basis = basis.map(str::to_string);
-    strategy
-}
+use super::test_fixtures::direct_stop_doc;
 
 /// #127×#130: 파서를 거치지 않은 구조체의 percent 누락·basis 오타가 조용히 게이트를 풀지 않는다.
 #[test]

@@ -7,6 +7,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,15 +22,6 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
-
-func hotfixAAt(t *testing.T, instant string) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339, instant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at
-}
 
 func hotfixAOrderServer(t *testing.T, orderReply string) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
@@ -75,7 +67,7 @@ func hotfixATossDeps(t *testing.T, at time.Time, url string) *Deps {
 // mock 브로커 송신 0건이어야 한다.
 func TestOrderSafetyHotfixARejectsUnknownOrderTypes(t *testing.T) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
-	at := hotfixAAt(t, "2026-09-14T10:00:00+09:00")
+	at := testkit.MustRFC3339(t, "2026-09-14T10:00:00+09:00")
 	server, orders := hotfixAOrderServer(t, `{"return_code":0,"ord_no":"1","result":{"orderId":"1"}}`)
 	kiwoomDeps := &Deps{
 		Kiwoom:         kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL}),
@@ -107,7 +99,7 @@ func TestOrderSafetyHotfixARejectsUnknownOrderTypes(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer resp.Body.Close()
-				body := mustReadBody(t, resp.Body)
+				body := readBody(t, resp.Body)
 				if resp.StatusCode != fiber.StatusBadRequest || !strings.Contains(body, "invalid_order_type") {
 					t.Fatalf("%s order_type=%q: HTTP %d body=%s", provider, orderType, resp.StatusCode, body)
 				}
@@ -122,7 +114,7 @@ func TestOrderSafetyHotfixARejectsUnknownOrderTypes(t *testing.T) {
 // A1 정규화: 앞뒤 공백이 있는 알려진 유형(" MARKET ")은 거부하지 않는다.
 // (키움은 달력이 없어 라우팅에서 막히지만 invalid_order_type은 아니다.)
 func TestOrderSafetyHotfixANormalizesKnownOrderType(t *testing.T) {
-	at := hotfixAAt(t, "2026-09-14T10:00:00+09:00")
+	at := testkit.MustRFC3339(t, "2026-09-14T10:00:00+09:00")
 	server, orders := hotfixAOrderServer(t, `{"return_code":0,"ord_no":"1"}`)
 	d := &Deps{
 		Kiwoom:         kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL}),
@@ -142,7 +134,7 @@ func TestOrderSafetyHotfixANormalizesKnownOrderType(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body := mustReadBody(t, resp.Body)
+		body := readBody(t, resp.Body)
 		resp.Body.Close()
 		if strings.Contains(body, "invalid_order_type") {
 			t.Fatalf("known order type %q rejected as invalid: %s", orderType, body)
@@ -157,12 +149,12 @@ func TestOrderSafetyHotfixANormalizesKnownOrderType(t *testing.T) {
 // 15:30:00에 끝나야 하며 15:30:01에는 같은 창이 통과하면 안 된다.
 func TestOrderSafetyHotfixASORWindowsDoNotCrossMerge(t *testing.T) {
 	authority := &OrderAuthority{Calendar: n6Calendar{}}
-	last := hotfixAAt(t, "2026-09-14T15:29:59+09:00")
+	last := testkit.MustRFC3339(t, "2026-09-14T15:29:59+09:00")
 	window, err := authority.executionWindow("toss", "kr", "SOR", "LIMIT", orderguard.New, last)
 	if err != nil {
 		t.Fatalf("15:29:59 SOR: %v", err)
 	}
-	want := hotfixAAt(t, "2026-09-14T15:30:00+09:00")
+	want := testkit.MustRFC3339(t, "2026-09-14T15:30:00+09:00")
 	if window.EndUTC != want.Unix() {
 		t.Fatalf("SOR merged across axes: end=%s want=%s",
 			time.Unix(window.EndUTC, 0).In(kstZone), want)
@@ -171,16 +163,16 @@ func TestOrderSafetyHotfixASORWindowsDoNotCrossMerge(t *testing.T) {
 		t.Fatal("15:30:01 admitted by the 15:29:59 window")
 	}
 	// 동시 개장 구간은 보수적 교집합으로 좁힌다(기존 허용을 넓히지 않음).
-	open := hotfixAAt(t, "2026-09-14T10:00:00+09:00")
+	open := testkit.MustRFC3339(t, "2026-09-14T10:00:00+09:00")
 	window, err = authority.executionWindow("toss", "kr", "SOR", "LIMIT", orderguard.New, open)
 	if err != nil {
 		t.Fatalf("10:00 SOR: %v", err)
 	}
-	if end := hotfixAAt(t, "2026-09-14T15:20:00+09:00"); window.EndUTC != end.Unix() {
+	if end := testkit.MustRFC3339(t, "2026-09-14T15:20:00+09:00"); window.EndUTC != end.Unix() {
 		t.Fatalf("10:00 intersection end=%s want=%s",
 			time.Unix(window.EndUTC, 0).In(kstZone), end)
 	}
-	if start := hotfixAAt(t, "2026-09-14T09:00:30+09:00"); window.StartUTC != start.Unix() {
+	if start := testkit.MustRFC3339(t, "2026-09-14T09:00:30+09:00"); window.StartUTC != start.Unix() {
 		t.Fatalf("10:00 intersection start=%s want=%s",
 			time.Unix(window.StartUTC, 0).In(kstZone), start)
 	}
@@ -189,7 +181,7 @@ func TestOrderSafetyHotfixASORWindowsDoNotCrossMerge(t *testing.T) {
 // A2: 토스 실행 창 축은 capability.AllowedVenues로 좁힌다. 15:29:59에는 KRX
 // 단일 축으로 15:30:00에 끝나고, 15:35에는 허용 거래소가 없어 송신하지 않는다.
 func TestOrderSafetyHotfixATossVenueAndWindow(t *testing.T) {
-	at := hotfixAAt(t, "2026-09-14T15:29:59+09:00")
+	at := testkit.MustRFC3339(t, "2026-09-14T15:29:59+09:00")
 	d := hotfixATossDeps(t, at, "http://127.0.0.1:1")
 	capability := d.OrderAuthority.Capability("toss", "prod", "kr", "005930", "BUY", "")
 	venue := tossDomesticVenue(capability.AllowedVenues)
@@ -200,10 +192,10 @@ func TestOrderSafetyHotfixATossVenueAndWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("15:29:59 toss window: %v", err)
 	}
-	if end := hotfixAAt(t, "2026-09-14T15:30:00+09:00"); window.EndUTC != end.Unix() {
+	if end := testkit.MustRFC3339(t, "2026-09-14T15:30:00+09:00"); window.EndUTC != end.Unix() {
 		t.Fatalf("toss 15:29:59 end=%s want=%s", time.Unix(window.EndUTC, 0).In(kstZone), end)
 	}
-	late := hotfixAAt(t, "2026-09-14T15:35:00+09:00")
+	late := testkit.MustRFC3339(t, "2026-09-14T15:35:00+09:00")
 	lateDeps := hotfixATossDeps(t, late, "http://127.0.0.1:1")
 	if got := lateDeps.OrderAuthority.Capability("toss", "prod", "kr", "123456", "BUY", ""); len(got.AllowedVenues) != 0 {
 		t.Fatalf("15:35 non-NXT symbol allowed=%v", got.AllowedVenues)
@@ -260,7 +252,7 @@ func TestOrderSafetyHotfixAOverseasSessionKindGate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, orders := hotfixAOrderServer(t, `{"return_code":0,"orderId":"1","result":{"orderId":"1"}}`)
-			at := hotfixAAt(t, tc.at)
+			at := testkit.MustRFC3339(t, tc.at)
 			d := &Deps{
 				Kiwoom:         kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL}),
 				Toss:           toss.NewClient(&config.Config{TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: server.URL}),
@@ -280,7 +272,7 @@ func TestOrderSafetyHotfixAOverseasSessionKindGate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := mustReadBody(t, resp.Body)
+			body := readBody(t, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode == fiber.StatusOK {
 				t.Fatalf("%s admitted: HTTP %d body=%s", tc.name, resp.StatusCode, body)

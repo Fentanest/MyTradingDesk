@@ -8,7 +8,6 @@ use std::sync::{
     Arc,
 };
 
-struct Cleanup(PathBuf);
 
 #[test]
 fn n18_go_rust_wire_digest_and_signature_fixture() {
@@ -26,11 +25,6 @@ fn n18_go_rust_wire_digest_and_signature_fixture() {
         fixture["consume_body"].as_str().unwrap().as_bytes(),
         fixture["consume_signature"].as_str().unwrap()
     ));
-}
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 #[tokio::test]
@@ -60,9 +54,9 @@ async fn n18_rust_supervised_physical_once_evidence_and_authenticated_consume() 
     }
 }
 async fn supervised_case(scenario: &'static str) {
-    let root = std::env::temp_dir().join(format!("n18-rust-fixture-{}", random_id().unwrap()));
-    private_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let test_temp = crate::test_temp::TestTempDir::new("n18-rust-fixture");
+    private_dir(test_temp.path()).unwrap();
+    let root = test_temp.path().to_path_buf();
     let key = vec![b'k'; 64];
     let sends = Arc::new(AtomicUsize::new(0));
     let consumes = Arc::new(AtomicUsize::new(0));
@@ -461,10 +455,9 @@ fn recovery_corruption_matrix(root: &Path, dir: &Path) {
 
 #[test]
 fn n18_rust_restart_rejects_incomplete_terminal_evidence() {
-    let root =
-        std::env::temp_dir().join(format!("n18-rust-corrupt-fixture-{}", random_id().unwrap()));
-    private_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let test_temp = crate::test_temp::TestTempDir::new("n18-rust-corrupt-fixture");
+    private_dir(test_temp.path()).unwrap();
+    let root = test_temp.path().to_path_buf();
     let dir = root.join("fixture");
     private_dir(&dir).unwrap();
     fs::write(dir.join("attempt.json"), b"{}").unwrap();
@@ -598,9 +591,9 @@ fn n18_account_ref_is_keyed_and_matches_go_golden_vector() {
 
 #[test]
 fn n18_account_scope_key_created_0600_reused_and_bad_perm_halts() {
-    let root = std::env::temp_dir().join(format!("n18-rust-scope-key-{}", random_id().unwrap()));
-    private_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let test_temp = crate::test_temp::TestTempDir::new("n18-rust-scope-key");
+    private_dir(test_temp.path()).unwrap();
+    let root = test_temp.path().to_path_buf();
     let path = root.join("locks").join(ACCOUNT_SCOPE_KEY_FILE);
     let first = load_or_create_account_scope_key(&path).unwrap();
     assert_eq!(first.len(), 32);

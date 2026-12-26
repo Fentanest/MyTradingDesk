@@ -8,9 +8,7 @@ use chrono::{DateTime, TimeZone};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
-fn instant(value: &str) -> DateTime<Utc> {
-    value.parse().unwrap()
-}
+use crate::test_support::time::instant;
 
 fn coordinate() -> MinuteCoordinate {
     crate::series_fetch::minute_coordinate("005930", "kospi", "J").unwrap()
@@ -104,14 +102,7 @@ fn minute_proofs_reject_the_ten_missing_or_conflicting_facts() {
     assert_eq!(check(&pending), Err(MinuteAdvanceError::Unverified), "the clock already published the minute");
 }
 
-struct EnvGuard(&'static str, Option<std::ffi::OsString>);
-impl EnvGuard {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self(key, previous)
-    }
-}
+use crate::test_support::EnvGuard;
 
 #[derive(Clone, Copy, Debug)]
 enum FailurePath {
@@ -157,15 +148,6 @@ impl FailurePath {
             Self::Delayed | Self::CoordinatorRestart | Self::RateLimited => {
                 wire["facts"]["observed_at_unix_ms"] = json!((end - 1) * 1000)
             }
-        }
-    }
-}
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        if let Some(value) = &self.1 {
-            std::env::set_var(self.0, value);
-        } else {
-            std::env::remove_var(self.0);
         }
     }
 }

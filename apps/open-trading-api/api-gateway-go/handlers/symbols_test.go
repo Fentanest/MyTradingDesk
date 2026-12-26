@@ -340,20 +340,6 @@ func TestSymbolsSearchUSPreservesRetryWhenPrimaryLSMasterStillLoading(t *testing
 	}
 }
 
-func searchSymbolsDoc(t *testing.T, app *fiber.App, query string) map[string]any {
-	t.Helper()
-	resp, err := app.Test(httptest.NewRequest("GET", "/api/symbols/search?"+query, nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var doc map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		t.Fatal(err)
-	}
-	return doc
-}
-
 func TestSymbolsSearchKRELWFilterRankingAndExactUncollectedWarning(t *testing.T) {
 	root := t.TempDir()
 	writeDeskMasters(t, root, []Symbol{
@@ -473,29 +459,17 @@ func writeSymbolsFOMaster(t *testing.T, root string) {
 	})
 }
 
-func searchUSDoc(t *testing.T, app *fiber.App, query string) map[string]any {
-	t.Helper()
-	resp, err := app.Test(httptest.NewRequest("GET", "/api/symbols/search?"+query, nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var doc map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&doc)
-	return doc
-}
-
 func TestSymbolsSearchUSOverseasFOChipSkipsEquityProbesAndReportsUncollected(t *testing.T) {
 	root := t.TempDir()
 	app := fiber.New()
 	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
 
-	doc := searchUSDoc(t, app, "market=us&q=NQ&product_type=overseas_fo")
+	doc := searchSymbolsDoc(t, app, "market=us&q=NQ&product_type=overseas_fo")
 	if doc["partial"] != true || doc["partial_reason"] != "catalog_uncollected" || asString(doc["warning"]) != "해외선물 마스터 미수집 — 설정에서 미장 마스터 수집 후 검색 가능" || len(asArray(doc["items"])) != 0 {
 		t.Fatalf("uncollected doc=%#v", doc)
 	}
 	writeSymbolsFOMaster(t, root)
-	doc = searchUSDoc(t, app, "market=us&q=NQ&product_type=overseas_fo")
+	doc = searchSymbolsDoc(t, app, "market=us&q=NQ&product_type=overseas_fo")
 	items := asArray(doc["items"])
 	if len(items) != 1 || doc["partial"] != nil {
 		t.Fatalf("doc=%#v", doc)
@@ -504,7 +478,7 @@ func TestSymbolsSearchUSOverseasFOChipSkipsEquityProbesAndReportsUncollected(t *
 	if asString(row["code"]) != "NQZ26" || asString(row["exchange"]) != "CME" || asString(row["product_type"]) != "overseas_fo" || asString(row["product_label"]) != "해외선물" {
 		t.Fatalf("row=%#v", row)
 	}
-	hk := asArray(searchUSDoc(t, app, "market=us&q=%ED%99%8D%EC%BD%A9&product_type=overseas_fo")["items"])
+	hk := asArray(searchSymbolsDoc(t, app, "market=us&q=%ED%99%8D%EC%BD%A9&product_type=overseas_fo")["items"])
 	if len(hk) != 1 || asString(asMap(hk[0])["exchange"]) != "HKEX" {
 		t.Fatalf("exchange name search=%#v", hk)
 	}
@@ -531,13 +505,13 @@ func TestSymbolsSearchUSAllMergesFuturesAndFutureOutageNeverBreaksEquities(t *te
 	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
 
 	// Futures master not collected: equities are unaffected.
-	doc := searchUSDoc(t, app, "market=us&q=NQ&product_type=all")
+	doc := searchSymbolsDoc(t, app, "market=us&q=NQ&product_type=all")
 	items := asArray(doc["items"])
 	if len(items) != 1 || asString(asMap(items[0])["code"]) != "NQAA" {
 		t.Fatalf("equities must be unaffected: %#v", doc)
 	}
 	writeSymbolsFOMaster(t, root)
-	doc = searchUSDoc(t, app, "market=us&q=NQ&product_type=all")
+	doc = searchSymbolsDoc(t, app, "market=us&q=NQ&product_type=all")
 	items = asArray(doc["items"])
 	if len(items) != 2 {
 		t.Fatalf("merged=%#v", doc)
@@ -550,7 +524,7 @@ func TestSymbolsSearchUSAllMergesFuturesAndFutureOutageNeverBreaksEquities(t *te
 		t.Fatalf("types=%#v", types)
 	}
 	// Without product_type the response never includes futures.
-	plain := searchUSDoc(t, app, "market=us&q=NQ")
+	plain := searchSymbolsDoc(t, app, "market=us&q=NQ")
 	for _, item := range asArray(plain["items"]) {
 		if asString(asMap(item)["product_type"]) == "overseas_fo" {
 			t.Fatalf("futures leaked into untyped search: %#v", plain)

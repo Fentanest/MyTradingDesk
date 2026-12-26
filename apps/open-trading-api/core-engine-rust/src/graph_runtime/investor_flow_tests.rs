@@ -23,10 +23,7 @@ pub(super) fn rows() -> Vec<RuntimeInvestorFlowRow> {
     }).collect()
 }
 
-fn kst_ts(date: &str, hhmm: &str) -> i64 {
-    let naive = chrono::NaiveDateTime::parse_from_str(&format!("{date}{hhmm}"), "%Y%m%d%H%M").unwrap();
-    crate::candle_time::kst_naive_to_epoch(naive)
-}
+use crate::test_support::time::kst_ts;
 
 fn plan_for(id: &str, output: &str, period: f64) -> RuntimeGraphPlan {
     let node = RuntimeGraphNode {

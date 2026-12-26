@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -17,12 +18,12 @@ func TestMK1Fix1CancelledTokenLeaderPoisonsProd(t *testing.T) {
 	// The leader's caller deadline passes while its OAuth is in flight: it is
 	// expired when that OAuth arrives, not after a fixed 80ms that a loaded
 	// host can spend before sending it.
-	ctx := newManualDeadline(context.Background())
+	ctx := testkit.NewManualDeadline(context.Background())
 	e, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/token" {
 			n := oauth.Add(1)
 			if n == 1 {
-				ctx.expire()
+				ctx.Expire()
 				time.Sleep(300 * time.Millisecond)
 			}
 			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))

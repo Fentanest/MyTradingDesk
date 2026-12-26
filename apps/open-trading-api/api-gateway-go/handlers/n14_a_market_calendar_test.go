@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -452,7 +453,7 @@ func TestN14AKISSingleSendPreservesRedirectAndAuthWaitIsCancelable(t *testing.T)
 	}
 	// The owner's send stays blocked until release, and the waiter's deadline is
 	// expired deterministically by signal (no wall-clock timer race under load).
-	ctx := newManualDeadline(auth.WithKISOrigin(context.Background(), "calendar"))
+	ctx := testkit.NewManualDeadline(auth.WithKISOrigin(context.Background(), "calendar"))
 	started := make(chan struct{})
 	waited := make(chan error, 1)
 	go func() {
@@ -469,7 +470,7 @@ func TestN14AKISSingleSendPreservesRedirectAndAuthWaitIsCancelable(t *testing.T)
 		t.Fatalf("singleflight waiter returned before deadline expired: err=%v", err)
 	default:
 	}
-	ctx.expire()
+	ctx.Expire()
 	waitErr := <-waited
 	if !errors.Is(waitErr, context.DeadlineExceeded) || tokenHits.Load() != 1 {
 		t.Fatalf("cancelable singleflight err=%v token sends=%d", waitErr, tokenHits.Load())

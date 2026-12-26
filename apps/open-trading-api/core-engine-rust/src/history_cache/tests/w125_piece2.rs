@@ -24,18 +24,7 @@ fn all_request(symbol: &str, to: NaiveDate, as_of: i64, min_bars: usize) -> Requ
     }
 }
 
-fn provider(base: &str, deadline: Option<tokio::time::Instant>) -> provider::BrokerProvider {
-    provider::BrokerProvider {
-        http: provider::PAGE_HTTP.clone(),
-        gateway: base.to_string(),
-        coordinator: Some(crate::ls_coordinator::Client::test_fixture(base.to_string())),
-        deadline,
-    }
-}
-
-fn thursday() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 10, 8).unwrap()
-}
+use super::common::{provider, thursday};
 
 /// R5 + V2: after a cold read the watch bot reads one or two pages (`Tail`), never the whole
 /// window, and stays `Healthy`; the order of a desk-style read and a watch-bot read does not

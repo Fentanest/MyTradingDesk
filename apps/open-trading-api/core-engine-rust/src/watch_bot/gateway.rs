@@ -2027,12 +2027,7 @@ mod tests {
     use super::watch_bot_orderbook_axis_at;
     use chrono::NaiveDate;
 
-    fn kst_ts_on(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
-        let wall = NaiveDate::from_ymd_opt(year, month, day)
-            .and_then(|date| date.and_hms_opt(hour, minute, 0))
-            .expect("valid KST wall clock");
-        crate::candle_time::kst_naive_to_epoch(wall)
-    }
+    use crate::test_support::time::minute_ts as kst_ts_on;
 
     #[test]
     fn orderbook_axis_follows_the_live_order_router() {
@@ -3451,16 +3446,6 @@ mod kis_stop_wire_tests {
         )
     }
 
-    struct KeyEnv(Option<std::ffi::OsString>);
-    impl Drop for KeyEnv {
-        fn drop(&mut self) {
-            if let Some(value) = self.0.take() {
-                std::env::set_var("FILL_STREAM_SECRET_FILE", value);
-            } else {
-                std::env::remove_var("FILL_STREAM_SECRET_FILE");
-            }
-        }
-    }
 
     #[tokio::test]
     async fn kis_stop_gateway_single_path_preserves_receipts_and_no_send() {
@@ -3475,8 +3460,7 @@ mod kis_stop_wire_tests {
         .unwrap();
         let secret = root.join("fixture-key");
         std::fs::write(&secret, [b'k'; 64]).unwrap();
-        let _secret = KeyEnv(std::env::var_os("FILL_STREAM_SECRET_FILE"));
-        std::env::set_var("FILL_STREAM_SECRET_FILE", &secret);
+        let _secret = crate::test_support::EnvGuard::set("FILL_STREAM_SECRET_FILE", &secret);
 
         let seen = Arc::new(Mutex::new(std::collections::BTreeMap::<String, String>::new()));
         let accepted_posts = Arc::new(AtomicUsize::new(0));

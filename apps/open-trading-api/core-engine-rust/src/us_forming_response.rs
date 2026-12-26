@@ -542,9 +542,7 @@ mod tests {
         ls_rest::{EndSignal, OverseasCandle, OverseasChartFetch},
         us_session_authority::{Authority, DeskSessionWindow},
     };
-    fn epoch(s: &str) -> i64 {
-        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp()
-    }
+    use crate::test_support::time::epoch;
     fn context(start: i64, at: i64, code: &str) -> DeskAuthorityContext {
         let date = crate::us_session::at(start).trading_date;
         let mut a = Authority::empty("NAS", at, "open", "synthetic");

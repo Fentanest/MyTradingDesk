@@ -3455,30 +3455,6 @@ mod tests {
         }
     }
 
-    struct RestoreVar(&'static str, Option<std::ffi::OsString>);
-
-    impl RestoreVar {
-        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(name);
-            std::env::set_var(name, value);
-            Self(name, previous)
-        }
-        fn unset(name: &'static str) -> Self {
-            let previous = std::env::var_os(name);
-            std::env::remove_var(name);
-            Self(name, previous)
-        }
-    }
-
-    impl Drop for RestoreVar {
-        fn drop(&mut self) {
-            match &self.1 {
-                Some(value) => std::env::set_var(self.0, value),
-                None => std::env::remove_var(self.0),
-            }
-        }
-    }
-
     #[test]
     fn owner_files_scope_ls_and_kiwoom_without_broker_env() {
         // Serialize with the other live-order fixtures that mutate process env.
@@ -3495,11 +3471,13 @@ mod tests {
         write("kiwoom-prod-account", "file-kiwoom-account\n");
         write("kiwoom-prod-app-key", "file-kiwoom-app\n");
         write("kiwoom-prod-secret-key", "file-kiwoom-secret\n");
-        let _dir = RestoreVar::set("CORE_ENGINE_CREDENTIALS_DIR", dir);
-        let _ls_env = RestoreVar::unset("LS_PROD_ACCOUNT");
-        let _kiwoom_account_env = RestoreVar::unset("KIWOOM_PROD_ACCOUNT");
-        let _kiwoom_app_env = RestoreVar::unset("KIWOOM_PROD_APP_KEY");
-        let _kiwoom_secret_env = RestoreVar::unset("KIWOOM_PROD_SECRET_KEY");
+        let _dir = crate::test_support::EnvGuard::set("CORE_ENGINE_CREDENTIALS_DIR", dir);
+        let _env = crate::test_support::EnvGuard::remove_many([
+            "LS_PROD_ACCOUNT",
+            "KIWOOM_PROD_ACCOUNT",
+            "KIWOOM_PROD_APP_KEY",
+            "KIWOOM_PROD_SECRET_KEY",
+        ]);
 
         let state = credential_test_state(dir);
         assert_eq!(
@@ -3548,9 +3526,9 @@ mod tests {
         write("kiwoom-prod-account", "file-kiwoom-account", 0o600);
         write("kiwoom-prod-app-key", "file-kiwoom-app", 0o644);
         write("kiwoom-prod-secret-key", "file-kiwoom-secret", 0o600);
-        let _dir = RestoreVar::set("CORE_ENGINE_CREDENTIALS_DIR", dir);
-        let _ls_env = RestoreVar::unset("LS_PROD_ACCOUNT");
-        let _kiwoom_app_env = RestoreVar::unset("KIWOOM_PROD_APP_KEY");
+        let _dir = crate::test_support::EnvGuard::set("CORE_ENGINE_CREDENTIALS_DIR", dir);
+        let _ls_env = crate::test_support::EnvGuard::remove("LS_PROD_ACCOUNT");
+        let _kiwoom_app_env = crate::test_support::EnvGuard::remove("KIWOOM_PROD_APP_KEY");
 
         let state = credential_test_state(dir);
         assert_eq!(

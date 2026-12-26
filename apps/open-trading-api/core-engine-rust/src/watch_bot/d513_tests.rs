@@ -3,12 +3,8 @@ use super::*;
 use crate::history_cache::UsDailySignalTiming;
 use crate::watch_bot::model::{UpsertWatchBotJobRequest, WatchBotJobConfig};
 
-fn utc(value: &str) -> chrono::DateTime<Utc> {
-    value.parse().unwrap()
-}
-fn day(value: &str) -> i64 {
-    utc(value).timestamp()
-}
+use crate::test_support::time::utc;
+use crate::test_support::time::epoch as day;
 fn daily_key() -> crate::history_cache::Key {
     crate::history_cache::Key {
         market: "us".into(),

@@ -9,25 +9,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const TOKEN: &str = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
 const WEBHOOK_SECRET_URL: &str = "https://hooks.example.com/services/T000/B000/SECRETPATHVALUE";
 
-struct TempRoot(std::path::PathBuf);
+struct TempRoot(crate::test_temp::TestTempDir);
 impl TempRoot {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("mtd-notifier-{tag}-{}-{}", std::process::id(), next_unique()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(crate::test_temp::TestTempDir::new(&format!("mtd-notifier-{tag}")))
     }
     fn root(&self) -> String {
-        self.0.to_string_lossy().into_owned()
+        self.0.as_str().to_owned()
     }
-}
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn next_unique() -> u64 {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
 fn job_with(events: Vec<WatchBotEvent>) -> WatchBotPersistedJob {

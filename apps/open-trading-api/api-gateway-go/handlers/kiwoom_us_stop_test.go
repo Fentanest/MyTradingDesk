@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -174,22 +173,18 @@ func TestKiwoomUSStopPrepareBuildsUst20001AndRejectsEverythingElse(t *testing.T)
 }
 
 type usStopHarness struct {
-	t      *testing.T
-	d      *Deps
-	app    *fiber.App
-	key    []byte
-	ledger stopLedger
-	clock  *inputClock
-	mu     sync.Mutex
-	posts  []map[string]any
-	ids    []string
-	pages  map[string]string
+	*stopHarnessBase
+	ids   []string
+	pages map[string]string
 }
 
 func newUSStopHarness(t *testing.T, at time.Time, calendar LiveCalendarReader) *usStopHarness {
 	t.Helper()
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
-	h := &usStopHarness{t: t, clock: &inputClock{now: at}, key: bytes.Repeat([]byte("k"), 64), pages: map[string]string{}}
+	h := &usStopHarness{
+		stopHarnessBase: &stopHarnessBase{t: t, clock: &inputClock{now: at}, key: bytes.Repeat([]byte("k"), 64)},
+		pages:           map[string]string{},
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth2/token":
@@ -236,22 +231,7 @@ func (h *usStopHarness) wire() ([]string, []map[string]any) {
 
 func (h *usStopHarness) send(cmd stopCommand) (int, string) {
 	h.t.Helper()
-	cmd.Endpoint = cmd.Purpose
-	raw, _ := json.Marshal(cmd)
-	req := httptest.NewRequest("POST", "/internal/watch-bot/stop/"+cmd.Endpoint, bytes.NewReader(raw))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-Id", "fixture")
-	req.Header.Set("X-Trade-Mode", "prod")
-	req.Header.Set("X-Execution-Broker", "kiwoom")
-	req.Header.Set("X-Execution-Profile", "prod")
-	req.Header.Set(orderInputSignature, orderguard.Sign(h.key, orderInputPurpose, raw))
-	res, err := h.app.Test(req, -1)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
-	return res.StatusCode, string(body)
+	return h.submitStop(cmd.Purpose, "kiwoom", cmd)
 }
 
 func (h *usStopHarness) initialStop(id string, end int64) stopCommand {
@@ -590,24 +570,7 @@ func errorsAs(err error, target **orderguard.Denial) bool {
 
 func (h *usStopHarness) request(endpoint string, cmd stopCommand) (int, map[string]any) {
 	h.t.Helper()
-	cmd.Endpoint = endpoint
-	raw, _ := json.Marshal(cmd)
-	req := httptest.NewRequest("POST", "/internal/watch-bot/stop/"+endpoint, bytes.NewReader(raw))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-User-Id", "fixture")
-	req.Header.Set("X-Trade-Mode", "prod")
-	req.Header.Set("X-Execution-Broker", "kiwoom")
-	req.Header.Set("X-Execution-Profile", "prod")
-	req.Header.Set(orderInputSignature, orderguard.Sign(h.key, orderInputPurpose, raw))
-	res, err := h.app.Test(req, -1)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
-	var decoded map[string]any
-	_ = json.Unmarshal(body, &decoded)
-	return res.StatusCode, decoded
+	return h.postStop(endpoint, "kiwoom", cmd)
 }
 
 func TestKiwoomUSStopSessionAndPreflightEndpoints(t *testing.T) {

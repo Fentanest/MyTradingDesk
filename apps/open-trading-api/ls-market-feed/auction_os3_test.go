@@ -6,6 +6,7 @@ package main
 // and the maintenance path run.
 import (
 	"context"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"sync"
 	"testing"
 	"time"
@@ -80,7 +81,7 @@ func stallStart(t *testing.T, s *Shard, sub Sub, now time.Time) (*stalledStartSt
 func TestOS3ReadyGateRejectsFrameDuringStalledStart(t *testing.T) {
 	s, _ := auctionTestShard()
 	sub := Sub{"YS3", "005930"}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	store, finish := stallStart(t, s, sub, now)
 	if testAuctionFrame(s, sub, 1, "085000", now) {
 		t.Fatal("frame adopted before start I/O completed (Ready=false)")
@@ -102,11 +103,11 @@ func TestOS3ReadyGateRejectsFrameDuringStalledStart(t *testing.T) {
 func TestOS3ReadyGateSkipsMaintenanceDuringStalledStart(t *testing.T) {
 	s, _ := auctionTestShard()
 	sub := Sub{"YS3", "005930"}
-	now := auctionInstant("08:50:00")
+	now := testkit.KST(2026, time.September, 25, 8, 50, 0)
 	store, finish := stallStart(t, s, sub, now)
 	ctx := context.Background()
-	s.maintainAuctions(ctx, now.Add(auctionNoFrameTimeout+time.Second)) // would be no_frame
-	s.maintainAuctions(ctx, auctionInstant("09:00:00"))                 // would be ended + retire
+	s.maintainAuctions(ctx, now.Add(auctionNoFrameTimeout+time.Second))     // would be no_frame
+	s.maintainAuctions(ctx, testkit.KST(2026, time.September, 25, 9, 0, 0)) // would be ended + retire
 	writes, renews, retires := store.counts()
 	v := os2Active(s, sub)
 	s.auction.mu.Lock()

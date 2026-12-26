@@ -184,7 +184,7 @@ func TestOrderRoutingContractD1SuneungAndStopReconcile(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		return resp.StatusCode, captured, mustReadBody(t, resp.Body)
+		return resp.StatusCode, captured, readBody(t, resp.Body)
 	}
 
 	// 1. Suneung 15:50 (regular 10:00~16:30) with Venue="" and Venue="KRX" both pass with SessionEnd=16:30.

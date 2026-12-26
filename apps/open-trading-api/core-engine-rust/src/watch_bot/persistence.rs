@@ -2583,9 +2583,7 @@ mod tests {
         }
     }
 
-    fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
-        crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
-    }
+    use crate::watch_bot::test_fixtures::isolated_path;
 
     fn workspace_with_delta_chain(
         label: &str,

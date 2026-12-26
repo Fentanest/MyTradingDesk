@@ -4,36 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"os"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/redis/go-redis/v9"
 )
 
-func f2FeedRedisURL(t *testing.T) string {
-	t.Helper()
-	raw := os.Getenv("REDIS_TEST_URL")
-	if raw == "" {
-		t.Skip("REDIS_TEST_URL required for F2 fixture")
-	}
-	opt, err := redis.ParseURL(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, port, err := net.SplitHostPort(opt.Addr)
-	if err != nil || opt.DB != 15 || (host != "localhost" && net.ParseIP(host) == nil) ||
-		(host != "localhost" && !net.ParseIP(host).IsLoopback()) || port == "6379" {
-		t.Fatalf("F2 fixture requires an isolated non-default loopback Redis port and DB 15: %q", opt.Addr)
-	}
-	return raw
-}
-
 func TestF2FixtureFeedRedisReplayAnd0755Rebuild(t *testing.T) {
-	url := f2FeedRedisURL(t)
+	url := testkit.RedisURL(t)
 	for _, provider := range []string{providerLS, providerKIS} {
 		t.Run(provider, func(t *testing.T) {
 			bus, err := NewRedisBus(url)

@@ -106,20 +106,6 @@ func clearBoardKey(t *testing.T, code, timeframe, count string) string {
 	return key
 }
 
-func boardGet(t *testing.T, app *fiber.App, url string) (int, map[string]any) {
-	t.Helper()
-	response, err := app.Test(httptest.NewRequest(http.MethodGet, url, nil), testWaitLimitMS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	var body map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatal(err)
-	}
-	return response.StatusCode, body
-}
-
 func boardApp(url string) *fiber.App {
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: url}))
@@ -135,7 +121,7 @@ func TestIndexBoardMinuteInteractiveLaneNoFormingKeyAndCore60s(t *testing.T) {
 	})
 	app := boardApp(server.URL)
 	for i := 0; i < 2; i++ {
-		status, body := boardGet(t, app, "/index/SPX?timeframe=15m&count=50")
+		status, body := fiberGetJSON(t, app, "/index/SPX?timeframe=15m&count=50")
 		if status != 200 || body["source"] != "history-cache:LS" || len(asArray(body["candles"])) != 1 {
 			t.Fatalf("status=%d body=%v", status, body)
 		}
@@ -162,7 +148,7 @@ func TestIndexBoard15m500HolidayLookback(t *testing.T) {
 		}
 		return 0, boardBody(req, bars, "healthy", true)
 	})
-	status, body := boardGet(t, boardApp(server.URL), "/index/SPX?timeframe=15m&count=500")
+	status, body := fiberGetJSON(t, boardApp(server.URL), "/index/SPX?timeframe=15m&count=500")
 	if status != 200 || len(asArray(body["candles"])) != 500 {
 		t.Fatalf("status=%d candles=%d", status, len(asArray(body["candles"])))
 	}
@@ -192,7 +178,7 @@ func TestIndexBoardDWMFirstScreenFormingBarsAndStaleReplay(t *testing.T) {
 				}, "healthy", true)
 			})
 			app := boardApp(server.URL)
-			status, body := boardGet(t, app, "/index/IXIC?timeframe="+tc.timeframe+"&count=100")
+			status, body := fiberGetJSON(t, app, "/index/IXIC?timeframe="+tc.timeframe+"&count=100")
 			wantForming := 0
 			if tc.lastForming {
 				wantForming = 1
@@ -208,7 +194,7 @@ func TestIndexBoardDWMFirstScreenFormingBarsAndStaleReplay(t *testing.T) {
 			marketDataCache.mu.Lock()
 			delete(marketDataCache.items, marketCacheKey("overseas-index-ls", "IXIC", tc.timeframe, "100"))
 			marketDataCache.mu.Unlock()
-			status, body = boardGet(t, app, "/index/IXIC?timeframe="+tc.timeframe+"&count=100")
+			status, body = fiberGetJSON(t, app, "/index/IXIC?timeframe="+tc.timeframe+"&count=100")
 			if status != 200 || body["stale"] != true || body["series_status"] != "query_failed" ||
 				len(asArray(body["display_bars"])) != 2 || len(asArray(body["candles"])) != 0 ||
 				!strings.Contains(asString(body["diagnostic"]), "HTTP 503") {
@@ -226,7 +212,7 @@ func TestIndexBoardStoredReplayNotCached(t *testing.T) {
 	})
 	app := boardApp(server.URL)
 	for i := 0; i < 2; i++ {
-		if status, body := boardGet(t, app, "/index/DJI?timeframe=1d&count=30"); status != 200 || len(asArray(body["candles"])) != 1 {
+		if status, body := fiberGetJSON(t, app, "/index/DJI?timeframe=1d&count=30"); status != 200 || len(asArray(body["candles"])) != 1 {
 			t.Fatalf("status=%d body=%v", status, body)
 		}
 	}
@@ -242,7 +228,7 @@ func TestIndexBoardStaleKeyHasNoFromTo(t *testing.T) {
 	server, _ := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
 		return 500, map[string]any{"error": "core down"}
 	})
-	status, body := boardGet(t, boardApp(server.URL), "/index/SPX?timeframe=1d&count=100")
+	status, body := fiberGetJSON(t, boardApp(server.URL), "/index/SPX?timeframe=1d&count=100")
 	if status != 200 || body["stale"] != true || len(asArray(body["display_bars"])) != 1 || len(asArray(body["candles"])) != 0 ||
 		body["observed_at"] != "2026-12-09T20:00:00Z" || !strings.HasPrefix(asString(body["stale_reason"]), "조회 실패 · 마지막 확인 ") {
 		t.Fatalf("status=%d body=%v", status, body)
@@ -275,7 +261,7 @@ func TestIndexBoardNoDataIs200FailureIs503(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clearBoardKey(t, "DJI", "3m", "2")
 			server, _ := boardServer(t, func(req map[string]any, n int) (int, map[string]any) { return tc.status, tc.body(req) })
-			status, body := boardGet(t, boardApp(server.URL), "/index/DJI?timeframe=3m&count=2")
+			status, body := fiberGetJSON(t, boardApp(server.URL), "/index/DJI?timeframe=3m&count=2")
 			if status != tc.wantStatus || body["series_status"] != tc.wantSeries || len(asArray(body["candles"])) != 0 || body["unavailable"] != true {
 				t.Fatalf("status=%d body=%v", status, body)
 			}
@@ -342,7 +328,7 @@ func TestIndexBoardFailureAfterStaleLimitKeepsLastObservedBar(t *testing.T) {
 			server, _ := boardServer(t, func(req map[string]any, n int) (int, map[string]any) {
 				return 503, map[string]any{"code": "provider_throttled", "message": "rate limited"}
 			})
-			status, body := boardGet(t, boardApp(server.URL), "/index/SPX?timeframe=1d&count=50")
+			status, body := fiberGetJSON(t, boardApp(server.URL), "/index/SPX?timeframe=1d&count=50")
 			if status != 200 || len(asArray(body["candles"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["stale"] != true {
 				t.Fatalf("last observed bar vanished after the stale limit: status=%d %v", status, body)
 			}

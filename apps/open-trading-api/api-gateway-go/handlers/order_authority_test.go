@@ -107,7 +107,7 @@ func n6Request(t *testing.T, app *fiber.App, path, provider string, body any) (i
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	return response.StatusCode, []byte(mustReadBody(t, response.Body))
+	return response.StatusCode, []byte(readBody(t, response.Body))
 }
 func n6Snapshot() OrderResolutionRequest {
 	return OrderResolutionRequest{Operation: "new", Market: "kr", StockCode: "005930", Action: "BUY", Quantity: 2, Price: 70000, OrderType: "limit", RequestedVenue: "NXT"}

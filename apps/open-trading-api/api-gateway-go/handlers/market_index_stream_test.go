@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/fentanest/mytradingdesk/pkg/svckit/testkit"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,7 +31,7 @@ const krIndexRedisDB = 13
 // krIndexTestRedisURL 은 공유 시험 서버에서 이 시험 전용 DB 를 가리키는 URL 이다.
 func krIndexTestRedisURL(t *testing.T) string {
 	t.Helper()
-	parsed, err := url.Parse(f2RedisURL(t))
+	parsed, err := url.Parse(testkit.RedisURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
