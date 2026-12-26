@@ -16,6 +16,7 @@ def zero_fail(text,count):
     assert count>0 and not re.search(r'(?m)^# (?:fail|skipped|cancelled) [1-9]',text),'empty/failed/skipped suite'
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--list',action='store_true');parser.add_argument('--self-test',action='store_true');parser.add_argument('--r1',action='store_true');a=parser.parse_args();reg=json.loads(REG.read_text())
+    has_go='go' in reg and 'ts_files' in reg
     if a.self_test:
         bad=[lambda:exact([],[]),lambda:exact([],['required']),lambda:zero_fail('# fail 1',1),lambda:zero_fail('# skipped 1',1)]
         for case in bad:
@@ -25,7 +26,10 @@ def main():
         print('PASS selection negatives=4');return
     if a.r1:reg['rust']=reg['rust_r1']
     if a.r1 and a.list:print(json.dumps({'rust':reg['rust']},indent=2));return
-    if a.list:print(json.dumps({'rust':reg['rust'],'go':reg['go'],'ts_files':reg['ts_files'],'ts_count':reg['ts_count']},indent=2));return
+    if a.list:
+        listed={'rust':reg['rust']}
+        if has_go:listed.update(go=reg['go'],ts_files=reg['ts_files'],ts_count=reg['ts_count'])
+        print(json.dumps(listed,indent=2));return
     logs=Path(tempfile.mkdtemp(prefix='n17-rust-cache-suite-',dir=os.environ.get('N17_CACHE_LOG_ROOT')))
     env=dict(os.environ);env['CARGO_BUILD_JOBS']='2';env.setdefault('CARGO_TARGET_DIR',str(Path(tempfile.gettempdir())/'n17-rust-cache-cargo-target'))
     records=[]
@@ -35,7 +39,7 @@ def main():
         records.append({'name':name,'argv':args,'cwd':str(cwd),'exit':result.returncode,'log':str(log),'sha256':hashlib.sha256(log.read_bytes()).hexdigest()})
         assert result.returncode==0, f'{name}: exit {result.returncode}, {log}'
         return result.stdout
-    for item in reg['fixtures']:
+    for item in reg.get('fixtures',[]):
         p=ROOT/item['path'];assert hashlib.sha256(p.read_bytes()).hexdigest()==item['sha256'],str(p)
     core=BASE/'core-engine-rust';build=run('build',['cargo','test','--locked','--no-run','--message-format=json'],core)
     events=[json.loads(l) for l in build.splitlines() if l.startswith('{')]
@@ -46,9 +50,9 @@ def main():
     for i,name in enumerate(reg['rust']):
         output=run(f'rust-{i:02}',[binary,name,'--exact','--nocapture'],core)
         assert re.search(r'test result: ok\. 1 passed; 0 failed; 0 ignored;',output),name
-    if a.r1:
+    if a.r1 or not has_go:
         result={'TZ':env.get('TZ',''),'binary':binary,'binary_sha256':hashlib.sha256(Path(binary).read_bytes()).hexdigest(),'selection_sha256':hashlib.sha256(REG.read_bytes()).hexdigest(),'rust_selected':len(reg['rust']),'skip':0,'records':records}
-        (logs/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(f'PASS R1 Rust={len(reg["rust"])} skip=0 evidence={logs}');return
+        (logs/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(f'PASS {"R1 " if a.r1 else ""}Rust={len(reg["rust"])} skip=0 evidence={logs}');return
     go=BASE/'api-gateway-go';pattern='^('+'|'.join(reg['go'])+')$'
     listed=run('go-list',['go','test','./handlers','-list',pattern],go);exact([l for l in listed.splitlines() if l.startswith('Test')],reg['go'])
     output=run('go',['go','test','-race','-count=1','-json','./handlers','-run',pattern],go)

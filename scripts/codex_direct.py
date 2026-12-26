@@ -20,13 +20,23 @@ import sys
 import time
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _common.utils import (  # noqa: E402
+    atomic_write_json,
+    git_env,
+    sha256_bytes,
+)
+
 
 class DispatchError(RuntimeError):
     pass
 
 
 def digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    return sha256_bytes(data)
 
 
 def run(argv: list[str], cwd: Path, *, env: dict | None = None, timeout: float = 30) -> str:
@@ -39,15 +49,6 @@ def run(argv: list[str], cwd: Path, *, env: dict | None = None, timeout: float =
         # Provider and plugin stderr may contain the task. Do not echo it.
         raise DispatchError("COMMAND_FAILED_EXIT_" + str(result.returncode))
     return result.stdout.decode("utf-8", errors="replace")
-
-
-_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
-
-
-def git_env() -> dict:
-    """Repository-selecting variables override cwd, so git calls must not inherit them."""
-    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 
 def git(root: Path, *args: str) -> str:
@@ -72,13 +73,16 @@ def state_home(root: Path) -> Path:
 
 
 def atomic_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fp:
-        json.dump(data, fp, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
-        fp.write("\n"); fp.flush(); os.fsync(fp.fileno())
-    os.replace(tmp, path)
+    atomic_write_json(
+        path,
+        data,
+        indent=2,
+        sort_keys=True,
+        ensure_ascii=False,
+        allow_nan=False,
+        mode=0o600,
+        dir_mode=0o700,
+    )
 
 
 @contextlib.contextmanager
@@ -276,21 +280,25 @@ def review_model(request: dict, config: dict) -> str:
         raise DispatchError("INVALID_IMPLEMENTED_BY")
     # Config labels may include a human-readable execution-surface suffix.
     implementers = {m.split()[0] for m in implementers}
+    neon = assignment.get("result", assignment.get("neon"))
+    opus = assignment.get("neon_direct_fix_review", assignment.get("opus"))
+    if not isinstance(neon, str) or not isinstance(opus, str):
+        raise DispatchError("MISSING_REVIEW_ASSIGNMENT_CONFIG")
     if kind == "plan":
         model = assignment["plan"]
     elif kind == "design":
         model = assignment["design_review"]
     else:
-        neon = assignment["result"]
         neon_implemented = neon in implementers
         if neon_implemented and len(implementers) > 1:
-            raise DispatchError("MIXED_REVIEW_ASSIGNMENTS; split the review by implementer")
-        model = assignment["neon_direct_fix_review"] if neon_implemented else neon
+            raise DispatchError("MIXED_REVIEW_ASSIGNMENTS: split the review by implementer")
+        models = {opus if m == neon else neon for m in implementers}
+        model = next(iter(models), neon)
     if model.split()[0] in implementers:
-        raise DispatchError("IMPLEMENTER_CANNOT_REVIEW_OWN_WORK")
+        raise DispatchError("IMPLEMENTER_CANNOT_REVIEW_OWN_WORK: implementer cannot review own work")
     if kind == "result":
-        if neon_implemented:
-            raise DispatchError(f"PASEO_OPUS_REVIEWER_REQUIRED: Neon 직접 수정분은 별도 Paseo Opus({model})가 검수한다")
+        if neon_implemented or model == opus:
+            raise DispatchError(f"PASEO_OPUS_REVIEWER_REQUIRED: Neon 직접 수정분은 별도 Paseo Opus({opus})가 검수한다")
         if fixes >= assignment["neon_direct_fix_after_same_blocker_fixes"]:
             raise DispatchError("FIVE_FIX_RULE_NEON_DIRECT_FIX: 같은 지적이 남아 있어 Neon 직접 수정과 별도 Opus 검수가 필요하다")
         raise DispatchError("NEON_REVIEW_BY_ORCHESTRATOR: 검수는 지시한 Neon 몫이다. Paseo 없이 Neon을 부를 수 없으므로 총괄이 직접 검수한다")

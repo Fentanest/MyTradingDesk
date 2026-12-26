@@ -546,8 +546,13 @@ def dispatch_review(root: Path, batch_id: str, review_workspace: str, plugin_arg
         atomic_json(folder / "review-input.json", packet)
         prompt = folder / "review-prompt.txt"
         review_title = "계획 기술 검토" if review_kind == "plan" else "5회 규칙 끝 단계의 원인·설계 검토"
+        design_compat = (
+            "" if review_kind == "plan"
+            else f"호환 표기: {model} 5회 규칙 끝 단계 원인·설계 검토.\n"
+        )
         prompt.write_text(
             f"역할: {model} {review_title}. 총괄·감사·제품 구현·커밋·push·배포 금지.\n"
+            + design_compat +
             f"작업 공간: {review}\n기준: {record['baseline']}\n고정 후보: {candidate}\n"
             f"먼저 PROJECT_RULES.md와 AGENTS.md의 Astra 역할을 읽고 {folder / 'review-input.json'}을 읽어라.\n"
             "묶음의 전체 요구사항·regression_requirements와 누적 diff 및 실제 소비 경로·검사 증거를 직접 대조해라.\n"
@@ -619,7 +624,8 @@ def finish_review(root: Path, batch_id: str, job_id: str) -> dict:
         if not pending and verdict == "passed": batch["force_review"] = False
         batch["status"] = "review_passed" if not pending and verdict == "passed" else "review_pending"
         save_ledger(root, ledger)
-    return {"batch_id": batch_id, "review_verdict": verdict, "remaining_tasks": pending,
+    return {"batch_id": batch_id, "review_kind": rec.get("review_kind", "result"),
+            "review_verdict": verdict, "remaining_tasks": pending,
             "candidate_commit": rec["candidate"], "final_claude_approval": "still_required", "deployment_authorized": False}
 
 

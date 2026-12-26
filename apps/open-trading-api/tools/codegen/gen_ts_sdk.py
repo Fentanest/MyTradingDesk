@@ -11,6 +11,13 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from _registry import kebab, load_entries, route_group, route_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "tr_registry.json"
@@ -70,40 +77,8 @@ SURFACE_FILE_NAME = {
     },
 }
 
-SPECIAL_ROUTE_OVERRIDES = {
-    ("domestic_stock", "inquire_price"): "price",
-    ("domestic_stock", "inquire_asking_price_exp_ccn"): "orderbook",
-    ("domestic_stock", "inquire_daily_itemchartprice"): "daily",
-}
-
-
-def load_entries(path: Path) -> dict[str, dict]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    return payload["entries"]
-
-
-def kebab(name: str) -> str:
-    return name.replace("_", "-")
-
-
 def pascal(name: str) -> str:
     return "".join(part.capitalize() for part in name.split("_"))
-
-
-def route_path(category: str, slug: str) -> str:
-    return SPECIAL_ROUTE_OVERRIDES.get((category, slug), kebab(slug))
-
-
-def route_group(entry: dict) -> str | None:
-    if entry.get("protocol") != "rest":
-        return None
-    if entry.get("method") == "POST" and entry.get("owner") == "rust-engine":
-        return "order"
-    if entry.get("owner") != "go-gateway" or entry.get("method") != "GET":
-        return None
-    if "/trading/" in (entry.get("api_url") or ""):
-        return "account"
-    return "quote"
 
 
 def sdk_entries(entries: dict[str, dict], category: str, surface: str) -> list[dict]:

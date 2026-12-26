@@ -16,6 +16,13 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
+import sys
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from _registry import load_registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "tr_registry.json"
@@ -33,11 +40,6 @@ STREAM_KINDS = {
     "asking": "Asking",
     "other": "Other",
 }
-
-
-def load_registry(path: Path) -> dict[str, dict]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    return payload["entries"]
 
 
 def json_list(values: list[str]) -> str:

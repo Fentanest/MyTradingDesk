@@ -142,6 +142,17 @@ fi
 run_step "frontend-shared cross-repo drift" \
   bash "${ROOT}/apps/open-trading-api/scripts/check-frontend-shared-drift.sh" "${frontend_shared_drift_args[@]}"
 
+cross_repo_parity_args=("${BT_ROOT}")
+if [[ "${bt_root_source}" == "auto" ]] && git -C "${BT_ROOT}" rev-parse --verify origin/main >/dev/null 2>&1; then
+  cross_repo_parity_args+=("--ref" "origin/main")
+fi
+if [[ -d "${BT_ROOT}" ]]; then
+  run_step "cross-repo parity (svckit/Rust/shared scripts)" \
+    bash "${ROOT}/scripts/check-cross-repo-parity.sh" "${cross_repo_parity_args[@]}"
+else
+  echo "⏭️ cross-repo parity: 형제 BT 경로 없음 — 건너뜀"
+fi
+
 # #146: Go 시험(TestIndexObservationV2RealRustCoreAndGatewayRelay)·tz-matrix·
 # test-wts-startup.py 가 각자 core-engine-rust 를 cargo build 하던 것을 한 번으로 줄인다.
 # 호출자가 MTD_CORE_BIN 을 넘기면 검증만 하고, 아니면 여기서 한 번 빌드한다.

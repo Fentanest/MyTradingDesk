@@ -12,7 +12,14 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from _registry import kebab, load_entries, route_group  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "tr_registry.json"
@@ -28,32 +35,8 @@ SKIP_SLUGS_BY_SURFACE = {
 }
 
 
-def load_entries(path: Path) -> dict[str, dict]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    return payload["entries"]
-
-
-def kebab(name: str) -> str:
-    return name.replace("_", "-")
-
-
 def go_string(value: str | None) -> str:
     return json.dumps(value or "")
-
-
-def route_group(entry: dict) -> str | None:
-    if entry.get("protocol") != "rest":
-        return None
-    method = entry.get("method")
-    owner = entry.get("owner")
-    if method == "POST" and owner == "rust-engine":
-        return "order"
-    if method != "GET" or owner != "go-gateway":
-        return None
-    api_url = entry.get("api_url") or ""
-    if "/trading/" in api_url:
-        return "account"
-    return "quote"
 
 
 def query_resolver(param: dict, surface: str) -> str:
