@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from tradingagents.dataflows import sec_sources
 
-from .sec_sources_xbrl_facts_payload_support import build_sec_xbrl_facts_payload
+from _adapter_test_support import build_sec_xbrl_facts_payload
 
 
 def render_sec_xbrl_details(monkeypatch) -> str:
@@ -20,5 +20,9 @@ def render_sec_xbrl_details(monkeypatch) -> str:
             "accessionNumber": "0000320193-26-000001",
         },
     )
-    monkeypatch.setattr(sec_sources, "_request_json", lambda url: build_sec_xbrl_facts_payload())
+    monkeypatch.setattr(
+        sec_sources,
+        "_request_json",
+        lambda url: build_sec_xbrl_facts_payload(include_liabilities=True),
+    )
     return sec_sources.get_financial_statement_details_sec("AAPL", "2026-02-15")

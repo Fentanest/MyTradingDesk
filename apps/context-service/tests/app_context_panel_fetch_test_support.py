@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-from app_context_panel_bundle_support import build_fake_panel_bundle_loader
-from app_context_panel_fetch_support import fetch_panel_response
+from app_context_panel_payload_test_support import build_fake_panel_bundle
+from app_context_support import build_bundle_loader, fetch_api_response
 
 
 def fetch_panel_payload(monkeypatch) -> tuple[dict, list[tuple[str, str, str, bool, str]]]:
     captured: list[tuple[str, str, str, bool, str]] = []
     monkeypatch.setattr(
         "service.app._load_or_build_bundle",
-        build_fake_panel_bundle_loader(captured),
+        build_bundle_loader(captured, payload_factory=build_fake_panel_bundle),
     )
-    return fetch_panel_response(), captured
+    response = fetch_api_response(
+        "get",
+        "/api/context/us/nvda/official",
+        params={"analysis_date": "2026-05-23"},
+    )
+    return response, captured

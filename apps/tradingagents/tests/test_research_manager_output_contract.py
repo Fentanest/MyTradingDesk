@@ -13,32 +13,20 @@ from __future__ import annotations
 
 import pytest
 
-from tradingagents.agents.managers.research_manager import create_research_manager
 
-from .execution_agents_prompt_audit_test_support import (
-    make_research_manager_state,
-    research_manager_llm,
-)
-
-
-def _prompt(**kwargs) -> str:
-    captured = {}
-    create_research_manager(research_manager_llm(captured))(
-        make_research_manager_state(**kwargs)
-    )
-    return captured["prompt"]
+from .execution_agents_prompt_audit_test_support import research_manager_prompt
 
 
 @pytest.mark.unit
 def test_recommendation_is_an_explicit_output_requirement():
-    prompt = _prompt()
+    prompt = research_manager_prompt()
 
     assert "1. the recommendation itself, exactly one of Buy / Overweight / Hold / Underweight / Sell" in prompt
 
 
 @pytest.mark.unit
 def test_strategic_actions_and_invalidation_are_separate_items():
-    prompt = _prompt()
+    prompt = research_manager_prompt()
 
     assert "6. strategic actions" in prompt
     assert "Keep the invalidate / revisit conditions OUT of this item" in prompt
@@ -48,7 +36,7 @@ def test_strategic_actions_and_invalidation_are_separate_items():
 
 @pytest.mark.unit
 def test_prior_outcomes_are_injected_with_a_usage_instruction():
-    prompt = _prompt(past_context="[2026-06-18 | SPCX | Underweight | -4.0%]\nStop was too wide.")
+    prompt = research_manager_prompt(past_context="[2026-06-18 | SPCX | Underweight | -4.0%]\nStop was too wide.")
 
     assert "**Prior decisions and outcomes for this desk:**" in prompt
     assert "Stop was too wide." in prompt
@@ -57,6 +45,6 @@ def test_prior_outcomes_are_injected_with_a_usage_instruction():
 
 @pytest.mark.unit
 def test_prior_outcomes_section_is_omitted_when_memory_is_empty():
-    prompt = _prompt()
+    prompt = research_manager_prompt()
 
     assert "Prior decisions and outcomes" not in prompt

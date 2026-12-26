@@ -10,21 +10,7 @@ import unittest
 
 import pytest
 
-from tradingagents.graph.trading_graph import TradingAgentsGraph
-
-
-def _bare_graph(**attrs):
-    """A TradingAgentsGraph with only the attributes ``_run_signature`` reads.
-
-    ``__init__`` builds LLM clients and the whole node graph; the signature
-    helper is pure, so exercise it on a bare instance.
-    """
-    graph = object.__new__(TradingAgentsGraph)
-    graph.selected_analysts = ("market", "news")
-    graph.config = {"max_debate_rounds": 1, "max_risk_discuss_rounds": 1}
-    for name, value in attrs.items():
-        setattr(graph, name, value)
-    return graph
+from .run_signature_test_support import bare_trading_graph as _bare_graph
 
 
 @pytest.mark.unit

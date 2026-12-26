@@ -8,8 +8,8 @@ are asserted against real ``ResearchPlan`` / ``TraderProposal`` /
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
+from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
+from tradingagents.agents.managers.research_manager import create_research_manager
 from tradingagents.agents.schemas import (
     PortfolioDecision,
     PortfolioRating,
@@ -17,8 +17,10 @@ from tradingagents.agents.schemas import (
     TraderAction,
     TraderProposal,
 )
+from tradingagents.agents.trader.trader import create_trader
 
 from .debate_prompt_audit_test_support import ANALYST_REPORTS
+from .structured_llm_test_support import structured_llm
 
 RESOLVED_CONTEXT = (
     "The instrument to analyze is `000660.KS`. Resolved identity: Company: SK hynix Inc.; "
@@ -26,18 +28,8 @@ RESOLVED_CONTEXT = (
 )
 
 
-def _capture(captured: dict, value):
-    structured = MagicMock()
-    structured.invoke.side_effect = lambda prompt: (
-        captured.__setitem__("prompt", prompt) or value
-    )
-    llm = MagicMock()
-    llm.with_structured_output.return_value = structured
-    return llm
-
-
 def research_manager_llm(captured: dict):
-    return _capture(
+    return structured_llm(
         captured,
         ResearchPlan(
             recommendation=PortfolioRating.HOLD,
@@ -48,14 +40,14 @@ def research_manager_llm(captured: dict):
 
 
 def trader_llm(captured: dict):
-    return _capture(
+    return structured_llm(
         captured,
         TraderProposal(action=TraderAction.BUY, reasoning="Strong setup."),
     )
 
 
 def portfolio_manager_llm(captured: dict):
-    return _capture(
+    return structured_llm(
         captured,
         PortfolioDecision(
             rating=PortfolioRating.HOLD,
@@ -125,3 +117,25 @@ def make_portfolio_manager_state(
     if instrument_context is not None:
         state["instrument_context"] = instrument_context
     return state
+
+
+def research_manager_prompt(**kwargs) -> str:
+    captured: dict = {}
+    create_research_manager(research_manager_llm(captured))(
+        make_research_manager_state(**kwargs)
+    )
+    return captured["prompt"]
+
+
+def portfolio_manager_prompt(**kwargs) -> str:
+    captured: dict = {}
+    create_portfolio_manager(portfolio_manager_llm(captured))(
+        make_portfolio_manager_state(**kwargs)
+    )
+    return captured["prompt"]
+
+
+def trader_prompt(**kwargs) -> str:
+    captured: dict = {}
+    create_trader(trader_llm(captured))(make_trader_state(**kwargs))
+    return "\n".join(message["content"] for message in captured["prompt"])

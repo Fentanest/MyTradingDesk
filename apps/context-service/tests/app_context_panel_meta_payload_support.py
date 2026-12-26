@@ -4,6 +4,9 @@ from __future__ import annotations
 def build_panel_meta_bundle_payload(
     *,
     market: str,
+    ticker: str | None = None,
+    analysis_date: str | None = None,
+    force_refresh: bool = False,
     scope: str,
     panel_key: str,
     panel_payload: dict,

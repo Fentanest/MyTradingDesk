@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 from tradingagents.agents.schemas import PortfolioRating, ResearchPlan
+
+from .structured_llm_test_support import structured_llm
 
 
 def structured_research_manager_llm(captured: dict, plan: ResearchPlan | None = None):
@@ -12,10 +12,4 @@ def structured_research_manager_llm(captured: dict, plan: ResearchPlan | None = 
             rationale="Balanced view across both sides.",
             strategic_actions="Hold current position; reassess after earnings.",
         )
-    structured = MagicMock()
-    structured.invoke.side_effect = lambda prompt: (
-        captured.__setitem__("prompt", prompt) or plan
-    )
-    llm = MagicMock()
-    llm.with_structured_output.return_value = structured
-    return llm
+    return structured_llm(captured, plan)

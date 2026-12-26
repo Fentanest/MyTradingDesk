@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from _adapter_test_support import build_sec_xbrl_facts_payload
 from service.providers.adapters import us_sec
-from us_sec_xbrl_facts_payload_support import build_sec_xbrl_facts_payload
 
 
 def install_sec_xbrl_request_fakes(monkeypatch) -> None:

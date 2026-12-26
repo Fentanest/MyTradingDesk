@@ -12,47 +12,17 @@ from __future__ import annotations
 
 import pytest
 
-from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
-from tradingagents.agents.managers.research_manager import create_research_manager
-from tradingagents.agents.trader.trader import create_trader
-
 from .execution_agents_prompt_audit_test_support import (
     RESOLVED_CONTEXT,
-    make_portfolio_manager_state,
-    make_research_manager_state,
-    make_trader_state,
-    portfolio_manager_llm,
-    research_manager_llm,
-    trader_llm,
+    portfolio_manager_prompt,
+    research_manager_prompt,
+    trader_prompt,
 )
 
-
-def _research_manager_prompt(**kwargs) -> str:
-    captured = {}
-    create_research_manager(research_manager_llm(captured))(
-        make_research_manager_state(**kwargs)
-    )
-    return captured["prompt"]
-
-
-def _portfolio_manager_prompt(**kwargs) -> str:
-    captured = {}
-    create_portfolio_manager(portfolio_manager_llm(captured))(
-        make_portfolio_manager_state(**kwargs)
-    )
-    return captured["prompt"]
-
-
-def _trader_prompt(**kwargs) -> str:
-    captured = {}
-    create_trader(trader_llm(captured))(make_trader_state(**kwargs))
-    return "\n".join(message["content"] for message in captured["prompt"])
-
-
 RENDERERS = {
-    "research_manager": _research_manager_prompt,
-    "portfolio_manager": _portfolio_manager_prompt,
-    "trader": _trader_prompt,
+    "research_manager": research_manager_prompt,
+    "portfolio_manager": portfolio_manager_prompt,
+    "trader": trader_prompt,
 }
 
 

@@ -3,7 +3,7 @@ import json
 from tradingagents.dataflows import korea_sources
 
 from .korea_sources_naver_discussion_api_support import build_naver_discussion_api_payload
-from .korea_sources_naver_discussion_response_support import build_response
+from .http_test_support import build_response
 
 
 def test_fetch_naver_stock_discussion_api_request_contract(monkeypatch):
@@ -19,7 +19,7 @@ def test_fetch_naver_stock_discussion_api_request_contract(monkeypatch):
 
     monkeypatch.setattr(korea_sources, "_request_text", fake_request_text)
 
-    result = korea_sources.fetch_naver_stock_discussion("005930.KS", limit=2)
+    korea_sources.fetch_naver_stock_discussion("005930.KS", limit=2)
 
     assert api_requests
     request = api_requests[0]

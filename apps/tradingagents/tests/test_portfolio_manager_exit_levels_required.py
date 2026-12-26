@@ -11,25 +11,12 @@ from __future__ import annotations
 
 import pytest
 
-from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
-
-from .execution_agents_prompt_audit_test_support import (
-    make_portfolio_manager_state,
-    portfolio_manager_llm,
-)
-
-
-def _prompt(**kwargs) -> str:
-    captured = {}
-    create_portfolio_manager(portfolio_manager_llm(captured))(
-        make_portfolio_manager_state(**kwargs)
-    )
-    return captured["prompt"]
+from .execution_agents_prompt_audit_test_support import portfolio_manager_prompt
 
 
 @pytest.mark.unit
 def test_price_target_and_time_horizon_are_required_outputs():
-    prompt = _prompt()
+    prompt = portfolio_manager_prompt()
 
     assert "6. price target and time horizon" in prompt
     assert "`price_target`" in prompt
@@ -38,7 +25,7 @@ def test_price_target_and_time_horizon_are_required_outputs():
 
 @pytest.mark.unit
 def test_the_prompt_says_why_an_empty_exit_field_is_not_acceptable():
-    prompt = _prompt()
+    prompt = portfolio_manager_prompt()
 
     assert "the only exit levels the downstream execution record can read" in prompt
     assert "leaving them empty ships an entry with no exit" in prompt
@@ -47,7 +34,7 @@ def test_the_prompt_says_why_an_empty_exit_field_is_not_acceptable():
 
 @pytest.mark.unit
 def test_staged_stops_must_be_stated_stage_by_stage():
-    prompt = _prompt()
+    prompt = portfolio_manager_prompt()
 
     assert "invalidate / revisit conditions" in prompt
     assert "if you use a staged stop, give every stage with its own number" in prompt

@@ -1,7 +1,7 @@
 from tradingagents.dataflows import korea_sources
 
 from .korea_sources_naver_discussion_legacy_support import LEGACY_DETAIL_HTML, LEGACY_LIST_HTML
-from .korea_sources_naver_discussion_response_support import build_response
+from .http_test_support import build_response
 
 
 def test_fetch_naver_stock_discussion_legacy_detail_parser(monkeypatch):

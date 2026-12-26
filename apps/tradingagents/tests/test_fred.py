@@ -4,15 +4,18 @@ missing-value handling, lookahead-safe windowing, and router integration.
 All API access is mocked, so these run without a network connection or a key.
 """
 import copy
-import json
 import logging
-import traceback
 import unittest
 from unittest import mock
 
 import pytest
 import requests
 
+from _adapter_test_support import (
+    FAKE_FRED_KEY as _FAKE_FRED_KEY,
+    _capture_failure,
+    _fred_failure_response,
+)
 import tradingagents.dataflows.config as config_module
 import tradingagents.default_config as default_config
 from tradingagents.dataflows import fred, interface
@@ -37,35 +40,6 @@ _OBS = {
         {"date": "2025-09-01", "value": "4.4"},
     ]
 }
-_FAKE_FRED_KEY = "fred-test-key-must-not-leak"
-
-
-def _fred_failure_response(kind: str) -> requests.Response:
-    response = requests.Response()
-    response.url = (
-        "https://api.stlouisfed.org/fred/series"
-        f"?series_id=UNRATE&api_key={_FAKE_FRED_KEY}"
-    )
-    response.request = requests.Request("GET", response.url).prepare()
-    if kind == "application":
-        response.status_code = 400
-        response._content = json.dumps(
-            {"error_message": f"invalid api_key {_FAKE_FRED_KEY}"}
-        ).encode()
-    else:
-        response.status_code = 500
-        response._content = b"upstream failed"
-    return response
-
-
-def _capture_failure(call):
-    try:
-        call()
-    except Exception as exc:  # noqa: BLE001 - inspect every user-visible failure surface.
-        return exc, traceback.format_exc()
-    raise AssertionError("expected request failure")
-
-
 def _request_stub(meta=_META, obs=_OBS):
     """Build a _request replacement that dispatches on the endpoint path."""
     def _impl(path, params):

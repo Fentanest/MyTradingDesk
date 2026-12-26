@@ -12,36 +12,24 @@
 from __future__ import annotations
 
 import importlib
-import os
-import time as _time
+import sys
 import unittest
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from service.providers.adapters import _clock
 
-# UTC+14 를 넣는 이유: KST(+9)/UTC(0) 만 보면 **부호가 같은 오류**를 놓친다.
-# KST 를 넘어서는 오프셋이 있어야 "로컬 시계를 그대로 쓰는" 코드가 드러난다.
-ZONES = ["UTC", "Asia/Seoul", "America/New_York", "Pacific/Kiritimati"]
+_PY_SHARED_TESTS_DIR = Path(__file__).resolve().parents[2] / "py-shared" / "tests"
+if str(_PY_SHARED_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_PY_SHARED_TESTS_DIR))
 
-
-class _TZ:
-    """`TZ` 환경변수를 바꾸고 `time.tzset()` 으로 프로세스에 반영한다."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self._prev: str | None = None
-
-    def __enter__(self) -> None:
-        self._prev = os.environ.get("TZ")
-        os.environ["TZ"] = self.name
-        _time.tzset()
-
-    def __exit__(self, *exc: object) -> None:
-        if self._prev is None:
-            os.environ.pop("TZ", None)
-        else:
-            os.environ["TZ"] = self._prev
-        _time.tzset()
+from _adapter_test_support import (
+    _TZ,
+    naive_datetime_now_hour_marks,
+)
+from _adapter_test_support import (
+    TZ_MATRIX_ZONES as ZONES,
+)
 
 
 class KstClockContractTest(unittest.TestCase):
@@ -80,10 +68,7 @@ class KstClockContractTest(unittest.TestCase):
         이 테스트가 통과한다는 것은 위 검사들이 **실제로 판별력이 있다**는 뜻이다.
         (항상 참인 검사를 걸어 놓고 안심하는 것을 막는다.)
         """
-        seen = set()
-        for zone in ZONES:
-            with _TZ(zone):
-                seen.add(datetime.now().strftime("%Y%m%d%H"))
+        seen = naive_datetime_now_hour_marks(ZONES)
         self.assertGreater(
             len(seen), 1, "naive datetime.now() 가 TZ 에 반응하지 않는다 — 검사 무효"
         )

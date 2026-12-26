@@ -1,8 +1,8 @@
 """LLM doubles for Trader structured-output regression tests."""
 
-from unittest.mock import MagicMock
-
 from tradingagents.agents.schemas import TraderAction, TraderProposal
+
+from .structured_llm_test_support import structured_llm
 
 
 def structured_trader_llm(captured: dict, proposal: TraderProposal | None = None):
@@ -11,10 +11,4 @@ def structured_trader_llm(captured: dict, proposal: TraderProposal | None = None
             action=TraderAction.BUY,
             reasoning="Strong setup.",
         )
-    structured = MagicMock()
-    structured.invoke.side_effect = lambda prompt: (
-        captured.__setitem__("prompt", prompt) or proposal
-    )
-    llm = MagicMock()
-    llm.with_structured_output.return_value = structured
-    return llm
+    return structured_llm(captured, proposal)

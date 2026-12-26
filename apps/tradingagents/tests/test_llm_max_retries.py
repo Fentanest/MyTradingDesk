@@ -6,12 +6,9 @@ opt-in llm_max_retries knob forwarded to every provider chat client.
 """
 from __future__ import annotations
 
-import importlib
-
 import pytest
 
-import tradingagents.default_config as default_config_module
-from tradingagents.graph.trading_graph import TradingAgentsGraph, _coerce_max_retries
+from tradingagents.graph.trading_graph import _coerce_max_retries
 
 # --- coercion / validation -------------------------------------------------
 
@@ -44,10 +41,7 @@ def test_coerce_rejects_non_integers(bad):
 
 # --- forwarding into provider kwargs --------------------------------------
 
-def _bare_graph(config):
-    g = object.__new__(TradingAgentsGraph)
-    g.config = config
-    return g
+from .run_signature_test_support import bare_trading_graph as _bare_graph
 
 
 @pytest.mark.unit
@@ -78,12 +72,7 @@ def test_invalid_config_value_fails_loudly():
 
 # --- env overlay -----------------------------------------------------------
 
-def _reload_with_env(monkeypatch, **overrides):
-    for key in list(default_config_module._ENV_OVERRIDES):
-        monkeypatch.delenv(key, raising=False)
-    for key, val in overrides.items():
-        monkeypatch.setenv(key, val)
-    return importlib.reload(default_config_module)
+from .env_override_test_support import reload_default_config_with_env as _reload_with_env
 
 
 @pytest.mark.unit

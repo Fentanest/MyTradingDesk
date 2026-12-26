@@ -4,28 +4,37 @@ from tradingagents.dataflows import korea_sources
 
 from .korea_sources_naver_discussion_legacy_support import LEGACY_DETAIL_HTML, LEGACY_LIST_HTML
 from .korea_sources_naver_discussion_api_support import build_empty_naver_discussion_api_payload
-from .korea_sources_naver_discussion_response_support import build_response
+from .http_test_support import (
+    build_response,
+    make_recorded_fake_request_text,
+)
 
 
 def test_fetch_naver_stock_discussion_legacy_detail_request_contract(monkeypatch):
     api_payload = build_empty_naver_discussion_api_payload()
     request_records: list[dict[str, object]] = []
 
-    def fake_request_text(url: str, **kwargs):
-        request_records.append(
-            {
-                "url": url,
-                "params": kwargs.get("params") or {},
-                "headers": kwargs.get("headers") or {},
-            }
-        )
-        if url == korea_sources._NAVER_DISCUSSION_API_URL:
-            return build_response(url, 200, json.dumps(api_payload, ensure_ascii=False))
-        if url == korea_sources._NAVER_BOARD_URL:
-            return build_response(url, 200, LEGACY_LIST_HTML)
-        if url == korea_sources._NAVER_BOARD_DETAIL_URL.format(code="005930", nid="420656648"):
-            return build_response(url, 200, LEGACY_DETAIL_HTML)
-        raise AssertionError(f"unexpected URL requested: {url}")
+    detail_url = korea_sources._NAVER_BOARD_DETAIL_URL.format(
+        code="005930", nid="420656648"
+    )
+    fake_request_text = make_recorded_fake_request_text(
+        request_records,
+        [
+            (
+                korea_sources._NAVER_DISCUSSION_API_URL,
+                build_response(
+                    korea_sources._NAVER_DISCUSSION_API_URL,
+                    200,
+                    json.dumps(api_payload, ensure_ascii=False),
+                ),
+            ),
+            (
+                korea_sources._NAVER_BOARD_URL,
+                build_response(korea_sources._NAVER_BOARD_URL, 200, LEGACY_LIST_HTML),
+            ),
+            (detail_url, build_response(detail_url, 200, LEGACY_DETAIL_HTML)),
+        ],
+    )
 
     monkeypatch.setattr(korea_sources, "_request_text", fake_request_text)
 

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import traceback
 
 import pytest
 import requests
-
+from _adapter_test_support import (
+    FAKE_FRED_KEY as _FAKE_FRED_KEY,
+)
+from _adapter_test_support import (
+    _capture_failure,
+    _fred_failure_response,
+)
 from service.providers.adapters import us_macro_fred
-
 from us_macro_fred_test_support import (
     clear_api_key,
     observation,
@@ -18,35 +21,6 @@ from us_macro_fred_test_support import (
     patch_observations_raising,
     use_api_key,
 )
-
-
-_FAKE_FRED_KEY = "fred-test-key-must-not-leak"
-
-
-def _fred_failure_response(kind: str) -> requests.Response:
-    response = requests.Response()
-    response.url = (
-        "https://api.stlouisfed.org/fred/series/observations"
-        f"?series_id=VIXCLS&api_key={_FAKE_FRED_KEY}"
-    )
-    response.request = requests.Request("GET", response.url).prepare()
-    if kind == "application":
-        response.status_code = 400
-        response._content = json.dumps(
-            {"error_message": f"invalid api_key {_FAKE_FRED_KEY}"}
-        ).encode()
-    else:
-        response.status_code = 500
-        response._content = b"upstream failed"
-    return response
-
-
-def _capture_failure(call):
-    try:
-        call()
-    except Exception as exc:  # noqa: BLE001 - 보안 회귀에서 최종 노출 문자열을 검사한다.
-        return exc, traceback.format_exc()
-    raise AssertionError("expected request failure")
 
 
 def test_alias_and_raw_series_ids_resolve():
@@ -134,7 +108,11 @@ def test_request_failures_never_expose_api_key(monkeypatch, caplog, failure_kind
                 "connection failed for "
                 f"https://api.stlouisfed.org/fred/series?api_key={_FAKE_FRED_KEY}"
             )
-        return _fred_failure_response(failure_kind)
+        return _fred_failure_response(
+            failure_kind,
+            path="series/observations",
+            series_id="VIXCLS",
+        )
 
     monkeypatch.setattr(us_macro_fred.requests, "get", fake_get)
     caplog.set_level(logging.WARNING, logger=us_macro_fred.__name__)

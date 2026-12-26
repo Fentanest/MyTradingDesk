@@ -6,6 +6,8 @@ def build_prefetch_bundle_payload(
     scope: str,
     market: str,
     ticker: str,
+    analysis_date: str | None = None,
+    force_refresh: bool = False,
 ) -> dict:
     return {
         "status": "ok",

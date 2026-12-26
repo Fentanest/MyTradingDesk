@@ -11,7 +11,6 @@ sends, not merely that the constant is referenced in the module.
 from __future__ import annotations
 
 import inspect
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -21,16 +20,7 @@ from tradingagents.agents.managers.research_manager import create_research_manag
 from tradingagents.agents.trader.trader import create_trader
 from tradingagents.agents.utils.structured import NO_EXTERNAL_TOOLS
 
-
-def _capturing_llm(captured: dict, result):
-    """LLM whose structured binding records the prompt it was handed."""
-    structured = MagicMock()
-    structured.invoke.side_effect = lambda prompt: (
-        captured.__setitem__("prompt", prompt) or result
-    )
-    llm = MagicMock()
-    llm.with_structured_output.return_value = structured
-    return llm
+from .structured_llm_test_support import structured_llm as _capturing_llm
 
 
 def _prompt_text(prompt) -> str:

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+from app_context_support import (
+    KR_SCOPE_CONTENT_PROVIDER_NAMES,
+    KR_SCOPE_REFERENCE_PROVIDER_NAMES,
+    patch_kr_scope_noops,
+)
 from service.providers import kr as kr_provider
-
-from kr_scope_content_noop_support import patch_kr_scope_content_noops
-from kr_scope_reference_noop_support import patch_kr_scope_reference_noops
 
 
 def patch_kr_scope_dependencies(
@@ -16,5 +18,13 @@ def patch_kr_scope_dependencies(
 ) -> None:
     if resolve_company_query is not None:
         monkeypatch.setattr(kr_provider, "_resolve_company_query", resolve_company_query)
-    patch_kr_scope_content_noops(monkeypatch, skip=skip)
-    patch_kr_scope_reference_noops(monkeypatch, skip=skip)
+    patch_kr_scope_noops(
+        monkeypatch,
+        KR_SCOPE_CONTENT_PROVIDER_NAMES,
+        skip=skip,
+    )
+    patch_kr_scope_noops(
+        monkeypatch,
+        KR_SCOPE_REFERENCE_PROVIDER_NAMES,
+        skip=skip,
+    )

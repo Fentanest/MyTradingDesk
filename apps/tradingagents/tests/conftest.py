@@ -1,9 +1,15 @@
 """Shared pytest fixtures that prevent CI hangs when API keys are absent."""
 
 import os
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+_PY_SHARED_TESTS_DIR = Path(__file__).resolve().parents[2] / "py-shared" / "tests"
+if _PY_SHARED_TESTS_DIR.is_dir() and str(_PY_SHARED_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_PY_SHARED_TESTS_DIR))
 
 
 def pytest_configure(config):

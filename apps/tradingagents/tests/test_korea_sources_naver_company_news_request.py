@@ -1,9 +1,9 @@
 from tradingagents.dataflows import korea_sources
 
+from .http_test_support import build_response as _response
 from .korea_sources_naver_company_news_test_support import (
     ARTICLE_HTML,
     IFRAME_HTML,
-    _response,
 )
 
 

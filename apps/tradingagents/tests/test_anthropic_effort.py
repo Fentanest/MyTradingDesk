@@ -10,14 +10,7 @@ import pytest
 
 from tradingagents.llm_clients import anthropic_client as mod
 
-
-def _capture_kwargs(monkeypatch):
-    captured: dict = {}
-    monkeypatch.setattr(
-        mod, "NormalizedChatAnthropic",
-        lambda **kwargs: captured.setdefault("kwargs", kwargs),
-    )
-    return captured
+from .anthropic_effort_test_support import capture_kwargs
 
 
 @pytest.mark.unit
@@ -33,7 +26,7 @@ class TestEffortGate:
         ],
     )
     def test_unsupported_models_do_not_receive_effort(self, monkeypatch, model):
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(model=model, effort="medium", api_key="x").get_llm()
         assert "effort" not in captured["kwargs"]
 
@@ -45,7 +38,7 @@ class TestEffortGate:
         ],
     )
     def test_current_opus_and_sonnet_receive_effort(self, monkeypatch, model):
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(model=model, effort="high", api_key="x").get_llm()
         assert captured["kwargs"]["effort"] == "high"
 
@@ -55,7 +48,7 @@ class TestEffortGate:
     )
     def test_future_opus_sonnet_inherit_effort_via_pattern(self, monkeypatch, model):
         """Forward-compat: new Opus/Sonnet versions don't need a code change."""
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(model=model, effort="low", api_key="x").get_llm()
         assert captured["kwargs"]["effort"] == "low"
 
@@ -65,12 +58,12 @@ class TestEffortGate:
         ["claude-sonnet-5", "claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-fable-5-1"],
     )
     def test_claude_5_family_receives_effort(self, monkeypatch, model):
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(model=model, effort="high", api_key="x").get_llm()
         assert captured["kwargs"]["effort"] == "high"
 
     def test_mythos_preview_receives_effort(self, monkeypatch):
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(
             model="claude-mythos-preview", effort="medium", api_key="x"
         ).get_llm()
@@ -78,7 +71,7 @@ class TestEffortGate:
 
     def test_unknown_anthropic_model_does_not_receive_effort(self, monkeypatch):
         """Default is conservative — unknown models don't get effort to avoid 400s."""
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(
             model="claude-experimental-x", effort="medium", api_key="x"
         ).get_llm()
@@ -86,7 +79,7 @@ class TestEffortGate:
 
     def test_other_kwargs_still_forwarded_when_effort_skipped(self, monkeypatch):
         """Skipping effort must not break other passthrough kwargs."""
-        captured = _capture_kwargs(monkeypatch)
+        captured = capture_kwargs(monkeypatch)
         mod.AnthropicClient(
             model="claude-haiku-4-5",
             effort="medium",
