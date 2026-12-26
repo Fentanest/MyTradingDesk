@@ -37,46 +37,11 @@ pub(super) fn effective_windows(
     contract: &Contract,
     entry: &MarketCalendarEntry,
 ) -> Result<Vec<Window>> {
-    if crate::wts_official_native::tagged(entry) {
-        return crate::wts_official_native::windows(entry, contract);
-    }
-    let axis = if entry.market == "us" {
-        "us"
-    } else {
-        &entry.venue
-    };
-    let defaults = contract.axes.get(axis).context("unknown window axis")?;
-    let Some(overrides) = &entry.boundary_overrides else {
-        return Ok(defaults.clone());
-    };
-    overrides
-        .windows
-        .iter()
-        .map(|w| {
-            let declared = defaults
-                .iter()
-                .find(|d| d.code == w.window_code)
-                .context("unknown override code")?;
-            let offset = declared.start.div_euclid(86400) * 86400;
-            let start = clock_seconds(&w.start)? + offset;
-            let end = clock_seconds(&w.end)? + offset;
-            // N1 replacement windows are half-open intervals. An auction's
-            // end is its print boundary, just as source_window_ref declares.
-            // A one-second interval explicitly represents the point itself.
-            let (start, end) = if declared.emission == "SinglePrintAtBoundary" {
-                let point = if end - start == 1 { start } else { end };
-                (point, point + 1)
-            } else {
-                (start, end)
-            };
-            Ok(Window {
-                code: w.window_code.clone(),
-                start,
-                end,
-                emission: declared.emission.clone(),
-            })
-        })
-        .collect()
+    crate::domestic_session_contract::effective_windows(
+        contract,
+        entry,
+        crate::wts_official_native::windows,
+    )
 }
 
 /// Market adapters supply calendar evidence and an explicit timezone; no clock fallback.

@@ -23,7 +23,7 @@ pub use calendar::{
 };
 pub use periods::{DateRange, FormingReason, PeriodKey, PeriodOutcome, PeriodState, Timeframe};
 
-use crate::calendar_contract::{clock_seconds, hash, Contract, Window};
+use crate::calendar_contract::{hash, Contract, Window};
 pub(crate) use crate::util::local_epoch;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};

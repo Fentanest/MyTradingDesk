@@ -830,6 +830,23 @@ pub fn broker_order_window_at(provider: &str, utc_ts: i64) -> BrokerOrderWindow 
     window
 }
 
+pub(crate) fn settled_date_at_et_cutoff(now_ts: i64, cutoff_minute_of_day: i32) -> String {
+    let local = crate::us_session::local_naive_from_epoch(now_ts);
+    let minute_of_day = local.time().hour() as i32 * 60 + local.time().minute() as i32;
+    let date = if minute_of_day >= cutoff_minute_of_day {
+        local.date()
+    } else {
+        local.date() - Duration::days(1)
+    };
+    // Sat→Fri, Sun→Fri. 둘째 소비자 [`is_unsettled_daily_bar`] 의 판정은 이 소급으로
+    // 변하지 않는다: 비교 상대인 `bucket_final_trading_day` 가 주말을 반환하지 않아
+    // "버킷 마지막 거래일 > 오늘" 의 참/거짓이 전 케이스 동일하다(회귀 테스트
+    // `weekend_observation_keeps_settlement_judgements` 가 고정).
+    last_weekday_on_or_before(date)
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1284,21 +1301,10 @@ pub fn is_unsettled_daily_bar(ts: i64, period: &str, now_ts: i64) -> bool {
 }
 
 pub fn full_session_settled_date(now_ts: i64) -> String {
-    let local = crate::us_session::local_naive_from_epoch(now_ts);
-    let minute_of_day = local.time().hour() as i32 * 60 + local.time().minute() as i32;
-    let date = if minute_of_day >= 20 * 60 {
-        local.date()
-    } else {
-        local.date() - Duration::days(1)
-    };
-    // Sat→Fri, Sun→Fri. 둘째 소비자 [`is_unsettled_daily_bar`] 의 판정은 이 소급으로
-    // 변하지 않는다: 비교 상대인 `bucket_final_trading_day` 가 주말을 반환하지 않아
-    // "버킷 마지막 거래일 > 오늘" 의 참/거짓이 전 케이스 동일하다(회귀 테스트
-    // `weekend_observation_keeps_settlement_judgements` 가 고정).
-    last_weekday_on_or_before(date)
-        .format("%Y-%m-%d")
-        .to_string()
+    settled_date_at_et_cutoff(now_ts, 20 * 60)
 }
+
+
 
 // ---------------------------------------------------------------------------
 // 거래일 / 스케줄 (ET 기준 — KST 헬퍼를 절대 쓰지 않는다)
