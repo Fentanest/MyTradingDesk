@@ -8,23 +8,8 @@ SEC_SECRET="${SEC_OPS_TOKEN_HOST_FILE:-$PROJECT_ROOT/data/secrets/context-servic
 OPERATOR_SECRET="${OPERATOR_TOKEN_HOST_FILE:-$PROJECT_ROOT/data/secrets/api-gateway/operator-token}"
 PORTFOLIO_HMAC_SECRET="${PORTFOLIO_ACCOUNT_HMAC_HOST_FILE:-$PROJECT_ROOT/data/secrets/api-gateway/portfolio-account-hmac-key}"
 
-if [[ -f "${PROJECT_ROOT}/scripts/lib/secret-provision.sh" ]]; then
-  # shellcheck source=lib/secret-provision.sh
-  source "${PROJECT_ROOT}/scripts/lib/secret-provision.sh"
-else
-  provision_hex_secret() {
-    local target="$1" generator="${2:-import secrets,sys; sys.stdout.write(secrets.token_hex(32))}"
-    [ -s "$target" ] && { chmod 0640 "$target"; return 0; }
-    install -d -m 0750 "$(dirname "$target")"
-    local temporary
-    temporary="$(mktemp "$(dirname "$target")/.runtime-secret.XXXXXX")"
-    python3 -c "$generator" > "$temporary"
-    chmod 0640 "$temporary"
-    mv -n "$temporary" "$target" || true
-    [ ! -e "$temporary" ] || rm -f "$temporary"
-    chmod 0640 "$target"
-  }
-fi
+# shellcheck source=lib/secret-provision.sh
+source "${PROJECT_ROOT}/scripts/lib/secret-provision.sh"
 
 provision() {
   provision_hex_secret "$1" 'import secrets,sys; sys.stdout.write(secrets.token_hex(32))'
