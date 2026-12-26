@@ -288,23 +288,7 @@ pub(crate) async fn auto_trading_start_job(
     Path(job_id): Path<String>,
     Json(request): Json<watch_bot::JobActionRequest>,
 ) -> Json<Value> {
-    run_job_action(request, "dry-run", true, move |request| async move {
-        state
-            .watch_bot
-            .start_job(
-                state.clone(),
-                &request.user_id,
-                &request.mode,
-                &request.workspace_kind,
-                &job_id,
-                request.live_confirmed,
-                &request.execution_provider,
-                &request.execution_profile,
-            )
-            .await
-            .map(|job| public_json(&job))
-    })
-    .await
+    auto_trading_start_or_run(state, job_id, request, false).await
 }
 
 pub(crate) async fn auto_trading_stop_job(
@@ -312,20 +296,7 @@ pub(crate) async fn auto_trading_stop_job(
     Path(job_id): Path<String>,
     Json(request): Json<watch_bot::JobActionRequest>,
 ) -> Json<Value> {
-    run_job_action(request, "dry-run", false, move |request| async move {
-        state
-            .watch_bot
-            .stop_job_with_state(
-                state.clone(),
-                &request.user_id,
-                &request.mode,
-                &request.workspace_kind,
-                &job_id,
-            )
-            .await
-            .map(|job| public_json(&job))
-    })
-    .await
+    auto_trading_stop_or_kill(state, request, StopOrKill::Stop(job_id)).await
 }
 
 pub(crate) async fn auto_trading_run_job_now(
@@ -333,23 +304,54 @@ pub(crate) async fn auto_trading_run_job_now(
     Path(job_id): Path<String>,
     Json(request): Json<watch_bot::JobActionRequest>,
 ) -> Json<Value> {
+    auto_trading_start_or_run(state, job_id, request, true).await
+}
+
+async fn auto_trading_start_or_run(
+    state: Arc<EngineState>,
+    job_id: String,
+    request: watch_bot::JobActionRequest,
+    run_now: bool,
+) -> Json<Value> {
     run_job_action(request, "dry-run", true, move |request| async move {
-        state
-            .watch_bot
-            .run_job_now(
-                state.clone(),
-                &request.user_id,
-                &request.mode,
-                &request.workspace_kind,
-                &job_id,
-                request.live_confirmed,
-                &request.execution_provider,
+        let action = if run_now {
+            state.watch_bot.run_job_now(
+                state.clone(), &request.user_id, &request.mode, &request.workspace_kind,
+                &job_id, request.live_confirmed, &request.execution_provider,
                 &request.execution_profile,
-            )
-            .await
-            .map(|job| public_json(&job))
-    })
-    .await
+            ).await
+        } else {
+            state.watch_bot.start_job(
+                state.clone(), &request.user_id, &request.mode, &request.workspace_kind,
+                &job_id, request.live_confirmed, &request.execution_provider,
+                &request.execution_profile,
+            ).await
+        };
+        action.map(|job| public_json(&job))
+    }).await
+}
+
+enum StopOrKill {
+    Stop(String),
+    KillSwitch(bool),
+}
+
+async fn auto_trading_stop_or_kill<T: WatchBotCommandScope>(
+    state: Arc<EngineState>,
+    request: T,
+    action: StopOrKill,
+) -> Json<Value> {
+    run_job_action(request, "dry-run", false, move |request| async move {
+        let (user_id, mode, workspace_kind) = request.scope();
+        match action {
+            StopOrKill::Stop(job_id) => state.watch_bot.stop_job_with_state(
+                state.clone(), user_id, mode, workspace_kind, &job_id,
+            ).await.map(|job| public_json(&job)),
+            StopOrKill::KillSwitch(enabled) => state.watch_bot.set_kill_switch(
+                state.clone(), user_id, mode, workspace_kind, enabled,
+            ).await.map(|workspace| public_json(&workspace)),
+        }
+    }).await
 }
 
 pub(crate) async fn auto_trading_stock_detail(
@@ -586,20 +588,8 @@ pub(crate) async fn auto_trading_set_kill_switch(
     State(state): State<Arc<EngineState>>,
     Json(request): Json<watch_bot::KillSwitchRequest>,
 ) -> Json<Value> {
-    run_job_action(request, "dry-run", false, move |request| async move {
-        state
-            .watch_bot
-            .set_kill_switch(
-                state.clone(),
-                &request.user_id,
-                &request.mode,
-                &request.workspace_kind,
-                request.enabled,
-            )
-            .await
-            .map(|workspace| public_json(&workspace))
-    })
-    .await
+    let enabled = request.enabled;
+    auto_trading_stop_or_kill(state, request, StopOrKill::KillSwitch(enabled)).await
 }
 
 pub(crate) async fn auto_trading_settings(

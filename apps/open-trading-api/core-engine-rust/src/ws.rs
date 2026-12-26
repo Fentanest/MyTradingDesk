@@ -1113,21 +1113,20 @@ fn decrypt_aes256_cbc_base64(key: &str, iv: &str, cipher_text: &str) -> Result<S
 }
 
 fn system_frame_tr_id(text: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    value
-        .get("header")?
-        .get("tr_id")?
-        .as_str()
-        .map(|tr_id| tr_id.to_string())
+    system_frame_header_field(text, "tr_id")
 }
 
 fn system_frame_tr_key(text: &str) -> Option<String> {
+    system_frame_header_field(text, "tr_key")
+}
+
+fn system_frame_header_field(text: &str, key: &str) -> Option<String> {
     let value: Value = serde_json::from_str(text).ok()?;
     value
         .get("header")?
-        .get("tr_key")?
+        .get(key)?
         .as_str()
-        .map(|tr_key| tr_key.to_string())
+        .map(str::to_owned)
 }
 
 fn pipe_frame_tr_id(text: &str) -> Option<String> {

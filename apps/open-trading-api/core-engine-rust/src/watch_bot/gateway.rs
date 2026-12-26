@@ -373,31 +373,9 @@ pub(super) async fn fetch_gateway_entry_halts(
 }
 
 pub(super) async fn fetch_gateway_holdings(
-    client: &reqwest::Client,
-    gateway_base: &str,
-    user_id: &str,
-    mode: &str,
-    execution_provider: &str,
-    execution_profile: &str,
-) -> Result<Vec<GatewayHolding>, String> {
-    let query = format!(
-        "mode={}&execution_provider={}&execution_profile={}",
-        normalize_mode_str(mode),
-        execution_provider,
-        execution_profile,
-    );
-    let parsed: GatewayHoldingsResponse = fetch_gateway_json(
-        client,
-        gateway_base,
-        "/api/domestic-stock/account/holdings",
-        &query,
-        user_id,
-        mode,
-        "보유 종목",
-    )
-    .await?;
-    Ok(parsed.data)
-}
+    client: &reqwest::Client, gateway_base: &str, user_id: &str, mode: &str,
+    execution_provider: &str, execution_profile: &str,
+) -> Result<Vec<GatewayHolding>, String> { Ok(fetch_gateway_account_response::<GatewayHoldingsResponse>(client, gateway_base, "/api/domestic-stock/account/holdings", (user_id, mode, execution_provider, execution_profile), "보유 종목").await?.data) }
 
 pub(super) async fn fetch_gateway_balance_summary(
     client: &reqwest::Client,
@@ -464,30 +442,23 @@ pub(super) async fn fetch_gateway_order_schedule(
 }
 
 pub(super) async fn fetch_gateway_pending(
+    client: &reqwest::Client, gateway_base: &str, user_id: &str, mode: &str,
+    execution_provider: &str, execution_profile: &str,
+) -> Result<Vec<GatewayPendingOrder>, String> { Ok(fetch_gateway_account_response::<GatewayPendingResponse>(client, gateway_base, "/api/domestic-stock/order/pending", (user_id, mode, execution_provider, execution_profile), "미체결 주문").await?.data.orders) }
+
+async fn fetch_gateway_account_response<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
     gateway_base: &str,
-    user_id: &str,
-    mode: &str,
-    execution_provider: &str,
-    execution_profile: &str,
-) -> Result<Vec<GatewayPendingOrder>, String> {
+    endpoint: &str,
+    scope: (&str, &str, &str, &str),
+    label: &str,
+) -> Result<T, String> {
+    let (user_id, mode, execution_provider, execution_profile) = scope;
     let query = format!(
         "mode={}&execution_provider={}&execution_profile={}",
-        normalize_mode_str(mode),
-        execution_provider,
-        execution_profile,
+        normalize_mode_str(mode), execution_provider, execution_profile,
     );
-    let parsed: GatewayPendingResponse = fetch_gateway_json(
-        client,
-        gateway_base,
-        "/api/domestic-stock/order/pending",
-        &query,
-        user_id,
-        mode,
-        "미체결 주문",
-    )
-    .await?;
-    Ok(parsed.data.orders)
+    fetch_gateway_json(client, gateway_base, endpoint, &query, user_id, mode, label).await
 }
 
 pub(super) async fn fetch_gateway_order_history(
@@ -523,6 +494,10 @@ pub(super) async fn fetch_gateway_order_history(
 }
 
 fn loose_f64(value: Option<&Value>) -> f64 {
+    gateway_f64(value).unwrap_or_default()
+}
+
+fn gateway_f64(value: Option<&Value>) -> Option<f64> {
     value
         .and_then(|value| match value {
             Value::Number(number) => number.as_f64(),
@@ -530,7 +505,6 @@ fn loose_f64(value: Option<&Value>) -> f64 {
             _ => None,
         })
         .filter(|value| value.is_finite())
-        .unwrap_or_default()
 }
 
 /// Overseas sellable quantity. A blank or unreadable value is unknown (None):
@@ -549,13 +523,7 @@ fn optional_quantity(value: Option<&Value>) -> Option<u64> {
 
 /// A missing, blank or non-numeric broker amount stays None (SW-INT2-F2).
 fn optional_f64(value: Option<&Value>) -> Option<f64> {
-    value
-        .and_then(|value| match value {
-            Value::Number(number) => number.as_f64(),
-            Value::String(text) => text.replace(',', "").trim().parse::<f64>().ok(),
-            _ => None,
-        })
-        .filter(|value| value.is_finite())
+    gateway_f64(value)
 }
 
 fn loose_u64(value: Option<&Value>) -> u64 {

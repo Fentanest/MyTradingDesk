@@ -1788,32 +1788,26 @@ fn evaluate_condition_core(
 
 /// Kleene OR: any true -> true; else any unknown -> unknown; else false. Empty -> unknown.
 fn kleene_or(values: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
-    let mut unknown = false;
-    let mut seen = false;
-    for value in values {
-        seen = true;
-        match value {
-            Some(true) => return Some(true),
-            None => unknown = true,
-            Some(false) => {}
-        }
-    }
-    if !seen || unknown { None } else { Some(false) }
+    kleene_fold(values, true)
 }
 
 /// Kleene AND: any false -> false; else any unknown -> unknown; else true. Empty -> unknown.
 fn kleene_and(values: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
+    kleene_fold(values, false)
+}
+
+fn kleene_fold(values: impl IntoIterator<Item = Option<bool>>, any: bool) -> Option<bool> {
     let mut unknown = false;
     let mut seen = false;
     for value in values {
         seen = true;
         match value {
-            Some(false) => return Some(false),
+            Some(value) if value == any => return Some(any),
             None => unknown = true,
-            Some(true) => {}
+            Some(_) => {}
         }
     }
-    if !seen || unknown { None } else { Some(true) }
+    if !seen || unknown { None } else { Some(!any) }
 }
 
 fn state_f64(state: &BTreeMap<String, Value>, key: &str) -> Option<f64> {
@@ -2450,7 +2444,11 @@ impl<'a> EvalSession<'a> {
         Ok(reached)
     }
 
-    fn predicate_inputs(&mut self, node_id: &str) -> Result<Vec<bool>, String> {
+    fn collect_reached_inputs<T>(
+        &mut self,
+        node_id: &str,
+        mut select: impl FnMut(NodeEvaluation) -> Option<T>,
+    ) -> Result<Vec<T>, String> {
         let Some(edges) = self.plan.incoming.get(node_id).cloned() else {
             return Ok(Vec::new());
         };
@@ -2461,7 +2459,7 @@ impl<'a> EvalSession<'a> {
             }
             let source = self.evaluate_node(&edge.source)?;
             if source.reached {
-                if let Some(value) = source.predicate {
+                if let Some(value) = select(source) {
                     results.push(value);
                 }
             }
@@ -2469,27 +2467,16 @@ impl<'a> EvalSession<'a> {
         Ok(results)
     }
 
+    fn predicate_inputs(&mut self, node_id: &str) -> Result<Vec<bool>, String> {
+        self.collect_reached_inputs(node_id, |source| source.predicate)
+    }
+
     /// Kleene inputs of a logic group: every reached source contributes its three-valued
     /// result (`None` = unknown). Sources without one (flow/risk nodes) contribute their boolean.
     fn tri_inputs(&mut self, node_id: &str) -> Result<Vec<Option<bool>>, String> {
-        let Some(edges) = self.plan.incoming.get(node_id).cloned() else {
-            return Ok(Vec::new());
-        };
-        let mut results = Vec::new();
-        for edge in edges {
-            if edge.branch.as_deref() == Some("loop") {
-                continue;
-            }
-            let source = self.evaluate_node(&edge.source)?;
-            if source.reached {
-                if let Some(tri) = source.tri_state {
-                    results.push(tri);
-                } else if let Some(value) = source.predicate {
-                    results.push(Some(value));
-                }
-            }
-        }
-        Ok(results)
+        self.collect_reached_inputs(node_id, |source| {
+            source.tri_state.or_else(|| source.predicate.map(Some))
+        })
     }
 
     fn evaluate_node(&mut self, node_id: &str) -> Result<NodeEvaluation, String> {
@@ -2746,114 +2733,31 @@ fn merge_state_patch(
 
 #[cfg(test)]
 pub fn evaluate_graph_plan_with_context(
-    plan: &RuntimeGraphPlan,
-    row: &WatchBotStockRuntime,
-    candles: &[Candle],
-    series_context: Option<&RuntimeSeriesContext>,
-    fundamentals: &BTreeMap<String, f64>,
-) -> Result<RuntimeGraphSignal, String> {
-    // The indicator cache depends only on (plan, candles, series_context), all of
-    // which are constant for this call — build it once and share it across every
-    // state pass + the final order pass.
-    let indicator_cache = build_indicator_cache(plan, candles, series_context);
-    let active_entrypoints = legacy_bar_cycle_entrypoints(plan);
-    evaluate_graph_plan_with_prepared_cache_internal(
-        plan,
-        row,
-        candles,
-        series_context,
-        fundamentals,
-        &indicator_cache,
-        &active_entrypoints,
-        &BTreeMap::new(),
-        true,
-        None,
-        None,
-        false,
-    )
-}
+    plan: &RuntimeGraphPlan, row: &WatchBotStockRuntime, candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>, fundamentals: &BTreeMap<String, f64>,
+) -> Result<RuntimeGraphSignal, String> { evaluate_graph_plan_from_inputs(plan, row, candles, series_context, fundamentals, None, None, false) }
 
+#[cfg(test)]
 pub fn evaluate_graph_plan_with_session_context(
-    plan: &RuntimeGraphPlan,
-    row: &WatchBotStockRuntime,
-    candles: &[Candle],
-    series_context: Option<&RuntimeSeriesContext>,
-    fundamentals: &BTreeMap<String, f64>,
-    session_context: &crate::session_evaluation::SessionEvaluationContext,
-    dry_run: bool,
-) -> Result<RuntimeGraphSignal, String> {
-    let indicator_cache = build_indicator_cache(plan, candles, series_context);
-    let active_entrypoints = legacy_bar_cycle_entrypoints(plan);
-    evaluate_graph_plan_with_prepared_cache_internal(
-        plan,
-        row,
-        candles,
-        series_context,
-        fundamentals,
-        &indicator_cache,
-        &active_entrypoints,
-        &BTreeMap::new(),
-        true,
-        Some(session_context),
-        None,
-        dry_run,
-    )
-}
+    plan: &RuntimeGraphPlan, row: &WatchBotStockRuntime, candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>, fundamentals: &BTreeMap<String, f64>,
+    session_context: &crate::session_evaluation::SessionEvaluationContext, dry_run: bool,
+) -> Result<RuntimeGraphSignal, String> { evaluate_graph_plan_from_inputs(plan, row, candles, series_context, fundamentals, None, Some(session_context), dry_run) }
 
 #[cfg(test)]
 fn evaluate_graph_plan_for_event_with_context(
-    plan: &RuntimeGraphPlan,
-    row: &WatchBotStockRuntime,
-    candles: &[Candle],
-    series_context: Option<&RuntimeSeriesContext>,
-    fundamentals: &BTreeMap<String, f64>,
+    plan: &RuntimeGraphPlan, row: &WatchBotStockRuntime, candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>, fundamentals: &BTreeMap<String, f64>,
     event: &RuntimeGraphEvent,
-) -> Result<RuntimeGraphSignal, String> {
-    let indicator_cache = build_indicator_cache(plan, candles, series_context);
-    let active_entrypoints = exact_event_entrypoints(plan, event)?;
-    evaluate_graph_plan_with_prepared_cache_internal(
-        plan,
-        row,
-        candles,
-        series_context,
-        fundamentals,
-        &indicator_cache,
-        &active_entrypoints,
-        &event.values,
-        false,
-        None,
-        None,
-        false,
-    )
-}
+) -> Result<RuntimeGraphSignal, String> { evaluate_graph_plan_from_inputs(plan, row, candles, series_context, fundamentals, Some(event), None, false) }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_graph_plan_for_event_with_session_context(
-    plan: &RuntimeGraphPlan,
-    row: &WatchBotStockRuntime,
-    candles: &[Candle],
-    series_context: Option<&RuntimeSeriesContext>,
-    fundamentals: &BTreeMap<String, f64>,
-    event: &RuntimeGraphEvent,
-    session_context: &crate::session_evaluation::SessionEvaluationContext,
-    dry_run: bool,
-) -> Result<RuntimeGraphSignal, String> {
-    let indicator_cache = build_indicator_cache(plan, candles, series_context);
-    let active_entrypoints = exact_event_entrypoints(plan, event)?;
-    evaluate_graph_plan_with_prepared_cache_internal(
-        plan,
-        row,
-        candles,
-        series_context,
-        fundamentals,
-        &indicator_cache,
-        &active_entrypoints,
-        &event.values,
-        false,
-        Some(session_context),
-        None,
-        dry_run,
-    )
-}
+    plan: &RuntimeGraphPlan, row: &WatchBotStockRuntime, candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>, fundamentals: &BTreeMap<String, f64>,
+    event: &RuntimeGraphEvent, session_context: &crate::session_evaluation::SessionEvaluationContext, dry_run: bool,
+) -> Result<RuntimeGraphSignal, String> { evaluate_graph_plan_from_inputs(plan, row, candles, series_context, fundamentals, Some(event), Some(session_context), dry_run) }
 
 /// Evaluate a graph plan against a prepared indicator cache. The cache must map
 /// each alias to a series whose entries at indices `<= candles.len() - 1` are
@@ -2970,6 +2874,30 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     evaluate_graph_plan_inner(
         plan, row, candles, series_context, fundamentals, indicator_cache, active_entrypoints,
         event_values, legacy_bar_cycle, session_context, replay_alignment, dry_run, None,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn evaluate_graph_plan_from_inputs(
+    plan: &RuntimeGraphPlan,
+    row: &WatchBotStockRuntime,
+    candles: &[Candle],
+    series_context: Option<&RuntimeSeriesContext>,
+    fundamentals: &BTreeMap<String, f64>,
+    event: Option<&RuntimeGraphEvent>,
+    session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
+    dry_run: bool,
+) -> Result<RuntimeGraphSignal, String> {
+    let empty_values = BTreeMap::new();
+    let (active_entrypoints, event_values, legacy_bar_cycle) = match event {
+        Some(event) => (exact_event_entrypoints(plan, event)?, &event.values, false),
+        None => (legacy_bar_cycle_entrypoints(plan), &empty_values, true),
+    };
+    let indicator_cache = build_indicator_cache(plan, candles, series_context);
+    evaluate_graph_plan_with_prepared_cache_internal(
+        plan, row, candles, series_context, fundamentals, &indicator_cache,
+        &active_entrypoints, event_values, legacy_bar_cycle, session_context, None, dry_run,
     )
 }
 
