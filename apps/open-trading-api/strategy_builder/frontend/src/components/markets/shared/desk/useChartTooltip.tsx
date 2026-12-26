@@ -26,8 +26,8 @@ export function useChartTooltip(count: number) {
 
   const onMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (count <= 0) return;
       const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || count <= 0) return;
       setContainerWidth(rect.width);
       const ratio = (e.clientX - rect.left) / rect.width;
       const index = Math.max(0, Math.min(count - 1, Math.round(ratio * (count - 1))));

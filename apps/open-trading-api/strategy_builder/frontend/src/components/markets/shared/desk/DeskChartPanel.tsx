@@ -201,17 +201,23 @@ function tvTimeOptions(market: MarketId, timeframe: string) {
   };
 }
 
+function indicatorTextColor(theme: ThemeName, key: keyof (typeof SERIES_PALETTE)["light"]): string {
+  if (key === "bb") return theme === "light" ? "#0369a1" : "#38bdf8";
+  if (key === "rs") return theme === "light" ? "#9f1239" : "#fb7185";
+  return SERIES_PALETTE[theme][key];
+}
+
 function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
   const T = TV_THEMES[theme];
   const time = tvTimeOptions(market, timeframe);
   return {
     layout: { background: { color: T.bg }, textColor: T.text, attributionLogo: false, panes: { separatorColor: T.border, separatorHoverColor: T.border } },
     grid: { vertLines: { color: T.grid }, horzLines: { color: T.grid } },
-    rightPriceScale: { borderColor: T.border },
+    rightPriceScale: { borderColor: T.border, scaleMargins: { top: 0.14, bottom: 0.08 } },
     timeScale: {
       borderColor: T.border,
       ...time.timeScale,
-      fixLeftEdge: true, fixRightEdge: true,
+      fixLeftEdge: false, fixRightEdge: true,
       lockVisibleTimeRangeOnResize: true, // A panel resize is not a user zoom of N slots.
     },
     localization: time.localization,
@@ -551,6 +557,14 @@ function DeskChartPanelImpl({
       }
       // 미설정이거나 캔들 개수보다 크면 전체 표시.
       ts.fitContent();
+      // BB-WTS-UI-016: 좌측 끝 X축 라벨(예: 12월)이 캔버스 좌단에 걸려 잘리지 않도록 소량 여백 확보.
+      if (total > 0) {
+        const fitted = ts.getVisibleLogicalRange();
+        if (fitted && fitted.from >= 0 && fitted.to > fitted.from) {
+          const leftPad = Math.max(1, (fitted.to - fitted.from) * 0.03);
+          ts.setVisibleLogicalRange({ from: fitted.from - leftPad, to: fitted.to });
+        }
+      }
       return;
     }
     // 오른쪽 끝 고정을 유지하며 최신 N칸까지 표시한다.
@@ -641,6 +655,8 @@ function DeskChartPanelImpl({
       {
         ...volumeSeriesOptions("light"),
         priceScaleId: "",
+        priceLineVisible: false,
+        lastValueVisible: false,
         // 거래량 패널은 가격이 아니므로 자체 포맷을 준다.
         priceFormat: { type: "custom" as const, minMove: 1, formatter: (v: number) => `${presentation.qty(Math.round(v))}주` },
       },
@@ -771,12 +787,12 @@ function DeskChartPanelImpl({
         ));
       }
       if (attributed?.attribution === "unconfirmed") {
-        parts.push(seg("참고용 봉", P.bb));
+        parts.push(seg("참고용 봉", indicatorTextColor(th, "bb")));
       } else if (attributed?.marketSession) {
-        parts.push(seg(`세션 ${AXIS_LABEL[attributed.marketSession]}`, P.rs));
+        parts.push(seg(`세션 ${AXIS_LABEL[attributed.marketSession]}`, indicatorTextColor(th, "rs")));
       }
       if (attributed?.evidenceState && attributed.evidenceState !== "final" && attributed.evidenceState !== "forming") {
-        parts.push(seg("지표 계산 제외", P.bb));
+        parts.push(seg("지표 계산 제외", indicatorTextColor(th, "bb")));
       }
       const vol = volumeRef.current
         ? (param.seriesData.get(volumeRef.current) as { value?: number } | undefined)
@@ -792,7 +808,7 @@ function DeskChartPanelImpl({
         if (!h.bb) {
           const up = indicatorValue("bbUpper", L.bbUpper);
           const lo = indicatorValue("bbLower", L.bbLower);
-          if (up != null && lo != null) parts.push(seg(`BB ${indicatorPrice(lo)}~${indicatorPrice(up)}`, P.bb));
+          if (up != null && lo != null) parts.push(seg(`BB ${indicatorPrice(lo)}~${indicatorPrice(up)}`, indicatorTextColor(th, "bb")));
         }
         if (!h.rsi) {
           const v = indicatorValue("rsi", L.rsi);
@@ -800,8 +816,8 @@ function DeskChartPanelImpl({
         }
         if (!intradayRef.current && !h.rs) {
           const v = lineValue(L.rs);
-          if (v != null) parts.push(seg(`RS ${v.toFixed(1)}`, P.rs));
-          else if (rsNoteRef.current) parts.push(seg(`RS ${rsNoteRef.current}`, P.rs));
+          if (v != null) parts.push(seg(`RS ${v.toFixed(1)}`, indicatorTextColor(th, "rs")));
+          else if (rsNoteRef.current) parts.push(seg(`RS ${rsNoteRef.current}`, indicatorTextColor(th, "rs")));
         }
       }
       out.innerHTML = parts.join("");
@@ -1262,15 +1278,15 @@ function DeskChartPanelImpl({
           display: "flex", alignItems: "center", gap: 4, fontSize: size,
           background: "transparent", border: "none", padding: 0,
           cursor: disabled ? "not-allowed" : "pointer",
-          opacity: disabled ? 0.25 : hidden[key] ? 0.35 : 1,
+          opacity: disabled ? 0.6 : hidden[key] ? 0.45 : 1,
         }}
       >
         <span style={{
           width: size === 11 ? 12 : 14, height: 0,
-          borderTop: `${key === "wma30" ? 2 : 1.5}px solid ${SERIES_PALETTE[theme][key]}`,
+          borderTop: `${key === "wma30" ? 2 : 1.5}px solid ${indicatorTextColor(theme, key)}`,
         }} />
         <span style={{
-          color: TV_THEMES[theme].muted,
+          color: theme === "dark" ? TV_THEMES.dark.text : TV_THEMES[theme].muted,
           textDecoration: hidden[key] ? "line-through" : "none",
         }}>
           {label}
@@ -1378,6 +1394,14 @@ function DeskChartPanelImpl({
   const indicatorGapBreakCount = gapIndexes.filter((index) => ind.ma5[index] == null).length;
   const indicatorMa5SegmentCount = deskIndicatorSegments(rows, ind.ma5).length;
 
+  const timeframesRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const container = timeframesRef.current;
+    if (!container) return;
+    const activeBtn = container.querySelector?.<HTMLElement>(`[data-desk-timeframe-option="${timeframe}"]`);
+    activeBtn?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
+  }, [timeframe]);
+
   return (
     <div style={{
       flex: 1, minHeight: 0, display: "flex", flexDirection: "column",
@@ -1391,7 +1415,7 @@ function DeskChartPanelImpl({
         <span className="ds-desk-chart-axis" style={{ color: TV.muted, fontSize: 12 }}>
           · {axisText} · {DESK_TIMEFRAMES.find((t) => t.id === timeframe)?.label ?? timeframe}
         </span>
-        <div className="ds-desk-chart-timeframes">
+        <div ref={timeframesRef} className="ds-desk-chart-timeframes">
           <span style={{ width: 1, height: 16, background: TV.border, margin: "0 4px" }} />
           {/* 분봉 1/3/5/10/15/30/60 */}
           {DESK_TIMEFRAMES.filter((t) => t.group === "분").map((tf) => (
@@ -1510,11 +1534,11 @@ function DeskChartPanelImpl({
             {axisText}
           </span>
           {/* 한 문자열로 렌더해야 라이브 textContent 갱신 뒤에도 React가 새 OHLC를 쓸 수 있다. */}
-          <span key={historyKey} ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
+          <span key={historyKey} ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums", wordBreak: "keep-all" }}>
             {readoutText}
           </span>
           {periodPrice != null ? (
-            <span data-desk-chart-current-price="" style={{ fontSize: 12, color: TV.text, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+            <span data-desk-chart-current-price="" style={{ fontSize: 12, color: TV.text, fontWeight: 600, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
               현재가 {presentation.price(periodPrice)}
             </span>
           ) : null}

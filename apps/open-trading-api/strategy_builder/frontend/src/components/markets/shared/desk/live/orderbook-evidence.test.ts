@@ -15,7 +15,7 @@ function poll(book: DeskLiveBookSnapshot, receivedAt: number, requestedAt=receiv
 }
 for(const market of ["kr","us"] as const)for(const interval of [5000,9000,30000])test(`${market} sparse ${interval/1000}s: 60 simulated seconds produce zero badge transitions; missed value and recovery produce one each`,()=>{
  let book=native(market,0),cached=poll(book,1),evidence:OrderbookEvidence|null=null,last="live",changes=0;
- const run=(now:number)=>{const result=mergeDeskOrderbook(book,cached,{connected:now-book.receivedAt<2000,pipeAlive:true,hasFrame:true,scopeKey:book.scopeKey,disconnectNote:null},evidence);evidence=result.evidence;const state=result.meta?.dataState!;if(state!==last){changes++;last=state;}return result;};
+ const run=(now:number)=>{const result=mergeDeskOrderbook(book,cached,{connected:now-book.receivedAt<2000,pipeAlive:true,hasFrame:true,scopeKey:book.scopeKey,disconnectNote:null},evidence);evidence=result.evidence;const state=result.meta?.dataState ?? "live";if(state!==last){changes++;last=state;}return result;};
  for(let now=0;now<=60000;now+=500){
   if(now%interval===0){book=native(market,now,100+now/interval);cached=poll(book,now+1,now);}
   if(now%2000===0)cached=poll(book,now+10,now+1);

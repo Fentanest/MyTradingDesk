@@ -19,6 +19,7 @@
  */
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { RefreshCw } from "@/generated/frontend-shared/ui/icons";
 import { useAuth } from "@/hooks/useAuth";
@@ -243,7 +244,6 @@ export default function InvestorAggregatesPage() {
                     key={`${r.rank}-${r.code}`}
                     title={r.name}
                     subtitle={r.code}
-                    onOpen={() => openDesk(r.code)}
                     highlights={[
                       { label: "현재가", value: fmtNum(r.current_price) },
                       { label: "등락률", value: <span className={deskDirClass(r.change_pct)}>{fmtPct(r.change_pct)}</span> },
@@ -255,6 +255,7 @@ export default function InvestorAggregatesPage() {
                       { label: "기관계", value: <span className={deskDirClass(r.institution_value)}>{fmtAggValue(r.institution_value, s0440.metric as string)}</span> },
                       { label: "기타법인·단체", value: <span className={deskDirClass(otherInvestorValue(r))}>{fmtAggValue(otherInvestorValue(r), s0440.metric as string)}</span> },
                       { label: "거래량 (주)", value: fmtNum(r.volume) },
+                      { label: "이동", value: <Link className="ds-link" href={investorAggregateDeskHref(r.code)}>데스크에서 열기</Link> },
                     ]}
                   />
                 ))
@@ -358,7 +359,6 @@ export default function InvestorAggregatesPage() {
                           key={`${r.rank}-${r.code}`}
                           title={r.name}
                           subtitle={r.code}
-                          onOpen={() => openDesk(r.code)}
                           highlights={[
                             { label: net0441Label, value: <span className={deskDirClass(net0441(r) ?? 0)}>{net0441Text(r)}</span> },
                             { label: "현재가", value: fmtNum(r.current_price) },
@@ -367,6 +367,7 @@ export default function InvestorAggregatesPage() {
                           details={[
                             { label: "전일대비", value: <span className={deskDirClass(r.change)}>{fmtChange(r.change)}</span> },
                             { label: "거래량 (주)", value: fmtNum(r.volume) },
+                            { label: "이동", value: <Link className="ds-link" href={investorAggregateDeskHref(r.code)}>데스크에서 열기</Link> },
                           ]}
                         />
                       ))

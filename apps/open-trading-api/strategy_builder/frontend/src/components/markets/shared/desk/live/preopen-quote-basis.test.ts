@@ -25,5 +25,5 @@ test('bar, dated daily and native trade snapshots share chronological selection 
 });
 test('optional bar interval metadata is validated without weakening the eleven required fields',()=>{
  const wire={source:'retained',market:'kr',quote_axis:'krx',quotes:[raw()]};assert.equal(decodeLastKnownPrices(wire).quotes[0].basis_session,'after');
- assert.throws(()=>decodeLastKnownPrices({...wire,quotes:[raw({basis_start:42 as any})]}),/11필드/);
+ assert.throws(()=>decodeLastKnownPrices({...wire,quotes:[raw({basis_start:42 as unknown as string})]}),/11필드/);
 });

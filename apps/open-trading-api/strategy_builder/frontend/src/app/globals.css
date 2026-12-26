@@ -172,10 +172,35 @@ body {
 .ds-desk-chart-column > .ds-stack { padding-bottom: var(--ds-space-md); }
 .ds-desk-chart-column > .ds-grid-4,
 .ds-desk-chart-column > .ds-row { flex-shrink: 0; }
+.ds-desk-symbol-title { margin: 0; }
 .ds-desk-symbol-title,
 .ds-desk-symbol-meta { flex: none; white-space: nowrap; }
 .ds-desk-symbol-code { flex-shrink: 0; }
 .ds-desk-topbar [data-desk-current-price] { white-space: nowrap; flex: none; }
+/* BB-WTS-UI-002: 1280x720 등 낮은 높이·좁은 데스크톱에서 차트 압착 및 주문 레일/하단 정보 겹침 방지 */
+@media (max-height: 820px), (min-width: 901px) and (max-width: 1399px) {
+  .ds-desk-body {
+    overflow-y: auto;
+    overflow-x: hidden;
+    grid-template-rows: minmax(520px, auto) auto;
+    align-items: start;
+  }
+  .ds-desk-chart-column {
+    min-height: 520px;
+    overflow: visible;
+  }
+  .ds-desk-chart-column [data-desk-chart-viewport] {
+    min-height: 360px;
+  }
+  .ds-desk-rail {
+    min-height: 0;
+    overflow: visible;
+  }
+  .ds-desk-footer {
+    position: relative;
+    z-index: 1;
+  }
+}
 /* Outrank the shared .ds-topbar height so wrapped controls stay inside the header. */
 .ds-topbar.ds-desk-topbar {
   height: auto;
@@ -184,26 +209,48 @@ body {
   padding-top: var(--ds-space-xs);
   padding-bottom: var(--ds-space-xs);
 }
-/* 1440px desktop: keep the KR desk header controls on one line without clipping US long names. */
+/* 미장 종목명과 거래소·세션 정보는 줄을 넘겨도 끝까지 읽을 수 있게 한다. */
+.ds-desk-page-scope[data-market="us"] .ds-desk-topbar { overflow: visible; }
+.ds-desk-page-scope[data-market="us"] :is(.ds-desk-symbol-title, .ds-desk-symbol-meta) {
+  max-width: 100%;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+/* 1440px desktop: keep KR and US desk header controls on one line without clipping right-edge icon buttons. */
 @media (min-width: 1400px) and (max-width: 1680px) {
-  .ds-desk-page-scope[data-market="kr"] .ds-topbar.ds-desk-topbar {
+  .ds-desk-page-scope[data-market="kr"] .ds-topbar.ds-desk-topbar,
+  .ds-desk-page-scope[data-market="us"] .ds-topbar.ds-desk-topbar {
     flex-wrap: nowrap;
     gap: 4px;
     padding-left: var(--ds-space-sm);
     padding-right: var(--ds-space-sm);
     overflow: visible;
+    min-width: 0;
   }
   .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title,
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta {
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-desk-symbol-title,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-desk-symbol-meta {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* 종목명은 고정폭(잘림 방지 우선) — 메타·보조 칩이 먼저 줄어든다. */
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title { flex: 0 0 auto; max-width: 132px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 0 auto; min-width: 120px; max-width: 190px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn { padding-left: 6px; padding-right: 6px; white-space: nowrap; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-badge { padding-left: 6px; padding-right: 6px; }
-  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-topbar-spacer { min-width: 0; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-title,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-desk-symbol-title { flex: 0 0 auto; max-width: 120px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 1 auto; min-width: 120px; max-width: 190px; }
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-desk-symbol-meta { flex: 0 1 auto; min-width: 0; max-width: 168px; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-btn,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-btn { padding-left: 6px; padding-right: 6px; white-space: nowrap; flex-shrink: 0; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-badge,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-badge { padding-left: 6px; padding-right: 6px; flex-shrink: 0; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-icon-btn,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-icon-btn { flex: 0 0 auto; min-width: 30px; width: 30px; height: 30px; padding: 0; }
+  .ds-desk-page-scope[data-market="kr"] .ds-desk-topbar .ds-topbar-spacer,
+  .ds-desk-page-scope[data-market="us"] .ds-desk-topbar .ds-topbar-spacer { min-width: 0; flex: 1 1 0px; }
 }
 /* Desk chart interval toolbar — shared desktop single-line layout. */
 .ds-desk-chart-toolbar {
@@ -239,15 +286,9 @@ body {
   flex-shrink: 0;
   white-space: nowrap;
 }
-/* 미장 종목명과 거래소·세션 정보는 줄을 넘겨도 끝까지 읽을 수 있게 한다. */
-.ds-desk-page-scope[data-market="us"] .ds-desk-topbar { overflow: visible; }
-.ds-desk-page-scope[data-market="us"] :is(.ds-desk-symbol-title, .ds-desk-symbol-meta) {
-  max-width: 100%;
-  white-space: normal;
+[data-desk-chart-close],
+[data-desk-chart-current-price] {
   word-break: keep-all;
-  overflow-wrap: anywhere;
-  overflow: visible;
-  text-overflow: clip;
 }
 
 .ds-desk-rest-table { max-height: 360px; overflow: auto; }
@@ -262,13 +303,13 @@ body {
    AI 분석 확인 창(agents.module.css .authDialog)과 같은 어둡게 가림을 쓴다(LIVE2 Gemini 14). */
 .ds-session-dialog::backdrop { background: rgba(15, 15, 15, 0.45); }
 
-/* 모바일 가로 레일(56px) 안에서 로그아웃 버튼과 세션 배지가 세로로 넘치지 않게 한 줄로 압축한다. */
+/* 모바일 가로 레일(56px) 안에서 로그아웃 버튼과 세션 배지가 화면 폭을 과도하게 잠식하지 않게 컴팩트 배치한다. */
 @media (max-width: 900px) {
   .ds-global-rail-footer .ds-session-menu {
     flex-direction: row;
     width: auto;
-    min-width: 56px;
-    height: 48px;
+    min-width: 40px;
+    height: 44px;
     min-height: 0;
     padding: 0 4px;
     gap: 3px;
@@ -277,15 +318,22 @@ body {
   .ds-global-rail-footer .ds-session-menu > .ds-icon {
     width: 14px;
     height: 14px;
+    flex-shrink: 0;
   }
   .ds-global-rail-footer .ds-session-menu > span:not(.ds-session-mode-badge) {
-    font-size: 10px;
-    line-height: 1;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
     white-space: nowrap;
+    border: 0;
   }
   .ds-global-rail-footer .ds-session-mode-badge {
     flex: none;
-    padding: 2px 5px;
+    padding: 2px 4px;
     gap: 0;
     font-size: 9px;
     line-height: 1.1;
@@ -410,6 +458,10 @@ body {
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
+    padding-right: 16px;
+    scroll-padding-inline: 12px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
   }
 
   .ds-desk-chart-timeframes::-webkit-scrollbar { display: none; }
@@ -885,7 +937,12 @@ body {
     min-height: 32px;
     min-width: 32px;
   }
-  .ds-board-content summary { display: flex; align-items: center; }
+  .ds-board-content summary {
+    display: list-item;
+    line-height: 1.4;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
   /* 터치 대상 최소 32px — 설정 화면의 보조 버튼·원문 링크 */
   .ds-btn--utility { min-height: 32px; }
   .ds-board-content a.ds-link { display: inline-flex; align-items: center; min-height: 32px; }

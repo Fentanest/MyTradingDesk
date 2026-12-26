@@ -169,6 +169,7 @@ export function useWatchBotWorkspaceController(
     promise: Promise<void>;
   } | null>(null);
   const selectedRef = useRef<string | null>(initialJobId);
+  const actionInFlightRef = useRef<string | null>(null);
 
   const visibleState = state.kind === kind ? state : initialState(kind);
   const dashboard = visibleState.dashboard;
@@ -270,7 +271,9 @@ export function useWatchBotWorkspaceController(
 
   const runAction = useCallback(
     async (jobId: string, action: "start" | "stop" | "run-now" | "delete") => {
+      if (actionInFlightRef.current) return;
       const busy = `${action}:${jobId}`;
+      actionInFlightRef.current = busy;
       dispatch({ type: "busy", kind, busy });
       dispatch({ type: "error", kind, error: null });
       try {
@@ -308,6 +311,7 @@ export function useWatchBotWorkspaceController(
         });
         throw error;
       } finally {
+        actionInFlightRef.current = null;
         setLiveConfirmedState(false);
         dispatch({ type: "busy", kind, busy: null });
       }

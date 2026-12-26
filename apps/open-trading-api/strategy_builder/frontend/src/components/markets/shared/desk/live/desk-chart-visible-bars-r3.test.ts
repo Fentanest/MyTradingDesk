@@ -41,7 +41,7 @@ function draw(
 }
 
 test("R3-1: daily 401 → 15m 8 bars → daily 401 restores the full daily range", () => {
-  let state: DeskVisibleBarsState = { bars: null, explicit: false };
+  const state: DeskVisibleBarsState = { bars: null, explicit: false };
   const daily = draw(state, 401, "D", { sameContext: false, arriving: true });
   assert.deepEqual(daily.state, { bars: null, explicit: false });
   assert.equal(daily.fitContent, true);

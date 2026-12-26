@@ -1,7 +1,7 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dateEpoch, domesticMinuteEpoch } from "./index-series";
+import { dateEpoch, domesticMinuteEpoch, IndexSeriesUnavailable } from "./index-series";
 import {
   fetchCachedIndexSeries,
   fetchDomesticDailySeries,
@@ -267,8 +267,9 @@ test("B4 domestic closed-bar shortage still shows the received forming bar", asy
     status: 503, headers: { "content-type": "application/json" },
   })) as typeof fetch;
   try {
-    const error: any = await fetchDomesticDailySeries(MAJOR_INDICES[0].code, undefined, "D").catch(e => e);
-    assert.deepEqual(error.displayPoints.map((point: any) => [point.close, point.forming]), [[104, true]]);
+    const error: unknown = await fetchDomesticDailySeries(MAJOR_INDICES[0].code, undefined, "D").catch((e: unknown) => e);
+    assert.ok(error instanceof IndexSeriesUnavailable);
+    assert.deepEqual(error.displayPoints.map((point) => [point.close, point.forming]), [[104, true]]);
   } finally { globalThis.fetch = original; }
 });
 

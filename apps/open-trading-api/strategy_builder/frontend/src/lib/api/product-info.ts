@@ -190,7 +190,12 @@ function startSharedProductInfo(
   options: ProductInfoOptions,
 ): ProductInfoSharedRequest {
   const controller = new AbortController();
-  let entry!: ProductInfoSharedRequest;
+  const entry: ProductInfoSharedRequest = {
+    controller,
+    consumers: 0,
+    finished: false,
+    promise: Promise.resolve() as unknown as Promise<DeskProductInfo>,
+  };
   const request = requestDeskProductInfo(market, symbol, options, controller.signal);
   const promise = request.then((product) => {
     if (!controller.signal.aborted) {
@@ -201,7 +206,7 @@ function startSharedProductInfo(
     entry.finished = true;
     if (productInfoInflight.get(key) === entry) productInfoInflight.delete(key);
   });
-  entry = { controller, consumers: 0, finished: false, promise };
+  entry.promise = promise;
   productInfoInflight.set(key, entry);
   return entry;
 }

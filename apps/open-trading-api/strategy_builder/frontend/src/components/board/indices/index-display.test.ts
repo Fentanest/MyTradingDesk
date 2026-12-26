@@ -2,7 +2,7 @@ import "@/test-support/network-isolation";
 import { toChartRows } from "./overlay-points";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { effectiveIndexIndicators, indexMovingAverage, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
+import { effectiveIndexIndicators, indexMovingAverage, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount, resolveIndexSelectionTimeframe, visibleIndexChartSeries } from "./index-display";
 import { MAJOR_INDICES, fetchDomesticTile } from "@/lib/boards/indices-data";
 
 test("SW-P14-F1 ranges match the bar period and actual dates", () => {
@@ -173,4 +173,15 @@ test("R2-2 real stale chart response still preserves stale reason and fail-close
   } finally {
     globalThis.fetch = prior;
   }
+});
+
+test("BB-WTS-UI-003 overseas intraday selection switches to daily and intradayEmpty clears stale domestic overlays", () => {
+  assert.equal(resolveIndexSelectionTimeframe("overseas", "intraday", false), "D");
+  assert.equal(resolveIndexSelectionTimeframe("overseas", "intraday", true), "intraday");
+  assert.equal(resolveIndexSelectionTimeframe("domestic", "intraday", false), "intraday");
+  assert.equal(resolveIndexSelectionTimeframe("overseas", "W", false), "W");
+
+  const staleDomestic = [{ key: "major:kospi" }, { key: "major:kosdaq" }];
+  assert.deepEqual(visibleIndexChartSeries(staleDomestic, true), []);
+  assert.deepEqual(visibleIndexChartSeries(staleDomestic, false), staleDomestic);
 });

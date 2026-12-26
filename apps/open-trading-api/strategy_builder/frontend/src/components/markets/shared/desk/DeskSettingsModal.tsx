@@ -22,6 +22,7 @@
 
 import { screenErrorMessage, screenText } from "@/lib/api/client";
 import { useCallback, useEffect, useState } from "react";
+import { useFocusTrap } from "@/generated/frontend-shared/hooks/use-focus-trap";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -195,15 +196,7 @@ export function DeskSettingsModal({
     await login("prod");
   };
 
-  // ESC 로 닫기.
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useFocusTrap<HTMLDivElement>(open, onClose, undefined, { lockBodyScroll: true });
 
   if (!open) return null;
 
@@ -241,6 +234,8 @@ export function DeskSettingsModal({
       />
 
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="ds-modal ds-stack"
         style={{
           position: "relative",

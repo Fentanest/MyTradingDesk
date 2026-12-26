@@ -110,11 +110,13 @@ function InvestorRestCard({ surface, title, query, theme, enabled }: { surface: 
     if (!enabled) { setState({}); return; }
     const abort = new AbortController();
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setState({});
     const visible = (): boolean => document.visibilityState !== "hidden";
     const refresh = async () => {
-      if (!active || !visible()) return;
+      if (!active || !visible() || inFlight) return;
+      inFlight = true;
       try {
         const result = await withDeskRequestTimeout(abort.signal, (signal) => apiGet<{ status: string; data?: InvestorRestData; message?: string }>(
           `/api/domestic-stock/quote/investor-rest/${surface}?${query}`, { signal },
@@ -125,11 +127,27 @@ function InvestorRestCard({ surface, title, query, theme, enabled }: { surface: 
       } catch {
         if (active && visible()) setState({ reason: "자료를 불러오지 못했습니다. 잠시 후 다시 조회합니다." });
       } finally {
+        inFlight = false;
         if (active && visible()) timer = setTimeout(refresh, 60_000);
       }
     };
+    const onVisibilityChange = () => {
+      if (!active) return;
+      if (visible()) {
+        clearTimeout(timer);
+        void refresh();
+      } else {
+        clearTimeout(timer);
+      }
+    };
+    document.addEventListener?.("visibilitychange", onVisibilityChange);
     void refresh();
-    return () => { active = false; abort.abort(); clearTimeout(timer); };
+    return () => {
+      active = false;
+      document.removeEventListener?.("visibilitychange", onVisibilityChange);
+      abort.abort();
+      clearTimeout(timer);
+    };
   }, [surface, query, enabled]);
   if (!enabled) return <DeskEmptyCard title={title} subject={title} rows={3} status={{phase:"idle"}} />;
   const { data, reason } = state;
@@ -239,7 +257,6 @@ export function DeskInvestorRest({
   useEffect(() => {
     if (!active || members.length > 0) return;
     const abort = new AbortController();
-    setMemberFailed(false);
     apiGet<{ data?: { members?: MemberOption[] } }>("/api/domestic-stock/quote/member-master", { signal: abort.signal })
       .then((r) => { if (!abort.signal.aborted) {
         const list = r.data?.members ?? [];
@@ -263,7 +280,7 @@ export function DeskInvestorRest({
         <option value="">{members.length ? "회원사 선택" : memberFailed ? "회원사 목록 조회 실패" : "회원사 목록 불러오는 중"}</option>
         {members.map((m) => <option key={m.code} value={m.code}>{m.name}{m.foreign ? " (외국계)" : ""}</option>)}
       </select></label>
-      {memberFailed && <button type="button" onClick={() => setMemberRetry((n) => n + 1)}>다시 시도</button>}
+      {memberFailed && <button type="button" onClick={() => { setMemberFailed(false); setMemberRetry((n) => n + 1); }}>다시 시도</button>}
       <label>시작일 <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
       <label>종료일 <input type="date" value={to} min={from || undefined} max={kstDay()} onChange={(e) => setTo(e.target.value)} /></label>
       <details><summary className="ds-caption">조회 안내</summary>

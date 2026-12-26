@@ -39,7 +39,7 @@ export function Dialog({
         aria-label={title}
         className="ds-card"
         style={{
-          width: "min(1100px, 96vw)",
+          width: "min(1100px, 100%)",
           maxHeight: "88vh",
           overflow: "auto",
         }}

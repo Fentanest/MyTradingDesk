@@ -703,6 +703,7 @@ function JobDetail({ jobId }: { jobId: string }) {
                   <button
                     type="button"
                     className="ds-btn ds-btn--sm ds-btn--utility"
+                    disabled={Boolean(controller.state.busy)}
                     onClick={() => requestJobAction("stop")}
                   >
                     <Pause className="ds-icon ds-icon--sm" /> 정지
@@ -712,6 +713,7 @@ function JobDetail({ jobId }: { jobId: string }) {
                     type="button"
                     className="ds-btn ds-btn--sm ds-btn--primary"
                     disabled={
+                      Boolean(controller.state.busy) ||
                       Boolean(sessionBlockReason) ||
                       (isLive && !liveOrders.enabled) ||
                       (isLive && !controller.liveConfirmed)
@@ -725,8 +727,9 @@ function JobDetail({ jobId }: { jobId: string }) {
                   type="button"
                   className="ds-btn ds-btn--sm ds-btn--utility"
                   disabled={
+                    Boolean(controller.state.busy) ||
                     Boolean(sessionBlockReason) ||
-                      (isLive && !liveOrders.enabled) ||
+                    (isLive && !liveOrders.enabled) ||
                     (isLive && !controller.liveConfirmed)
                   }
                   onClick={() => requestJobAction("run-now")}
@@ -737,6 +740,7 @@ function JobDetail({ jobId }: { jobId: string }) {
                   type="button"
                   className="ds-icon-btn"
                   title="삭제"
+                  disabled={Boolean(controller.state.busy)}
                   onClick={() => {
                     requestConfirmation({
                       title: "워치봇 작업 삭제",

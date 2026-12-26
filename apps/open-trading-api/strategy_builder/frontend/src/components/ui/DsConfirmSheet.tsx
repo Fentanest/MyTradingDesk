@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { type ReactNode } from "react";
+import { useFocusTrap } from "@/generated/frontend-shared/hooks/use-focus-trap";
 import { Info, TriangleAlert, X } from "@/generated/frontend-shared/ui/icons";
 
 export type DsConfirmSheetVariant = "info" | "primary" | "danger";
@@ -35,14 +36,7 @@ export function DsConfirmSheet({
   /** Nested order confirmations must sit above the still-open order ticket. */
   layerIndex?: number;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open]);
+  const sheetRef = useFocusTrap<HTMLElement>(open, onClose, undefined, { lockBodyScroll: true });
 
   if (!open) return null;
 
@@ -50,7 +44,7 @@ export function DsConfirmSheet({
   return (
     <div className="ds-confirm-sheet-layer ds-m-sheet-layer" role="presentation" style={layerIndex ? { zIndex: layerIndex } : undefined}>
       <button type="button" className="ds-mobile-menu-backdrop ds-m-sheet-backdrop" onClick={onClose} aria-label={`${title} 닫기`} />
-      <section className="ds-confirm-sheet ds-m-sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <section ref={sheetRef} tabIndex={-1} className="ds-confirm-sheet ds-m-sheet" role="dialog" aria-modal="true" aria-label={title}>
         <header className="ds-mobile-menu-head">
           <div className="ds-row" style={{ flexDirection: "row" }}>
             <Icon className={`ds-icon ds-icon--md ${variant === "danger" ? "ds-down" : ""}`} />

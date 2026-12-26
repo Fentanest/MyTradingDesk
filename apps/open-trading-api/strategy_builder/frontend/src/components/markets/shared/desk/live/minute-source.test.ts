@@ -134,9 +134,9 @@ for (const release_policy of ["on_hide", "idle_ttl"] as const) test(`chart cache
 });
 
 test("chart cache expired renew atomically reattaches only the expired view", async t => {
-  let expired: unknown;
+  const expired: { viewId: unknown } = { viewId: undefined };
   const env = cacheBrowser(t, DEFAULT_CHART_CACHE_POLICY, call => Response.json(
-    call.path.endsWith("/renew") && call.body.view_id === expired ? { renewed: false, expired: true } : { attached: true },
+    call.path.endsWith("/renew") && call.body.view_id === expired.viewId ? { renewed: false, expired: true } : { attached: true },
   ));
   env.open();
   const other = chartCacheKey("us", "AAPL", "NAS", "after", "D")!;
@@ -144,7 +144,7 @@ test("chart cache expired renew atomically reattaches only the expired view", as
   env.open(undefined, [other]);
   await flush();
   const [first, second] = env.actions("attach").map(call => call.body);
-  expired = first.view_id;
+  expired.viewId = first.view_id;
   await env.advance(30_000);
   assert.notEqual(first.view_id, second.view_id);
   assert.deepEqual(env.actions("attach").map(call => call.body), [

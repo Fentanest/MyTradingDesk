@@ -20,26 +20,40 @@ async function withSearchHooks(run: (render: <T>(fn: () => T) => T, settle: () =
   const effects: (() => void)[] = [];
   const timers: (() => unknown)[] = [];
   let cursor = 0;
-  react.useState = ((initial: unknown) => {
-    const slot = cursor++;
-    if (!(slot in states)) states[slot] = typeof initial === "function" ? initial() : initial;
-    return [states[slot], (value: unknown) => { states[slot] = typeof value === "function" ? value(states[slot]) : value; }];
-  }) as typeof react.useState;
-  react.useRef = ((initial: unknown) => {
-    const slot = cursor++;
-    if (!(slot in states)) states[slot] = { current: initial };
-    return states[slot];
-  }) as typeof react.useRef;
-  react.useMemo = ((fn: () => unknown) => fn()) as typeof react.useMemo;
-  react.useEffect = ((fn: () => void) => { effects.push(fn); }) as typeof react.useEffect;
-  react.useCallback = ((fn: unknown) => fn) as typeof react.useCallback;
+  const patchReact = () => {
+    react.useState = ((initial: unknown) => {
+      const slot = cursor++;
+      if (!(slot in states)) states[slot] = typeof initial === "function" ? initial() : initial;
+      return [states[slot], (value: unknown) => { states[slot] = typeof value === "function" ? value(states[slot]) : value; }];
+    }) as typeof react.useState;
+    react.useRef = ((initial: unknown) => {
+      const slot = cursor++;
+      if (!(slot in states)) states[slot] = { current: initial };
+      return states[slot];
+    }) as typeof react.useRef;
+    react.useMemo = ((fn: () => unknown) => fn()) as typeof react.useMemo;
+    react.useEffect = ((fn: () => void) => { effects.push(fn); }) as typeof react.useEffect;
+    react.useCallback = ((fn: unknown) => fn) as typeof react.useCallback;
+  };
+  const restoreReact = () => {
+    Object.assign(react, originals);
+  };
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     localStorage: { getItem: () => null },
     setTimeout: (fn: () => unknown) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
   } });
   try {
-    await run(<T,>(fn: () => T) => { cursor = 0; effects.length = 0; return fn(); }, async () => {
+    await run(<T,>(fn: () => T) => {
+      cursor = 0;
+      effects.length = 0;
+      patchReact();
+      try {
+        return fn();
+      } finally {
+        restoreReact();
+      }
+    }, async () => {
       // Only advance the search effect; board refresh is outside this fixture.
       effects.at(-1)?.();
       effects.length = 0;
@@ -48,7 +62,7 @@ async function withSearchHooks(run: (render: <T>(fn: () => T) => T, settle: () =
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
   } finally {
-    Object.assign(react, { useState: originals.useState, useEffect: originals.useEffect, useMemo: originals.useMemo, useRef: originals.useRef, useCallback: originals.useCallback });
+    restoreReact();
     if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
     else Reflect.deleteProperty(globalThis, "window");
   }

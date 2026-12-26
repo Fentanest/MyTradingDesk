@@ -325,6 +325,7 @@ export function OrderReconcilePanel() {
 
       <h3 style={{ marginBottom: 4 }}>증권사 연결 정지(D2)</h3>
       {groups?.connectionHalts.length ? (
+        <div className="ds-table-scroll">
         <table className="ds-table" style={{ width: "100%", minWidth: 620 }}>
           <thead><tr><th>연결</th><th>사유</th><th>세대</th><th>정지 시각</th><th>재개</th></tr></thead>
           <tbody>{groups.connectionHalts.map((halt, index) => {
@@ -343,10 +344,12 @@ export function OrderReconcilePanel() {
             );
           })}</tbody>
         </table>
+        </div>
       ) : <p className="ds-muted">증권사 연결 정지 없음</p>}
 
       <h3 style={{ marginBottom: 4 }}>계좌·종목 잠금(D2)</h3>
       {groups?.symbolLocks.length ? (
+        <div className="ds-table-scroll">
         <table className="ds-table" style={{ width: "100%", minWidth: 720 }}>
           <thead><tr><th>종목</th><th>상태</th><th>미해소</th><th>세대</th><th>재개</th></tr></thead>
           <tbody>{groups.symbolLocks.map((lock) => (
@@ -359,6 +362,7 @@ export function OrderReconcilePanel() {
             </tr>
           ))}</tbody>
         </table>
+        </div>
       ) : <p className="ds-muted">계좌·종목 잠금 없음</p>}
 
       <h3 style={{ marginBottom: 4 }}>미해소 · 종결 · 재개 대기</h3>

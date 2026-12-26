@@ -350,10 +350,10 @@ export function PricingSettingsPanel() {
     return {
       target: <><strong>{pricingRowLabel(row)}</strong><div className="ds-muted">{pricingRowAxis(row)}</div></>,
       component: <>{pricingComponentLabel(row.component_id)}{row.default.applicability_status === "not_applicable" ? <div className="ds-muted">비과세</div> : null}</>,
-      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "—"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{writeUnknown ? <div className="ds-muted">저장 결과 미확인 · 다시 조회해 주세요</div> : reloadFailed ? <div className="ds-muted">저장 후 조회 실패 · 다시 조회해 주세요</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
+      current: <><span data-testid="pricing-current">{accountConfirmed ? pricingValue(row.current) : "—"}</span>{overridden ? <div><span className="ds-badge ds-badge--muted" style={{ whiteSpace: "normal", wordBreak: "keep-all", height: "auto" }}>{pricingOverrideText(row)}</span></div> : null}{writeUnknown ? <div className="ds-muted">저장 결과 미확인 · 다시 조회해 주세요</div> : reloadFailed ? <div className="ds-muted">저장 후 조회 실패 · 다시 조회해 주세요</div> : null}{accountTypeNote ? <div className="ds-muted">{accountTypeNote}</div> : null}</>,
       defaultValue: defaultText(row.default),
       evidence: sourceURL ? <a className="ds-link" href={sourceURL} target="_blank" rel="noreferrer">공시 원문 ↗</a> : <span className="ds-muted">—</span>,
-      calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: "normal", height: "auto" }}>{pricingCalculationText(row)}</span>{accountConfirmed && pricingInputNeededNote(row) ? <div className="ds-muted">{pricingInputNeededNote(row)}</div> : null}</>,
+      calculation: <><span className={`ds-badge ${row.current?.resolver_eligible ? "ds-badge--solid" : "ds-badge--muted"}`} style={{ whiteSpace: viewportMode === "mobile" ? "normal" : "nowrap", wordBreak: "keep-all", height: "auto" }}>{pricingCalculationText(row)}</span>{accountConfirmed && pricingInputNeededNote(row) ? <div className="ds-muted">{pricingInputNeededNote(row)}</div> : null}</>,
       period: <>{row.default.effective_from} ~ {row.default.effective_to ?? "현재"}<div className="ds-muted">{pricingRounding(row.default)}</div></>,
       edit: accountConfirmed && row.editable && path ? <div className="ds-field" style={{ gap: 6 }}>
         <details><summary className="ds-btn ds-btn--utility ds-btn--sm" style={{ listStyle: "none" }}>{inputName} <ChevronDown className="ds-icon ds-icon--sm" aria-hidden="true" /></summary><div className="ds-row" style={{ gap: 6, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -376,7 +376,7 @@ export function PricingSettingsPanel() {
         <section className="ds-card" style={{ padding: 16 }}>
           <div className="ds-row" style={{ justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
             <div>
-              <h1 style={{ margin: "0 0 6px" }}>비용 기본값과 현재 적용 값</h1>
+              <h2 style={{ margin: "0 0 6px" }}>비용 기본값과 현재 적용 값</h2>
               <p className="ds-muted" style={{ margin: 0 }}>보유종목 비용 계산에 쓰는 기본 수수료와 세금입니다. 우대 요율을 받는 계좌는 내 계좌 적용 요율을 직접 입력하세요.</p>
             </div>
             <div className="ds-row" style={{ flexWrap: "wrap", gap: 8, alignItems: "center" }}>
@@ -428,7 +428,7 @@ export function PricingSettingsPanel() {
         ) : (
           <section className="ds-card" style={{ marginTop: 14, padding: 16, overflowX: "auto" }}>
             <table className="ds-table" style={{ width: "100%", minWidth: 1120 }}>
-              <thead><tr><th>적용 대상</th><th>비용 구분</th><th>현재 적용 값</th><th>기본값</th><th>요율 안내</th><th>계산</th><th>시행기간</th><th>계좌별 설정</th></tr></thead>
+              <thead><tr><th>적용 대상</th><th>비용 구분</th><th>현재 적용 값</th><th>기본값</th><th>요율 안내</th><th style={{ minWidth: 132, whiteSpace: "nowrap" }}>계산</th><th>시행기간</th><th>계좌별 설정</th></tr></thead>
               <tbody>{rows.map((row) => {
                 const cells = rowCells(row);
                 return <tr key={row.row_id} data-testid={`pricing-row-${row.row_id}`}>

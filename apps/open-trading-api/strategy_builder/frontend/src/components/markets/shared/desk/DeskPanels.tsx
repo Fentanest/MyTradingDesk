@@ -205,7 +205,7 @@ const US_PRODUCT_FILTERS: ReadonlyArray<{ id: DeskSearchProductFilter; label: st
 
 function DeskWatchlistSidebarImpl({
   presentation, items, selected, selectedExchange, onSelect, icon,
-  filterVisible = false, filter = "", onFilterChange,
+  filterVisible = false, autoFocusOnOpen = false, onCloseFilter, filter = "", onFilterChange,
   status = DESK_SLOT_PENDING, note = null, viByCode,
 }: {
   presentation: MarketPresentation;
@@ -217,6 +217,10 @@ function DeskWatchlistSidebarImpl({
   icon?: React.ReactNode;
   /** 상단바 Search 토글과 연동되는 종목 필터 입력 표시 여부. */
   filterVisible?: boolean;
+  /** 데스크톱 Search 버튼으로 닫힘→열림 전환 시에만 1회 포커스한다(모바일 진입 자동 포커스 금지). */
+  autoFocusOnOpen?: boolean;
+  /** Escape 키로 빈 필터를 닫을 때 호출한다. */
+  onCloseFilter?: () => void;
   filter?: string;
   onFilterChange?: (value: string) => void;
   /** items 가 없을 때 무엇을 그릴지 결정한다(대기/실패/미제공). */
@@ -258,20 +262,43 @@ function DeskWatchlistSidebarImpl({
   const setProductFilter = (value: DeskSearchProductFilter) => setProductFilterState({ market, value });
   const productFilters = market === "kr" ? KR_PRODUCT_FILTERS : US_PRODUCT_FILTERS;
   // 관심 종목 밖 검색도 같은 결과·취소·선택 경로를 쓴다.
-  const [outside, setOutside] = useState<{ market: typeof market; keyword: string; productFilter: DeskSearchProductFilter; result: DeskSymbolSearch } | null>(null);
-  const outsideResult = outside?.market === market && outside.keyword === keyword && outside.productFilter === productFilter ? outside.result : null;
+  const searchKey = `${market}|${productFilter}|${keyword}`;
+  const [searchState, setSearchState] = useState<{
+    key: string;
+    result: DeskSymbolSearch | null;
+    settled: boolean;
+  } | null>(null);
+  const currentSearch = searchState?.key === searchKey ? searchState : null;
+  const outsideResult = keyword ? currentSearch?.result ?? null : null;
+  const searchSettled = Boolean(keyword && currentSearch?.settled);
   useEffect(() => {
-    setOutside(null);
     if (!keyword) return;
     let live = true;
+    let gotResult = false;
     const timer = window.setTimeout(() => {
       void searchDeskSymbols(market, keyword, 8, {
-        onResult: result => { if (live) setOutside({ market, keyword, productFilter, result }); },
+        onResult: result => {
+          if (live) {
+            gotResult = true;
+            setSearchState({ key: searchKey, result, settled: true });
+          }
+        },
         isCancelled: () => !live,
-      }, productFilter).catch(() => { if (live) setOutside(null); });
+      }, productFilter).then(() => {
+        if (live && !gotResult) setSearchState({ key: searchKey, result: null, settled: true });
+      }).catch(() => {
+        if (live) setSearchState({ key: searchKey, result: null, settled: true });
+      });
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [keyword, market, productFilter]);
+  }, [keyword, market, productFilter, searchKey]);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const prevFilterVisibleRef = useRef(filterVisible);
+  useEffect(() => {
+    const opened = autoFocusOnOpen && filterVisible && !prevFilterVisibleRef.current;
+    prevFilterVisibleRef.current = filterVisible;
+    if (opened) filterInputRef.current?.focus();
+  }, [autoFocusOnOpen, filterVisible]);
   const outsideItems = outsideResult?.items.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange))) ?? [];
   const searchNotice = searchResultNotice(outsideResult);
   const searchPartial = outsideResult?.partial || Boolean(outsideResult?.warning);
@@ -328,12 +355,21 @@ function DeskWatchlistSidebarImpl({
         style={{ padding: "0 var(--ds-space-sm) var(--ds-space-xs)" }}
       >
           <input
+            ref={filterInputRef}
             className="ds-input"
             style={{ width: "100%" }}
             placeholder="이름·코드 필터"
             value={filter}
-            ref={(el) => { if (el && filterVisible) el.focus(); }}
             onChange={(e) => onFilterChange?.(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              if (filter) {
+                onFilterChange?.("");
+              } else {
+                onCloseFilter?.();
+              }
+            }}
           />
           <div className="ds-row" style={{ flexWrap: "wrap", gap: 4, marginTop: 4 }} role="group" aria-label="상품군 필터">
             {productFilters.map((option) => (
@@ -371,7 +407,7 @@ function DeskWatchlistSidebarImpl({
           {searchNotice}
         </div>
       )}
-      {outsideResult && !searchPartial && items && items.length > 0 && visibleItems.length === 0 && outsideItems.length === 0 && (
+      {keyword && searchSettled && !searchPartial && visibleItems.length === 0 && outsideItems.length === 0 && (
         <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           일치하는 종목이 없습니다
         </div>

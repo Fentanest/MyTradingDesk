@@ -65,7 +65,7 @@ export function BoardShell({
               <Link href={backHref} className="ds-icon-btn" aria-label="뒤로">
                 <ArrowLeft className="ds-icon ds-icon--sm" />
               </Link>
-              <span className="ds-topbar-title">{title}</span>
+              <h1 className="ds-topbar-title">{title}</h1>
               <span
                 className="ds-data-md ds-board-subtitle"
                 style={{ color: "var(--ds-ink-muted)" }}

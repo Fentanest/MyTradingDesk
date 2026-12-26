@@ -3,7 +3,7 @@
 // F1 A1·B — 소켓 대신 LS·한투 앱키 기준으로 실시간 구독을 보여 준다(사용자 요구 9/23).
 // 키마다 세션 사용/한도, 체결·호가·시장 칸, 종목(봇 사용 표시)과 다른 키로 옮기기.
 // 이동은 게이트웨이가 남은 칸(이동 대기 포함)을 검사하고, 다음 재접속 때 반영된다.
-import { screenErrorMessage } from "@/lib/api/client";
+import { apiGet, screenErrorMessage } from "@/lib/api/client";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -133,28 +133,37 @@ export function RealtimeKeyPanel({ feedStatus, recentErrors }: { feedStatus?: st
   const [busy, setBusy] = useState(false);
   const [confirmReconnect, setConfirmReconnect] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      setData(await getRealtimeKeys());
+      const next = signal
+        ? await apiGet<RealtimeKeysResponse>("/api/markets/realtime/keys", { signal })
+        : await getRealtimeKeys();
+      if (signal?.aborted) return;
+      setData(next);
       setError(null);
     } catch (err) {
+      if (signal?.aborted) return;
       setError(screenErrorMessage(err, "실시간 시세 연결 정보를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요."));
     }
   }, []);
 
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 15_000);
-    // 다른 탭에서 옮긴 결과를 이 탭으로 돌아오자마자 보이게 한다.
-    const onFocus = () => void load();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    const poll = () => {
+      if (document.visibilityState !== "hidden") void load(controller.signal);
     };
-    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(poll, 15_000);
+    // 다른 탭에서 옮긴 결과를 이 탭으로 돌아오자마자 보이게 한다.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void load(controller.signal);
+    };
+    window.addEventListener("focus", poll);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      controller.abort();
       window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", poll);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [load]);

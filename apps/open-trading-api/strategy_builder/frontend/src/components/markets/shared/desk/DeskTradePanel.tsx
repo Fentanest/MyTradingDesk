@@ -22,6 +22,7 @@ import {
 } from "react";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 import { useAuth, useExecutionBroker } from "@/hooks";
+import { useFocusTrap } from "@/generated/frontend-shared/hooks/use-focus-trap";
 import {
   cancelOrder,
   clearAccountCache,
@@ -1488,15 +1489,20 @@ function DeskResultUnlockConfirmation({ controller }: { controller: DeskOrderCon
 /** Desktop has a structured modal; mobile reuses the existing sheet body. */
 export function DeskOrderConfirmation({ controller }: { controller: DeskOrderController }) {
   const value = controller.state.confirmation;
+  const desktopOpen = Boolean(value) && controller.keyboardShortcutsEnabled;
+  const dialogRef = useFocusTrap<HTMLElement>(
+    desktopOpen,
+    () => controller.confirmOrder(false),
+    undefined,
+    { lockBodyScroll: true },
+  );
   // The mobile confirmation is a stage of the existing ticket. A third history
   // marker closes the symbol parent when popped, so reuse the ticket's history.
   useEffect(() => {
     if (!value) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") controller.confirmOrder(false); };
     const onBack = () => controller.confirmOrder(false);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("popstate", onBack);
-    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("popstate", onBack); };
+    return () => { window.removeEventListener("popstate", onBack); };
   }, [value, controller]);
   if (!value) return null;
   const money = (amount: number) => new Intl.NumberFormat("ko-KR", { style: "currency", currency: controller.market === "kr" ? "KRW" : "USD" }).format(amount);
@@ -1510,7 +1516,7 @@ export function DeskOrderConfirmation({ controller }: { controller: DeskOrderCon
   </div>;
   if (!controller.keyboardShortcutsEnabled) return <DsConfirmSheet open layerIndex={220} title={value.title} confirmLabel="확인 후 전송" cancelLabel="돌아가기" onConfirm={() => controller.confirmOrder(true)} onClose={() => controller.confirmOrder(false)}>{content}</DsConfirmSheet>;
   return <div className="ds-modal-backdrop" style={{ position: "fixed", inset: 0, zIndex: 300, background: "rgba(0,0,0,.55)", display: "grid", placeItems: "center" }} onClick={() => controller.confirmOrder(false)}>
-    <section className="ds-card ds-stack" role="dialog" aria-modal="true" aria-label={value.title} style={{ width: "min(480px,90vw)", maxHeight: "90vh", overflow: "auto", padding: 24, gap: 16 }} onClick={(event) => event.stopPropagation()}>
+    <section ref={dialogRef} tabIndex={-1} className="ds-card ds-stack" role="dialog" aria-modal="true" aria-label={value.title} style={{ width: "min(480px,90vw)", maxHeight: "90vh", overflow: "auto", padding: 24, gap: 16 }} onClick={(event) => event.stopPropagation()}>
       <strong>{value.title}</strong>{content}<div className="ds-row"><button autoFocus type="button" className="ds-btn ds-btn--secondary" onClick={() => controller.confirmOrder(false)}>돌아가기</button><button type="button" className="ds-btn ds-btn--primary" onClick={() => controller.confirmOrder(true)}>확인 후 전송</button></div>
     </section>
   </div>;

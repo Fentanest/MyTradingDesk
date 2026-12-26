@@ -142,19 +142,26 @@ function ReturnCurve({ points, testId, label }: { points: readonly { date: strin
   const ticks = [...new Set([high, ...(low < 0 && high > 0 ? [0] : []), low])];
   return (
     <div>
-      <div style={{ position: "relative" }}>
-        {/* 눈금 글자를 HTML 로 얹으므로 SVG 는 상자에 맞춰 늘린다(글자 크기가 화면 폭에 끌려가지 않게). */}
+      <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gap: 6, alignItems: "stretch" }}>
+        <div aria-hidden="true" style={{ position: "relative", textAlign: "right" }}>
+          {ticks.map((value) => (
+            <span key={`sizer-${value}`} className="ds-data-sm" style={{ display: "block", visibility: "hidden", whiteSpace: "nowrap" }}>
+              {value.toFixed(2)}%
+            </span>
+          ))}
+          {ticks.map((value) => (
+            <span key={value} className="ds-data-sm" style={{ position: "absolute", right: 0, top: `${(yOf(value) / height) * 100}%`, transform: "translateY(-50%)", color: "var(--ds-ink-muted)", whiteSpace: "nowrap", pointerEvents: "none" }}>
+              {value.toFixed(2)}%
+            </span>
+          ))}
+        </div>
+        {/* 눈금 글자를 별도 좌측 열에 두어 390px 모바일에서도 곡선과 겹치지 않게 한다. */}
         <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`${label}, 최신 ${latest.cumulative_return_pct.toFixed(2)}퍼센트`} data-testid={testId} style={{ display: "block", width: "100%", minHeight: 180 }}>
           {ticks.map((value) => (
             <line key={value} x1={pad} y1={yOf(value)} x2={width - pad} y2={yOf(value)} stroke="var(--ds-hairline-strong)" strokeDasharray={value === 0 ? undefined : "4 4"} vectorEffect="non-scaling-stroke" />
           ))}
           <path d={path} fill="none" stroke="var(--ds-primary)" strokeWidth="3" vectorEffect="non-scaling-stroke" />
         </svg>
-        {ticks.map((value) => (
-          <span key={value} className="ds-data-sm" aria-hidden="true" style={{ position: "absolute", left: 0, top: `${(yOf(value) / height) * 100}%`, transform: "translateY(-100%)", color: "var(--ds-ink-muted)", pointerEvents: "none" }}>
-            {value.toFixed(2)}%
-          </span>
-        ))}
       </div>
       <div className="ds-row" style={{ justifyContent: "space-between", gap: 12 }}>
         <span className="ds-muted">{chart[0].date}</span>

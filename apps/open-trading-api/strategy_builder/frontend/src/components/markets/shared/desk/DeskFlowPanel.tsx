@@ -711,7 +711,7 @@ function InstitutionIntradayChart({
         </div>
 
         <div style={{ position: "relative", touchAction: "pan-y" }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerLeave={onLeave}>
-          {tip && (
+          {tip && slots[tip.index] && (
             <div className="ds-chart-cursor" style={{ left: `${(x(tip.index) / W) * 100}%`, height: 180 }} />
           )}
           <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none"
@@ -744,8 +744,8 @@ function InstitutionIntradayChart({
             )}
           </svg>
 
-          <ChartTooltip tip={tip} width={containerWidth}>
-            {tip && (
+          <ChartTooltip tip={tip && slots[tip.index] ? tip : null} width={containerWidth}>
+            {tip && slots[tip.index] && (
               <>
                 <div className="ds-tip-head">{slots[tip.index].t}</div>
                 {series.map((s) => {
@@ -816,7 +816,7 @@ function ForeignIntradayChart({
 
   return (
     <div style={{ position: "relative", touchAction: "pan-y" }} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerLeave={onLeave}>
-      {tip && <div className="ds-chart-cursor" style={{ left: `${(x(tip.index) / W) * 100}%`, height: 150 }} />}
+      {tip && points[tip.index] && <div className="ds-chart-cursor" style={{ left: `${(x(tip.index) / W) * 100}%`, height: 150 }} />}
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ width: "100%", height: 150, display: "block" }}>
         <defs>
           <linearGradient id="ds-foreign-fill" x1="0" y1="0" x2="0" y2="1">
@@ -836,8 +836,8 @@ function ForeignIntradayChart({
           strokeWidth="1.8" vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <ChartTooltip tip={tip} width={containerWidth}>
-        {tip && (
+      <ChartTooltip tip={tip && points[tip.index] ? tip : null} width={containerWidth}>
+        {tip && points[tip.index] && (
           <>
             <div className="ds-tip-head">{points[tip.index].t}</div>
             <div className="ds-tip-row">

@@ -83,6 +83,7 @@ export type QuoteOnlySnapshot = {
 export type QuoteOnlyStore = {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => QuoteOnlySnapshot;
+  setAuthority?: (next: Readonly<SessionAuthority> | null | undefined) => void;
   reset: (connectionKey: string, pollIntervalMs?: number) => void;
   apply: (
     frames: readonly DeskLiveQuoteFrame[],
@@ -333,6 +334,9 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
   const listeners = createListenerHub();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
   let pollIntervalMs=0;
+  let explicitAuthority: Readonly<SessionAuthority> | null | undefined;
+  let hasExplicitAuthority = false;
+  const readAuthority = () => (hasExplicitAuthority ? explicitAuthority : authority());
   const emit = () => listeners.notify();
 
   return {
@@ -340,6 +344,10 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
       return listeners.subscribe(listener);
     },
     getSnapshot: () => snapshot,
+    setAuthority(next) {
+      hasExplicitAuthority = true;
+      explicitAuthority = next;
+    },
     reset(connectionKey, pollMs=0) {
       pollIntervalMs=pollMs;
       const codes = new Set(codesOf(connectionKey));
@@ -366,7 +374,7 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
         if (!quoteFrameMatchesCurrentAxis(frame, axis)) continue;
         const candidate = quoteSnapshot(frame);
         const displayed=display[frame.code];
-        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,authority())){
+        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,readAuthority())){
           display[frame.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[frame.code];
@@ -405,7 +413,7 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
           display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
-        const adopted=!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,authority());
+        const adopted=!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,readAuthority());
         if(adopted){
           const next = withQuoteAxisProof(withQuoteReference(candidate, displayed), displayed);
           display[candidate.code] = { ...next, ...(displayed && sameQuoteObservation(displayed, candidate) ? quoteBasis(displayed) : {}), kind: "snapshot", ts: 0 };
@@ -625,13 +633,14 @@ export function useQuoteOnlyStream({
   const quoteContext = market === "us" && !currentContext.axis
     ? { ...currentContext, axis: "regular" as const } : currentContext;
   const connectionKey = `${market}:${quoteContext.axis ?? session}:${quoteContext.state ?? "bootstrap"}:${quoteContext.tradingDate ?? ""}:${codesKey}`;
-  // The store is created once; the provider reads the latest server authority so
+  // The store is created once; sync the latest server authority via effect so
   // the KR fallback window follows authority expiry without recreating the store.
   const authorityRef = useRef<Readonly<SessionAuthority> | undefined>(usAuthority);
+  const [store] = useState(() => createQuoteOnlyStore());
   useLayoutEffect(() => {
     authorityRef.current = usAuthority;
-  }, [usAuthority]);
-  const [store] = useState(() => createQuoteOnlyStore(() => authorityRef.current));
+    store.setAuthority?.(usAuthority);
+  }, [store, usAuthority]);
   const snapshot = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,

@@ -100,6 +100,110 @@ export function indicesChartColors(theme: ThemeName = "light"): IndicesChartColo
   };
 }
 
+export type CrosshairLegendPrimary = {
+  open?: number;
+  high?: number;
+  low?: number;
+  close?: number;
+  value?: number;
+};
+
+export type CrosshairLegendOverlayItem = {
+  label: string;
+  color: string;
+  value: number;
+};
+
+export type CrosshairLegendColors = {
+  muted: string;
+  strongText: string;
+  up: string;
+  down: string;
+};
+
+/**
+ * Builds crosshair legend DOM nodes strictly with `createElement` + `textContent`
+ * (never `innerHTML`) so untrusted labels cannot inject HTML/scripts.
+ */
+export function buildCrosshairLegendNodes(
+  doc: Pick<Document, "createElement">,
+  input: {
+    primary?: CrosshairLegendPrimary;
+    forming?: boolean;
+    overlays: readonly CrosshairLegendOverlayItem[];
+    normalize: boolean;
+    colors: CrosshairLegendColors;
+  },
+): HTMLElement[] {
+  const nodes: HTMLElement[] = [];
+  const { primary, forming, overlays, normalize, colors } = input;
+  if (primary) {
+    if (
+      primary.open != null &&
+      primary.high != null &&
+      primary.low != null &&
+      primary.close != null
+    ) {
+      const up = primary.close >= primary.open;
+      if (forming) {
+        const formingEl = doc.createElement("div");
+        formingEl.style.color = colors.muted;
+        formingEl.style.whiteSpace = "nowrap";
+        formingEl.textContent = "형성 중 · 확정 전 값";
+        nodes.push(formingEl);
+      }
+      const grid = doc.createElement("div");
+      grid.style.display = "grid";
+      grid.style.gridTemplateColumns = "auto 1fr";
+      grid.style.gap = "0 12px";
+      grid.style.color = up ? colors.up : colors.down;
+      for (const [label, value] of [
+        ["시가", primary.open],
+        ["고가", primary.high],
+        ["저가", primary.low],
+        ["종가", primary.close],
+      ] as const) {
+        const labelEl = doc.createElement("span");
+        labelEl.textContent = label;
+        const valueEl = doc.createElement("b");
+        valueEl.style.textAlign = "right";
+        valueEl.textContent = formatSeriesValue(Number(value), normalize);
+        grid.appendChild(labelEl);
+        grid.appendChild(valueEl);
+      }
+      nodes.push(grid);
+    } else if (primary.value != null) {
+      const valueEl = doc.createElement("div");
+      valueEl.style.color = colors.strongText;
+      valueEl.style.whiteSpace = "nowrap";
+      valueEl.textContent = formatSeriesValue(primary.value, normalize);
+      nodes.push(valueEl);
+    }
+  }
+
+  for (const item of overlays) {
+    const row = doc.createElement("div");
+    row.style.display = "flex";
+    row.style.alignItems = "center";
+    row.style.gap = "8px";
+    row.style.whiteSpace = "nowrap";
+    const dot = doc.createElement("span");
+    dot.style.color = item.color;
+    dot.textContent = "●";
+    const labelEl = doc.createElement("span");
+    labelEl.textContent = item.label;
+    const valueEl = doc.createElement("b");
+    valueEl.style.marginLeft = "auto";
+    valueEl.style.color = colors.strongText;
+    valueEl.textContent = formatSeriesValue(item.value, normalize);
+    row.appendChild(dot);
+    row.appendChild(labelEl);
+    row.appendChild(valueEl);
+    nodes.push(row);
+  }
+  return nodes;
+}
+
 export function indicesMovingAverageDefinitions(theme: ThemeName = "light"): {
   key: keyof Omit<IndicesIndicatorConfig, "volume">;
   label: string;
@@ -368,52 +472,35 @@ export function IndicesWorkbenchChart({
         legend.style.display = "none";
         return;
       }
-      const rows: string[] = [];
       const primarySeries = primarySeriesRef.current;
-      if (primarySeries) {
-        const primaryData = param.seriesData.get(primarySeries) as
-          | {
-              open?: number;
-              high?: number;
-              low?: number;
-              close?: number;
-              value?: number;
-            }
-          | undefined;
-        if (primaryData) {
-          if (
-            primaryData.open != null &&
-            primaryData.high != null &&
-            primaryData.low != null &&
-            primaryData.close != null
-          ) {
-            const up = primaryData.close >= primaryData.open;
-            if (formingTimesRef.current.has(Number(param.time))) {
-              rows.push(`<div style="color:${C.muted};white-space:nowrap">형성 중 · 확정 전 값</div>`);
-            }
-            rows.push(
-              `<div style="display:grid;grid-template-columns:auto 1fr;gap:0 12px;color:${up ? directionRef.current.up : directionRef.current.down}">${[["시가", primaryData.open], ["고가", primaryData.high], ["저가", primaryData.low], ["종가", primaryData.close]].map(([label, value]) => `<span>${label}</span><b style="text-align:right">${formatSeriesValue(Number(value), normalizeRef.current)}</b>`).join("")}</div>`,
-            );
-          } else if (primaryData.value != null) {
-            rows.push(
-              `<div style="color:${C.strongText};white-space:nowrap">${formatSeriesValue(primaryData.value, normalizeRef.current)}</div>`,
-            );
-          }
-        }
-      }
-
+      const primaryData = primarySeries
+        ? (param.seriesData.get(primarySeries) as CrosshairLegendPrimary | undefined)
+        : undefined;
+      const overlays: CrosshairLegendOverlayItem[] = [];
       for (const [key, lineSeries] of lineSeriesMapRef.current) {
-        const data = param.seriesData.get(lineSeries) as
-          { value?: number } | undefined;
+        const data = param.seriesData.get(lineSeries) as { value?: number } | undefined;
         if (data?.value == null) continue;
         const meta = metaRef.current.get(key);
-        const text = formatSeriesValue(data.value, normalizeRef.current);
-        rows.push(
-          `<div style="display:flex;align-items:center;gap:8px;white-space:nowrap"><span style="color:${meta?.color ?? C.muted}">●</span><span>${meta?.label ?? key}</span><b style="margin-left:auto;color:${C.strongText}">${text}</b></div>`,
-        );
+        overlays.push({
+          label: meta?.label ?? key,
+          color: meta?.color ?? C.muted,
+          value: data.value,
+        });
       }
-      legend.innerHTML = rows.join("");
-      legend.style.display = rows.length ? "block" : "none";
+      const nodes = buildCrosshairLegendNodes(legend.ownerDocument, {
+        primary: primaryData,
+        forming: formingTimesRef.current.has(Number(param.time)),
+        overlays,
+        normalize: normalizeRef.current,
+        colors: {
+          muted: C.muted,
+          strongText: C.strongText,
+          up: directionRef.current.up,
+          down: directionRef.current.down,
+        },
+      });
+      legend.replaceChildren(...nodes);
+      legend.style.display = nodes.length ? "block" : "none";
     });
 
     // 처음 화면 맞춤(fitContent)만으로는 과거 봉을 요청하지 않는다 — 사용자가 끌거나 휠을 돌린 뒤에만.
