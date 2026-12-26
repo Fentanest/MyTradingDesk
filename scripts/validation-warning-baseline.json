@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "captured_at_head": "675310f7b0e125b6736d5e33bd73f7628c0bac3a",
+  "captured_at_head": "98b3a2ef728e9d28b94de41d3dbb3e3f02029480",
   "baselines": [
     {
       "tool": "cargo-clippy",
@@ -22,21 +22,10 @@
         "clippy::neg_cmp_op_on_partial_ord": 1,
         "clippy::nonminimal_bool": 3,
         "clippy::redundant_guards": 1,
-        "clippy::too_many_arguments": 35,
+        "clippy::too_many_arguments": 34,
         "clippy::unnecessary_cast": 1,
-        "clippy::unnecessary_map_or": 1,
-        "unused_variables": 3
-      },
-      "warning_count_justifications": [
-        {
-          "code": "clippy::too_many_arguments",
-          "file": "src/watch_bot/evaluation.rs",
-          "symbol": "cancel_broker_stop",
-          "increase": 1,
-          "purpose": "인자8개(root/client/mode/credentials/account/product/order/org). C1 private 증거 root와 취소할 계좌·원번호의 명시 전달을 보존한다. Clippy만 위해 취소 인터페이스와 호출부를 바꾸지 않는다. N23-KIS-ORDER-TR-UNIFY/prompt.txt의 TR·취소 공용 경계 정리 때 함께 묶을 대상이다.",
-          "release_condition": "N23의 현금·신용·정정취소 공용 API에서 이 signature를 정리해 진단이 사라지면 37→36 및 이 사유를 제거한다."
-        }
-      ]
+        "clippy::unnecessary_map_or": 1
+      }
     },
     {
       "tool": "ruff",
@@ -52,7 +41,7 @@
         "UP",
         "I"
       ],
-      "captured_at_head": "e1653057b9a88efdcddeb13b4059886f40dd8b28",
+      "captured_at_head": "98b3a2ef728e9d28b94de41d3dbb3e3f02029480",
       "violation_count": 140,
       "violations": {
         "service/providers/adapters/common_yfinance.py|UP035|7840d49140263966": 1,
@@ -205,8 +194,8 @@
         "UP",
         "I"
       ],
-      "captured_at_head": "e1653057b9a88efdcddeb13b4059886f40dd8b28",
-      "violation_count": 2819,
+      "captured_at_head": "98b3a2ef728e9d28b94de41d3dbb3e3f02029480",
+      "violation_count": 2817,
       "violations": {
         "MCP/KIS Code Assistant MCP/server.py|I001|3c0ef09b5a2eeedc": 1,
         "MCP/KIS Code Assistant MCP/src/prompts/prompt.py|I001|f42b14ad10cfe039": 1,
@@ -265,7 +254,6 @@
         "backtester/tests/test_intraday_adaptive_family_coverage.py|I001|6d69f2ac09017b8a": 1,
         "backtester/tests/test_intraday_branch_family_coverage.py|I001|6d69f2ac09017b8a": 1,
         "backtester/tests/test_intraday_document_builder_yaml_coverage.py|I001|6d69f2ac09017b8a": 1,
-        "backtester/tests/test_intraday_execution_manifest.py|I001|06310566db0a581e": 1,
         "backtester/tests/test_intraday_higher_tf_alias_root_coverage.py|I001|6d69f2ac09017b8a": 1,
         "backtester/tests/test_intraday_higher_tf_baseline_family_coverage.py|I001|6d69f2ac09017b8a": 1,
         "backtester/tests/test_intraday_template_metadata_coverage.py|I001|53de24547753e0bf": 1,
@@ -277,7 +265,6 @@
         "backtester/tests/test_intraday_variant_alias_root_coverage.py|I001|6d69f2ac09017b8a": 1,
         "backtester/tests/test_intraday_watchbot_card_metadata.py|I001|d7f808ca04a95ba1": 1,
         "backtester/tests/test_watchbot_invariant_runner.py|I001|d7c36cfc08052e40": 1,
-        "backtester/validation/build_intraday_execution_manifest.py|I001|0165c730927d43e7": 1,
         "backtester/validation/run_watchbot_invariant_manifest.py|I001|2b7b26ba22bac827": 1,
         "backtester/validation/run_watchbot_invariant_manifest.py|I001|b986c9d08fd49e41": 1,
         "core-engine-rust/tools/normalize_candle_ts.py|UP017|7e80f207b730623e": 1,
@@ -2500,7 +2487,7 @@
         "UP",
         "I"
       ],
-      "captured_at_head": "e1653057b9a88efdcddeb13b4059886f40dd8b28",
+      "captured_at_head": "98b3a2ef728e9d28b94de41d3dbb3e3f02029480",
       "violation_count": 245,
       "violations": {
         "tradingagents/agents/analysts/fundamentals_analyst.py|I001|f2363cf8275efced": 1,
