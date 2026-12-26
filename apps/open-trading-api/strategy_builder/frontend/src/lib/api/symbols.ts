@@ -14,7 +14,10 @@ import type {
   UsCollectResult,
 } from "@/types/symbols";
 
-import type { SymbolDetailResponse as SharedSymbolDetailResponse } from "@/generated/frontend-shared/api/symbol-types";
+import {
+  normalizeMasterStatus,
+  type SymbolDetailResponse as SharedSymbolDetailResponse,
+} from "@/generated/frontend-shared/api/symbol-types";
 
 interface SymbolDetailResponse extends SharedSymbolDetailResponse<Symbol> {}
 
@@ -141,37 +144,7 @@ export async function getSymbolByCode(code: string, options?: ApiRequestOptions)
  */
 export async function getMasterStatus(): Promise<MasterStatus> {
   const response = await apiGet<Record<string, unknown>>("/api/symbols/status");
-  const total =
-    typeof response.total_count === "number"
-      ? response.total_count
-      : typeof response.total === "number"
-        ? response.total
-        : 0;
-  const updated =
-    typeof response.kospi_updated === "string"
-      ? response.kospi_updated
-      : typeof response.updated_at === "string"
-        ? response.updated_at
-        : null;
-
-  return {
-    kospi_count:
-      typeof response.kospi_count === "number"
-        ? response.kospi_count
-        : total,
-    kosdaq_count:
-      typeof response.kosdaq_count === "number"
-        ? response.kosdaq_count
-        : 0,
-    total_count: total,
-    kospi_updated: updated,
-    kosdaq_updated:
-      typeof response.kosdaq_updated === "string" ? response.kosdaq_updated : updated,
-    needs_update:
-      typeof response.needs_update === "boolean"
-        ? response.needs_update
-        : response.loaded === false,
-  };
+  return normalizeMasterStatus(response);
 }
 
 /**
