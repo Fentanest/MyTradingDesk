@@ -141,13 +141,18 @@ export type DeskCandleAuthority = {
 };
 
 /**
- * 라이브 틱 overlay 정책. 일봉 이상은 공식 정규장 봉 하나라는 계약 때문에
- * 국장은 전부 끄고, 미장 D만 정규장 축의 누적 거래량/가격 갱신을 허용한다.
+ * 라이브 틱 overlay 정책.
+ * - `server_authority`: 분봉(세션 축 규칙 적용).
+ * - `desk_all_sessions`: 미장 전 세션 분봉(세대·시각·가격기준 바인딩).
+ * - `official_regular_daily`: 미장 D/W/M/Y. 정규장 축 표본만 반영(D는 누적 거래량 갱신, W/M/Y는 거래량 보존).
+ * - `exact_axis_period`: 국장 D/W/M/Y. 봉 축과 틱 축이 정확히 일치할 때만 반영(축 혼입 금지, W/M/Y는 거래량 보존).
+ * - `off`: 라이브 틱 overlay 비활성(빈 축 응답, KR 장후 시간외 보기 등).
  */
 export type DeskLiveBarPolicy =
   | "server_authority"
   | "desk_all_sessions"
   | "official_regular_daily"
+  | "exact_axis_period"
   | "off";
 
 /**

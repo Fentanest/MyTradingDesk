@@ -22,7 +22,9 @@ import { AUCTION_CAPABILITY, decodeAuction } from "./auction";
  *  - 장 마감/세션 공백이어도 선택 세션을 다른 축으로 바꾸지 않는다.
  *    비어 있으면 그 세션의 unavailable 상태를 그대로 표시한다.
  *  - 어느 주기에서도 선택 축의 응답을 다른 축으로 대체하지 않는다. 기간봉의
- *    라이브 틱 overlay는 active feed가 exact 축을 보증하지 못하므로 계속 끈다.
+ *    라이브 틱 overlay는 캔들이 존재할 때 `exact_axis_period`로 활성화해
+ *    자기서술 거래소 축(J/NX/UN)이 정확히 일치하는 틱만 진행 중 봉에 반영하고,
+ *    빈 축 응답은 `off`를 유지한다.
  *
  * 구독 종목 시세는 선택 세션의 LS 배치 1회만 사용한다.
  * 종목요약은 gateway cold 조회 3회와 별도로 성공-unavailable 응답만 400/800ms
@@ -662,7 +664,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return buildChartSeriesPatch(stock, {
     axis: stock.usedMarket,
     overlay: { rsSeries: [], rsNote: undefined, aftermarketSupport: stock.aftermarketSupport },
-    liveBarPolicy: "off",
+    liveBarPolicy: stock.candles.length > 0 ? "exact_axis_period" : "off",
     partialNote: [stock.note, `${seriesAxisLabel(stock.usedMarket)} 기준 공식 기간봉`]
       .filter(Boolean).join(" · ") || undefined,
   });

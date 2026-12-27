@@ -165,6 +165,7 @@ const WATCHLIST_SYMBOLS = [
   "NOFALLBACKW", "NOFALLBACKM", "NOFALLBACKY",
   "FORM1", "FORM2", "FORM3", "FORM4", "FORM5",
   "GRID120WIN", "GRID240WIN", "GRID120SUM", "GRID240SUM",
+  "USPRESW", "USPRESM", "USPRESY", "USFORMW", "USFORMM", "USFORMY",
 ];
 const WATCHLIST_PAYLOAD = {
   status: "success",
@@ -626,10 +627,7 @@ test("A4: 미장 D/W/M/Y는 네 탭의 HTTP 배열과 live overlay 결과가 같
     for (const patch of patches) {
       assert.deepEqual(patch.overlay.candles, first, `${timeframe} HTTP 배열`);
       assert.equal(patch.overlay.candleAxis, null);
-      assert.equal(
-        patch.overlay.liveBarPolicy,
-        timeframe === "D" ? "official_regular_daily" : "off",
-      );
+      assert.equal(patch.overlay.liveBarPolicy, "official_regular_daily");
     }
   }
 
@@ -658,7 +656,46 @@ test("A3: W/M/Y가 비어도 일봉을 재조회·재집계하지 않는다", as
     assert.equal(chartCalls(calls).filter((call) => call.url.includes("period=D")).length, 0);
     assert.equal(patch.overlay.candleAxis, null);
     assert.equal(patch.overlay.candleAuthority?.state, "missing_retryable");
-    assert.equal(patch.overlay.liveBarPolicy, "off");
+    assert.equal(patch.overlay.liveBarPolicy, "official_regular_daily");
+  }
+});
+
+test("D580-4: US W/M/Y 진행 봉(present/seeded 또는 finality=forming)은 unsettled:true, official_regular_daily, sessionFormingBar:null이다", async () => {
+  for (const timeframe of ["W", "M", "Y"] as const) {
+    installFetch(
+      chartRoute({
+        minute: chartPayload(AAPL_DAILY_BARS, {
+          period: timeframe,
+          current_bar_state: "present",
+          current_bar_ts: AAPL_DAILY_BARS.at(-1)!.ts,
+        }),
+      }),
+    );
+    const present = await usDeskLiveAdapter.fetchCandles(ctx(`USPRES${timeframe}`, "regular", timeframe));
+    assert.equal(present.overlay.candles?.at(-1)?.unsettled, true, `${timeframe} present`);
+    assert.equal(present.overlay.candles?.at(-2)?.unsettled, undefined, `${timeframe} prev`);
+    assert.equal(present.overlay.liveBarPolicy, "official_regular_daily");
+    assert.equal(present.overlay.sessionFormingBar, null);
+
+    installFetch(
+      chartRoute({
+        minute: chartPayload(
+          AAPL_DAILY_BARS.map((bar, idx) =>
+            idx === AAPL_DAILY_BARS.length - 1 ? { ...bar, finality: "forming" as const } : bar,
+          ),
+          {
+            period: timeframe,
+            current_bar_state: "not_expected",
+            current_bar_ts: null,
+          },
+        ),
+      }),
+    );
+    const formingOnly = await usDeskLiveAdapter.fetchCandles(ctx(`USFORM${timeframe}`, "regular", timeframe));
+    assert.equal(formingOnly.overlay.candles?.at(-1)?.unsettled, true, `${timeframe} finality=forming`);
+    assert.equal(formingOnly.overlay.candles?.at(-2)?.unsettled, undefined);
+    assert.equal(formingOnly.overlay.liveBarPolicy, "official_regular_daily");
+    assert.equal(formingOnly.overlay.sessionFormingBar, null);
   }
 });
 

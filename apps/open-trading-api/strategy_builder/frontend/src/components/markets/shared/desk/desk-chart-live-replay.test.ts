@@ -7,6 +7,7 @@ import { Children, isValidElement, type ComponentProps, type ReactNode } from "r
 import ts from "typescript";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import type { DeskChartPanel } from "./DeskChartPanel";
+import { directionColors } from "@/generated/frontend-shared/design/tokens";
 import { KR_PRESENTATION, US_PRESENTATION } from "./presentation";
 import type { DeskCandle } from "./types";
 import type { DeskLiveTick, DeskSessionFormingBar } from "./live/types";
@@ -67,7 +68,11 @@ const panelJs = ts.transpileModule(readFileSync(process.env.DESK_CHART_TEST_SOUR
 
 // Deterministic commit/effect runner (as in desk-stale.test.ts). Use the real
 // React JSX, component and pure live helpers; supply only the host APIs it uses.
-function mount(overrides: Partial<Props>, initialTick: DeskLiveTick | null = null) {
+function mount(
+  overrides: Partial<Props>,
+  initialTick: DeskLiveTick | null = null,
+  options: { withHeaderStyle?: boolean } = {},
+) {
   const slots: Slot[] = [];
   const pending = new Set<number>();
   let cursor = 0;
@@ -141,18 +146,26 @@ function mount(overrides: Partial<Props>, initialTick: DeskLiveTick | null = nul
     return require(name);
   }, exported, { activeElement: null });
 
-  let header = { dataset: {} as Record<string, string>, textContent: "" };
+  let header: { dataset: Record<string, string>; textContent: string; style?: { color: string } } = options.withHeaderStyle
+    ? { dataset: {}, textContent: "", style: { color: "" } }
+    : { dataset: {}, textContent: "" };
   let committedHeader: string | undefined;
   let headerKey: string | null = null;
+  const buttonHandlers = new Map<string, () => void>();
   const canvas = { dataset: {}, clientWidth: 800 };
   const readout = { style: {}, textContent: "" };
   function commit(children: ReactNode) {
     Children.forEach(children, (node) => {
-      if (!isValidElement<{ ref?: { current: unknown }; children?: ReactNode; "data-desk-chart-close"?: string }>(node)) return;
-      const { ref, children, "data-desk-chart-close": isHeader } = node.props;
+      if (!isValidElement<{ ref?: { current: unknown }; children?: ReactNode; "data-desk-chart-close"?: string; onClick?: () => void }>(node)) return;
+      const { ref, children, "data-desk-chart-close": isHeader, onClick } = node.props;
+      if (node.type === "button" && typeof children === "string" && onClick) {
+        buttonHandlers.set(children, onClick);
+      }
       if (ref && isHeader !== undefined) {
         if (headerKey !== node.key) {
-          header = { dataset: {}, textContent: "" };
+          header = options.withHeaderStyle
+            ? { dataset: {}, textContent: "", style: { color: "" } }
+            : { dataset: {}, textContent: "" };
           headerKey = node.key;
           committedHeader = undefined;
         }
@@ -204,6 +217,12 @@ function mount(overrides: Partial<Props>, initialTick: DeskLiveTick | null = nul
       return [point?.open, point?.high, point?.low, point?.close, volume.data().at(-1)?.value];
     },
     header: () => header,
+    clickButton(label: string) {
+      const handler = buttonHandlers.get(label);
+      assert.ok(handler, `button "${label}" not found`);
+      handler();
+      render();
+    },
   };
 }
 
@@ -332,4 +351,85 @@ test("6A-2a: symbol and official daily axis gates apply to replay and delivery; 
   kr.publish(tick({ code: "005930", axis: "J", tradeTs: BOUNDARY + 20, price: 110, tradeVolume: 3 }));
   kr.publish(krFirst);
   assert.equal(kr.values()[4], 5);
+});
+
+test("D580-5: KR J D 장후 시간외 보기에서는 실시간 틱이 차단되고, 정규장 보기에서는 동일 축 틱과 헤더 색상이 동기화된다", () => {
+  const prevBar: DeskCandle = { time: DAY - 86_400, open: 1000, high: 1050, low: 980, close: 1000, volume: 100 };
+  const todayBar: DeskCandle = { time: DAY, open: 1000, high: 1020, low: 990, close: 1010, volume: 500, unsettled: true };
+  const dir = directionColors("dark", "kr");
+  const m = mount(
+    {
+      presentation: KR_PRESENTATION,
+      instrument: { code: "005930", name: "삼성전자" },
+      theme: "dark",
+      timeframe: "D",
+      selectedSession: "J",
+      candleAxis: "J",
+      liveBarPolicy: "exact_axis_period",
+      candles: [prevBar, todayBar],
+    },
+    null,
+    { withHeaderStyle: true },
+  );
+
+  // 정규장 보기: 동일 축(J) 하락 틱 반영 + 헤더 텍스트/색상 동기화
+  m.publish(tick({ code: "005930", axis: "J", price: 950, batchHigh: 950, batchLow: 950, accVolume: 700 }));
+  assert.deepEqual(m.values(), [1000, 1020, 950, 950, 700]);
+  expectHeader(m, [1000, 1020, 950, 950], true, KR_PRESENTATION);
+  assert.equal(m.header().style?.color, dir.down);
+
+  // 정규장 보기: 동일 축(J) 상승 틱 반영 + 헤더 상승 색 동기화
+  m.publish(tick({ code: "005930", axis: "J", price: 1080, batchHigh: 1080, batchLow: 1080, accVolume: 900 }));
+  assert.deepEqual(m.values(), [1000, 1080, 950, 1080, 900]);
+  expectHeader(m, [1000, 1080, 950, 1080], true, KR_PRESENTATION);
+  assert.equal(m.header().style?.color, dir.up);
+
+  // 장후 시간외 보기 토글 활성화 -> 라이브 held 초기화, 헤더 복원, 이후 J 틱 차단
+  m.clickButton("장후 시간외 보기");
+  assert.deepEqual(m.values(), [1000, 1020, 990, 1010, 500]);
+  expectHeader(m, [1000, 1020, 990, 1010], false, KR_PRESENTATION);
+  assert.equal(m.header().style?.color, dir.up);
+
+  m.publish(tick({ code: "005930", axis: "J", price: 1200, batchHigh: 1200, batchLow: 1200, accVolume: 1500 }));
+  assert.deepEqual(m.values(), [1000, 1020, 990, 1010, 500]);
+  expectHeader(m, [1000, 1020, 990, 1010], false, KR_PRESENTATION);
+});
+
+test("D580-6: D/W/M/Y 전환 직후 초기 candles:undefined -> 새 캔들 도착 시 버퍼된 ticks.getLast() 1회 반영 및 이후 HTTP 폴 재적용 금지", () => {
+  for (const timeframe of ["D", "W", "M", "Y"] as const) {
+    const buffered = tick({
+      code: "005930",
+      axis: "UN",
+      price: 1120,
+      batchHigh: 1120,
+      batchLow: 1120,
+      accVolume: 888,
+    });
+    const prevBar: DeskCandle = { time: DAY - 86_400, open: 1000, high: 1050, low: 980, close: 1000, volume: 100 };
+    const currentBar: DeskCandle = { time: DAY, open: 1000, high: 1050, low: 990, close: 1030, volume: 5000, unsettled: true };
+    const m = mount(
+      {
+        presentation: KR_PRESENTATION,
+        instrument: { code: "005930", name: "삼성전자" },
+        theme: "dark",
+        timeframe,
+        selectedSession: "UN",
+        candleAxis: "UN",
+        liveBarPolicy: "off",
+        candles: undefined,
+      },
+      buffered,
+    );
+    assert.equal(m.values()[3], undefined);
+
+    // 첫 캔들 도착: 버퍼된 틱이 즉시 1회 반영된다.
+    m.render({ candles: [prevBar, currentBar], liveBarPolicy: "exact_axis_period" });
+    assert.deepEqual(m.values(), [1000, 1120, 990, 1120, timeframe === "D" ? 888 : 5000], `${timeframe} initial replay`);
+    expectHeader(m, [1000, 1120, 990, 1120], true, KR_PRESENTATION);
+
+    // 후속 HTTP 폴 도착: 과거 버퍼 틱은 절대 재적용되지 않는다.
+    m.render({ candles: [prevBar, { ...currentBar, close: 1040, high: 1060 }], liveBarPolicy: "exact_axis_period" });
+    assert.deepEqual(m.values(), [1000, 1060, 990, 1040, 5000], `${timeframe} subsequent HTTP poll keeps authority`);
+    expectHeader(m, [1000, 1060, 990, 1040], false, KR_PRESENTATION);
+  }
 });
