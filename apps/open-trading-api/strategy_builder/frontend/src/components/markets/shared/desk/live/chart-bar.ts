@@ -48,8 +48,10 @@ export function liveSampleGate(
 /**
  * 계열별 overlay 계약을 축 판정보다 먼저 적용한다.
  *
- * - `off`: 국장 D/W/M/Y와 미장 W/M/Y. 공식 봉은 서버 응답만 바꾼다.
- * - `official_regular_daily`: 미장 D. 정규장 축 표본만 OHLCV를 갱신한다.
+ * - `off`: 빈 축 응답, KR 장후 시간외 보기 등 라이브 틱 overlay 비활성.
+ * - `exact_axis_period`: 국장 D/W/M/Y. 봉 축과 표본 축이 둘 다 존재하고 정확히
+ *   일치할 때만 `full`, 그 외(축 불일치·미상)는 `drop`(J/NX/UN 축 혼입 금지).
+ * - `official_regular_daily`: 미장 D/W/M/Y. 정규장(`regular`) 축 표본만 허용한다.
  * - `server_authority`: 분봉. 기존 세션 축 규칙을 그대로 따른다.
  */
 export function liveSampleGateForPolicy(
@@ -60,6 +62,9 @@ export function liveSampleGateForPolicy(
   if (policy === "off") return "drop";
   // The all-session path has a stronger generation/time/basis gate below.
   if (policy === "desk_all_sessions") return "drop";
+  if (policy === "exact_axis_period") {
+    return candleAxis != null && sampleAxis != null && candleAxis === sampleAxis ? "full" : "drop";
+  }
   if (policy === "official_regular_daily") {
     return sampleAxis === "regular" ? "full" : "drop";
   }
@@ -161,10 +166,15 @@ export function planLiveBar(
     // 값(`newLiveBar`)뿐이며 접속 전 구간의 OHLC 를 꾸미지 않는다.
     return { kind: "open", time: cur.time + n * bucketSec };
   }
-  // 공식 일봉만 서버의 현재 기간 표식(unsettled)이 있을 때 갱신한다.
-  // provisional은 확정 대기 안내일 뿐, 지난 거래일 덧칠 허가가 아니다. W/M/Y는 기간 전체의
-  // 공식 집계를 틱 한 건으로 바꿀 수 없으므로 서버 폴만이 갱신한다.
-  if (timeframe === "D" && cur.unsettled === true) return { kind: "update" };
+  // 기간봉(D/W/M/Y)은 서버의 현재 기간 표식(unsettled === true)이 있을 때만 갱신한다.
+  // 확정 봉(unsettled !== true)이나 provisional은 지난 기간 덧칠 허가가 아니므로 skip한다.
+  // W/M/Y 거래량 보호는 mergeLiveSample에서 처리한다(D만 누적 거래량 교체, W/M/Y는 기존 volume 보존).
+  if (
+    (timeframe === "D" || timeframe === "W" || timeframe === "M" || timeframe === "Y") &&
+    cur.unsettled === true
+  ) {
+    return { kind: "update" };
+  }
   return { kind: "skip" };
 }
 

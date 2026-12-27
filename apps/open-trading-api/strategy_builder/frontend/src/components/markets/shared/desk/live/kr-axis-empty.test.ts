@@ -180,7 +180,7 @@ test("N0: 국장 D/W/M/Y는 세 탭의 exact HTTP 축과 관측성을 그대로 
       assert.equal(patch.overlay.candleAuthority?.expectedSourceAxis, axis);
       assert.equal(patch.overlay.candleAuthority?.liveLegOutcome, "bars");
       assert.equal(patch.overlay.candleAuthority?.liveLegRows, 1);
-      assert.equal(patch.overlay.liveBarPolicy, "off");
+      assert.equal(patch.overlay.liveBarPolicy, "exact_axis_period");
     }
     assert.notEqual(
       patches[0].overlay.candles?.[0]?.time,
@@ -359,11 +359,11 @@ test("정상 신선도(주말 3일)에는 지연 고지가 붙지 않는다", as
   assert.doesNotMatch(String(patch.partialNote ?? ""), /멈춰 있습니다/);
 });
 
-test("P3-c cache gap remains visible beside verified rows and switches tick overlay off", async () => {
+test("P3-c cache gap remains visible beside verified rows and keeps exact_axis_period policy", async () => {
   const calls=installFetch(url=>url.includes("/api/markets/watchlists")?WATCHLIST:{source:"history-cache:KIS",venue:"krx",period:"D",error:"",empty_reason:"시세 캐시 미확보: gap",empty_kind:"cache_unavailable",candles:bars(2)});
   const patch=await krDeskLiveAdapter.fetchCandles(ctx("J"));
   assert.equal(patch.overlay.candles?.length,2);assert.match(patch.partialNote??"",/미확보/);
-  assert.equal(patch.overlay.liveBarPolicy,"off");
+  assert.equal(patch.overlay.liveBarPolicy,"exact_axis_period");
   assert.equal(calls.filter(c=>c.url.includes("/quote/daily/")).length,0);
 });
 

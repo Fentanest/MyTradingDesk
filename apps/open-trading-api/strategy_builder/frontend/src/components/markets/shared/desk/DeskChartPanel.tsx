@@ -29,9 +29,10 @@ import { normalizeCandleSeries } from "./live/candles";
  *     주기(캔들 재조회)에만 갱신한다.
  *  3) **덧칠 대상은 "진행 중인 봉"뿐이다.** 마지막 봉이 이미 마감된 봉이면
  *     그 위에 현재가를 쓰지 않는다 — 없는 봉보다 틀린 봉이 나쁘다.
- *     판정 근거는 (a) 서버 권위 표식 `unsettled`(D), (b) 분봉은 서버 그리드
- *     기준 버킷 계산이다. W/M/Y와 국장 D/W/M/Y overlay는 끈다(국장 기간봉의
- *     거래소 축은 HTTP exact-axis로 보존하고, 단일 active feed 틱은 섞지 않는다). 실측
+ *     판정 근거는 (a) 서버 권위 표식 `unsettled`(D/W/M/Y — 국장은
+ *     `exact_axis_period`로 동일 거래소 축 틱만, 미장은 `official_regular_daily`로
+ *     정규장 축 틱만 허용하고 W/M/Y는 기존 거래량을 보존한다. KR 장후 시간외
+ *     보기에서는 `off`), (b) 분봉은 서버 그리드 기준 버킷 계산이다. 실측
  *     (2026-08-03 16:27 KST): 게이트웨이
  *     `minute-candles` 의 마지막 1분봉은 16:26 — 진행 중인 16:27 봉을 내지
  *     않는다(MinuteRoller 가 분 경계에서만 flush). 다음 버킷을 첫 틱으로 열면
@@ -268,6 +269,19 @@ const NO_INDICATORS: DeskIndicators = {
   ma5: [], ma20: [], ma60: [], ma120: [], wma30: [], bbUpper: [], bbLower: [], rsi14: [],
 };
 
+function liveHeaderColor(
+  bar: DeskCandle,
+  baseRows: readonly DeskCandle[],
+  themeName: ThemeName,
+  marketId: MarketId,
+): string {
+  const dir = directionColors(themeName, marketId);
+  const lastRow = baseRows[baseRows.length - 1];
+  const prevRow = lastRow && bar.time > lastRow.time ? lastRow : baseRows[baseRows.length - 2];
+  const refClose = prevRow?.close ?? bar.open;
+  return bar.close >= refClose ? dir.up : dir.down;
+}
+
 function DeskChartWait({ reason }: { reason?: string }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -366,6 +380,7 @@ function DeskChartPanelImpl({
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
   const krAfterActive = hasKrDailyView && krDailyView === "after";
+  const effectiveLiveBarPolicy: DeskLiveBarPolicy = krAfterActive ? "off" : liveBarPolicy;
   // R2-G4UI: the after view asks the server for the dates the chart shows (pan/zoom included)
   // and refreshes them every 60s, so older/history rows get their after-hours values too.
   const [krVisibleSpan, setKrVisibleSpan] = useState<{ key: string; from: string; to: string } | null>(null);
@@ -525,7 +540,7 @@ function DeskChartPanelImpl({
     candle: DeskRenderCandle;
   } | null>(null);
   const candleAxisRef = useRef(candleAxis);
-  const liveBarPolicyRef = useRef(liveBarPolicy);
+  const liveBarPolicyRef = useRef(effectiveLiveBarPolicy);
   const deskChartRef = useRef(deskChart);
 
   // "최근 N봉만 표시" — 양방향 동기화.
@@ -871,7 +886,7 @@ function DeskChartPanelImpl({
     // held bar from the same authority without folding its last tick again.
     const held = liveBarRef.current;
     if (held && (previous.key !== historyKey || held.src !== (officialCandles ?? rows) ||
-        liveBarPolicy !== liveBarPolicyRef.current || candleAxis !== candleAxisRef.current ||
+        effectiveLiveBarPolicy !== liveBarPolicyRef.current || candleAxis !== candleAxisRef.current ||
         deskChart?.requestGeneration !== deskChartRef.current?.requestGeneration ||
         held.bar.time < (formingRender.candles.at(-1)?.time ?? -Infinity) ||
         formingRender.slot.status === "appended")) {
@@ -993,7 +1008,7 @@ function DeskChartPanelImpl({
       });
       canvas.dataset.deskCandlesGeneration = String(Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1);
     }
-  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation, candleAuthority?.acquisition, liveBarPolicy, candleAxis, deskChart?.requestGeneration]);
+  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation, candleAuthority?.acquisition, effectiveLiveBarPolicy, candleAxis, deskChart?.requestGeneration]);
 
   // RS completion never replays candles/MA or mints a chart application.
   useEffect(() => {
@@ -1031,14 +1046,14 @@ function DeskChartPanelImpl({
     formingRenderRef.current = formingRender;
     timeframeRef.current = timeframe;
     candleAxisRef.current = candleAxis;
-    liveBarPolicyRef.current = liveBarPolicy;
+    liveBarPolicyRef.current = effectiveLiveBarPolicy;
     deskChartRef.current = deskChart;
     indicatorForTailRef.current = ind;
     formingTailHeldRef.current = rebaseFormingSocketTail(sessionFormingBar, formingTailHeldRef.current);
     formingForTailRef.current = sessionFormingBar;
     intradayRef.current = intraday;
     themeRef.current = theme;
-  }, [rows, officialCandles, formingRender, timeframe, candleAxis, deskChart, sessionFormingBar, liveBarPolicy, intraday, theme, ind]);
+  }, [rows, officialCandles, formingRender, timeframe, candleAxis, deskChart, sessionFormingBar, effectiveLiveBarPolicy, intraday, theme, ind]);
 
   const applyLiveSample = useCallback(
     (sample: DeskLiveSample) => {
@@ -1068,6 +1083,9 @@ function DeskChartPanelImpl({
             }
             if (liveHeaderRef.current) {
               liveHeaderRef.current.textContent = deskOhlcHeaderText(tail, false, presentation.price);
+              if (liveHeaderRef.current.style) {
+                liveHeaderRef.current.style.color = liveHeaderColor(tail, rowsRef.current, themeRef.current, presentation.id);
+              }
               liveHeaderRef.current.dataset.deskChartLive = "true";
             }
             return true;
@@ -1130,6 +1148,9 @@ function DeskChartPanelImpl({
       if (liveHeaderRef.current) {
         // 합쳐진 봉이 여전히 무거래 행(가격 전용 표본)이면 React 판독과 같은 「-」.
         liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
+        if (liveHeaderRef.current.style) {
+          liveHeaderRef.current.style.color = liveHeaderColor(bar, rowsNow, themeRef.current, presentation.id);
+        }
         liveHeaderRef.current.dataset.deskChartLive = "true";
       }
       return true;
@@ -1189,6 +1210,7 @@ function DeskChartPanelImpl({
       (timeframeRef.current === "D" &&
         (!formingForTailRef.current || formingForTailRef.current.kind === "own_feed_aggregate") &&
         !formingTailKey(formingForTailRef.current)) ||
+      (!intradayRef.current && rowsRef.current.length === 0) ||
       (presentation.id === "us" && intradayRef.current && !deskChartRef.current?.requestGeneration);
     replay.pending = waitingForBoundary ? tick : null;
   }, [applyLiveSample, historyKey, instrument.code, presentation.id, selectedTickCode]);
@@ -1202,15 +1224,20 @@ function DeskChartPanelImpl({
   }, [ticks, applyBusTick]);
 
   const formingReplayKey = timeframe === "D" ? formingTailKey(sessionFormingBar) : null;
-  const minuteReplayGeneration = liveBarPolicy === "desk_all_sessions" ? deskChart?.requestGeneration : null;
+  const minuteReplayGeneration = effectiveLiveBarPolicy === "desk_all_sessions" ? deskChart?.requestGeneration : null;
+  const periodRowsReady =
+    !intraday &&
+    effectiveLiveBarPolicy !== "off" &&
+    effectiveLiveBarPolicy !== "desk_all_sessions" &&
+    (officialCandles ?? rows).length > 0;
   // Only retry a buffered tick that was rejected while its authority was
   // absent. A fresh HTTP poll alone never replays a server-authority tick.
   useEffect(() => {
-    if (!formingReplayKey && !minuteReplayGeneration) return;
+    if (!formingReplayKey && !minuteReplayGeneration && !periodRowsReady) return;
     const last = ticks?.getLast();
     const replay = busReplayRef.current;
     if (last && replay?.historyKey === historyKey && replay.pending === last) applyBusTick(last);
-  }, [ticks, historyKey, applyBusTick, formingReplayKey, minuteReplayGeneration]);
+  }, [ticks, historyKey, applyBusTick, formingReplayKey, minuteReplayGeneration, periodRowsReady]);
 
   /**
    * 폴백 입력 — 틱이 한 번도 오지 않은 소비자(목업 모드, 미장 폴 경로)용.
@@ -1221,7 +1248,7 @@ function DeskChartPanelImpl({
    * effect 안이라 시계를 읽어도 렌더 순수성에는 영향이 없다.
    */
   useEffect(() => {
-    if (liveBarPolicy === "desk_all_sessions") return;
+    if (effectiveLiveBarPolicy === "desk_all_sessions") return;
     if (ticks?.getLast()) return;
     if (livePrice == null || !Number.isFinite(livePrice) || livePrice <= 0) return;
     applyLiveSample({
@@ -1232,7 +1259,7 @@ function DeskChartPanelImpl({
       // 캔버스에 다른 세션 가격이 그려진다.
       axis: liveAxis,
     });
-  }, [ticks, livePrice, liveTs, liveAxis, liveBarPolicy, applyLiveSample]);
+  }, [ticks, livePrice, liveTs, liveAxis, effectiveLiveBarPolicy, applyLiveSample]);
 
   useEffect(() => { applyTheme(theme); }, [theme, applyTheme]);
   useEffect(() => {
@@ -1323,8 +1350,8 @@ function DeskChartPanelImpl({
   // 축 미상) 현재가로 readout 을 접으면 프리마켓 탭 헤더에 정규장 값이 찍힌다.
   const liveOkPrice =
     formingRender.slot.status !== "appended" &&
-    liveBarPolicy !== "desk_all_sessions" &&
-    liveSampleGateForPolicy(liveBarPolicy, candleAxis, liveAxis) !== "drop" &&
+    effectiveLiveBarPolicy !== "desk_all_sessions" &&
+    liveSampleGateForPolicy(effectiveLiveBarPolicy, candleAxis, liveAxis) !== "drop" &&
     livePrice != null &&
     Number.isFinite(livePrice) &&
     livePrice > 0;
@@ -1342,12 +1369,16 @@ function DeskChartPanelImpl({
   const last = formingRender.candles.at(-1) ?? serverLast;
   const readoutSource = rows.find(row => row.time === last?.time);
   const readoutText = deskOhlcHeaderText(last, isNoTradeRow(readoutSource), presentation.price);
+  const prev = rows[rows.length - 2] ?? serverLast;
+  const chg = last?.close != null && prev ? last.close - prev.close : null;
+  const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   useEffect(() => {
     const header = liveHeaderRef.current;
     if (!header) return;
     const tail = formingTailHeldRef.current;
     if (formingRender.slot.status === "appended" && tail && tail.formingTailKey === formingReplayKey) {
       header.textContent = deskOhlcHeaderText(tail, false, presentation.price);
+      if (header.style) header.style.color = liveHeaderColor(tail, rowsRef.current, theme, presentation.id);
       header.dataset.deskChartLive = "true";
       return;
     }
@@ -1355,18 +1386,16 @@ function DeskChartPanelImpl({
     if (formingRender.slot.status !== "appended" && held?.src === (officialCandles ?? rows)) {
       const bar = held.bar;
       header.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
+      if (header.style) header.style.color = liveHeaderColor(bar, rowsRef.current, theme, presentation.id);
       header.dataset.deskChartLive = "true";
       return;
     }
     // React may leave the DOM alone when two successive API strings are equal.
     if (header.textContent !== readoutText) header.textContent = readoutText;
+    if (header.style) header.style.color = readoutColor;
     delete header.dataset.deskChartLive;
   });
-  const prev = rows[rows.length - 2] ?? serverLast;
-  const chg = last?.close != null && prev ? last.close - prev.close : null;
-  const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
-  // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
-  // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
+  // U2: 일·주·월·년봉에서도 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
     ["D", "W", "M", "Y"].includes(timeframe) && livePrice != null && Number.isFinite(livePrice) && livePrice > 0
       ? livePrice

@@ -731,13 +731,16 @@ async function loadUsPeriodCandles(
   const sourceNote = chartSourceNote(series);
 
   const dailyNote = "확정 D/W/M/Y는 정규장 기준 공식 봉";
-  // 미장 D는 서버가 지목한 현재 권위 봉만 regular 틱 overlay 대상으로 삼는다.
+  // 미장 D/W/M/Y는 서버가 지목한 현재 진행 중 봉만 regular 틱 overlay 대상으로 삼는다.
   // 브라우저 날짜로 오늘 행을 고르지 않는다.
+  const lastBar = series.bars[series.bars.length - 1];
   const unsettledBarTs =
-    period === "D" &&
-    (series.currentBarState === "present" || series.currentBarState === "seeded")
+    (series.currentBarState === "present" || series.currentBarState === "seeded") &&
+    series.currentBarTs != null
       ? series.currentBarTs
-      : null;
+      : period !== "D" && lastBar?.finality === "forming"
+        ? lastBar.startTs
+        : null;
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, validation, series.sessionForming?.reason);
   const normalizedSeries = projectChartSeries({rows: toDeskCandles(series.bars, unsettledBarTs), facts: candleAuthority(series),
     error: series.error, liveError: series.liveError, liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind,
@@ -770,7 +773,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       retainOverlay: periodic.retain,
       axis: null,
       overlay: { rsSeries: [], rsNote: undefined, sessionFormingBar: forming },
-      liveBarPolicy: period === "D" ? "official_regular_daily" : "off",
+      liveBarPolicy: "official_regular_daily",
       partialNote: [periodic.note, stock.note].filter(Boolean).join(" · ") || undefined,
     });
   }

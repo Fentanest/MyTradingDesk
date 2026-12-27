@@ -32,11 +32,22 @@ test("A1: 고정 시각 2026-09-03T15:33Z에도 서버 9/3 일봉만 갱신한�
   assert.deepEqual(planLiveBar(bar({ unsettled: false }), "D", now), { kind: "skip" });
 });
 
-test("A2: 미장 D는 regular만 갱신하고 KR 기간봉과 US W/M/Y는 끈다", () => {
+test("A2: 미장 D/W/M/Y는 regular만, 국장 D/W/M/Y는 exact_axis_period만 허용하고 off는 끈다", () => {
   assert.equal(liveSampleGateForPolicy("official_regular_daily", null, "regular"), "full");
   for (const axis of ["daytime", "premarket", "after", null] as const) {
     assert.equal(liveSampleGateForPolicy("official_regular_daily", null, axis), "drop");
   }
+  for (const axis of ["J", "NX", "UN"] as const) {
+    assert.equal(liveSampleGateForPolicy("exact_axis_period", axis, axis), "full");
+    assert.equal(liveSampleGateForPolicy("exact_axis_period", axis, null), "drop");
+    assert.equal(liveSampleGateForPolicy("exact_axis_period", null, axis), "drop");
+  }
+  assert.equal(liveSampleGateForPolicy("exact_axis_period", "J", "NX"), "drop");
+  assert.equal(liveSampleGateForPolicy("exact_axis_period", "J", "UN"), "drop");
+  assert.equal(liveSampleGateForPolicy("exact_axis_period", "NX", "J"), "drop");
+  assert.equal(liveSampleGateForPolicy("exact_axis_period", "NX", "UN"), "drop");
+  assert.equal(liveSampleGateForPolicy("exact_axis_period", "UN", "J"), "drop");
+  assert.equal(liveSampleGateForPolicy("exact_axis_period", "UN", "NX"), "drop");
   for (const axis of ["J", "NX", "UN", "regular"] as const) {
     assert.equal(liveSampleGateForPolicy("off", null, axis), "drop");
   }
@@ -193,5 +204,138 @@ test('R4-HEADER: a same-cell price-only sample merged onto a V0 provider cell ke
     });
     assert.equal(traded.kind, 'update');
     if (traded.kind === 'update') assert.equal(deskOhlcHeaderText(traded.bar, isNoTradeRow(traded.bar), price), '시 100원 · 고 101원 · 저 100원 · 종 101원');
+  }
+});
+
+test("D580-1: KR D/W/M/Y 동일 축 unsettled 봉은 실시간 OHLC를 갱신하고 W/M/Y 거래량은 보존한다", async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import("./forming-render");
+  for (const axis of ["UN", "NX", "J"] as const) {
+    for (const timeframe of ["D", "W", "M", "Y"] as const) {
+      const rows = [
+        bar({ time: 1_700_000_000, close: 100, volume: 5_000, unsettled: false }),
+        bar({ time: 1_700_086_400, open: 100, high: 110, low: 95, close: 105, volume: 50_000, unsettled: true }),
+      ];
+      const render = deskFormingRender({ rows, forming: null, timeframe, theme: "dark", market: "kr" });
+      const res = deskLiveTickUpdate({
+        rows,
+        held: null,
+        render,
+        policy: "exact_axis_period",
+        candleAxis: axis,
+        deskChart: null,
+        code: "005930",
+        timeframe,
+        sample: { price: 115, high: 116, low: 92, tsSec: 1_700_086_500, accVolume: 12_345, axis },
+        theme: "dark",
+        market: "kr",
+      });
+      assert.equal(res.kind, "update", `${axis}/${timeframe}`);
+      if (res.kind !== "update") continue;
+      assert.equal(res.bar.close, 115);
+      assert.equal(res.bar.high, 116);
+      assert.equal(res.bar.low, 92);
+      assert.equal(
+        res.bar.volume,
+        timeframe === "D" ? 12_345 : 50_000,
+        `${axis}/${timeframe}: D만 당일 누적 거래량 교체, W/M/Y는 기간 거래량 보존`,
+      );
+    }
+  }
+});
+
+test("D580-2: KR D/W/M/Y 타 축·축 미상 틱은 drop하여 축 혼입 0건을 보장한다", async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import("./forming-render");
+  const mismatches: Array<["J" | "NX" | "UN", "J" | "NX" | "UN" | null]> = [
+    ["J", "NX"], ["J", "UN"], ["J", null],
+    ["NX", "J"], ["NX", "UN"], ["NX", null],
+    ["UN", "J"], ["UN", "NX"], ["UN", null],
+  ];
+  for (const timeframe of ["D", "W", "M", "Y"] as const) {
+    const rows = [bar({ unsettled: true })];
+    const render = deskFormingRender({ rows, forming: null, timeframe, theme: "dark", market: "kr" });
+    for (const [candleAxis, sampleAxis] of mismatches) {
+      const res = deskLiveTickUpdate({
+        rows,
+        held: null,
+        render,
+        policy: "exact_axis_period",
+        candleAxis,
+        deskChart: null,
+        code: "005930",
+        timeframe,
+        sample: { price: 120, high: 120, low: 100, tsSec: 1_700_086_500, accVolume: 9_999, axis: sampleAxis },
+        theme: "dark",
+        market: "kr",
+      });
+      assert.equal(res.kind, "none", `${timeframe} ${candleAxis}<-${String(sampleAxis)}`);
+    }
+  }
+});
+
+test("D580-3: KR D/W/M/Y 확정 봉(unsettled !== true)은 skip하여 과거 봉 덧칠 0건을 보장한다", async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import("./forming-render");
+  for (const timeframe of ["D", "W", "M", "Y"] as const) {
+    for (const unsettled of [false, undefined] as const) {
+      const rows = [bar({ unsettled })];
+      const render = deskFormingRender({ rows, forming: null, timeframe, theme: "dark", market: "kr" });
+      const res = deskLiveTickUpdate({
+        rows,
+        held: null,
+        render,
+        policy: "exact_axis_period",
+        candleAxis: "UN",
+        deskChart: null,
+        code: "005930",
+        timeframe,
+        sample: { price: 120, high: 120, low: 100, tsSec: 1_700_086_500, accVolume: 9_999, axis: "UN" },
+        theme: "dark",
+        market: "kr",
+      });
+      assert.equal(res.kind, "none", `${timeframe} unsettled=${String(unsettled)}`);
+    }
+  }
+});
+
+test("D580-4: US D/W/M/Y official_regular_daily는 regular만 갱신(W/M/Y 거래량 보존)하고 타 세션은 drop한다", async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import("./forming-render");
+  for (const timeframe of ["D", "W", "M", "Y"] as const) {
+    const rows = [bar({ open: 100, high: 110, low: 95, close: 105, volume: 80_000, unsettled: true })];
+    const render = deskFormingRender({ rows, forming: null, timeframe, theme: "dark", market: "us" });
+    const reg = deskLiveTickUpdate({
+      rows,
+      held: null,
+      render,
+      policy: "official_regular_daily",
+      candleAxis: null,
+      deskChart: null,
+      code: "AAPL",
+      timeframe,
+      sample: { price: 118, high: 119, low: 94, tsSec: 1_700_086_500, accVolume: 15_000, axis: "regular" },
+      theme: "dark",
+      market: "us",
+    });
+    assert.equal(reg.kind, "update", `US ${timeframe} regular`);
+    if (reg.kind === "update") {
+      assert.equal(reg.bar.close, 118);
+      assert.equal(reg.bar.high, 119);
+      assert.equal(reg.bar.low, 94);
+      assert.equal(reg.bar.volume, timeframe === "D" ? 15_000 : 80_000);
+    }
+    for (const axis of ["premarket", "after", "daytime", null] as const) {
+      const blocked = deskLiveTickUpdate({
+        rows,
+        held: null,
+        render,
+        policy: "official_regular_daily",
+        candleAxis: null,
+        deskChart: null,
+        code: "AAPL",
+        timeframe,
+        sample: { price: 125, high: 125, low: 90, tsSec: 1_700_086_500, accVolume: 20_000, axis },
+        theme: "dark",
+        market: "us",
+      });
+      assert.equal(blocked.kind, "none", `US ${timeframe} ${String(axis)} must drop`);
+    }
   }
 });
