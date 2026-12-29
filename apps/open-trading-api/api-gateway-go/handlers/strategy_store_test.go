@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -192,5 +193,54 @@ func TestWTSStrategyBlocksRunningWatchBotAndTemplates(t *testing.T) {
 	}
 	if status, res := wtsStorageRequest(t, app, "DELETE", "/api/strategies/builtin_tpl/yaml", nil); status != 403 || res["error_code"] != "STRATEGY_TEMPLATE_READONLY" {
 		t.Fatalf("template delete %d %+v", status, res)
+	}
+}
+
+func TestMINOR6AutoTradingJobsAndStartSerializeWithStrategyStoreMu(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"status":"success","data":{}}`)
+	}))
+	t.Cleanup(server.Close)
+	d := &Deps{DataRoot: t.TempDir(), RustEngine: server.URL}
+	app := fiber.New()
+	RegisterAutoTrading(app.Group("/api/auto-trading"), d)
+
+	// POST /jobs and POST /jobs/:id/start must wait while strategyStoreMu is held
+	for _, path := range []string{"/api/auto-trading/dry-run/jobs", "/api/auto-trading/dry-run/jobs/j1/start"} {
+		strategyStoreMu.Lock()
+		done := make(chan int, 1)
+		go func(p string) {
+			status, _ := wtsStorageRequest(t, app, "POST", p, map[string]any{"enabled": false})
+			done <- status
+		}(path)
+
+		select {
+		case s := <-done:
+			strategyStoreMu.Unlock()
+			t.Fatalf("expected %s to block on strategyStoreMu, but completed with %d", path, s)
+		case <-time.After(40 * time.Millisecond):
+		}
+		strategyStoreMu.Unlock()
+		if s := <-done; s != 200 {
+			t.Fatalf("%s expected 200 after unlock, got %d", path, s)
+		}
+	}
+
+	// POST /jobs/:id/run-now must NOT acquire strategyStoreMu
+	strategyStoreMu.Lock()
+	defer strategyStoreMu.Unlock()
+	done := make(chan int, 1)
+	go func() {
+		status, _ := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j1/run-now", map[string]any{})
+		done <- status
+	}()
+	select {
+	case s := <-done:
+		if s != 200 {
+			t.Fatalf("run-now expected 200, got %d", s)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("run-now blocked on strategyStoreMu when it should not")
 	}
 }

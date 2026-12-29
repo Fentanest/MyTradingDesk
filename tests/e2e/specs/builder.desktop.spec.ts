@@ -263,3 +263,110 @@ test("레거시 보관함 전략(custom-strategies) GET 503 실패 시 오류 �
   await page.goto("/trading/builder", { waitUntil: "networkidle" });
   await expect(page.getByRole("status").filter({ hasText: "기존 보관함 전략을 불러오지 못했습니다" })).toBeVisible();
 });
+
+test("R4: 빈 청산 조건 + 시간 청산(maxDays=3) + ELSE IF + =/between/rising 조건 저장·재열기 시 외부 그래프 잠금 없음", async ({ page }) => {
+  const store = new Map<string, string>();
+  const putStatuses: number[] = [];
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({
+      json: { status: "success", report: { valid: true, errors: [], warnings: [] } },
+    }),
+  );
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "PUT") {
+      const body = route.request().postDataJSON();
+      store.set(id, body.yaml_content);
+      putStatuses.push(200);
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: {
+            id,
+            storage_id: id,
+            name: info.name,
+            yaml: body.yaml_content,
+            source_sha256: "b".repeat(64),
+            readonly: false,
+            template: false,
+          },
+        },
+      });
+    }
+    const yamlText = store.get(id) ?? "";
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id,
+          storage_id: id,
+          name: info.name,
+          yaml: yamlText,
+          source_sha256: "b".repeat(64),
+          readonly: false,
+          template: false,
+        },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
+    route.fulfill({ json: { status: "success", data: { strategies: [], count: 0 } } }),
+  );
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+
+  // Open volatility_trailing starter (empty exit.conditions, protection-only)
+  await page.getByRole("button", { name: /새 전략 \/ 템플릿/ }).click();
+  await page.getByRole("button", { name: /20일 최고가 돌파 매수/ }).click();
+  await expect(page.getByLabel("전략 이름")).toHaveValue("20일 최고가 돌파");
+
+  // Add ELSE IF branch on entry -> upgrades to algorithm_graph
+  await page.locator('section[aria-label="신규 진입 판정"]').getByRole("button", { name: /\+ 아니면 \(ELSE IF\) 분기 추가/ }).click();
+  await page.locator('section[aria-label="신규 진입 판정"]').getByPlaceholder("예: rsi14 < 35").fill("close > open");
+  await page.locator('section[aria-label="신규 진입 판정"]').getByRole("button", { name: "분기 추가", exact: true }).click();
+  await expect(page.getByText("자동 확장 모드", { exact: true })).toBeVisible();
+
+  // Set time_stop maxDays=3
+  await page.locator('section[aria-label="상시 보호 규칙"]').getByRole("button", { name: /시간 청산/ }).click();
+  await page.getByLabel("최대 보유 거래일 수").fill("3");
+  await expect(page.locator('section[aria-label="상시 보호 규칙"]').getByRole("button", { name: /시간 청산 \(3일\)/ })).toBeVisible();
+
+  // Test = (equals), between, and rising operators in entry condition -> save -> reload -> no foreign-graph-warning
+  const entrySection = page.locator('section[aria-label="신규 진입 판정"]');
+  for (const opLabel of ["=", "사이", "연속 상승 ↑"] as const) {
+    await entrySection.getByRole("button", { name: "수정", exact: true }).first().click();
+    await entrySection.getByRole("button", { name: opLabel, exact: true }).click();
+    await entrySection.getByRole("button", { name: "완료", exact: true }).click();
+
+    const prevPuts = putStatuses.length;
+    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect.poll(() => putStatuses.length).toBe(prevPuts + 1);
+    expect(putStatuses.at(-1)).toBe(200);
+
+    const [savedId] = [...store.keys()];
+    await expect(page.getByTestId("foreign-graph-warning")).toHaveCount(0);
+
+    // Reload saved strategy via quick switcher and verify reopen succeeds without foreign-graph-warning
+    await page.getByTestId("strategy-quick-switcher").selectOption(savedId);
+    await expect(page.getByRole("status").filter({ hasText: "전략을 불러왔습니다" })).toBeVisible();
+    await expect(page.getByTestId("foreign-graph-warning")).toHaveCount(0);
+    await expect(page.getByRole("alert").filter({ hasText: "RISK_NODE_CONFIG_MISSING" })).toHaveCount(0);
+  }
+});
