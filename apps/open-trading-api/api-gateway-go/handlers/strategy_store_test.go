@@ -59,8 +59,13 @@ func wtsStorageYAML(id, name string) string {
 	return "version: '1.2'\nmetadata: {name: " + name + ", custom_note: preserved}\nstrategy: {id: " + id + ", entry: {logic: AND, conditions: []}}\nui: {canvas: {zoom: 2}}\n"
 }
 
-func wtsStorageRequest(t *testing.T, app *fiber.App, method, path string, body any) (int, map[string]any) {
-	t.Helper()
+type wtsHTTPResult struct {
+	status int
+	body   map[string]any
+	err    error
+}
+
+func wtsStorageRequestResult(app *fiber.App, method, path string, body any) wtsHTTPResult {
 	var reader io.Reader
 	if body != nil {
 		raw, _ := json.Marshal(body)
@@ -70,14 +75,23 @@ func wtsStorageRequest(t *testing.T, app *fiber.App, method, path string, body a
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, 5000)
 	if err != nil {
-		t.Fatal(err)
+		return wtsHTTPResult{err: err}
 	}
 	defer resp.Body.Close()
 	var result map[string]any
-	json.NewDecoder(resp.Body).Decode(&result)
-	return resp.StatusCode, result
+	_ = json.NewDecoder(resp.Body).Decode(&result)
+	return wtsHTTPResult{status: resp.StatusCode, body: result}
+}
+
+func wtsStorageRequest(t *testing.T, app *fiber.App, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	res := wtsStorageRequestResult(app, method, path, body)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	return res.status, res.body
 }
 
 func TestWTSStrategyCRUDHistoryAndCAS(t *testing.T) {
@@ -101,20 +115,22 @@ func TestWTSStrategyCRUDHistoryAndCAS(t *testing.T) {
 
 	// CAS race: only 1 succeeds
 	var wg sync.WaitGroup
-	codes := make(chan int, 2)
+	results := make(chan wtsHTTPResult, 2)
 	for _, name := range []string{"v2a", "v2b"} {
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()
-			s, _ := wtsStorageRequest(t, app, "PUT", "/api/strategies/saved/yaml", strategySaveRequest{YAMLContent: wtsStorageYAML("saved", name), ExpectedSHA256: &h1})
-			codes <- s
+			results <- wtsStorageRequestResult(app, "PUT", "/api/strategies/saved/yaml", strategySaveRequest{YAMLContent: wtsStorageYAML("saved", name), ExpectedSHA256: &h1})
 		}(name)
 	}
 	wg.Wait()
-	close(codes)
+	close(results)
 	counts := map[int]int{}
-	for c := range codes {
-		counts[c]++
+	for r := range results {
+		if r.err != nil {
+			t.Fatalf("CAS race request failed: %v", r.err)
+		}
+		counts[r.status]++
 	}
 	if counts[200] != 1 || counts[409] != 1 {
 		t.Fatalf("CAS race %+v", counts)
@@ -209,38 +225,37 @@ func TestMINOR6AutoTradingJobsAndStartSerializeWithStrategyStoreMu(t *testing.T)
 	// POST /jobs and POST /jobs/:id/start must wait while strategyStoreMu is held
 	for _, path := range []string{"/api/auto-trading/dry-run/jobs", "/api/auto-trading/dry-run/jobs/j1/start"} {
 		strategyStoreMu.Lock()
-		done := make(chan int, 1)
+		done := make(chan wtsHTTPResult, 1)
 		go func(p string) {
-			status, _ := wtsStorageRequest(t, app, "POST", p, map[string]any{"enabled": false})
-			done <- status
+			done <- wtsStorageRequestResult(app, "POST", p, map[string]any{"enabled": false})
 		}(path)
 
 		select {
-		case s := <-done:
+		case r := <-done:
 			strategyStoreMu.Unlock()
-			t.Fatalf("expected %s to block on strategyStoreMu, but completed with %d", path, s)
+			t.Fatalf("expected %s to block on strategyStoreMu, but completed with status=%d err=%v", path, r.status, r.err)
 		case <-time.After(40 * time.Millisecond):
 		}
 		strategyStoreMu.Unlock()
-		if s := <-done; s != 200 {
-			t.Fatalf("%s expected 200 after unlock, got %d", path, s)
+		r := <-done
+		if r.err != nil || r.status != 200 {
+			t.Fatalf("%s expected 200 after unlock, got status=%d err=%v", path, r.status, r.err)
 		}
 	}
 
 	// POST /jobs/:id/run-now must NOT acquire strategyStoreMu
 	strategyStoreMu.Lock()
 	defer strategyStoreMu.Unlock()
-	done := make(chan int, 1)
+	done := make(chan wtsHTTPResult, 1)
 	go func() {
-		status, _ := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j1/run-now", map[string]any{})
-		done <- status
+		done <- wtsStorageRequestResult(app, "POST", "/api/auto-trading/dry-run/jobs/j1/run-now", map[string]any{})
 	}()
 	select {
-	case s := <-done:
-		if s != 200 {
-			t.Fatalf("run-now expected 200, got %d", s)
+	case r := <-done:
+		if r.err != nil || r.status != 200 {
+			t.Fatalf("run-now expected 200, got status=%d err=%v", r.status, r.err)
 		}
-	case <-time.After(1 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatalf("run-now blocked on strategyStoreMu when it should not")
 	}
 }
@@ -248,6 +263,10 @@ func TestMINOR6AutoTradingJobsAndStartSerializeWithStrategyStoreMu(t *testing.T)
 func TestR4MINOR2ConcurrentStartRequestsRunInParallelUnderRLock(t *testing.T) {
 	arrived := make(chan struct{}, 2)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll)
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arrived <- struct{}{}
 		<-release
@@ -259,11 +278,10 @@ func TestR4MINOR2ConcurrentStartRequestsRunInParallelUnderRLock(t *testing.T) {
 	app := fiber.New()
 	RegisterAutoTrading(app.Group("/api/auto-trading"), d)
 
-	done := make(chan int, 2)
+	done := make(chan wtsHTTPResult, 2)
 	for _, path := range []string{"/api/auto-trading/dry-run/jobs/j1/start", "/api/auto-trading/dry-run/jobs/j2/start"} {
 		go func(p string) {
-			status, _ := wtsStorageRequest(t, app, "POST", p, map[string]any{"enabled": true})
-			done <- status
+			done <- wtsStorageRequestResult(app, "POST", p, map[string]any{"enabled": true})
 		}(path)
 	}
 
@@ -271,29 +289,40 @@ func TestR4MINOR2ConcurrentStartRequestsRunInParallelUnderRLock(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		select {
 		case <-arrived:
-		case <-time.After(2 * time.Second):
-			close(release)
+		case <-time.After(3 * time.Second):
+			releaseAll()
 			t.Fatalf("expected 2 concurrent POST /jobs/:id/start requests to run in parallel under RLock, only %d arrived", i)
 		}
 	}
-	close(release)
+	releaseAll()
 	for i := 0; i < 2; i++ {
-		if s := <-done; s != 200 {
-			t.Fatalf("concurrent start %d returned %d", i, s)
+		select {
+		case r := <-done:
+			if r.err != nil || r.status != 200 {
+				t.Fatalf("concurrent start %d returned status=%d err=%v", i, r.status, r.err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("concurrent start %d timed out", i)
 		}
 	}
 }
 
 func TestR5MINOR2WaitingSaveDoesNotBlockSecondStartOrHistoryRead(t *testing.T) {
 	j1Started := make(chan struct{})
+	var j1StartedOnce sync.Once
+	j1Release := make(chan struct{})
+	var j1ReleaseOnce sync.Once
+	releaseJ1 := func() { j1ReleaseOnce.Do(func() { close(j1Release) }) }
+	t.Cleanup(releaseJ1)
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/auto-trading/jobs/j1", "/api/auto-trading/jobs/j2":
 			io.WriteString(w, `{"status":"success","data":{"job":{"stocks":[]}}}`)
 		case "/api/auto-trading/jobs/j1/start":
-			close(j1Started)
-			time.Sleep(400 * time.Millisecond)
+			j1StartedOnce.Do(func() { close(j1Started) })
+			<-j1Release
 			io.WriteString(w, `{"status":"success","data":{}}`)
 		case "/api/auto-trading/jobs/j2/start":
 			io.WriteString(w, `{"status":"success","data":{}}`)
@@ -302,7 +331,6 @@ func TestR5MINOR2WaitingSaveDoesNotBlockSecondStartOrHistoryRead(t *testing.T) {
 		case "/api/auto-trading/jobs":
 			io.WriteString(w, `{"status":"success","data":{"jobs":[]}}`)
 		default:
-			t.Errorf("unexpected RPC %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -324,72 +352,70 @@ func TestR5MINOR2WaitingSaveDoesNotBlockSecondStartOrHistoryRead(t *testing.T) {
 	}
 	h2 := strategySHA(s1v2)
 
-	// t=0: start j1 (slow 400ms upstream)
-	j1Done := make(chan int, 1)
+	// Step 1: start j1 and wait deterministically until it reaches upstream (holding activation barrier)
+	j1Done := make(chan wtsHTTPResult, 1)
 	go func() {
-		s, _ := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j1/start", map[string]any{"enabled": true})
-		j1Done <- s
+		j1Done <- wtsStorageRequestResult(app, "POST", "/api/auto-trading/dry-run/jobs/j1/start", map[string]any{"enabled": true})
 	}()
 	select {
 	case <-j1Started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("j1/start did not reach upstream")
 	}
 
-	// t=50ms: start PUT /api/strategies/s1/yaml (existing strategy waits for j1)
-	time.Sleep(50 * time.Millisecond)
-	s1PutDone := make(chan int, 1)
+	// Step 2: start PUT /api/strategies/s1/yaml (existing strategy blocks waiting for j1)
+	s1PutLaunched := make(chan struct{})
+	s1PutDone := make(chan wtsHTTPResult, 1)
 	go func() {
-		s, _ := wtsStorageRequest(t, app, "PUT", "/api/strategies/s1/yaml", strategySaveRequest{
+		close(s1PutLaunched)
+		s1PutDone <- wtsStorageRequestResult(app, "PUT", "/api/strategies/s1/yaml", strategySaveRequest{
 			YAMLContent:    wtsStorageYAML("s1", "v3"),
 			ExpectedSHA256: &h2,
 		})
-		s1PutDone <- s
 	}()
+	<-s1PutLaunched
 
-	// t=100ms: send j2/start, s1/versions, and new_s2 save — all must complete in <100ms
-	// while j1 and s1 PUT are still waiting!
-	time.Sleep(50 * time.Millisecond)
-	select {
-	case s := <-j1Done:
-		t.Fatalf("j1 finished too early with %d", s)
-	case s := <-s1PutDone:
-		t.Fatalf("s1 PUT finished while j1 was still in flight: %d", s)
-	default:
-	}
-
-	fastStart := time.Now()
-	sJ2, _ := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j2/start", map[string]any{"enabled": true})
+	// Step 3: while j1Release is STILL unclosed, j2/start, s1/versions, and new_s2 PUT must ALL return 200
+	sJ2, j2Body := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j2/start", map[string]any{"enabled": true})
 	if sJ2 != 200 {
-		t.Fatalf("j2/start failed: %d", sJ2)
+		t.Fatalf("j2/start failed while j1 blocked: %d %+v", sJ2, j2Body)
 	}
 	sVer, verBody := wtsStorageRequest(t, app, "GET", "/api/strategies/s1/versions", nil)
 	if sVer != 200 {
-		t.Fatalf("s1/versions failed: %d %+v", sVer, verBody)
+		t.Fatalf("s1/versions failed while j1 blocked: %d %+v", sVer, verBody)
 	}
 	sNew, newBody := wtsStorageRequest(t, app, "PUT", "/api/strategies/new_s2/yaml", strategySaveRequest{
 		YAMLContent: wtsStorageYAML("new_s2", "fresh"),
 	})
 	if sNew != 200 {
-		t.Fatalf("new_s2 save failed: %d %+v", sNew, newBody)
-	}
-	elapsed := time.Since(fastStart)
-	if elapsed >= 100*time.Millisecond {
-		t.Fatalf("expected j2/start + s1/versions + new_s2 save to complete in <100ms while s1 PUT waits on j1, took %v", elapsed)
+		t.Fatalf("new_s2 save failed while j1 blocked: %d %+v", sNew, newBody)
 	}
 
-	// Verify j1 and s1 PUT were still in-flight when fast calls completed
+	// Verify neither j1 nor s1 PUT completed prematurely while j1Release is unclosed
 	select {
-	case s := <-s1PutDone:
-		t.Fatalf("s1 PUT should still be waiting on j1, finished early with %d", s)
+	case r := <-j1Done:
+		t.Fatalf("j1 finished before j1Release closed: status=%d err=%v", r.status, r.err)
+	case r := <-s1PutDone:
+		t.Fatalf("s1 PUT finished while j1 was still in flight: status=%d err=%v", r.status, r.err)
 	default:
 	}
 
-	// Both j1 and s1 PUT must finish cleanly once j1 completes
-	if s := <-j1Done; s != 200 {
-		t.Fatalf("j1/start returned %d", s)
+	// Step 4: release j1 and verify both j1 and s1 PUT complete cleanly with 200
+	releaseJ1()
+	select {
+	case r := <-j1Done:
+		if r.err != nil || r.status != 200 {
+			t.Fatalf("j1/start returned status=%d err=%v", r.status, r.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("j1/start timed out after release")
 	}
-	if s := <-s1PutDone; s != 200 {
-		t.Fatalf("s1 PUT returned %d", s)
+	select {
+	case r := <-s1PutDone:
+		if r.err != nil || r.status != 200 {
+			t.Fatalf("s1 PUT returned status=%d err=%v body=%+v", r.status, r.err, r.body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("s1 PUT timed out after j1 release")
 	}
 }

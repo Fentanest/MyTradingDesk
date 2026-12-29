@@ -507,6 +507,9 @@ test("R6-BLOCKING-1 (WTS): 조건 값 한 글자씩 입력 시 화면 오류 없
   await page.route("**/api/strategies/validate", (route) =>
     route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }),
   );
+  await page.route("**/api/strategies/*/versions", (route) =>
+    route.fulfill({ json: { success: true, data: { versions: [] } } }),
+  );
   await page.route("**/api/strategies/*/yaml", async (route) => {
     const method = route.request().method();
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
@@ -652,4 +655,202 @@ test("R6-BLOCKING-1 (WTS): 조건 값 한 글자씩 입력 시 화면 오류 없
   expect(savedYaml).toContain("slope_bars: 10");
   expect(savedYaml).toContain("compare_scalar: 0.5");
   expect(savedYaml).toContain("bars: 5");
+});
+
+test("R7 (WTS): R6-BLOCKING-1 지표 소수/$param/분할매매·R6-MAJOR-1 YAML 반영 미저장 보호·R6-MINOR-3 YAML 오류 안내", async ({ page }) => {
+  const stratA = `version: "1.2"
+metadata:
+  name: WTS 전략 A
+  description: R7 WTS A
+  tags: []
+strategy:
+  id: wts_strat_a
+  category: trend
+  builder_mode: stage_builder
+  indicators:
+    - id: sma
+      alias: sma_fast
+      params: { period: 5, source: close }
+      output: value
+  entry:
+    logic: AND
+    conditions:
+      - indicator: sma_fast
+        operator: greater_than
+        value: 100
+  exit:
+    logic: OR
+    conditions: []
+watch_bot:
+  signal_timeframe: 1d
+`;
+  const stratB = stratA.replace("WTS 전략 A", "WTS 전략 B").replace("wts_strat_a", "wts_strat_b").replace("value: 100", "value: 200");
+  const store = new Map<string, string>([
+    ["wts_strat_a", stratA],
+    ["wts_strat_b", stratB],
+  ]);
+  const putLog: Array<{ id: string; yaml: string }> = [];
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }),
+  );
+  await page.route("**/api/strategies/*/versions", (route) =>
+    route.fulfill({ json: { success: true, data: { versions: [] } } }),
+  );
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "PUT") {
+      const body = route.request().postDataJSON() as { yaml_content: string };
+      store.set(id, body.yaml_content);
+      putLog.push({ id, yaml: body.yaml_content });
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: { id, storage_id: id, name: info.name, yaml: body.yaml_content, source_sha256: "e".repeat(64), readonly: false, template: false },
+        },
+      });
+    }
+    const yamlText = store.get(id) ?? "";
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: { id, storage_id: id, name: info.name, yaml: yamlText, source_sha256: "e".repeat(64), readonly: false, template: false },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
+    route.fulfill({ json: { status: "success", data: { strategies: [], count: 0 } } }),
+  );
+
+  const clearAndType = async (locator: import("@playwright/test").Locator, text: string) => {
+    await locator.click();
+    await locator.press("ControlOrMeta+a");
+    await locator.press("Backspace");
+    for (const ch of text) {
+      await page.keyboard.type(ch);
+    }
+  };
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  const saveBtn = page.getByRole("button", { name: "저장", exact: true });
+  const ingredients = page.locator('section[aria-label="사용 재료"]');
+
+  // Open saved WTS strategy A
+  await page.getByTestId("strategy-quick-switcher").selectOption("wts_strat_a");
+  await expect(page.getByLabel("전략 이름")).toHaveValue("WTS 전략 A");
+
+  // 1) R6-BLOCKING-1: Bollinger std char-by-char (2.5, 0.02, 25 warning, $bb_std) + trading stageAction value (12.5)
+  await ingredients.getByRole("button", { name: /지표 추가/ }).click();
+  await ingredients.getByLabel("지표 검색").fill("볼린저");
+  await ingredients.getByRole("button", { name: "추가", exact: true }).click();
+  await ingredients.getByRole("button", { name: /볼린저/ }).first().click();
+
+  const stdInput = ingredients.getByLabel("std", { exact: true });
+  await clearAndType(stdInput, "2.5");
+  await expect(stdInput).toHaveValue("2.5");
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(1);
+  expect(putLog[0].yaml).toMatch(/std:\s*2\.5\b/);
+  expect(putLog[0].yaml).not.toMatch(/std:\s*25\b/);
+
+  await clearAndType(stdInput, "0.02");
+  await expect(stdInput).toHaveValue("0.02");
+  await expect(ingredients.getByTestId("indicator-param-range-warning")).toBeVisible();
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(2);
+  expect(putLog[1].yaml).toMatch(/std:\s*0\.02\b/);
+
+  await clearAndType(stdInput, "25");
+  await expect(ingredients.getByTestId("indicator-param-range-warning")).toContainText("권장 범위");
+
+  await ingredients.getByRole("button", { name: /\$매개변수/ }).click();
+  await ingredients.getByLabel("코드명 ($)").fill("bb_std");
+  await ingredients.getByLabel("표시 이름").fill("볼린저 배수");
+  await ingredients.getByLabel("형식").selectOption("float");
+  await ingredients.getByLabel("기본값").fill("2.5");
+  await ingredients.getByRole("button", { name: "저장", exact: true }).click();
+  await ingredients.getByRole("button", { name: /볼린저/ }).first().click();
+  await clearAndType(ingredients.getByLabel("std", { exact: true }), "$bb_std");
+  await expect(ingredients.getByLabel("std", { exact: true })).toHaveValue("$bb_std");
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(3);
+  expect(putLog[2].yaml).toMatch(/std:\s*['"]?\$bb_std['"]?/);
+  await ingredients.getByRole("button", { name: "완료", exact: true }).click();
+
+  // Trading stageAction scale_out value 12.5 typed char-by-char
+  const exitSection = page.locator('section[aria-label="보유 중 청산 · 분할매매 판정"]');
+  await exitSection.getByRole("button", { name: /\+ 추가매수 · 분할매도/ }).click();
+  await exitSection.getByRole("button", { name: "조건 추가", exact: true }).last().click();
+  await exitSection.getByLabel("분할매매 행동").selectOption("scale_out");
+  const stageValInput = exitSection.getByLabel("값", { exact: true });
+  await clearAndType(stageValInput, "12.5");
+  await expect(stageValInput).toHaveValue("12.5");
+  await exitSection.getByRole("button", { name: "완료", exact: true }).click();
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(4);
+  expect(putLog[3].yaml).toMatch(/sizing_value:\s*12\.5\b/);
+  expect(putLog[3].yaml).not.toMatch(/sizing_value:\s*125\b/);
+
+  // 2) R6-MAJOR-1: Edit YAML 100 -> 777 -> 흐름도에 반영 -> dirty === true -> switch to B opens unsaved dialog
+  store.set("wts_strat_a", stratA);
+  await page.getByTestId("strategy-quick-switcher").selectOption("wts_strat_a");
+  await expect(page.getByLabel("전략 이름")).toHaveValue("WTS 전략 A");
+  await page.getByRole("button", { name: /YAML · 이력/ }).click();
+  const yamlTextarea = page.getByLabel("전략 YAML");
+  const origYaml = await yamlTextarea.inputValue();
+  await yamlTextarea.fill(origYaml.replace("value: 100", "value: 777"));
+  await page.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
+  await expect(page.getByText("저장 필요", { exact: true })).toBeVisible();
+  await page.getByTestId("strategy-quick-switcher").selectOption("wts_strat_b");
+  const dirtyDlg = page.getByTestId("unsaved-changes-dialog");
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "계속 편집", exact: true }).click();
+  await expect(dirtyDlg).toBeHidden();
+
+  // 3) R6-MINOR-3: Invalid YAML inside YAML dialog shows Korean yaml-dialog-error alert
+  await page.getByRole("button", { name: /YAML · 이력/ }).click();
+  await yamlTextarea.fill('version: "1.2"\nstrategy:\n  id: [broken');
+  await page.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
+  await expect(page.getByTestId("yaml-dialog-error")).toContainText("YAML 문법 오류");
+
+  await yamlTextarea.fill('version: "1.2"\nmetadata:\n  name: Missing\n');
+  await page.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
+  await expect(page.getByTestId("yaml-dialog-error")).toContainText("strategy 섹션");
+
+  await yamlTextarea.fill(`version: "1.2"
+metadata:
+  name: 잘못된 범위
+strategy:
+  id: bad_between
+  builder_mode: stage_builder
+  entry:
+    logic: AND
+    conditions:
+      - indicator: close
+        operator: between
+        compare_low: 150
+        compare_high: 100
+  exit:
+    logic: OR
+    conditions: []
+`);
+  await page.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
+  await expect(page.getByTestId("yaml-dialog-error")).toContainText("하한은 상한 이하");
+  await expect(page.getByTestId("yaml-dialog-error")).not.toContainText("BETWEEN_BOUNDS_INVALID");
 });
