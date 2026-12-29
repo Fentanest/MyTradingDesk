@@ -9,17 +9,52 @@ const root = path.resolve(__dirname, "../../..");
 const fixtureDir = path.join(root, "apps/open-trading-api/strategy_builder/frontend/src/lib/builder/fixtures");
 const yamlFile = (mobile: boolean) => path.join(fixtureDir, `w6-${mobile ? "mobile" : "desktop"}.kis.yaml`);
 
-test("전략 편집기: 서버 .kis.yaml 편집·저장·재열기·검증 오류·라이브 옵션 및 백테스트 링크 부재", async ({ page, isMobile }) => {
+function strategyInfoFromYaml(id: string, yamlText: string) {
+  const parsed = parseYamlToBuilderState(yamlText).state;
+  return {
+    id,
+    name: parsed.metadata.name || id,
+    description: parsed.metadata.description || "",
+    category: parsed.metadata.category || "custom",
+    params: parsed.algorithm.runtimeParams.map((p) => ({
+      name: p.name,
+      label: p.label,
+      type: p.type ?? "number",
+      default: p.defaultValue,
+      min: p.min,
+      max: p.max,
+      step: p.step,
+      description: p.description,
+    })),
+    yaml: yamlText,
+  };
+}
+
+test("전략 편집기: 서버 .kis.yaml 편집·저장·검증 오류·라이브 옵션·백테스트 링크 부재 및 워치봇 전체 왕복", async ({ page, isMobile }) => {
   const source = readFileSync(yamlFile(isMobile), "utf8");
-  const state = parseYamlToBuilderState(source).state;
   const store = new Map<string, string>();
   let validateValid = true;
+  const previewRequests: Array<{ strategy_id?: string; params?: Record<string, unknown> }> = [];
+  const saveJobRequests: Array<{ strategy_id?: string; params?: Record<string, unknown>; enabled?: boolean }> = [];
+
   await page.route("**/api/strategies", (route) =>
-    route.fulfill({ json: { strategies: [...store.entries()].map(([id, yaml]) => ({ id, name: state.metadata.name, yaml })) } }),
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
   );
   await page.route("**/api/files/templates", (route) =>
     route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
   );
+  await page.route("**/api/files/templates/*", (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1) ?? "");
+    const yamlText = store.get(id) ?? source;
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      json: { success: true, data: { id, name: info.name, yaml: yamlText } },
+    });
+  });
   await page.route("**/api/strategies/validate", (route) =>
     route.fulfill({
       json: validateValid
@@ -29,21 +64,45 @@ test("전략 편집기: 서버 .kis.yaml 편집·저장·재열기·검증 오�
   );
   await page.route("**/api/strategies/*/yaml", async (route) => {
     const method = route.request().method();
-    const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
     if (method === "PUT") {
       const body = route.request().postDataJSON();
       store.set(id, body.yaml_content);
+      const info = strategyInfoFromYaml(id, body.yaml_content);
       return route.fulfill({
-        json: { success: true, data: { id, storage_id: id, name: state.metadata.name, yaml: body.yaml_content, source_sha256: "a".repeat(64), readonly: false, template: false } },
+        json: {
+          success: true,
+          data: {
+            id,
+            storage_id: id,
+            name: info.name,
+            yaml: body.yaml_content,
+            source_sha256: "a".repeat(64),
+            readonly: false,
+            template: false,
+          },
+        },
       });
     }
     if (method === "DELETE") {
       store.delete(id);
       return route.fulfill({ json: { success: true, data: { id, deleted: true } } });
     }
-    const yaml = store.get(id) ?? source;
+    const yamlText = store.get(id) ?? source;
+    const info = strategyInfoFromYaml(id, yamlText);
     return route.fulfill({
-      json: { success: true, data: { id, storage_id: id, name: state.metadata.name, yaml, source_sha256: "a".repeat(64), readonly: false, template: false } },
+      json: {
+        success: true,
+        data: {
+          id,
+          storage_id: id,
+          name: info.name,
+          yaml: yamlText,
+          source_sha256: "a".repeat(64),
+          readonly: false,
+          template: false,
+        },
+      },
     });
   });
   await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
@@ -52,12 +111,63 @@ test("전략 편집기: 서버 .kis.yaml 편집·저장·재열기·검증 오�
   await page.route("**/custom-strategies/import", (route) =>
     route.fulfill({ status: 409, json: { status: "error", message: "offline fixture" } }),
   );
-  await page.route("**/api/strategies/execute", (route) =>
-    route.fulfill({ json: { status: "success", results: [], logs: [] } }),
+  await page.route("**/api/auto-trading/dry-run/dashboard*", (route) =>
+    route.fulfill({
+      json: {
+        status: "success",
+        data: {
+          user_id: "w6",
+          mode: "prod",
+          workspace_kind: "dry-run",
+          currency: "KRW",
+          money_scale: 1,
+          kill_switch: true,
+          settings: {},
+          account: {},
+          performance: {},
+          jobs: [],
+          stocks: [],
+          account_sources: [],
+          portfolio_positions: [],
+          equity_tail: [],
+        },
+      },
+    }),
   );
-  await page.route("**/dry-run/jobs", (route) =>
-    route.fulfill({ status: 503, json: { message: "offline fixture" } }),
+  await page.route("**/api/execution/providers", (route) =>
+    route.fulfill({
+      json: {
+        providers: [{ provider: "kis", profiles: ["prod"], fill_kind: "native" }],
+        default_provider: "kis",
+        default_profile: "prod",
+      },
+    }),
   );
+  await page.route("**/execution-capabilities*", (route) =>
+    route.fulfill({
+      json: { status: "success", data: { slicing: false, cancel: false, venue_candidates: ["KRX"] } },
+    }),
+  );
+  await page.route("**/api/markets/realtime/keys*", (route) =>
+    route.fulfill({ json: { status: "success", keys: [] } }),
+  );
+  await page.route("**/api/symbols/search*", (route) =>
+    route.fulfill({
+      json: {
+        status: "success",
+        items: [{ code: "005930", name: "삼성전자", exchange: "kospi" }],
+        total: 1,
+      },
+    }),
+  );
+  await page.route("**/api/strategies/execute", (route) => {
+    previewRequests.push(route.request().postDataJSON());
+    return route.fulfill({ json: { status: "success", results: [], logs: [] } });
+  });
+  await page.route("**/dry-run/jobs", (route) => {
+    saveJobRequests.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { message: "모의 저장 요청 확인" } });
+  });
 
   await page.goto("/trading/builder", { waitUntil: "networkidle" });
   await expect(page.locator(".ds-topbar-title")).toHaveText("전략 편집기");
@@ -65,20 +175,59 @@ test("전략 편집기: 서버 .kis.yaml 편집·저장·재열기·검증 오�
   await expect(page.getByTestId("strategy-flow-editor")).toHaveAttribute("data-product-mode", "wts");
   await expect(page.getByTestId("toggle-live-options").locator("input")).toBeChecked();
   await expect(page.getByRole("link", { name: /백테스트/ })).toHaveCount(0);
-  await expect(page.getByText("사용 재료", { exact: false })).toBeVisible();
+  await expect(page.locator('[aria-label="사용 재료"]')).toBeVisible();
   await expect(page.getByTestId("strategy-quick-switcher")).toBeVisible();
 
-  // Save strategy to server .kis.yaml store and confirm it is listed & reloadable for watch-bot
+  // Import w6-desktop.kis.yaml (contains `threshold` param) via YAML dialog and save to server store
+  await page.getByRole("button", { name: /YAML · 이력/ }).click();
+  await page.getByLabel("전략 YAML").fill(source);
+  await page.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
   await page.getByRole("button", { name: "저장", exact: true }).click();
   await expect.poll(() => store.size).toBe(1);
   const [savedId] = [...store.keys()];
   await expect(page.getByTestId("strategy-quick-switcher").locator(`option[value="${savedId}"]`)).toHaveCount(1);
 
-  // Invalid YAML validation error must be surfaced (never show 검증 통과)
+  // Invalid YAML validation error must be surfaced after editing strategy name (never show 검증 통과)
   validateValid = false;
-  await page.getByTestId("strategy-quick-switcher").selectOption(savedId);
-  await expect(page.getByText("검증 통과")).toHaveCount(0);
-  await expect(page.getByRole("alert").filter({ hasText: "INVALID_WATCH_BOT_RULE" })).toBeVisible();
+  await page.getByLabel("전략 이름").fill("검증 오류 확인");
+  const statusBadge = page.getByTestId("strategy-intent-summary").getByRole("status");
+  await expect(statusBadge).toContainText("INVALID_WATCH_BOT_RULE");
+  await expect(statusBadge.filter({ hasText: "검증 통과" })).toHaveCount(0);
+
+  // Restore clean saved state before navigating to WatchBot (avoid unsaved-changes guard)
+  validateValid = true;
+  await page.getByLabel("전략 이름").fill("워치봇 왕복 전략");
+  await expect(statusBadge).toContainText("검증 통과");
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
+
+  // Full WatchBot round-trip: select saved strategy -> configure stock/session/threshold=30 -> preview -> save
+  await page.getByRole("link", { name: "워치봇 실행", exact: true }).click();
+  await expect(page).toHaveURL(/\/trading\/watch-bot/);
+  await page.getByRole("button", { name: "새 작업", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("#watchbot-strategy-select")).toBeVisible();
+  await dialog.locator("#watchbot-strategy-select").selectOption(savedId);
+  await expect(dialog.locator("#watchbot-strategy-select")).toHaveValue(savedId);
+  await dialog.getByLabel("작업 이름").fill("W6 R3 WatchBot Roundtrip");
+  await dialog.getByRole("button", { name: "2. 감시 종목", exact: true }).click();
+  await dialog.getByPlaceholder("종목명·코드 검색").fill("005930");
+  await dialog.getByRole("button", { name: /삼성전자.*005930/ }).first().click();
+  await dialog.getByLabel("대상 세션 (필수)").selectOption("J");
+  await dialog.getByRole("button", { name: "1. 전략", exact: true }).click();
+  await dialog.getByLabel("threshold", { exact: true }).fill("30");
+  await dialog.getByRole("button", { name: "신호 미리보기", exact: true }).click();
+  await expect.poll(() => previewRequests.length).toBe(1);
+  expect(previewRequests[0].strategy_id).toBe(savedId);
+  expect(previewRequests[0].params?.threshold).toBe(30);
+
+  await dialog.getByRole("button", { name: "6. 검토·확인", exact: true }).click();
+  await dialog.getByRole("button", { name: "저장", exact: true }).click();
+  await expect.poll(() => saveJobRequests.length).toBe(1);
+  expect(saveJobRequests[0].strategy_id).toBe(savedId);
+  expect(saveJobRequests[0].params?.threshold).toBe(30);
+  expect(saveJobRequests[0].enabled).toBe(false);
+  await expect(dialog.getByText("모의 저장 요청 확인", { exact: true })).toBeVisible();
 });
 
 test("레거시 보관함 전략(custom-strategies)은 워치봇 호환 섹션에서 편집기로 열 수 있고, 조회 실패(503)를 숨기지 않는다", async ({ page }) => {
