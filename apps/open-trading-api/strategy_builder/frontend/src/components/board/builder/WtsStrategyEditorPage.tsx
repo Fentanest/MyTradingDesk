@@ -45,8 +45,10 @@ export function WtsStrategyEditorPage() {
       .then((items) => {
         if (active) setLegacyItems(items);
       })
-      .catch(() => {
-        // Legacy workspace strategies are optional; server .kis.yaml store is primary.
+      .catch((err) => {
+        if (!active) return;
+        const detail = err instanceof Error && err.message ? err.message : "잠시 후 다시 시도해 주세요.";
+        setLegacyNotice(`기존 보관함 전략을 불러오지 못했습니다: ${detail}`);
       });
     return () => {
       active = false;
@@ -147,21 +149,23 @@ export function WtsStrategyEditorPage() {
   };
 
   const legacySlot =
-    legacyItems.length > 0 ? (
+    legacyItems.length > 0 || legacyNotice ? (
       <section className="ds-card ds-stack" style={{ padding: 16, marginTop: 8 }} aria-label="기존 보관함 전략">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <button
-            type="button"
-            className="ds-btn ds-btn--secondary ds-btn--sm"
-            aria-expanded={legacyOpen}
-            onClick={() => setLegacyOpen((prev) => !prev)}
-          >
-            {legacyOpen ? "▾" : "▸"} 기존 보관함 전략 (워치봇 호환 · {legacyItems.length}건)
-          </button>
-          <Link className="ds-btn ds-btn--secondary ds-btn--sm" href="/watch-bot">
-            워치봇에서 실행 설정
-          </Link>
-        </div>
+        {legacyItems.length > 0 && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <button
+              type="button"
+              className="ds-btn ds-btn--secondary ds-btn--sm"
+              aria-expanded={legacyOpen}
+              onClick={() => setLegacyOpen((prev) => !prev)}
+            >
+              {legacyOpen ? "▾" : "▸"} 기존 보관함 전략 (워치봇 호환 · {legacyItems.length}건)
+            </button>
+            <Link className="ds-btn ds-btn--secondary ds-btn--sm" href="/watch-bot">
+              워치봇에서 실행 설정
+            </Link>
+          </div>
+        )}
         {legacyNotice && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyNotice}</p>}
         {legacyOpen && (
           <div className="ds-stack" style={{ gap: 10 }}>

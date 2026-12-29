@@ -210,11 +210,11 @@ export async function getStrategyVersion(id: string, versionId: string): Promise
 export async function restoreStrategyVersion(
   id: string,
   versionId: string,
-  expectedSha256: string,
+  expectedSha256: string | null,
 ): Promise<StrategyYamlArtifact> {
   const response = await apiPost<StrategyYamlResponse>(
     `/api/strategies/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/restore`,
-    { expected_sha256: expectedSha256 },
+    expectedSha256 ? { expected_sha256: expectedSha256 } : {},
   );
   return response.data;
 }

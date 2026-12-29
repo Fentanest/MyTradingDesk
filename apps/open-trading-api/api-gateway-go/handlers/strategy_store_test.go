@@ -145,6 +145,19 @@ func TestWTSStrategyCRUDHistoryAndCAS(t *testing.T) {
 	if status != 404 {
 		t.Fatalf("missing delete %d", status)
 	}
+	// Restore deleted strategy from pre-delete snapshot with expected_sha256: null
+	delHistStatus, delHistRes := wtsStorageRequest(t, app, "GET", "/api/strategies/saved/versions", nil)
+	delVersions := delHistRes["data"].(map[string]any)["versions"].([]any)
+	if delHistStatus != 200 || len(delVersions) < 1 {
+		t.Fatalf("post-delete versions %d %+v", delHistStatus, delHistRes)
+	}
+	lastVid := delVersions[0].(map[string]any)["version_id"].(string)
+	if status, res := wtsStorageRequest(t, app, "POST", "/api/strategies/saved/versions/"+lastVid+"/restore", map[string]any{"expected_sha256": nil}); status != 200 || res["success"] != true {
+		t.Fatalf("restore deleted strategy %d %+v", status, res)
+	}
+	if status, _ := wtsStorageRequest(t, app, "GET", "/api/strategies/saved/yaml", nil); status != 200 {
+		t.Fatalf("restored strategy missing %d", status)
+	}
 }
 
 func TestWTSStrategyBlocksRunningWatchBotAndTemplates(t *testing.T) {
@@ -163,8 +176,21 @@ func TestWTSStrategyBlocksRunningWatchBotAndTemplates(t *testing.T) {
 		t.Fatalf("running delete %d %+v", status, res)
 	}
 
-	// Verify template protection if templates exist in repo
-	if status, _ := wtsStorageRequest(t, app, "DELETE", "/api/strategies/missing_tpl/yaml", nil); status != 404 {
-		t.Fatalf("expected 404 for missing strategy, got %d", status)
+	// Verify real template protection (PUT and DELETE return 403 STRATEGY_TEMPLATE_READONLY)
+	tmpWD := t.TempDir()
+	tplDir := filepath.Join(tmpWD, "backtester", "templates")
+	if err := os.MkdirAll(tplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tplYAML := wtsStorageYAML("builtin_tpl", "template")
+	if err := os.WriteFile(filepath.Join(tplDir, "builtin_tpl.kis.yaml"), []byte(tplYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(tmpWD)
+	if status, res := wtsStorageRequest(t, app, "PUT", "/api/strategies/builtin_tpl/yaml", strategySaveRequest{YAMLContent: tplYAML}); status != 403 || res["error_code"] != "STRATEGY_TEMPLATE_READONLY" {
+		t.Fatalf("template overwrite %d %+v", status, res)
+	}
+	if status, res := wtsStorageRequest(t, app, "DELETE", "/api/strategies/builtin_tpl/yaml", nil); status != 403 || res["error_code"] != "STRATEGY_TEMPLATE_READONLY" {
+		t.Fatalf("template delete %d %+v", status, res)
 	}
 }

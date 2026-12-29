@@ -152,6 +152,10 @@ func strategyFileExistsInWriteDir(d *Deps, id string) bool {
 }
 
 func saveStrategy(d *Deps, id, source string, expected *string) (savedStrategy, error) {
+	return saveStrategyGuarded(d, id, source, expected, nil)
+}
+
+func saveStrategyGuarded(d *Deps, id, source string, expected *string, guardLocked func() error) (savedStrategy, error) {
 	strategyStoreMu.Lock()
 	defer strategyStoreMu.Unlock()
 	if !safeStrategyID.MatchString(id) {
@@ -209,6 +213,11 @@ func saveStrategy(d *Deps, id, source string, expected *string) (savedStrategy, 
 		return savedStrategy{}, storeError(400, "STRATEGY_PATH_UNSAFE", "전략 저장 경로를 확인해 주세요.")
 	}
 	if exists {
+		if guardLocked != nil {
+			if err = guardLocked(); err != nil {
+				return savedStrategy{}, err
+			}
+		}
 		previous, err := os.ReadFile(path)
 		if err != nil {
 			return savedStrategy{}, err
@@ -240,6 +249,10 @@ func saveStrategy(d *Deps, id, source string, expected *string) (savedStrategy, 
 }
 
 func deleteStrategy(d *Deps, id string, expected *string) error {
+	return deleteStrategyGuarded(d, id, expected, nil)
+}
+
+func deleteStrategyGuarded(d *Deps, id string, expected *string, guardLocked func() error) error {
 	strategyStoreMu.Lock()
 	defer strategyStoreMu.Unlock()
 	if !safeStrategyID.MatchString(id) {
@@ -277,6 +290,11 @@ func deleteStrategy(d *Deps, id string, expected *string) error {
 	if path == "" {
 		return storeError(404, "STRATEGY_NOT_FOUND", "삭제할 전략 파일을 찾을 수 없습니다.")
 	}
+	if guardLocked != nil {
+		if err = guardLocked(); err != nil {
+			return err
+		}
+	}
 	previous, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -304,13 +322,14 @@ func putStrategyYAML(d *Deps) fiber.Handler {
 		if err := c.BodyParser(&body); err != nil {
 			return errJSON(c, 400, "전략 내용을 확인해 주세요.")
 		}
-		// Existing strategies cannot be overwritten while an active watch-bot job uses them.
-		if body.ExpectedSHA256 != nil || strategyFileExistsInWriteDir(d, id) {
+		// Existing strategies cannot be overwritten while an active watch-bot job uses them (checked inside strategyStoreMu).
+		guard := func() error {
 			if status, msg := checkStrategyNotRunning(c, d, id); status != 0 {
-				return sendStrategyStoreError(c, storeError(status, "STRATEGY_IN_USE", msg))
+				return storeError(status, "STRATEGY_IN_USE", msg)
 			}
+			return nil
 		}
-		saved, err := saveStrategy(d, id, body.YAMLContent, body.ExpectedSHA256)
+		saved, err := saveStrategyGuarded(d, id, body.YAMLContent, body.ExpectedSHA256, guard)
 		if err != nil {
 			return sendStrategyStoreError(c, err)
 		}
@@ -333,12 +352,13 @@ func deleteStrategyYAML(d *Deps) fiber.Handler {
 		} else if q := strings.TrimSpace(c.Query("expected_sha256")); q != "" {
 			expected = &q
 		}
-		if strategyFileExistsInWriteDir(d, id) {
+		guard := func() error {
 			if status, msg := checkStrategyNotRunning(c, d, id); status != 0 {
-				return sendStrategyStoreError(c, storeError(status, "STRATEGY_IN_USE", msg))
+				return storeError(status, "STRATEGY_IN_USE", msg)
 			}
+			return nil
 		}
-		if err := deleteStrategy(d, id, expected); err != nil {
+		if err := deleteStrategyGuarded(d, id, expected, guard); err != nil {
 			return sendStrategyStoreError(c, err)
 		}
 		return c.JSON(fiber.Map{"success": true, "data": fiber.Map{"id": id, "deleted": true}})
