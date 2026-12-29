@@ -168,8 +168,8 @@ func snapshotStrategyLocked(d *Deps, id string, content []byte) error {
 }
 
 func listStrategyVersions(d *Deps, id string) ([]strategyVersionMeta, error) {
-	strategyStoreMu.Lock()
-	defer strategyStoreMu.Unlock()
+	strategyStoreMu.RLock()
+	defer strategyStoreMu.RUnlock()
 	dir, err := strategyHistoryDir(d, id, false)
 	if err != nil {
 		return nil, err
@@ -225,8 +225,8 @@ func readStrategyVersionLocked(d *Deps, id, version string) ([]byte, error) {
 }
 
 func getStrategyVersion(d *Deps, id, version string) (strategyVersionMeta, string, error) {
-	strategyStoreMu.Lock()
-	defer strategyStoreMu.Unlock()
+	strategyStoreMu.RLock()
+	defer strategyStoreMu.RUnlock()
 	raw, err := readStrategyVersionLocked(d, id, version)
 	if err != nil {
 		return strategyVersionMeta{}, "", err

@@ -244,3 +244,42 @@ func TestMINOR6AutoTradingJobsAndStartSerializeWithStrategyStoreMu(t *testing.T)
 		t.Fatalf("run-now blocked on strategyStoreMu when it should not")
 	}
 }
+
+func TestR4MINOR2ConcurrentStartRequestsRunInParallelUnderRLock(t *testing.T) {
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"status":"success","data":{}}`)
+	}))
+	t.Cleanup(server.Close)
+	d := &Deps{DataRoot: t.TempDir(), RustEngine: server.URL}
+	app := fiber.New()
+	RegisterAutoTrading(app.Group("/api/auto-trading"), d)
+
+	done := make(chan int, 2)
+	for _, path := range []string{"/api/auto-trading/dry-run/jobs/j1/start", "/api/auto-trading/dry-run/jobs/j2/start"} {
+		go func(p string) {
+			status, _ := wtsStorageRequest(t, app, "POST", p, map[string]any{"enabled": true})
+			done <- status
+		}(path)
+	}
+
+	// Both start requests must reach upstream simultaneously (proving shared RLock concurrency).
+	for i := 0; i < 2; i++ {
+		select {
+		case <-arrived:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("expected 2 concurrent POST /jobs/:id/start requests to run in parallel under RLock, only %d arrived", i)
+		}
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		if s := <-done; s != 200 {
+			t.Fatalf("concurrent start %d returned %d", i, s)
+		}
+	}
+}

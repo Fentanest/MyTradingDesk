@@ -370,3 +370,124 @@ test("R4: 빈 청산 조건 + 시간 청산(maxDays=3) + ELSE IF + =/between/ris
     await expect(page.getByRole("alert").filter({ hasText: "RISK_NODE_CONFIG_MISSING" })).toHaveCount(0);
   }
 });
+
+test("R5: R4-MAJOR-2 HH:MM 자동 정규화·빈칸 생략 저장 및 R4-MINOR-3 확인 모달 중앙 정렬·Pretendard 글꼴", async ({ page }) => {
+  const store = new Map<string, string>();
+  const putLog: Array<{ id: string; yaml: string; status: number }> = [];
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({
+      json: { status: "success", report: { valid: true, errors: [], warnings: [] } },
+    }),
+  );
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "PUT") {
+      const body = route.request().postDataJSON() as { yaml_content: string };
+      store.set(id, body.yaml_content);
+      putLog.push({ id, yaml: body.yaml_content, status: 200 });
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: {
+            id,
+            storage_id: id,
+            name: info.name,
+            yaml: body.yaml_content,
+            source_sha256: "c".repeat(64),
+            readonly: false,
+            template: false,
+          },
+        },
+      });
+    }
+    const yamlText = store.get(id) ?? "";
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id,
+          storage_id: id,
+          name: info.name,
+          yaml: yamlText,
+          source_sha256: "c".repeat(64),
+          readonly: false,
+          template: false,
+        },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
+    route.fulfill({ json: { status: "success", data: { strategies: [], count: 0 } } }),
+  );
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+
+  const protSection = page.locator('section[aria-label="상시 보호 규칙"]');
+  await protSection.getByRole("button", { name: /시간 청산/ }).click();
+  await protSection.getByLabel("시간 청산 사용").check();
+  await protSection.getByLabel("최대 보유 봉 수").fill("5");
+  const forceExitInput = protSection.getByLabel("강제 청산 시각 (HH:MM)");
+  await forceExitInput.fill("1515");
+  await forceExitInput.blur();
+  await expect(forceExitInput).toHaveValue("15:15");
+
+  await protSection.getByRole("button", { name: /진입 허용 시간/ }).click();
+  await protSection.getByLabel("진입 시간 제한").check();
+  const startInput = protSection.getByLabel("시작 (HH:MM)");
+  const endInput = protSection.getByLabel("종료 (HH:MM)");
+  await startInput.fill("0905");
+  await startInput.blur();
+  await expect(startInput).toHaveValue("09:05");
+  await endInput.fill("1500");
+  await endInput.blur();
+  await expect(endInput).toHaveValue("15:00");
+
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect.poll(() => putLog.length).toBe(1);
+  expect(putLog[0].status).toBe(200);
+  expect(putLog[0].yaml).toMatch(/force_exit_at_hhmm:\s*['"]?15:15['"]?/);
+  expect(putLog[0].yaml).toMatch(/allow_entry_after_hhmm:\s*['"]?09:05['"]?/);
+  expect(putLog[0].yaml).toMatch(/allow_entry_before_hhmm:\s*['"]?15:00['"]?/);
+
+  // Clear force_exit_at_hhmm to "" with maxBars=5 -> save -> 200 OK & key omitted
+  await protSection.getByRole("button", { name: /시간 청산/ }).click();
+  await protSection.getByLabel("강제 청산 시각 (HH:MM)").fill("");
+  await protSection.getByLabel("강제 청산 시각 (HH:MM)").blur();
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect.poll(() => putLog.length).toBe(2);
+  expect(putLog[1].status).toBe(200);
+  expect(putLog[1].yaml).not.toContain("force_exit_at_hhmm");
+  expect(putLog[1].yaml).toContain("max_bars: 5");
+
+  // R4-MINOR-3: Check unsaved-changes-dialog centering and Pretendard font on WTS
+  await page.getByLabel("전략 이름").fill("미저장 테스트");
+  await page.getByRole("button", { name: /새 전략 \/ 템플릿/ }).click();
+  await page.getByRole("button", { name: /단기선이 장기선을 넘으면 매수/ }).click();
+  const dirtyDlg = page.getByTestId("unsaved-changes-dialog");
+  await expect(dirtyDlg).toBeVisible();
+  const box = await dirtyDlg.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThan(100);
+  expect(box!.y).toBeGreaterThan(50);
+  const fontFamily = await dirtyDlg.evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(fontFamily).toContain("Pretendard");
+  await dirtyDlg.getByRole("button", { name: "계속 편집", exact: true }).click();
+  await expect(dirtyDlg).toBeHidden();
+});

@@ -713,4 +713,42 @@ risk:
             assert!(r.valid, "time_stop_{label}: {:?}", r.errors);
         }
     }
+
+    #[test]
+    fn r5_major2_hhmm_valid_and_omitted_pass_import_validation() {
+        let base_prefix = r#"version: "1.2"
+metadata:
+  name: HHMM 테스트
+strategy:
+  id: hhmm_test
+  builder_mode: stage_builder
+  entry:
+    logic: AND
+    conditions:
+      - indicator: close
+        operator: greater_than
+        value: 100
+  exit:
+    logic: OR
+    conditions: []
+"#;
+        // 1) Omitted force_exit_at_hhmm with max_bars=5 passes
+        let omitted = format!("{base_prefix}risk:\n  time_stop:\n    enabled: true\n    max_bars: 5\n");
+        let r_omitted = validate_import_yaml(&omitted);
+        assert!(r_omitted.valid, "omitted force_exit_at_hhmm: {:?}", r_omitted.errors);
+
+        // 2) Normalized HH:MM ("15:15", "09:05", "15:00") passes
+        let valid_hhmm = format!(
+            "{base_prefix}risk:\n  time_stop:\n    enabled: true\n    max_bars: 5\n    force_exit_at_hhmm: \"15:15\"\n  entry_window:\n    enabled: true\n    allow_entry_after_hhmm: \"09:05\"\n    allow_entry_before_hhmm: \"15:00\"\n    allow_overnight: true\n"
+        );
+        let r_valid = validate_import_yaml(&valid_hhmm);
+        assert!(r_valid.valid, "valid HH:MM: {:?}", r_valid.errors);
+
+        // 3) Invalid "25:99" is rejected by time_window/hhmm validation
+        let invalid_hhmm = format!(
+            "{base_prefix}risk:\n  time_stop:\n    enabled: true\n    force_exit_at_hhmm: \"25:99\"\n"
+        );
+        let r_invalid = validate_import_yaml(&invalid_hhmm);
+        assert!(!r_invalid.valid, "expected invalid 25:99 to be rejected: {:?}", r_invalid);
+    }
 }

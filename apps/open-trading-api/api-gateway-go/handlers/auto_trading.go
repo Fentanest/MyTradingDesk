@@ -84,8 +84,8 @@ func autoTradingJSONProxy(d *Deps, upstreamPath string, workspaceKind string, mu
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
 		if c.Method() == fiber.MethodPost && (strings.HasSuffix(upstreamPath, "/jobs") || strings.HasSuffix(upstreamPath, "/start")) {
-			strategyStoreMu.Lock()
-			defer strategyStoreMu.Unlock()
+			strategyStoreMu.RLock()
+			defer strategyStoreMu.RUnlock()
 		}
 		return autoTradingForward(c, d, c.Method(), resolveFiberPath(upstreamPath, c), body, true, workspaceKind)
 	}

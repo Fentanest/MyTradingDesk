@@ -17,9 +17,10 @@ import (
 
 const maxStrategyFileBytes = 2 << 20
 
-// PUT, DELETE, import and restore share one process-wide lock covering
-// validation, namespace/CAS checks, history snapshots and atomic rename/remove.
-var strategyStoreMu sync.Mutex
+// PUT, DELETE, import and restore take exclusive locks; job creation/start and
+// read-only history queries take shared read locks so concurrent job starts do
+// not block one another while mutations remain serialized against job activation.
+var strategyStoreMu sync.RWMutex
 var safeStrategyID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 var strategyHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
