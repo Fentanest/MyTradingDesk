@@ -1092,8 +1092,8 @@ watch_bot:
   // --- 2. R7-MINOR-1: Delayed save / duplicate / restoreVersion / listVersions races ---
   const dirtyDlg = page.getByTestId("unsaved-changes-dialog");
 
-  // 2a) A saving (800ms) -> switch B -> 「계속 편집」 keeps [저장] disabled (처리 중…)
-  putDelayById.set("wts_strat_a", 800);
+  // 2a) A saving (1800ms) -> switch B -> 「계속 편집」 keeps [저장] disabled (처리 중…)
+  putDelayById.set("wts_strat_a", 1800);
   await nameInput.fill("WTS A 저장중 유지");
   const putsBefore2a = putLog.length;
   await saveBtn.click();
@@ -1635,4 +1635,352 @@ watch_bot:
   await expect(nameInput).toHaveValue("WTS B 삭제경합 미저장");
   await expect(page.getByText("저장 필요", { exact: true })).toBeVisible();
   deleteDelayMs = 0;
+});
+
+test("R10 (WTS): R9-MINOR-2 선행 503 4종 bgError 유지·참고 복원 중 수정 즉시 200 저장", async ({ page }) => {
+  test.setTimeout(90_000);
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  const stratA = `version: "1.2"
+metadata:
+  name: WTS 전략 A
+  description: R10 WTS A
+  tags: []
+strategy:
+  id: wts_strat_a
+  category: trend
+  builder_mode: stage_builder
+  indicators:
+    - id: sma
+      alias: sma_fast
+      params: { period: 5, source: close }
+      output: value
+  entry:
+    logic: AND
+    conditions:
+      - indicator: sma_fast
+        operator: greater_than
+        value: 100
+  exit:
+    logic: OR
+    conditions: []
+risk:
+  stop_loss:
+    enabled: true
+    percent: 5
+watch_bot:
+  signal_timeframe: 1d
+`;
+  const stratB = stratA
+    .replace("WTS 전략 A", "WTS 전략 B")
+    .replace("R10 WTS A", "R10 WTS B")
+    .replace("wts_strat_a", "wts_strat_b")
+    .replace("value: 100", "value: 200");
+  const stratARestored = stratA.replace("percent: 5", "percent: 8").replace("value: 100", "value: 777");
+
+  const store = new Map<string, string>([
+    ["wts_strat_a", stratA],
+    ["wts_strat_b", stratB],
+  ]);
+  const putLog: Array<{ id: string; yaml: string; status: number }> = [];
+  const deleteLog: Array<{ id: string; status: number }> = [];
+  const putDelayById = new Map<string, number>();
+  const getDelayById = new Map<string, number>();
+  let duplicateDelayMs = 0;
+  let duplicateFail = false;
+  let deleteDelayMs = 0;
+  let deleteFail = false;
+  let restoreDelayMs = 0;
+  let restoreFail = false;
+  let failPutId: string | null = null;
+  let restoreCount = 0;
+
+  let getBStartedResolve: (() => void) | null = null;
+  let getBStartedPromise: Promise<void> | null = null;
+  let mutationFailedResolve: (() => void) | null = null;
+  let mutationFailedPromise: Promise<void> | null = null;
+  const armPreOpenRace = () => {
+    getBStartedPromise = new Promise<void>((resolve) => {
+      getBStartedResolve = resolve;
+    });
+    mutationFailedPromise = new Promise<void>((resolve) => {
+      mutationFailedResolve = resolve;
+    });
+  };
+  const disarmPreOpenRace = () => {
+    getBStartedResolve = null;
+    getBStartedPromise = null;
+    mutationFailedResolve = null;
+    mutationFailedPromise = null;
+  };
+  const waitWithTimeout = (p: Promise<void> | null, ms: number) =>
+    p ? Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))]) : Promise.resolve();
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }),
+  );
+  await page.route("**/api/strategies/*/versions/*/restore", async (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3] ?? "");
+    if (restoreFail && getBStartedPromise) {
+      await waitWithTimeout(getBStartedPromise, 3000);
+    }
+    if (restoreDelayMs > 0) await new Promise((r) => setTimeout(r, restoreDelayMs));
+    if (restoreFail) {
+      mutationFailedResolve?.();
+      return route.fulfill({ status: 503, json: { success: false, message: "서버 일시 오류 (503)" } });
+    }
+    restoreCount += 1;
+    store.set(id, stratARestored);
+    const info = strategyInfoFromYaml(id, stratARestored);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id,
+          storage_id: id,
+          name: info.name,
+          yaml: stratARestored,
+          source_sha256: sha(stratARestored),
+          readonly: false,
+          template: false,
+        },
+      },
+    });
+  });
+  await page.route("**/api/strategies/*/versions", (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: { versions: [{ version_id: "v_wts_r10_1", saved_at: "2026-12-30 01:00 (WTS-R10버전)", sha256: "a".repeat(64) }] },
+      },
+    }),
+  );
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "DELETE") {
+      if (deleteFail && getBStartedPromise) {
+        await waitWithTimeout(getBStartedPromise, 3000);
+      }
+      if (deleteDelayMs > 0) await new Promise((r) => setTimeout(r, deleteDelayMs));
+      if (deleteFail) {
+        deleteLog.push({ id, status: 503 });
+        mutationFailedResolve?.();
+        return route.fulfill({ status: 503, json: { success: false, message: "서버 일시 오류 (503)" } });
+      }
+      deleteLog.push({ id, status: 200 });
+      store.delete(id);
+      return route.fulfill({ status: 200, json: { success: true, data: { id, deleted: true } } });
+    }
+    if (method === "PUT") {
+      const body = route.request().postDataJSON() as { yaml_content: string; expected_sha256?: string | null };
+      const isDup = id.includes("_copy");
+      const shouldFail = (isDup && duplicateFail) || (!isDup && failPutId === id);
+      if (shouldFail && getBStartedPromise) {
+        await waitWithTimeout(getBStartedPromise, 3000);
+      }
+      const delayMs = isDup ? duplicateDelayMs : (putDelayById.get(id) ?? 0);
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      if (shouldFail) {
+        putLog.push({ id, yaml: body.yaml_content, status: 503 });
+        mutationFailedResolve?.();
+        return route.fulfill({ status: 503, json: { success: false, message: "서버 일시 오류 (503)" } });
+      }
+      const existing = store.get(id);
+      if (existing && body.expected_sha256 && body.expected_sha256 !== sha(existing)) {
+        putLog.push({ id, yaml: body.yaml_content, status: 409 });
+        return route.fulfill({ status: 409, json: { success: false, message: "CAS 충돌 (409)" } });
+      }
+      store.set(id, body.yaml_content);
+      putLog.push({ id, yaml: body.yaml_content, status: 200 });
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: {
+            id,
+            storage_id: id,
+            name: info.name,
+            yaml: body.yaml_content,
+            source_sha256: sha(body.yaml_content),
+            readonly: false,
+            template: false,
+          },
+        },
+      });
+    }
+    if (id === "wts_strat_b" && getBStartedResolve) {
+      getBStartedResolve();
+    }
+    const gDelay = getDelayById.get(id) ?? 0;
+    if (id === "wts_strat_b" && mutationFailedPromise) {
+      await waitWithTimeout(mutationFailedPromise, 3000);
+      await new Promise((r) => setTimeout(r, Math.max(gDelay, 200)));
+    } else if (gDelay > 0) {
+      await new Promise((r) => setTimeout(r, gDelay));
+    }
+    const yamlText = store.get(id) ?? "";
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id,
+          storage_id: id,
+          name: info.name,
+          yaml: yamlText,
+          source_sha256: sha(yamlText),
+          readonly: false,
+          template: false,
+        },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
+    route.fulfill({ json: { status: "success", data: { strategies: [], count: 0 } } }),
+  );
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  const switcher = page.getByTestId("strategy-quick-switcher");
+  const nameInput = page.getByLabel("전략 이름");
+  const saveBtn = page.getByRole("button", { name: "저장", exact: true });
+  const dirtyDlg = page.getByTestId("unsaved-changes-dialog");
+  const bgErrBanner = page.getByTestId("strategy-bg-error");
+
+  await switcher.selectOption("wts_strat_a");
+  await expect(nameInput).toHaveValue("WTS 전략 A");
+
+  // --- 1. R9-MINOR-2: Pre-open 503 race for all 4 mutations (save, duplicate, restoreVersion, delete) ---
+  getDelayById.set("wts_strat_b", 500);
+
+  // (1a) save pre-open 503
+  armPreOpenRace();
+  putDelayById.set("wts_strat_a", 150);
+  failPutId = "wts_strat_a";
+  await nameInput.fill("WTS A 선행저장실패");
+  const putsBefore1a = putLog.length;
+  await saveBtn.click();
+  await switcher.selectOption("wts_strat_b");
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "저장하지 않고 이동", exact: true }).click();
+  await expect(dirtyDlg).toBeHidden();
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+  await expect.poll(() => putLog.length).toBe(putsBefore1a + 1);
+  expect(putLog.at(-1)?.status).toBe(503);
+  await expect(bgErrBanner).toBeVisible();
+  await expect(bgErrBanner).toHaveAttribute("role", "alert");
+  await expect(bgErrBanner).toContainText("WTS A 선행저장실패");
+  await expect(bgErrBanner).toContainText("저장에 실패");
+  await bgErrBanner.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(bgErrBanner).toHaveCount(0);
+  putDelayById.delete("wts_strat_a");
+  failPutId = null;
+  disarmPreOpenRace();
+
+  // (1b) duplicate pre-open 503
+  await switcher.selectOption("wts_strat_a");
+  await expect(nameInput).toHaveValue("WTS 전략 A");
+  armPreOpenRace();
+  duplicateDelayMs = 150;
+  duplicateFail = true;
+  const putsBefore1b = putLog.length;
+  await page.getByRole("button", { name: "복제", exact: true }).click();
+  await switcher.selectOption("wts_strat_b");
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+  await expect.poll(() => putLog.length).toBe(putsBefore1b + 1);
+  expect(putLog.at(-1)?.status).toBe(503);
+  await expect(bgErrBanner).toBeVisible();
+  await expect(bgErrBanner).toHaveAttribute("role", "alert");
+  await expect(bgErrBanner).toContainText("WTS 전략 A");
+  await expect(bgErrBanner).toContainText("복제에 실패");
+  await bgErrBanner.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(bgErrBanner).toHaveCount(0);
+  duplicateDelayMs = 0;
+  duplicateFail = false;
+  disarmPreOpenRace();
+
+  // (1c) restoreVersion pre-open 503
+  await switcher.selectOption("wts_strat_a");
+  await expect(nameInput).toHaveValue("WTS 전략 A");
+  armPreOpenRace();
+  restoreDelayMs = 150;
+  restoreFail = true;
+  await page.getByRole("button", { name: /YAML · 이력/ }).click();
+  await expect(page.locator("dialog[open]")).toContainText("WTS-R10버전");
+  await page.locator("dialog[open]").getByRole("button", { name: "이 버전 복원", exact: true }).click();
+  await page.locator("dialog[open]").getByRole("button", { name: "닫기", exact: true }).click();
+  await switcher.selectOption("wts_strat_b");
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+  await expect(bgErrBanner).toBeVisible();
+  await expect(bgErrBanner).toHaveAttribute("role", "alert");
+  await expect(bgErrBanner).toContainText("WTS 전략 A");
+  await expect(bgErrBanner).toContainText("버전 복원에 실패");
+  await bgErrBanner.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(bgErrBanner).toHaveCount(0);
+  restoreDelayMs = 0;
+  restoreFail = false;
+  disarmPreOpenRace();
+
+  // (1d) delete pre-open 503
+  await switcher.selectOption("wts_strat_a");
+  await expect(nameInput).toHaveValue("WTS 전략 A");
+  armPreOpenRace();
+  deleteDelayMs = 150;
+  deleteFail = true;
+  const delsBefore1d = deleteLog.length;
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  const delDlg = page.locator("dialog[open]");
+  await expect(delDlg).toContainText("전략 삭제 확인");
+  await delDlg.getByRole("button", { name: "삭제", exact: true }).click();
+  await delDlg.getByRole("button", { name: "취소", exact: true }).click();
+  await switcher.selectOption("wts_strat_b");
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+  await expect.poll(() => deleteLog.length).toBe(delsBefore1d + 1);
+  expect(deleteLog.at(-1)?.status).toBe(503);
+  await expect(bgErrBanner).toBeVisible();
+  await expect(bgErrBanner).toHaveAttribute("role", "alert");
+  await expect(bgErrBanner).toContainText("WTS 전략 A");
+  await expect(bgErrBanner).toContainText("삭제에 실패");
+  await bgErrBanner.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(bgErrBanner).toHaveCount(0);
+  deleteDelayMs = 0;
+  deleteFail = false;
+  disarmPreOpenRace();
+  getDelayById.delete("wts_strat_b");
+
+  // --- 2. R9 참고: Slow restoreVersion on A -> close YAML dialog & edit A -> restore finishes -> edit kept & [저장] returns 200 OK (zero 409!) ---
+  await switcher.selectOption("wts_strat_a");
+  await expect(nameInput).toHaveValue("WTS 전략 A");
+  restoreDelayMs = 700;
+  const restoresBefore2 = restoreCount;
+  await page.getByRole("button", { name: /YAML · 이력/ }).click();
+  await expect(page.locator("dialog[open]")).toContainText("WTS-R10버전");
+  await page.locator("dialog[open]").getByRole("button", { name: "이 버전 복원", exact: true }).click();
+  await page.locator("dialog[open]").getByRole("button", { name: "닫기", exact: true }).click();
+  await nameInput.fill("WTS A 복원중수정 즉시저장");
+  await expect.poll(() => restoreCount).toBe(restoresBefore2 + 1);
+  await page.waitForTimeout(150);
+  await expect(nameInput).toHaveValue("WTS A 복원중수정 즉시저장");
+  await expect(saveBtn).toBeEnabled();
+  restoreDelayMs = 0;
+
+  const putsBefore2 = putLog.length;
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(putsBefore2 + 1);
+  expect(putLog.at(-1)?.id).toBe("wts_strat_a");
+  expect(putLog.at(-1)?.status).toBe(200);
+  expect(putLog.at(-1)?.yaml).toContain("WTS A 복원중수정 즉시저장");
 });
