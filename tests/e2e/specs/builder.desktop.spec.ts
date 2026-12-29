@@ -188,12 +188,11 @@ test("전략 편집기: 서버 .kis.yaml 편집·저장·검증 오류·라이�
   const [savedId] = [...store.keys()];
   await expect(page.getByTestId("strategy-quick-switcher").locator(`option[value="${savedId}"]`)).toHaveCount(1);
 
-  // Invalid YAML validation error must be surfaced in Korean after editing strategy name (never show 검증 통과 or raw English code)
+  // Invalid YAML validation error must surface Korean guidance while preserving raw server rejection code
   validateValid = false;
   await page.getByLabel("전략 이름").fill("검증 오류 확인");
   const statusBadge = page.getByTestId("strategy-intent-summary").getByRole("status");
-  await expect(statusBadge).toContainText("입력 중인 조건 값을 확인해 주세요.");
-  await expect(statusBadge).not.toContainText("INVALID_WATCH_BOT_RULE");
+  await expect(statusBadge).toContainText("서버 검증에서 거절되었습니다: INVALID_WATCH_BOT_RULE");
   await expect(statusBadge.filter({ hasText: "검증 통과" })).toHaveCount(0);
 
   // Restore clean saved state before navigating to WatchBot (avoid unsaved-changes guard)
@@ -1128,6 +1127,7 @@ watch_bot:
   await expect.poll(() => putLog.length).toBe(putsBefore2b + 2);
   expect(putLog.at(-1)?.id).toBe("wts_strat_b");
   expect(putLog.at(-1)?.status).toBe(200);
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
 
   // 2c) A duplicating (800ms) -> switch to B & edit B -> B's unsaved edits survive
   await switcher.selectOption("wts_strat_a");
@@ -1433,6 +1433,7 @@ watch_bot:
   await expect.poll(() => putLog.length).toBe(putsBeforeMinor3 + 1);
   expect(putLog.at(-1)?.yaml).not.toContain(".nan");
   expect(putLog.at(-1)?.yaml).not.toContain("sizing_value");
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
   await switcher.selectOption("wts_strat_b");
   await expect(nameInput).toHaveValue("WTS 전략 B");
   await switcher.selectOption("wts_strat_a");
@@ -1496,6 +1497,7 @@ watch_bot:
   await saveBtn.click();
   await expect.poll(() => putLog.at(-1)?.id).toBe("wts_strat_bull");
   expect(putLog.at(-1)?.yaml).not.toContain("bull_percent");
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
 
   // --- 5. R8-MINOR-1: All 7 async race & background error notification scenarios ---
   store.set("wts_strat_a", stratA);
@@ -2275,6 +2277,7 @@ watch_bot:
   await expect.poll(() => putLog.length).toBe(putsBefore2b + 1);
   expect(putLog.at(-1)?.status).toBe(200);
   expect(putLog.at(-1)?.yaml).toContain("WTS 툴바M2B 재열기수정");
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
 
   // --- 3. R10 참고 2: Slow restoreVersion on A -> close YAML dialog, open & close "+ 새 전략 / 템플릿" without editing A -> restore finishes -> restored applied & edit + [저장] 200 OK (zero 409) ---
   await switcher.selectOption("wts_ref2");
@@ -2560,6 +2563,7 @@ watch_bot:
   await expect.poll(() => putLog.length).toBe(putsBefore1b + 1);
   expect(putLog.at(-1)?.status).toBe(200);
   expect(putLog.at(-1)?.yaml).toMatch(/percent:\s*7\b/);
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
 
   // --- ② R11 참고 2: Delayed unedited restoreVersion(A) -> select B (delayed GET B 503) -> restore completes FIRST -> GET B 503 -> A stays restored & clean ---
   await switcher.selectOption("wts_ref2");
@@ -2924,4 +2928,376 @@ watch_bot:
   await nameInput.fill("WTS 복원된 전략 이름");
   await expect(buildErr).toHaveCount(0);
   await expect(saveBtn).toBeEnabled();
+});
+
+test("R14 (WTS): R13-MINOR-1 원문 보존·R13-MINOR-2 다른 탭 H3 재조회·참고 1 확인창 중 저장 재조회·참고 3 503 경고 유지·참고 5 레거시 실패 안내 해제", async ({ page }) => {
+  test.setTimeout(90_000);
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  const makeYaml = (id: string, name: string, value: number, stopPct = 5) => `version: "1.2"
+metadata:
+  name: ${name}
+  description: R14 WTS ${id}
+  tags: []
+strategy:
+  id: ${id}
+  category: trend
+  builder_mode: stage_builder
+  indicators:
+    - id: sma
+      alias: sma_fast
+      params: { period: 5, source: close }
+      output: value
+  entry:
+    logic: AND
+    conditions:
+      - indicator: sma_fast
+        operator: greater_than
+        value: ${value}
+  exit:
+    logic: OR
+    conditions: []
+risk:
+  stop_loss:
+    enabled: true
+    percent: ${stopPct}
+watch_bot:
+  signal_timeframe: 1d
+`;
+
+  const store = new Map<string, string>([
+    ["wts_r14_m1", makeYaml("wts_r14_m1", "WTS R14검증", 101, 5)],
+    ["wts_r14_m2", makeYaml("wts_r14_m2", "WTS R14마이너2", 102, 5)],
+    ["wts_r14_ref1", makeYaml("wts_r14_ref1", "WTS R14참고1", 103, 5)],
+    ["wts_r14_ref3", makeYaml("wts_r14_ref3", "WTS R14참고3", 104, 5)],
+    ["wts_strat_b", makeYaml("wts_strat_b", "WTS 전략 B", 200, 5)],
+  ]);
+
+  const brokenLegacyState = parseYamlToBuilderState(makeYaml("legacy_bad", "깨진 보관함 전략", 100)).state;
+  brokenLegacyState.entry.conditions[0] = {
+    ...brokenLegacyState.entry.conditions[0],
+    operator: "between",
+    low: { type: "value", value: 150 },
+    high: { type: "value", value: 100 },
+  };
+  const brokenLegacy: StoredStrategy = {
+    id: "custom_legacy_broken",
+    name: "깨진 보관함 전략",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: brokenLegacyState,
+  };
+
+  let validateErrorMsg: string | null = null;
+  let putReject422Msg: string | null = null;
+  let failPut503Id: string | null = null;
+  const putLog: Array<{ id: string; yaml: string; status: number }> = [];
+  const getCountById = new Map<string, number>();
+
+  // Barrier 1: Hold PUT response
+  let holdPutId: string | null = null;
+  let holdPutCommitBefore = false;
+  let putArrivedId: string | null = null;
+  let releasePutResolve: (() => void) | null = null;
+  let holdPutPromise: Promise<void> | null = null;
+  const armHoldPut = (id: string, commitBeforeHold: boolean) => {
+    holdPutId = id;
+    holdPutCommitBefore = commitBeforeHold;
+    putArrivedId = null;
+    holdPutPromise = new Promise<void>((r) => { releasePutResolve = r; });
+  };
+  const releaseHoldPut = () => {
+    releasePutResolve?.();
+    holdPutId = null;
+    releasePutResolve = null;
+    holdPutPromise = null;
+  };
+
+  // Barrier 2: Hold GET (snapshots current store BEFORE waiting)
+  let holdGetId: string | null = null;
+  let getArrivedId: string | null = null;
+  let releaseGetResolve: (() => void) | null = null;
+  let holdGetPromise: Promise<void> | null = null;
+  const armHoldGet = (id: string) => {
+    holdGetId = id;
+    getArrivedId = null;
+    holdGetPromise = new Promise<void>((r) => { releaseGetResolve = r; });
+  };
+  const releaseHoldGet = () => {
+    releaseGetResolve?.();
+    holdGetId = null;
+    releaseGetResolve = null;
+    holdGetPromise = null;
+  };
+
+  const waitWithTimeout = (p: Promise<void> | null, ms: number) =>
+    p ? Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))]) : Promise.resolve();
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({
+      json: validateErrorMsg
+        ? { status: "success", report: { valid: false, errors: [validateErrorMsg], warnings: [] } }
+        : { status: "success", report: { valid: true, errors: [], warnings: [] } },
+    }),
+  );
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "PUT") {
+      const body = route.request().postDataJSON() as { yaml_content: string; expected_sha256?: string | null };
+      if (putReject422Msg) {
+        putLog.push({ id, yaml: body.yaml_content, status: 422 });
+        return route.fulfill({
+          status: 422,
+          json: {
+            success: false,
+            message: "전략 내용을 확인한 뒤 다시 저장해 주세요.",
+            error_code: "STRATEGY_DOCUMENT_INVALID",
+            first_error: {
+              code: "STRATEGY_DOCUMENT_INVALID",
+              path: "strategy",
+              message: putReject422Msg,
+            },
+          },
+        });
+      }
+      if (failPut503Id === id) {
+        putLog.push({ id, yaml: body.yaml_content, status: 503 });
+        return route.fulfill({ status: 503, json: { success: false, message: "저장소 일시 오류 (503)" } });
+      }
+      const shouldHold = holdPutId === id && Boolean(holdPutPromise);
+      if (shouldHold && holdPutCommitBefore) {
+        const existing = store.get(id);
+        if (existing && body.expected_sha256 && body.expected_sha256 !== sha(existing)) {
+          putLog.push({ id, yaml: body.yaml_content, status: 409 });
+          return route.fulfill({ status: 409, json: { success: false, message: "CAS 충돌 (409)" } });
+        }
+        store.set(id, body.yaml_content);
+        const committedInfo = strategyInfoFromYaml(id, body.yaml_content);
+        const committedSha = sha(body.yaml_content);
+        putArrivedId = id;
+        await waitWithTimeout(holdPutPromise, 8000);
+        putLog.push({ id, yaml: body.yaml_content, status: 200 });
+        return route.fulfill({
+          status: 200,
+          json: {
+            success: true,
+            data: { id, storage_id: id, name: committedInfo.name, yaml: body.yaml_content, source_sha256: committedSha, readonly: false, template: false },
+          },
+        });
+      }
+      if (shouldHold) {
+        putArrivedId = id;
+        await waitWithTimeout(holdPutPromise, 8000);
+      }
+      const existing = store.get(id);
+      if (existing && body.expected_sha256 && body.expected_sha256 !== sha(existing)) {
+        putLog.push({ id, yaml: body.yaml_content, status: 409 });
+        return route.fulfill({ status: 409, json: { success: false, message: "CAS 충돌 (409)" } });
+      }
+      store.set(id, body.yaml_content);
+      putLog.push({ id, yaml: body.yaml_content, status: 200 });
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: { id, storage_id: id, name: info.name, yaml: body.yaml_content, source_sha256: sha(body.yaml_content), readonly: false, template: false },
+        },
+      });
+    }
+    getCountById.set(id, (getCountById.get(id) ?? 0) + 1);
+    const snapYaml = store.get(id) ?? "";
+    const snapInfo = strategyInfoFromYaml(id, snapYaml);
+    const snapSha = sha(snapYaml);
+    if (holdGetId === id && holdGetPromise) {
+      getArrivedId = id;
+      await waitWithTimeout(holdGetPromise, 8000);
+    }
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: { id, storage_id: id, name: snapInfo.name, yaml: snapYaml, source_sha256: snapSha, readonly: false, template: false },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
+    route.fulfill({ json: { status: "success", data: { strategies: [brokenLegacy], count: 1 } } }),
+  );
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  const switcher = page.getByTestId("strategy-quick-switcher");
+  const nameInput = page.getByLabel("전략 이름");
+  const saveBtn = page.getByRole("button", { name: "저장", exact: true });
+  const dirtyDlg = page.getByTestId("unsaved-changes-dialog");
+  const staleWarning = page.getByTestId("strategy-stale-base-warning");
+
+  // --- ① R13-MINOR-1: validateYaml & save 422 preserve position.profit raw detail alongside Korean guidance ---
+  const rawPosErr =
+    "EXPRESSION_INVALID: strategy.graph.nodes[0] (expr_1).data.expression: UNKNOWN_POSITION_FIELD: position.profit";
+  validateErrorMsg = rawPosErr;
+  await switcher.selectOption("wts_r14_m1");
+  await expect(nameInput).toHaveValue("WTS R14검증");
+  await nameInput.fill("WTS R14검증 수식오류");
+  const statusBadge = page.getByTestId("strategy-intent-summary").getByRole("status");
+  await expect(statusBadge).toContainText("지원하지 않는 포지션 항목(position.profit)");
+  await expect(statusBadge).toContainText("position.profit");
+
+  putReject422Msg = rawPosErr;
+  const putsBefore1 = putLog.length;
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(putsBefore1 + 1);
+  expect(putLog.at(-1)?.status).toBe(422);
+  await expect(page.getByRole("alert").filter({ hasText: "position.profit" })).toContainText(
+    "지원하지 않는 포지션 항목(position.profit)",
+  );
+  validateErrorMsg = null;
+  putReject422Msg = null;
+
+  // Discard edits and move to B
+  await switcher.selectOption("wts_strat_b");
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "저장하지 않고 이동", exact: true }).click();
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+
+  // --- ② R13-MINOR-2: Other tab saves H3 while my PUT(H2) & GET(H3) overlap -> re-fetch keeps H3 & follow-up save 200 OK ---
+  await switcher.selectOption("wts_r14_m2");
+  await expect(nameInput).toHaveValue("WTS R14마이너2");
+  armHoldPut("wts_r14_m2", true);
+  const putsBefore2 = putLog.length;
+  await nameInput.fill("WTS R14마이너2 내저장H2");
+  await saveBtn.click();
+  await expect.poll(() => putArrivedId).toBe("wts_r14_m2");
+
+  await switcher.selectOption("wts_strat_b");
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "저장하지 않고 이동", exact: true }).click();
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+
+  // Another tab persists H3 on server
+  store.set("wts_r14_m2", makeYaml("wts_r14_m2", "WTS R14마이너2 다른탭H3", 333, 5));
+
+  // Reopen A: GET A reads H3 and is delayed
+  const getsBefore2 = getCountById.get("wts_r14_m2") ?? 0;
+  armHoldGet("wts_r14_m2");
+  await switcher.selectOption("wts_r14_m2");
+  await expect.poll(() => getArrivedId).toBe("wts_r14_m2");
+
+  // My PUT A (H2) response arrives first -> then delayed GET A (H3) resolves -> re-fetch returns H3
+  releaseHoldPut();
+  await expect.poll(() => putLog.length).toBe(putsBefore2 + 1);
+  expect(putLog.at(-1)?.status).toBe(200);
+  await page.waitForTimeout(150);
+  releaseHoldGet();
+
+  await expect(nameInput).toHaveValue("WTS R14마이너2 다른탭H3");
+  expect((getCountById.get("wts_r14_m2") ?? 0) - getsBefore2).toBeGreaterThanOrEqual(2);
+  await nameInput.fill("WTS R14마이너2 H3후속저장");
+  const putsBefore2b = putLog.length;
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(putsBefore2b + 1);
+  expect(putLog.at(-1)?.status).toBe(200);
+  expect(putLog.at(-1)?.yaml).toContain("WTS R14마이너2 H3후속저장");
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
+
+  // --- ③ 참고 1: PUT A (H2) finishes while unsaved-changes-dialog is open -> 저장하지 않고 이동 re-fetches H2 & follow-up save 200 OK ---
+  await switcher.selectOption("wts_r14_ref1");
+  await expect(nameInput).toHaveValue("WTS R14참고1");
+  armHoldPut("wts_r14_ref1", false);
+  const putsBefore3 = putLog.length;
+  await nameInput.fill("WTS R14참고1 저장본H2");
+  await saveBtn.click();
+  await expect.poll(() => putArrivedId).toBe("wts_r14_ref1");
+
+  await switcher.selectOption("wts_strat_b");
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "저장하지 않고 이동", exact: true }).click();
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+
+  // Reopen A (GET A reads old H1 and waits), edit B during fetch, release GET A -> unsaved-changes-dialog appears
+  armHoldGet("wts_r14_ref1");
+  await switcher.selectOption("wts_r14_ref1");
+  await expect.poll(() => getArrivedId).toBe("wts_r14_ref1");
+  await nameInput.fill("WTS B 확인창유도수정");
+  releaseHoldGet();
+  await expect(dirtyDlg).toBeVisible();
+
+  // While dialog is open, PUT A (H2) completes
+  releaseHoldPut();
+  await expect.poll(() => putLog.length).toBe(putsBefore3 + 1);
+  expect(putLog.at(-1)?.status).toBe(200);
+  await page.waitForTimeout(150);
+
+  await dirtyDlg.getByRole("button", { name: "저장하지 않고 이동", exact: true }).click();
+  await expect(dirtyDlg).toBeHidden();
+  await expect(nameInput).toHaveValue("WTS R14참고1 저장본H2");
+
+  await nameInput.fill("WTS R14참고1 H2후속저장");
+  const putsBefore3b = putLog.length;
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(putsBefore3b + 1);
+  expect(putLog.at(-1)?.status).toBe(200);
+  expect(putLog.at(-1)?.yaml).toContain("WTS R14참고1 H2후속저장");
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
+
+  // --- ④ 참고 3: strategy-stale-base-warning survives failed 503 save and clears on 200 save ---
+  await switcher.selectOption("wts_r14_ref3");
+  await expect(nameInput).toHaveValue("WTS R14참고3");
+  armHoldPut("wts_r14_ref3", false);
+  const putsBefore4 = putLog.length;
+  await nameInput.fill("WTS R14참고3 선행저장");
+  await saveBtn.click();
+  await expect.poll(() => putArrivedId).toBe("wts_r14_ref3");
+
+  await switcher.selectOption("wts_strat_b");
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "저장하지 않고 이동", exact: true }).click();
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+
+  await switcher.selectOption("wts_r14_ref3");
+  await expect(nameInput).toHaveValue("WTS R14참고3");
+  await page.getByRole("button", { name: "손절 5%", exact: true }).click();
+  await page.getByLabel("손절 폭 (%)").fill("7");
+  await expect(page.getByText("저장 필요", { exact: true })).toBeVisible();
+
+  releaseHoldPut();
+  await expect.poll(() => putLog.length).toBe(putsBefore4 + 1);
+  await expect(staleWarning).toBeVisible();
+
+  failPut503Id = "wts_r14_ref3";
+  const putsBefore4Fail = putLog.length;
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(putsBefore4Fail + 1);
+  expect(putLog.at(-1)?.status).toBe(503);
+  await expect(page.getByRole("alert").filter({ hasText: "503" })).toBeVisible();
+  await expect(staleWarning).toBeVisible();
+
+  failPut503Id = null;
+  const putsBefore4Ok = putLog.length;
+  await saveBtn.click();
+  await expect.poll(() => putLog.length).toBe(putsBefore4Ok + 1);
+  expect(putLog.at(-1)?.status).toBe(200);
+  await expect(staleWarning).toHaveCount(0);
+  await expect(page.getByText("저장 필요", { exact: true })).toHaveCount(0);
+
+  // --- ⑤ 참고 5: Broken legacy strategy open failure notice clears when selecting another saved strategy ---
+  await page.getByRole("button", { name: /기존 보관함 전략/ }).click();
+  await page.getByRole("button", { name: /편집기로 열기/ }).click();
+  const legacyFailNotice = page.locator('section[aria-label="기존 보관함 전략"]').getByRole("status");
+  await expect(legacyFailNotice).toContainText("열지 못했습니다");
+
+  await switcher.selectOption("wts_strat_b");
+  await expect(nameInput).toHaveValue("WTS 전략 B");
+  await expect(legacyFailNotice).toHaveCount(0);
 });

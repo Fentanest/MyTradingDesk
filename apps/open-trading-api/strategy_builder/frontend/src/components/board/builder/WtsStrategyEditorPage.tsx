@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { StrategyFlowEditor } from "@/generated/frontend-shared/strategy-editor/StrategyFlowEditor";
 import type { StrategyEditorApiAdapter } from "@/generated/frontend-shared/strategy-editor/types";
 import { buildYamlString } from "@/generated/frontend-shared/strategy-editor/flow-model";
-import { humanizeYamlBuildError } from "@/generated/frontend-shared/strategy/yamlNormalization";
+import { humanizeServerValidationError } from "@/generated/frontend-shared/strategy/yamlNormalization";
 import {
   deleteStrategyYaml,
   getStrategyTemplate,
@@ -88,8 +88,24 @@ export function WtsStrategyEditorPage() {
         return { id: res.data.id, name: res.data.name, yaml: res.data.yaml };
       },
       async saveStrategyYaml(id, yaml, expectedSha256) {
-        const res = await saveStrategyYaml(id, yaml, expectedSha256 ?? null);
-        return res.data;
+        try {
+          const res = await saveStrategyYaml(id, yaml, expectedSha256 ?? null);
+          return res.data;
+        } catch (err) {
+          const firstErr = (err as { payload?: { first_error?: { message?: unknown } } } | null)?.payload?.first_error;
+          const detailMsg = typeof firstErr?.message === "string" ? firstErr.message.trim() : "";
+          if (detailMsg) {
+            const detail = humanizeServerValidationError(detailMsg);
+            const baseMsg = err instanceof Error && err.message ? err.message.trim() : "전략을 저장하지 못했습니다.";
+            if (/[가-힣]/.test(baseMsg) && !baseMsg.includes(detail)) {
+              throw new Error(`${baseMsg} (${detail})`);
+            }
+            if (!/[가-힣]/.test(baseMsg)) {
+              throw new Error(detail);
+            }
+          }
+          throw err;
+        }
       },
       async deleteStrategyYaml(id, expectedSha256) {
         await deleteStrategyYaml(id, expectedSha256 ?? null);
@@ -98,11 +114,11 @@ export function WtsStrategyEditorPage() {
         const res = await validateStrategyImport({ yaml }, signal);
         const valid = Boolean(res?.status === "success" && res.report?.valid);
         const errors = (res?.report?.errors ?? []).map((msg) =>
-          /[가-힣]/.test(msg) ? msg : humanizeYamlBuildError(msg),
+          /[가-힣]/.test(msg) ? msg : humanizeServerValidationError(msg),
         );
         const warnings = res?.report?.warnings ?? [];
         const rawMessage = valid ? "검증 통과" : errors[0] || res?.message || "전략 내용을 확인해 주세요.";
-        const message = valid || /[가-힣]/.test(rawMessage) ? rawMessage : humanizeYamlBuildError(rawMessage);
+        const message = valid || /[가-힣]/.test(rawMessage) ? rawMessage : humanizeServerValidationError(rawMessage);
         return {
           valid,
           message,
@@ -123,9 +139,21 @@ export function WtsStrategyEditorPage() {
     [],
   );
 
+  const lastActiveSessionRef = useRef<number | null>(null);
+  const handleActiveStrategyChange = useCallback(
+    (ctx: { persisted: boolean; template: boolean; sessionKey: number }) => {
+      if (lastActiveSessionRef.current !== ctx.sessionKey) {
+        lastActiveSessionRef.current = ctx.sessionKey;
+        if (ctx.persisted || ctx.template) setLegacyNotice("");
+      }
+    },
+    [],
+  );
+
   const handleOpenLegacy = (item: StoredStrategy) => {
     try {
       const yaml = buildYamlString(item.state);
+      setLegacyNotice("");
       setExternalOpen({
         key: ++externalOpenSeqRef.current,
         yaml,
@@ -133,7 +161,7 @@ export function WtsStrategyEditorPage() {
         asNewCopy: true,
       });
     } catch (err) {
-      setLegacyNotice(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${humanizeYamlBuildError(err)}`);
+      setLegacyNotice(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${humanizeServerValidationError(err)}`);
     }
   };
 
@@ -221,6 +249,7 @@ export function WtsStrategyEditorPage() {
         productMode="wts"
         defaultShowLiveOptions={true}
         api={api}
+        onActiveStrategyChange={handleActiveStrategyChange}
         externalOpenRequest={externalOpen}
         legacyCustomStrategiesSlot={legacySlot}
         extraToolbarActions={
