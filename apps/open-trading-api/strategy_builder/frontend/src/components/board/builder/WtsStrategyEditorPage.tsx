@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { StrategyFlowEditor } from "@/generated/frontend-shared/strategy-editor/StrategyFlowEditor";
 import type { StrategyEditorApiAdapter } from "@/generated/frontend-shared/strategy-editor/types";
 import { buildYamlString } from "@/generated/frontend-shared/strategy-editor/flow-model";
+import { humanizeYamlBuildError } from "@/generated/frontend-shared/strategy/yamlNormalization";
 import {
   deleteStrategyYaml,
   getStrategyTemplate,
@@ -32,6 +33,7 @@ export function WtsStrategyEditorPage() {
   const [preview, setPreview] = useState<{ id: string; yaml: string } | null>(null);
   const [deletingId, setDeletingId] = useState("");
   const [legacyNotice, setLegacyNotice] = useState("");
+  const externalOpenSeqRef = useRef(0);
   const [externalOpen, setExternalOpen] = useState<{
     key: number;
     yaml: string;
@@ -95,11 +97,15 @@ export function WtsStrategyEditorPage() {
       async validateYaml(yaml, signal) {
         const res = await validateStrategyImport({ yaml }, signal);
         const valid = Boolean(res?.status === "success" && res.report?.valid);
-        const errors = res?.report?.errors ?? [];
+        const errors = (res?.report?.errors ?? []).map((msg) =>
+          /[가-힣]/.test(msg) ? msg : humanizeYamlBuildError(msg),
+        );
         const warnings = res?.report?.warnings ?? [];
+        const rawMessage = valid ? "검증 통과" : errors[0] || res?.message || "전략 내용을 확인해 주세요.";
+        const message = valid || /[가-힣]/.test(rawMessage) ? rawMessage : humanizeYamlBuildError(rawMessage);
         return {
           valid,
-          message: valid ? "검증 통과" : errors[0] || res?.message || "전략 내용을 확인해 주세요.",
+          message,
           errors,
           warnings,
         };
@@ -118,13 +124,17 @@ export function WtsStrategyEditorPage() {
   );
 
   const handleOpenLegacy = (item: StoredStrategy) => {
-    const yaml = buildYamlString(item.state);
-    setExternalOpen({
-      key: Date.now(),
-      yaml,
-      notice: `'${item.name}' 기존 보관함 전략을 편집기에 열었습니다. [저장]하면 서버 .kis.yaml 전략으로 저장됩니다.`,
-      asNewCopy: true,
-    });
+    try {
+      const yaml = buildYamlString(item.state);
+      setExternalOpen({
+        key: ++externalOpenSeqRef.current,
+        yaml,
+        notice: `'${item.name}' 기존 보관함 전략을 편집기에 열었습니다. [저장]하면 서버 .kis.yaml 전략으로 저장됩니다.`,
+        asNewCopy: true,
+      });
+    } catch (err) {
+      setLegacyNotice(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${humanizeYamlBuildError(err)}`);
+    }
   };
 
   const handleDeleteLegacy = async (item: StoredStrategy) => {
