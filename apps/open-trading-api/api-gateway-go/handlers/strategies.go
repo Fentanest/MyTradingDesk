@@ -110,6 +110,10 @@ func RegisterStrategies(g fiber.Router, d *Deps) {
 		return c.JSON(doc)
 	})
 
+	g.Put("/:id/yaml", putStrategyYAML(d))
+	g.Delete("/:id/yaml", deleteStrategyYAML(d))
+	registerStrategyHistory(g, d)
+
 	g.Get("/:id/yaml", func(c *fiber.Ctx) error {
 		id := c.Params("id")
 		path, err := strategyPath(d, id)
@@ -124,6 +128,7 @@ func RegisterStrategies(g fiber.Router, d *Deps) {
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())
 		}
+		readonly := strategyYAMLReadonly(d, path)
 		return c.JSON(fiber.Map{
 			"success": true,
 			"data": fiber.Map{
@@ -131,6 +136,9 @@ func RegisterStrategies(g fiber.Router, d *Deps) {
 				"storage_id":           parsed.StorageID,
 				"name":                 parsed.Name,
 				"yaml":                 string(raw),
+				"source_sha256":        strategySHA(string(raw)),
+				"readonly":             readonly,
+				"template":             readonly,
 				"strategy_version":     parsed.StrategyVersion,
 				"builder_mode":         parsed.BuilderMode,
 				"param_group_count":    parsed.ParamGroupCount,

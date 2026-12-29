@@ -509,7 +509,7 @@ test("U10 모바일 실제 단일가 문구·20행·32px·scroll delta", async (
 });
 
 
-test("WTS-FIX2 미장 모바일 도구줄과 백테스트 메뉴를 조작한다", async ({ page, isMobile }) => {
+test("WTS-FIX2 미장 모바일 도구줄과 전략 편집기 메뉴를 조작한다", async ({ page, isMobile }) => {
   test.skip(!isMobile, "모바일 상세 화면 검증");
   await page.setViewportSize({ width: 390, height: 1100 });
   await page.goto(`${gateway}/trading/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
@@ -527,12 +527,10 @@ test("WTS-FIX2 미장 모바일 도구줄과 백테스트 메뉴를 조작한다
   await bars.fill("30");
   await bars.press("Enter");
   await expectNoPageOverflow(page);
-  const link = page.getByRole("link", { name: "백테스트", exact: true });
-  await expect(link).toHaveAttribute("href", BACKTEST_URL);
+  await expect(page.getByRole("link", { name: "백테스트", exact: true })).toHaveCount(0);
+  const link = page.getByRole("link", { name: "전략 편집기", exact: true });
+  await expect(link).toHaveAttribute("href", "/trading/builder");
   await page.screenshot({ path: process.env.WTS_CHART_MOBILE_SHOT ?? "test-results/wts-fix2-chart-mobile.png" });
-  await page.route(BACKTEST_URL, route => route.fulfill({
-    contentType: "text/html", body: "<html lang='ko'><body>백테스트 연결 확인</body></html>",
-  }));
   await link.click();
-  await expect(page).toHaveURL(BACKTEST_URL);
+  await expect(page).toHaveURL(`${gateway}/trading/builder`);
 });

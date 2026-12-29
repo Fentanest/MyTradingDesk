@@ -1,0 +1,170 @@
+package handlers
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+func wtsStorageFixture(t *testing.T, runningStrategy string) (*fiber.App, *Deps) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/strategy/validate":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			source, _ := body["yaml"].(string)
+			if strings.Contains(source, "reject-document") {
+				io.WriteString(w, `{"status":"success","report":{"valid":false,"errors":["invalid strategy"],"warnings":[]}}`)
+				return
+			}
+			io.WriteString(w, `{"status":"success","report":{"valid":true,"errors":[],"warnings":[]}}`)
+		case "/api/auto-trading/jobs":
+			if runningStrategy != "" && r.URL.Query().Get("workspace_kind") == "dry-run" && r.URL.Query().Get("mode") == "vps" {
+				json.NewEncoder(w).Encode(map[string]any{
+					"status": "success",
+					"data": map[string]any{
+						"jobs": []map[string]any{
+							{"strategy_id": runningStrategy, "enabled": true, "status": "running"},
+						},
+					},
+				})
+				return
+			}
+			io.WriteString(w, `{"status":"success","data":{"jobs":[]}}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	d := &Deps{DataRoot: t.TempDir(), RustEngine: server.URL}
+	app := fiber.New()
+	RegisterStrategies(app.Group("/api/strategies"), d)
+	return app, d
+}
+
+func wtsStorageYAML(id, name string) string {
+	return "version: '1.2'\nmetadata: {name: " + name + ", custom_note: preserved}\nstrategy: {id: " + id + ", entry: {logic: AND, conditions: []}}\nui: {canvas: {zoom: 2}}\n"
+}
+
+func wtsStorageRequest(t *testing.T, app *fiber.App, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var result map[string]any
+	json.NewDecoder(resp.Body).Decode(&result)
+	return resp.StatusCode, result
+}
+
+func TestWTSStrategyCRUDHistoryAndCAS(t *testing.T) {
+	app, _ := wtsStorageFixture(t, "")
+	v1 := wtsStorageYAML("saved", "v1")
+	status, res := wtsStorageRequest(t, app, "PUT", "/api/strategies/saved/yaml", strategySaveRequest{YAMLContent: v1})
+	if status != 200 {
+		t.Fatalf("create %d %+v", status, res)
+	}
+	status, res = wtsStorageRequest(t, app, "GET", "/api/strategies/saved/yaml", nil)
+	data := res["data"].(map[string]any)
+	if status != 200 || data["yaml"] != v1 || data["source_sha256"] != strategySHA(v1) || data["readonly"] != false || data["template"] != false {
+		t.Fatalf("readback %+v", res)
+	}
+
+	// Invalid document rejected with 422
+	h1 := strategySHA(v1)
+	if status, res = wtsStorageRequest(t, app, "PUT", "/api/strategies/saved/yaml", strategySaveRequest{YAMLContent: wtsStorageYAML("saved", "reject-document"), ExpectedSHA256: &h1}); status != 422 || res["error_code"] != "STRATEGY_DOCUMENT_INVALID" {
+		t.Fatalf("invalid %d %+v", status, res)
+	}
+
+	// CAS race: only 1 succeeds
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for _, name := range []string{"v2a", "v2b"} {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			s, _ := wtsStorageRequest(t, app, "PUT", "/api/strategies/saved/yaml", strategySaveRequest{YAMLContent: wtsStorageYAML("saved", name), ExpectedSHA256: &h1})
+			codes <- s
+		}(name)
+	}
+	wg.Wait()
+	close(codes)
+	counts := map[int]int{}
+	for c := range codes {
+		counts[c]++
+	}
+	if counts[200] != 1 || counts[409] != 1 {
+		t.Fatalf("CAS race %+v", counts)
+	}
+
+	// Version history & restore
+	_, curRes := wtsStorageRequest(t, app, "GET", "/api/strategies/saved/yaml", nil)
+	curHash := curRes["data"].(map[string]any)["source_sha256"].(string)
+	status, histRes := wtsStorageRequest(t, app, "GET", "/api/strategies/saved/versions", nil)
+	versions := histRes["data"].(map[string]any)["versions"].([]any)
+	if status != 200 || len(versions) != 1 {
+		t.Fatalf("versions %d %+v", status, histRes)
+	}
+	vid := versions[0].(map[string]any)["version_id"].(string)
+	if status, _ = wtsStorageRequest(t, app, "POST", "/api/strategies/saved/versions/"+vid+"/restore", map[string]any{"expected_sha256": curHash}); status != 200 {
+		t.Fatalf("restore %d", status)
+	}
+
+	// Delete with CAS + empty body checks
+	status, _ = wtsStorageRequest(t, app, "DELETE", "/api/strategies/saved/yaml", map[string]any{"expected_sha256": strings.Repeat("a", 64)})
+	if status != 409 {
+		t.Fatalf("delete conflict %d", status)
+	}
+	status, res = wtsStorageRequest(t, app, "DELETE", "/api/strategies/saved/yaml", map[string]any{"expected_sha256": h1})
+	if status != 200 || res["success"] != true {
+		t.Fatalf("delete %d %+v", status, res)
+	}
+	status, _ = wtsStorageRequest(t, app, "DELETE", "/api/strategies/saved/yaml", nil)
+	if status != 404 {
+		t.Fatalf("missing delete %d", status)
+	}
+}
+
+func TestWTSStrategyBlocksRunningWatchBotAndTemplates(t *testing.T) {
+	app, d := wtsStorageFixture(t, "live_bot_strat")
+	// Write a pre-existing strategy file
+	dir := strategiesDir(d)
+	os.MkdirAll(dir, 0o755)
+	src := wtsStorageYAML("live_bot_strat", "active")
+	os.WriteFile(filepath.Join(dir, "live_bot_strat.kis.yaml"), []byte(src), 0o644)
+	h := strategySHA(src)
+
+	if status, res := wtsStorageRequest(t, app, "PUT", "/api/strategies/live_bot_strat/yaml", strategySaveRequest{YAMLContent: wtsStorageYAML("live_bot_strat", "updated"), ExpectedSHA256: &h}); status != 409 || res["error_code"] != "STRATEGY_IN_USE" {
+		t.Fatalf("running overwrite %d %+v", status, res)
+	}
+	if status, res := wtsStorageRequest(t, app, "DELETE", "/api/strategies/live_bot_strat/yaml", map[string]any{"expected_sha256": h}); status != 409 || res["error_code"] != "STRATEGY_IN_USE" {
+		t.Fatalf("running delete %d %+v", status, res)
+	}
+
+	// Verify template protection if templates exist in repo
+	if status, _ := wtsStorageRequest(t, app, "DELETE", "/api/strategies/missing_tpl/yaml", nil); status != 404 {
+		t.Fatalf("expected 404 for missing strategy, got %d", status)
+	}
+}

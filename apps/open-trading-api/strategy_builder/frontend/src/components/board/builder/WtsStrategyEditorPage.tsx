@@ -1,0 +1,220 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { BoardShell } from "@/components/board/BoardShell";
+import { useDsTheme } from "@/components/board/use-ds-theme";
+import { StrategyFlowEditor } from "@/generated/frontend-shared/strategy-editor/StrategyFlowEditor";
+import type { StrategyEditorApiAdapter } from "@/generated/frontend-shared/strategy-editor/types";
+import { buildYamlString } from "@/generated/frontend-shared/strategy-editor/flow-model";
+import {
+  deleteStrategyYaml,
+  getStrategyTemplate,
+  getStrategyVersion,
+  getStrategyYaml,
+  listStrategies,
+  listStrategyTemplates,
+  listStrategyVersions,
+  restoreStrategyVersion,
+  saveStrategyYaml,
+  validateStrategyImport,
+} from "@/lib/api/strategies";
+import { deleteStrategy, loadConfirmedStrategies } from "@/lib/builder/storage";
+import { deleteImportedStrategy } from "@/lib/builder/import-actions";
+import { ImportedStrategyCard } from "./StrategyImportPage";
+import { strategyYamlPreview } from "@/lib/builder/import-status";
+import type { StoredStrategy } from "@/types/builder";
+
+export function WtsStrategyEditorPage() {
+  const [theme, toggleTheme] = useDsTheme();
+  const [legacyItems, setLegacyItems] = useState<StoredStrategy[]>([]);
+  const [legacyOpen, setLegacyOpen] = useState(false);
+  const [preview, setPreview] = useState<{ id: string; yaml: string } | null>(null);
+  const [deletingId, setDeletingId] = useState("");
+  const [legacyNotice, setLegacyNotice] = useState("");
+  const [externalOpen, setExternalOpen] = useState<{
+    key: number;
+    yaml: string;
+    notice?: string;
+    asNewCopy?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadConfirmedStrategies()
+      .then((items) => {
+        if (active) setLegacyItems(items);
+      })
+      .catch(() => {
+        // Legacy workspace strategies are optional; server .kis.yaml store is primary.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const api = useMemo<StrategyEditorApiAdapter>(
+    () => ({
+      async listStrategies() {
+        const res = await listStrategies();
+        return (res.strategies ?? []).map((item) => ({
+          id: item.id,
+          name: item.name,
+          description: item.description,
+          category: item.category,
+        }));
+      },
+      async listTemplates() {
+        const res = await listStrategyTemplates();
+        const items = res.templates ?? res.data ?? [];
+        return items.map((tpl) => ({
+          id: tpl.id,
+          name: tpl.name,
+          description: tpl.description,
+          category: tpl.category,
+          tags: tpl.tags,
+        }));
+      },
+      async getStrategyYaml(id) {
+        const res = await getStrategyYaml(id);
+        return res.data;
+      },
+      async getTemplateYaml(id) {
+        const res = await getStrategyTemplate(id);
+        return { id: res.data.id, name: res.data.name, yaml: res.data.yaml };
+      },
+      async saveStrategyYaml(id, yaml, expectedSha256) {
+        const res = await saveStrategyYaml(id, yaml, expectedSha256 ?? null);
+        return res.data;
+      },
+      async deleteStrategyYaml(id, expectedSha256) {
+        await deleteStrategyYaml(id, expectedSha256 ?? null);
+      },
+      async validateYaml(yaml, signal) {
+        const res = await validateStrategyImport({ yaml }, signal);
+        const valid = Boolean(res?.status === "success" && res.report?.valid);
+        const errors = res?.report?.errors ?? [];
+        const warnings = res?.report?.warnings ?? [];
+        return {
+          valid,
+          message: valid ? "검증 통과" : errors[0] || res?.message || "전략 내용을 확인해 주세요.",
+          errors,
+          warnings,
+        };
+      },
+      async listVersions(id) {
+        return listStrategyVersions(id);
+      },
+      async getVersionYaml(id, versionId) {
+        return getStrategyVersion(id, versionId);
+      },
+      async restoreVersion(id, versionId, expectedSha256) {
+        return restoreStrategyVersion(id, versionId, expectedSha256);
+      },
+    }),
+    [],
+  );
+
+  const handleOpenLegacy = (item: StoredStrategy) => {
+    const yaml = buildYamlString(item.state);
+    setExternalOpen({
+      key: Date.now(),
+      yaml,
+      notice: `'${item.name}' 기존 보관함 전략을 편집기에 열었습니다. [저장]하면 서버 .kis.yaml 전략으로 저장됩니다.`,
+      asNewCopy: true,
+    });
+  };
+
+  const handleDeleteLegacy = async (item: StoredStrategy) => {
+    if (deletingId) return;
+    setDeletingId(item.id);
+    try {
+      const result = await deleteImportedStrategy(item, {
+        confirm: (msg) => window.confirm(msg),
+        deleteStrategy,
+        loadConfirmedStrategies,
+      });
+      if (result.status === "deleted") {
+        setLegacyItems(result.items);
+        if (preview?.id === item.id) setPreview(null);
+        setLegacyNotice(result.notice);
+      } else if (result.status === "failed") {
+        setLegacyNotice(result.message);
+      }
+    } finally {
+      setDeletingId("");
+    }
+  };
+
+  const legacySlot =
+    legacyItems.length > 0 ? (
+      <section className="ds-card ds-stack" style={{ padding: 16, marginTop: 8 }} aria-label="기존 보관함 전략">
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <button
+            type="button"
+            className="ds-btn ds-btn--secondary ds-btn--sm"
+            aria-expanded={legacyOpen}
+            onClick={() => setLegacyOpen((prev) => !prev)}
+          >
+            {legacyOpen ? "▾" : "▸"} 기존 보관함 전략 (워치봇 호환 · {legacyItems.length}건)
+          </button>
+          <Link className="ds-btn ds-btn--secondary ds-btn--sm" href="/watch-bot">
+            워치봇에서 실행 설정
+          </Link>
+        </div>
+        {legacyNotice && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyNotice}</p>}
+        {legacyOpen && (
+          <div className="ds-stack" style={{ gap: 10 }}>
+            {legacyItems.map((item) => (
+              <div key={item.id} className="ds-stack" style={{ gap: 6 }}>
+                <ImportedStrategyCard
+                  item={item}
+                  previewOpen={preview?.id === item.id}
+                  previewYaml={preview?.id === item.id ? preview.yaml : undefined}
+                  locked={Boolean(deletingId)}
+                  itemBusy={deletingId === item.id}
+                  onTogglePreview={() => {
+                    if (preview?.id === item.id) setPreview(null);
+                    else setPreview({ id: item.id, yaml: strategyYamlPreview(item.state) });
+                  }}
+                  onDelete={() => void handleDeleteLegacy(item)}
+                />
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="ds-btn ds-btn--primary ds-btn--sm"
+                    onClick={() => handleOpenLegacy(item)}
+                  >
+                    편집기로 열기 (.kis.yaml로 승격)
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    ) : null;
+
+  return (
+    <BoardShell
+      title="전략 편집기"
+      subtitle="알고리즘 흐름도 설계 · YAML 가져오기/내보내기"
+      active="/builder"
+      theme={theme}
+      onToggleTheme={toggleTheme}
+    >
+      <StrategyFlowEditor
+        productMode="wts"
+        defaultShowLiveOptions={true}
+        api={api}
+        externalOpenRequest={externalOpen}
+        legacyCustomStrategiesSlot={legacySlot}
+        extraToolbarActions={
+          <Link className="ds-btn ds-btn--secondary ds-btn--sm" href="/watch-bot">
+            워치봇 실행
+          </Link>
+        }
+      />
+    </BoardShell>
+  );
+}

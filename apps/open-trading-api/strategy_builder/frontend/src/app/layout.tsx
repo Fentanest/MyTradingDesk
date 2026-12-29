@@ -5,6 +5,7 @@ import "./globals.css";
 // 쓰는 실제 화면들이 프리뷰와 같은 값을 보게 한다(전역 요소 선택자 없음).
 import "@/generated/frontend-shared/design/tokens.css";
 import "@/generated/frontend-shared/design/primitives.css";
+import "@/generated/frontend-shared/design/strategy-flow-editor.css";
 import { Providers } from "@/components/providers/Providers";
 import { SessionProvider } from "@/components/session/SessionProvider";
 import { APP_DESCRIPTION, APP_FLAVOR, APP_TITLE } from "@/lib/app-flavor";

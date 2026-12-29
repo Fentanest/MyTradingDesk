@@ -10,7 +10,6 @@ import {
   ImportedStrategyCard,
   StrategyImportPage,
   StrategyImportWarnings,
-  buildBacktestEditorUrl,
   clearStrategyHandoffHash,
   resolveStrategyHandoffHash,
   runStrategyHandoffEffect,
@@ -53,26 +52,11 @@ test("R4-P2-4 가져온 전략 카드는 검증 배지·YAML 미리보기·삭�
   assert.match(html, /metadata:/);
 });
 
-test("D574-P1-1 편집기 링크는 env 미설정·LAN 에서도 /backtest/strategies + :8081 + ?theme= 로 향한다", () => {
-  assert.equal(
-    buildBacktestEditorUrl("dark", undefined, { protocol: "http:", hostname: "192.0.2.10" }),
-    "http://192.0.2.10:8081/backtest/strategies?theme=dark",
-  );
-  assert.equal(
-    buildBacktestEditorUrl("light", "https://192.0.2.10:8443", { protocol: "http:", hostname: "192.0.2.10" }),
-    "http://192.0.2.10:8081/backtest/strategies?theme=light",
-  );
-  assert.equal(
-    buildBacktestEditorUrl("dark", "http://localhost:8081", { protocol: "http:", hostname: "192.0.2.10" }),
-    "http://192.0.2.10:8081/backtest/strategies?theme=dark",
-  );
-  assert.equal(
-    buildBacktestEditorUrl("dark", undefined, undefined),
-    "/backtest/strategies?theme=dark",
-  );
+test("D574-P1-1 WTS 전략 편집기는 백테스트 교차 링크를 렌더링하지 않는다", () => {
   const html = renderToStaticMarkup(createElement(StrategyImportPage));
-  assert.match(html, /백테스트 전략 편집기 열기/);
-  assert.match(html, /href="\/backtest\/strategies\?theme=light"/);
+  assert.doesNotMatch(html, /백테스트 전략 편집기 열기/);
+  assert.doesNotMatch(html, /:8081/);
+  assert.doesNotMatch(html, /\/backtest\/strategies/);
 });
 
 test("D574-P1-2 핸드오프 해시는 유효 YAML·별칭·무효 fail-closed 상태를 구분한다", () => {
