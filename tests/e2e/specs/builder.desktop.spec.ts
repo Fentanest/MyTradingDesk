@@ -491,3 +491,165 @@ test("R5: R4-MAJOR-2 HH:MM 자동 정규화·빈칸 생략 저장 및 R4-MINOR-3
   await dirtyDlg.getByRole("button", { name: "계속 편집", exact: true }).click();
   await expect(dirtyDlg).toBeHidden();
 });
+
+test("R6-BLOCKING-1 (WTS): 조건 값 한 글자씩 입력 시 화면 오류 없음·한국어 안내·저장 차단 및 복구", async ({ page }) => {
+  const store = new Map<string, string>();
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }),
+  );
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "PUT") {
+      const body = route.request().postDataJSON() as { yaml_content: string };
+      store.set(id, body.yaml_content);
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: { id, storage_id: id, name: info.name, yaml: body.yaml_content, source_sha256: "d".repeat(64), readonly: false, template: false },
+        },
+      });
+    }
+    const yamlText = store.get(id) ?? "";
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: { id, storage_id: id, name: info.name, yaml: yamlText, source_sha256: "d".repeat(64), readonly: false, template: false },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies**", (route) =>
+    route.fulfill({ json: { status: "success", data: { strategies: [], count: 0 } } }),
+  );
+
+  const clearAndType = async (locator: import("@playwright/test").Locator, text: string) => {
+    await locator.click();
+    await locator.press("ControlOrMeta+a");
+    await locator.press("Backspace");
+    for (const ch of text) {
+      await page.keyboard.type(ch);
+    }
+  };
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+
+  const entrySection = page.locator('section[aria-label="신규 진입 판정"]');
+  const saveBtn = page.getByRole("button", { name: "저장", exact: true });
+  const buildErrBanner = page.getByTestId("strategy-build-error");
+
+  await entrySection.getByRole("button", { name: "수정", exact: true }).first().click();
+
+  // 1) between: lower 30, upper cleared -> type '7' -> type '0' (30~70)
+  await entrySection.getByRole("button", { name: "사이", exact: true }).click();
+  const lowInput = entrySection.getByPlaceholder("숫자 / $값").nth(0);
+  const highInput = entrySection.getByPlaceholder("숫자 / $값").nth(1);
+  await clearAndType(lowInput, "30");
+  await highInput.click();
+  await highInput.press("ControlOrMeta+a");
+  await highInput.press("Backspace");
+  await expect(buildErrBanner).toContainText("하한과 상한");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type("7");
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  await expect(page.getByText("화면 오류")).toHaveCount(0);
+  await expect(buildErrBanner).toContainText("하한은 상한 이하");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type("0");
+  await expect(buildErrBanner).toHaveCount(0);
+  await expect(highInput).toHaveValue("70");
+  await expect(saveBtn).toBeEnabled();
+
+  // 2) between: lower typed '1', '5', '0' while upper is 100 -> error & disabled -> corrected to '50'
+  await clearAndType(highInput, "100");
+  await clearAndType(lowInput, "150");
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  await expect(buildErrBanner).toContainText("하한은 상한 이하");
+  await expect(saveBtn).toBeDisabled();
+  await clearAndType(lowInput, "50");
+  await expect(buildErrBanner).toHaveCount(0);
+  await expect(saveBtn).toBeEnabled();
+
+  // 3) rising: lookback cleared -> type '1' -> type '0' (10)
+  await entrySection.getByRole("button", { name: "연속 상승 ↑", exact: true }).click();
+  const lookbackInput = entrySection.getByLabel(/연속 봉 수/);
+  await lookbackInput.click();
+  await lookbackInput.press("ControlOrMeta+a");
+  await lookbackInput.press("Backspace");
+  await expect(buildErrBanner).toContainText("연속 상승·하락 봉 수");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type("1");
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  await expect(buildErrBanner).toContainText("연속 상승·하락 봉 수");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type("0");
+  await expect(buildErrBanner).toHaveCount(0);
+  await expect(lookbackInput).toHaveValue("10");
+  await expect(saveBtn).toBeEnabled();
+
+  // 4) slopeBars: '>' -> advanced -> type '1' -> type '0' (10)
+  await entrySection.getByRole("button", { name: ">", exact: true }).click();
+  await entrySection.getByRole("button", { name: /고급 봉 · 지수 · 기울기/ }).click();
+  const slopeInput = entrySection.getByLabel(/좌변 기울기/);
+  await slopeInput.click();
+  await page.keyboard.type("1");
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  await expect(buildErrBanner).toContainText("좌변 기울기 봉 수");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type("0");
+  await expect(buildErrBanner).toHaveCount(0);
+  await expect(slopeInput).toHaveValue("10");
+  await expect(saveBtn).toBeEnabled();
+
+  // 5) ÷ 나누기 scalar cleared -> type '0', '.', '5' (0.5)
+  await entrySection.getByLabel("우변 배수/보정").selectOption("div");
+  const scalarInput = entrySection.getByLabel("보정값", { exact: true });
+  await scalarInput.click();
+  await scalarInput.press("ControlOrMeta+a");
+  await scalarInput.press("Backspace");
+  await expect(buildErrBanner).toContainText("우변 보정값");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type("0");
+  await expect(buildErrBanner).toContainText("0을 사용할 수 없습니다");
+  await expect(saveBtn).toBeDisabled();
+  await page.keyboard.type(".");
+  await expect(scalarInput).toHaveValue("0.");
+  await expect(buildErrBanner).toContainText("0을 사용할 수 없습니다");
+  await page.keyboard.type("5");
+  await expect(buildErrBanner).toHaveCount(0);
+  await expect(scalarInput).toHaveValue("0.5");
+  await expect(saveBtn).toBeEnabled();
+
+  // 6) within_bars: type '0' -> Korean error, [저장] disabled -> type '5' -> re-enable & save succeeds
+  await entrySection.getByLabel("시간 조건").selectOption("within_bars");
+  const temporalInput = entrySection.getByLabel("봉 수 (N)");
+  await clearAndType(temporalInput, "0");
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  await expect(buildErrBanner).toContainText("시간 조건(연속·이내) 봉 수");
+  await expect(saveBtn).toBeDisabled();
+  await clearAndType(temporalInput, "5");
+  await expect(buildErrBanner).toHaveCount(0);
+  await expect(temporalInput).toHaveValue("5");
+  await expect(saveBtn).toBeEnabled();
+
+  await saveBtn.click();
+  await expect.poll(() => store.size).toBe(1);
+  const [savedYaml] = [...store.values()];
+  expect(savedYaml).toContain("slope_bars: 10");
+  expect(savedYaml).toContain("compare_scalar: 0.5");
+  expect(savedYaml).toContain("bars: 5");
+});

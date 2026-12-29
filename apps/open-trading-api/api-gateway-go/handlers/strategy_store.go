@@ -17,12 +17,72 @@ import (
 
 const maxStrategyFileBytes = 2 << 20
 
-// PUT, DELETE, import and restore take exclusive locks; job creation/start and
-// read-only history queries take shared read locks so concurrent job starts do
-// not block one another while mutations remain serialized against job activation.
+// strategyStoreMu guards local strategy/history disk operations only (never held
+// across network /start HTTP calls). In-flight auto-trading activations register
+// under autoTradingActivationMu while briefly holding strategyStoreMu.RLock() so
+// Lock ordering is strictly strategyStoreMu -> autoTradingActivationMu.
 var strategyStoreMu sync.RWMutex
+var (
+	autoTradingActivationMu   sync.Mutex
+	autoTradingActivationCond = sync.NewCond(&autoTradingActivationMu)
+	inFlightByStrategy        = map[string]int{}
+	inFlightWildcard          int
+)
 var safeStrategyID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 var strategyHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// enterAutoTradingActivation registers an in-flight POST /jobs or POST /jobs/:id/start
+// activation under strategyStoreMu.RLock(), then immediately releases strategyStoreMu
+// before the upstream HTTP call so unrelated reads, new-strategy saves, and other job
+// starts never block on slow network waits.
+func enterAutoTradingActivation(strategyID string) func() {
+	strategyStoreMu.RLock()
+	autoTradingActivationMu.Lock()
+	if strategyID != "" {
+		inFlightByStrategy[strategyID]++
+	} else {
+		inFlightWildcard++
+	}
+	autoTradingActivationMu.Unlock()
+	strategyStoreMu.RUnlock()
+
+	return func() {
+		autoTradingActivationMu.Lock()
+		if strategyID != "" {
+			if inFlightByStrategy[strategyID] <= 1 {
+				delete(inFlightByStrategy, strategyID)
+			} else {
+				inFlightByStrategy[strategyID]--
+			}
+		} else if inFlightWildcard > 0 {
+			inFlightWildcard--
+		}
+		autoTradingActivationCond.Broadcast()
+		autoTradingActivationMu.Unlock()
+	}
+}
+
+// waitForAutoTradingActivationsLocked must be called while holding strategyStoreMu.Lock(),
+// before reading any file metadata or content from disk. While conflicting activations are
+// in flight, it releases strategyStoreMu so concurrent reads, new-strategy writes, and other
+// job starts proceed without blocking, then re-acquires strategyStoreMu.Lock() and rechecks.
+func waitForAutoTradingActivationsLocked(id string) {
+	for {
+		autoTradingActivationMu.Lock()
+		busy := inFlightWildcard > 0 || inFlightByStrategy[id] > 0
+		autoTradingActivationMu.Unlock()
+		if !busy {
+			return
+		}
+		strategyStoreMu.Unlock()
+		autoTradingActivationMu.Lock()
+		for inFlightWildcard > 0 || inFlightByStrategy[id] > 0 {
+			autoTradingActivationCond.Wait()
+		}
+		autoTradingActivationMu.Unlock()
+		strategyStoreMu.Lock()
+	}
+}
 
 type strategyCheckError struct {
 	Code    string `json:"code"`
@@ -162,6 +222,9 @@ func saveStrategyGuarded(d *Deps, id, source string, expected *string, guardLock
 	if !safeStrategyID.MatchString(id) {
 		return savedStrategy{}, storeError(400, "STRATEGY_ID_INVALID", "전략 이름은 영문·숫자로 시작하는 64자 이내 영문·숫자·밑줄·하이픈으로 입력해 주세요.")
 	}
+	if guardLocked != nil && strategyFileExistsInWriteDir(d, id) {
+		waitForAutoTradingActivationsLocked(id)
+	}
 	parsed, err := parseStrategyYAMLString(source)
 	if err != nil || parsed.Doc.Strategy.ID != id {
 		return savedStrategy{}, storeError(400, "STRATEGY_ID_MISMATCH", "전략 파일과 저장 이름을 확인해 주세요.")
@@ -258,6 +321,9 @@ func deleteStrategyGuarded(d *Deps, id string, expected *string, guardLocked fun
 	defer strategyStoreMu.Unlock()
 	if !safeStrategyID.MatchString(id) {
 		return storeError(400, "STRATEGY_ID_INVALID", "전략 이름은 영문·숫자로 시작하는 64자 이내 영문·숫자·밑줄·하이픈으로 입력해 주세요.")
+	}
+	if guardLocked != nil {
+		waitForAutoTradingActivationsLocked(id)
 	}
 	if expected != nil && *expected != "" && !strategyHash.MatchString(*expected) {
 		return storeError(400, "STRATEGY_HASH_INVALID", "전략을 다시 불러온 뒤 삭제해 주세요.")

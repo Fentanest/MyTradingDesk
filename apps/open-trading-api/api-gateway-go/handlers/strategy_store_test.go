@@ -283,3 +283,113 @@ func TestR4MINOR2ConcurrentStartRequestsRunInParallelUnderRLock(t *testing.T) {
 		}
 	}
 }
+
+func TestR5MINOR2WaitingSaveDoesNotBlockSecondStartOrHistoryRead(t *testing.T) {
+	j1Started := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/auto-trading/jobs/j1", "/api/auto-trading/jobs/j2":
+			io.WriteString(w, `{"status":"success","data":{"job":{"stocks":[]}}}`)
+		case "/api/auto-trading/jobs/j1/start":
+			close(j1Started)
+			time.Sleep(400 * time.Millisecond)
+			io.WriteString(w, `{"status":"success","data":{}}`)
+		case "/api/auto-trading/jobs/j2/start":
+			io.WriteString(w, `{"status":"success","data":{}}`)
+		case "/api/strategy/validate":
+			io.WriteString(w, `{"status":"success","report":{"valid":true,"errors":[],"warnings":[]}}`)
+		case "/api/auto-trading/jobs":
+			io.WriteString(w, `{"status":"success","data":{"jobs":[]}}`)
+		default:
+			t.Errorf("unexpected RPC %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	d := &Deps{DataRoot: t.TempDir(), RustEngine: server.URL}
+	app := fiber.New()
+	RegisterAutoTrading(app.Group("/api/auto-trading"), d)
+	RegisterStrategies(app.Group("/api/strategies"), d)
+
+	// Seed existing strategy s1 (v1 -> v2 so history has 1 version)
+	s1v1 := wtsStorageYAML("s1", "v1")
+	if status, _ := wtsStorageRequest(t, app, "PUT", "/api/strategies/s1/yaml", strategySaveRequest{YAMLContent: s1v1}); status != 200 {
+		t.Fatalf("seed s1 v1 failed: %d", status)
+	}
+	h1 := strategySHA(s1v1)
+	s1v2 := wtsStorageYAML("s1", "v2")
+	if status, _ := wtsStorageRequest(t, app, "PUT", "/api/strategies/s1/yaml", strategySaveRequest{YAMLContent: s1v2, ExpectedSHA256: &h1}); status != 200 {
+		t.Fatalf("seed s1 v2 failed: %d", status)
+	}
+	h2 := strategySHA(s1v2)
+
+	// t=0: start j1 (slow 400ms upstream)
+	j1Done := make(chan int, 1)
+	go func() {
+		s, _ := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j1/start", map[string]any{"enabled": true})
+		j1Done <- s
+	}()
+	select {
+	case <-j1Started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("j1/start did not reach upstream")
+	}
+
+	// t=50ms: start PUT /api/strategies/s1/yaml (existing strategy waits for j1)
+	time.Sleep(50 * time.Millisecond)
+	s1PutDone := make(chan int, 1)
+	go func() {
+		s, _ := wtsStorageRequest(t, app, "PUT", "/api/strategies/s1/yaml", strategySaveRequest{
+			YAMLContent:    wtsStorageYAML("s1", "v3"),
+			ExpectedSHA256: &h2,
+		})
+		s1PutDone <- s
+	}()
+
+	// t=100ms: send j2/start, s1/versions, and new_s2 save — all must complete in <100ms
+	// while j1 and s1 PUT are still waiting!
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case s := <-j1Done:
+		t.Fatalf("j1 finished too early with %d", s)
+	case s := <-s1PutDone:
+		t.Fatalf("s1 PUT finished while j1 was still in flight: %d", s)
+	default:
+	}
+
+	fastStart := time.Now()
+	sJ2, _ := wtsStorageRequest(t, app, "POST", "/api/auto-trading/dry-run/jobs/j2/start", map[string]any{"enabled": true})
+	if sJ2 != 200 {
+		t.Fatalf("j2/start failed: %d", sJ2)
+	}
+	sVer, verBody := wtsStorageRequest(t, app, "GET", "/api/strategies/s1/versions", nil)
+	if sVer != 200 {
+		t.Fatalf("s1/versions failed: %d %+v", sVer, verBody)
+	}
+	sNew, newBody := wtsStorageRequest(t, app, "PUT", "/api/strategies/new_s2/yaml", strategySaveRequest{
+		YAMLContent: wtsStorageYAML("new_s2", "fresh"),
+	})
+	if sNew != 200 {
+		t.Fatalf("new_s2 save failed: %d %+v", sNew, newBody)
+	}
+	elapsed := time.Since(fastStart)
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("expected j2/start + s1/versions + new_s2 save to complete in <100ms while s1 PUT waits on j1, took %v", elapsed)
+	}
+
+	// Verify j1 and s1 PUT were still in-flight when fast calls completed
+	select {
+	case s := <-s1PutDone:
+		t.Fatalf("s1 PUT should still be waiting on j1, finished early with %d", s)
+	default:
+	}
+
+	// Both j1 and s1 PUT must finish cleanly once j1 completes
+	if s := <-j1Done; s != 200 {
+		t.Fatalf("j1/start returned %d", s)
+	}
+	if s := <-s1PutDone; s != 200 {
+		t.Fatalf("s1 PUT returned %d", s)
+	}
+}

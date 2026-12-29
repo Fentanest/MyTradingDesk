@@ -247,6 +247,9 @@ func restoreStrategyVersionGuarded(d *Deps, id, version string, expected *string
 	if !safeStrategyID.MatchString(id) {
 		return savedStrategy{}, storeError(400, "STRATEGY_ID_INVALID", "전략 이름을 확인해 주세요.")
 	}
+	if guardLocked != nil {
+		waitForAutoTradingActivationsLocked(id)
+	}
 	if expected != nil && *expected != "" && !strategyHash.MatchString(*expected) {
 		return savedStrategy{}, storeError(400, "STRATEGY_HASH_INVALID", "전략을 다시 불러온 뒤 복원해 주세요.")
 	}
