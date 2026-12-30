@@ -11,6 +11,9 @@ mod u7_tests;
 #[cfg(test)]
 mod u7_legacy_builder_tests;
 
+#[cfg(test)]
+mod flow_editor_audit_tests;
+
 pub mod protection;
 
 pub mod risk_policy;

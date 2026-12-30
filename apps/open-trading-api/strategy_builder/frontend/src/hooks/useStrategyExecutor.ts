@@ -118,13 +118,16 @@ export function useStrategyExecutor(): UseStrategyExecutorResult {
       // 노출한다. 로컬 전략 로드는 그 뒤에 점진적으로 합친다.
       setStrategies(enrichedBackendStrategies);
 
-      // 로컬 전략 로드 및 변환
+      // 로컬 전략 로드 및 변환 (서버 .kis.yaml 로 승격된 동일 ID는 중복 노출하지 않는다)
       const localStrategies: StoredStrategy[] = await loadAllStrategies().catch(
         () => [],
       );
-      const convertedLocalStrategies = localStrategies.map(storedStrategyForExecution);
+      const backendIds = new Set(enrichedBackendStrategies.map((strategy) => strategy.id));
+      const convertedLocalStrategies = localStrategies
+        .filter((strategy) => !backendIds.has(strategy.id))
+        .map(storedStrategyForExecution);
 
-      // 백엔드 전략 + 로컬 전략 합침
+      // 백엔드 전략 + 미승격 레거시 전략 합침
       setStrategies([
         ...enrichedBackendStrategies,
         ...convertedLocalStrategies,

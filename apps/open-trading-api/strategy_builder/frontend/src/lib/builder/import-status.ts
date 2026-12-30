@@ -24,11 +24,27 @@ export function strategyYamlPreview(state: BuilderState): string {
  * through the canonical serializer/importer actually confirms.
  */
 export function importedStrategyBadges(state: BuilderState): ImportedStrategyBadge[] {
-  const entrypoints = normalizeGraphEntrypoints(state.algorithm.graph);
+  if (!state || typeof state !== "object") {
+    return [
+      {
+        label: "검증 필요",
+        title: "손상된 전략 데이터 형식입니다. 조건이나 설정값을 읽을 수 없습니다.",
+        tone: "down",
+      },
+    ];
+  }
+  let entrypoints: ReturnType<typeof normalizeGraphEntrypoints> = [];
+  try {
+    if (state.algorithm?.graph) {
+      entrypoints = normalizeGraphEntrypoints(state.algorithm.graph);
+    }
+  } catch {
+    entrypoints = [];
+  }
   const triggers = graphTriggerDefinitions(entrypoints).map((definition) => definition.label);
   const liveOnly = graphHasLiveOnlyTrigger(entrypoints);
   const indicatorCount = Array.isArray(state.indicators) ? state.indicators.length : 0;
-  const timeframe = state.signalTimeframe?.trim() || "1d";
+  const timeframe = typeof state.signalTimeframe === "string" && state.signalTimeframe.trim() ? state.signalTimeframe.trim() : "1d";
   let validated = false;
   try {
     validated = parseYamlToBuilderState(strategyYamlPreview(state)).validationErrors.length === 0;

@@ -5,9 +5,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { BoardShell } from "@/components/board/BoardShell";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { Eye, EyeOff, FileText, Trash2, Upload } from "@/generated/frontend-shared/ui/icons";
-import type { ThemeName } from "@/generated/frontend-shared/design/tokens";
-import { useMounted } from "@/generated/frontend-shared/hooks/use-mounted";
-import { decodeStrategyHandoffHash, resolvePeerServiceUrl, type PeerLocationLike } from "@/generated/frontend-shared/utils/service-links";
+import { decodeStrategyHandoffHash } from "@/generated/frontend-shared/utils/service-links";
 import { strategyImportError, type StrategyImportError } from "@/generated/frontend-shared/strategy/importError";
 import { builderYamlErrorText } from "@/lib/builder/yamlImporter";
 import { checkStrategyImport } from "@/lib/builder/importCheck";
@@ -47,7 +45,7 @@ export function ImportedStrategyCard({
         ))}
       </div>
     </div>
-    <p style={{ margin: 0 }}>{item.state.metadata.description}</p>
+    <p style={{ margin: 0 }}>{item.state?.metadata?.description ?? ""}</p>
     <div className="ds-builder-import-actions">
       <button type="button" className="ds-btn ds-btn--secondary ds-btn--sm" aria-expanded={previewOpen} disabled={itemBusy} onClick={onTogglePreview}>
         {previewOpen ? <EyeOff className="ds-icon ds-icon--sm" aria-hidden="true" /> : <FileText className="ds-icon ds-icon--sm" aria-hidden="true" />}
@@ -59,20 +57,6 @@ export function ImportedStrategyCard({
     </div>
     {previewOpen && <pre className="ds-builder-yaml-preview" data-testid={`strategy-yaml-preview-${item.id}`}>{previewYaml ?? ""}</pre>}
   </article>;
-}
-
-export function buildBacktestEditorUrl(
-  theme: ThemeName,
-  envOverride?: string,
-  currentLocation?: PeerLocationLike | null,
-): string {
-  return resolvePeerServiceUrl({
-    target: "backtest",
-    path: "/backtest/strategies",
-    query: { theme },
-    envOverride,
-    currentLocation: currentLocation ?? null,
-  });
 }
 
 export type StrategyHandoffState =
@@ -200,12 +184,6 @@ export function StrategyImportPage() {
   const checkAbortRef = useRef<AbortController | null>(null);
   const [replacement, setReplacement] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const mounted = useMounted();
-  const editorUrl = buildBacktestEditorUrl(
-    theme,
-    process.env.NEXT_PUBLIC_BACKTEST_URL,
-    mounted && typeof window !== "undefined" ? window.location : undefined,
-  );
   const locked = busy || checking || Boolean(deletingId);
   const handoffRef = useRef<StrategyHandoffRefs>({ handled: false, pendingYaml: null });
   useEffect(() => () => {
@@ -336,11 +314,10 @@ export function StrategyImportPage() {
       setNotice(result.notice);
     } finally { setDeletingId(""); }
   }
-  return <BoardShell title="전략 가져오기" subtitle="백테스트에서 만든 YAML 가져오기" active="/builder" theme={theme} onToggleTheme={toggleTheme}>
+  return <BoardShell title="전략 편집기" subtitle="알고리즘 흐름도 설계 · YAML 가져오기/내보내기" active="/builder" theme={theme} onToggleTheme={toggleTheme}>
     <section className="ds-card ds-stack" style={{ padding: 24, gap: 16 }}>
-      <h2 className="ds-prose-h2">전략 가져오기</h2>
-      <p>전략 작성과 수정은 백테스트에서 합니다. 완성한 YAML을 가져온 뒤 워치봇에서 실행값을 설정해주세요.</p>
-      <div className="ds-builder-import-actions"><a className="ds-btn ds-btn--secondary" href={editorUrl} target="_blank" rel="noreferrer">백테스트 전략 편집기 열기</a></div>
+      <h2 className="ds-prose-h2">YAML 가져오기</h2>
+      <p>YAML 파일을 검사하여 보관함에 추가한 뒤 워치봇에서 실행값을 설정해주세요.</p>
       <div className="ds-field">
         <span className="ds-label">YAML 파일</span>
         <div

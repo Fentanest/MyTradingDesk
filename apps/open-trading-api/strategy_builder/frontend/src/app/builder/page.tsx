@@ -1,2 +1,4 @@
-import { StrategyImportPage } from "@/components/board/builder/StrategyImportPage";
-export default function BuilderPage() { return <StrategyImportPage />; }
+import { WtsStrategyEditorPage } from "@/components/board/builder/WtsStrategyEditorPage";
+export default function BuilderPage() {
+  return <WtsStrategyEditorPage />;
+}

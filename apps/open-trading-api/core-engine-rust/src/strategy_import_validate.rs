@@ -582,4 +582,173 @@ strategy:
             );
         }
     }
+
+    #[test]
+    fn r4_empty_exit_conditions_and_time_stop_else_if_pass_import_validation() {
+        // 1) volatility_trailing starter (empty exit.conditions, protection-only exit)
+        let volatility_trailing = r#"
+version: "1.2"
+metadata:
+  name: "20일 최고가 돌파"
+strategy:
+  id: volatility_trailing_test
+  builder_mode: stage_builder
+  indicators:
+    - { id: highest, alias: hh20, params: { period: 20, source: high } }
+  entry:
+    logic: AND
+    conditions:
+      - { indicator: close, operator: greater_than, compare_to: hh20 }
+  exit:
+    logic: OR
+    conditions: []
+risk:
+  stop_loss: { enabled: true, percent: 5 }
+  trailing_stop: { enabled: true, percent: 8 }
+"#;
+        let report = validate_import_yaml(volatility_trailing);
+        assert!(report.valid, "volatility_trailing: {:?}", report.errors);
+
+        // 2) Re-serialized surge_breakout_breakeven_1m / surge_breakout_trailing_1m with explicit empty exit.conditions
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../backtester/templates");
+        for name in ["surge_breakout_breakeven_1m.kis.yaml", "surge_breakout_trailing_1m.kis.yaml"] {
+            let raw = std::fs::read_to_string(dir.join(name)).unwrap();
+            let mut val: serde_yaml::Value = serde_yaml::from_str(&raw).unwrap();
+            val["strategy"]["exit"] = serde_yaml::from_str("logic: OR\nconditions: []\n").unwrap();
+            let dumped = serde_yaml::to_string(&val).unwrap();
+            let r = validate_import_yaml(&dumped);
+            assert!(r.valid, "{name} re-serialized with empty exit: {:?}", r.errors);
+        }
+
+        // 3) Cleared-stage state_write graph (empty exit.conditions + dormant loop edge to state_write)
+        let cleared_state_write = r#"
+version: "1.2"
+metadata: { name: "cleared_state_write" }
+strategy:
+  id: cleared_state_write
+  builder_mode: algorithm_graph
+  state:
+    scope: per_symbol
+    variables:
+      - { id: state_flag, name: flag, value_type: number, initial_value: 0, scope: per_symbol }
+  entry:
+    logic: AND
+    conditions:
+      - { indicator: close, operator: greater_than, value: 100 }
+  exit:
+    logic: OR
+    conditions: []
+  graph:
+    entry_trigger: bar_close
+    entrypoints: [{ id: trigger_bar_close, trigger: bar_close }]
+    nodes:
+      - { id: trigger_bar_close, kind: trigger, data: { mode: trigger, trigger: bar_close } }
+      - { id: entry_position_gate, kind: condition, data: { mode: expression, expression: 'state.position_state == "flat"' } }
+      - { id: condition_entry_group, kind: condition, data: { mode: logic_group, logic: AND, condition_count: 1 } }
+      - { id: entry_condition_1, kind: condition, data: { mode: condition, left_type: price, left_price_field: close, operator: greater_than, right_type: value, right_value: 100 } }
+      - { id: action_buy, kind: action, data: { mode: action, action: buy } }
+      - { id: trading_window, kind: flow, data: { flow: trading_window } }
+      - { id: action_sell, kind: action, data: { mode: action, action: sell } }
+      - { id: state_write_exit_flag, kind: state, data: { state_action: write, variable: flag, write_mode: overwrite, write_expression: "0" } }
+    edges:
+      - { id: e1, source: trigger_bar_close, target: entry_position_gate, branch: default }
+      - { id: e2, source: entry_position_gate, target: entry_condition_1, branch: "true" }
+      - { id: e3, source: entry_condition_1, target: condition_entry_group, branch: default }
+      - { id: e4, source: condition_entry_group, target: action_buy, branch: "true" }
+      - { id: e5, source: trigger_bar_close, target: trading_window, branch: default }
+      - { id: e6, source: trading_window, target: action_sell, branch: loop }
+      - { id: e7, source: action_sell, target: state_write_exit_flag, branch: default }
+"#;
+        let r = validate_import_yaml(cleared_state_write);
+        assert!(r.valid, "cleared_state_write: {:?}", r.errors);
+
+        // 4) time_stop (max_bars & max_days) + ELSE IF
+        for (label, ts_risk, node_data) in [
+            ("max_bars", "time_stop: { enabled: true, max_bars: 5 }", "{ rule: time_stop, max_bars: 5 }"),
+            ("max_days", "time_stop: { enabled: true, max_days: 3 }", "{ rule: time_stop }"),
+        ] {
+            let graph_yaml = format!(
+                r#"
+version: "1.2"
+metadata: {{ name: "time_stop_{label}" }}
+strategy:
+  id: time_stop_{label}
+  builder_mode: algorithm_graph
+  entry:
+    logic: AND
+    conditions:
+      - {{ indicator: close, operator: greater_than, value: 100 }}
+  exit:
+    logic: OR
+    conditions: []
+  graph:
+    entry_trigger: bar_close
+    entrypoints: [{{ id: trigger_bar_close, trigger: bar_close }}]
+    nodes:
+      - {{ id: trigger_bar_close, kind: trigger, data: {{ mode: trigger, trigger: bar_close }} }}
+      - {{ id: entry_position_gate, kind: condition, data: {{ mode: expression, expression: 'state.position_state == "flat"' }} }}
+      - {{ id: condition_entry_group, kind: condition, data: {{ mode: logic_group, logic: AND, condition_count: 1 }} }}
+      - {{ id: entry_condition_1, kind: condition, data: {{ mode: condition, left_type: price, left_price_field: close, operator: greater_than, right_type: value, right_value: 100 }} }}
+      - {{ id: action_buy, kind: action, data: {{ mode: action, action: buy }} }}
+      - {{ id: else_cond_entry_b1, kind: condition, data: {{ mode: expression, expression: 'close > 200' }} }}
+      - {{ id: else_act_entry_b1, kind: action, data: {{ mode: action, action: buy }} }}
+      - {{ id: trading_window, kind: flow, data: {{ flow: trading_window }} }}
+      - {{ id: risk_time_stop, kind: risk, data: {node_data} }}
+      - {{ id: action_sell, kind: action, data: {{ mode: action, action: sell }} }}
+    edges:
+      - {{ id: e1, source: trigger_bar_close, target: entry_position_gate, branch: default }}
+      - {{ id: e2, source: entry_position_gate, target: entry_condition_1, branch: "true" }}
+      - {{ id: e3, source: entry_condition_1, target: condition_entry_group, branch: default }}
+      - {{ id: e4, source: condition_entry_group, target: action_buy, branch: "true" }}
+      - {{ id: e5, source: condition_entry_group, target: else_cond_entry_b1, branch: "false" }}
+      - {{ id: e6, source: else_cond_entry_b1, target: else_act_entry_b1, branch: "true" }}
+      - {{ id: e7, source: trigger_bar_close, target: trading_window, branch: default }}
+      - {{ id: e8, source: trading_window, target: risk_time_stop, branch: "true" }}
+      - {{ id: e9, source: risk_time_stop, target: action_sell, branch: "true" }}
+risk:
+  {ts_risk}
+"#
+            );
+            let r = validate_import_yaml(&graph_yaml);
+            assert!(r.valid, "time_stop_{label}: {:?}", r.errors);
+        }
+    }
+
+    #[test]
+    fn r5_major2_hhmm_valid_and_omitted_pass_import_validation() {
+        let base_prefix = r#"version: "1.2"
+metadata:
+  name: HHMM 테스트
+strategy:
+  id: hhmm_test
+  builder_mode: stage_builder
+  entry:
+    logic: AND
+    conditions:
+      - indicator: close
+        operator: greater_than
+        value: 100
+  exit:
+    logic: OR
+    conditions: []
+"#;
+        // 1) Omitted force_exit_at_hhmm with max_bars=5 passes
+        let omitted = format!("{base_prefix}risk:\n  time_stop:\n    enabled: true\n    max_bars: 5\n");
+        let r_omitted = validate_import_yaml(&omitted);
+        assert!(r_omitted.valid, "omitted force_exit_at_hhmm: {:?}", r_omitted.errors);
+
+        // 2) Normalized HH:MM ("15:15", "09:05", "15:00") passes
+        let valid_hhmm = format!(
+            "{base_prefix}risk:\n  time_stop:\n    enabled: true\n    max_bars: 5\n    force_exit_at_hhmm: \"15:15\"\n  entry_window:\n    enabled: true\n    allow_entry_after_hhmm: \"09:05\"\n    allow_entry_before_hhmm: \"15:00\"\n    allow_overnight: true\n"
+        );
+        let r_valid = validate_import_yaml(&valid_hhmm);
+        assert!(r_valid.valid, "valid HH:MM: {:?}", r_valid.errors);
+
+        // 3) Invalid "25:99" is rejected by time_window/hhmm validation
+        let invalid_hhmm = format!(
+            "{base_prefix}risk:\n  time_stop:\n    enabled: true\n    force_exit_at_hhmm: \"25:99\"\n"
+        );
+        let r_invalid = validate_import_yaml(&invalid_hhmm);
+        assert!(!r_invalid.valid, "expected invalid 25:99 to be rejected: {:?}", r_invalid);
+    }
 }

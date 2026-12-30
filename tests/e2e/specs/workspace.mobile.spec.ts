@@ -116,7 +116,7 @@ test.describe("정식 보드 모바일 재설계", () => {
       waitUntil: "domcontentloaded",
     });
     const nav = page.getByRole("navigation", { name: "전역 주요 화면" });
-    await expect(nav.locator("[data-nav-id]")).toHaveCount(13);
+    await expect(nav.locator("[data-nav-id]")).toHaveCount(12);
     await nav.getByRole("link", { name: "국내 주식 데스크", exact: true }).click();
     await expect(page).toHaveURL(`${gateway}/trading/markets`);
     await page.goBack();
@@ -131,7 +131,7 @@ test.describe("정식 보드 모바일 재설계", () => {
   });
 
   for (const [path, title] of [
-    ["/trading/builder", "전략 가져오기"],
+    ["/trading/builder", "전략 편집기"],
     ["/trading/watch-bot", "워치봇 모의"],
     ["/trading/markets/agents", "AI 분석"],
     ["/trading/markets/watchlist", "구독 설정"],
