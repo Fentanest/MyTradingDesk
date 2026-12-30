@@ -7,7 +7,7 @@ import { useDsTheme } from "@/components/board/use-ds-theme";
 import { StrategyFlowEditor } from "@/generated/frontend-shared/strategy-editor/StrategyFlowEditor";
 import type { StrategyEditorApiAdapter } from "@/generated/frontend-shared/strategy-editor/types";
 import { buildYamlString } from "@/generated/frontend-shared/strategy-editor/flow-model";
-import { humanizeServerValidationError } from "@/generated/frontend-shared/strategy/yamlNormalization";
+import { humanizeServerValidationError, humanizeYamlBuildError } from "@/generated/frontend-shared/strategy/yamlNormalization";
 import {
   deleteStrategyYaml,
   getStrategyTemplate,
@@ -26,6 +26,22 @@ import { ImportedStrategyCard } from "./StrategyImportPage";
 import { strategyYamlPreview } from "@/lib/builder/import-status";
 import type { StoredStrategy } from "@/types/builder";
 
+function rethrowWithFirstErrorDetail(err: unknown, fallback: string): never {
+  const firstErr = (err as { payload?: { first_error?: { message?: unknown } } } | null)?.payload?.first_error;
+  const detailMsg = typeof firstErr?.message === "string" ? firstErr.message.trim() : "";
+  if (detailMsg) {
+    const detail = humanizeServerValidationError(detailMsg);
+    const baseMsg = err instanceof Error && err.message ? err.message.trim() : fallback;
+    if (/[가-힣]/.test(baseMsg) && !baseMsg.includes(detail)) {
+      throw new Error(`${baseMsg} (${detail})`);
+    }
+    if (!/[가-힣]/.test(baseMsg)) {
+      throw new Error(detail);
+    }
+  }
+  throw err;
+}
+
 export function WtsStrategyEditorPage() {
   const [theme, toggleTheme] = useDsTheme();
   const [legacyItems, setLegacyItems] = useState<StoredStrategy[]>([]);
@@ -33,6 +49,7 @@ export function WtsStrategyEditorPage() {
   const [preview, setPreview] = useState<{ id: string; yaml: string } | null>(null);
   const [deletingId, setDeletingId] = useState("");
   const [legacyNotice, setLegacyNotice] = useState("");
+  const [legacyOpenError, setLegacyOpenError] = useState("");
   const externalOpenSeqRef = useRef(0);
   const [externalOpen, setExternalOpen] = useState<{
     key: number;
@@ -92,19 +109,7 @@ export function WtsStrategyEditorPage() {
           const res = await saveStrategyYaml(id, yaml, expectedSha256 ?? null);
           return res.data;
         } catch (err) {
-          const firstErr = (err as { payload?: { first_error?: { message?: unknown } } } | null)?.payload?.first_error;
-          const detailMsg = typeof firstErr?.message === "string" ? firstErr.message.trim() : "";
-          if (detailMsg) {
-            const detail = humanizeServerValidationError(detailMsg);
-            const baseMsg = err instanceof Error && err.message ? err.message.trim() : "전략을 저장하지 못했습니다.";
-            if (/[가-힣]/.test(baseMsg) && !baseMsg.includes(detail)) {
-              throw new Error(`${baseMsg} (${detail})`);
-            }
-            if (!/[가-힣]/.test(baseMsg)) {
-              throw new Error(detail);
-            }
-          }
-          throw err;
+          rethrowWithFirstErrorDetail(err, "전략을 저장하지 못했습니다.");
         }
       },
       async deleteStrategyYaml(id, expectedSha256) {
@@ -133,7 +138,11 @@ export function WtsStrategyEditorPage() {
         return getStrategyVersion(id, versionId);
       },
       async restoreVersion(id, versionId, expectedSha256) {
-        return restoreStrategyVersion(id, versionId, expectedSha256);
+        try {
+          return await restoreStrategyVersion(id, versionId, expectedSha256);
+        } catch (err) {
+          rethrowWithFirstErrorDetail(err, "버전 복원에 실패했습니다.");
+        }
       },
     }),
     [],
@@ -141,10 +150,14 @@ export function WtsStrategyEditorPage() {
 
   const lastActiveSessionRef = useRef<number | null>(null);
   const handleActiveStrategyChange = useCallback(
-    (ctx: { persisted: boolean; template: boolean; sessionKey: number }) => {
+    (ctx: { sessionKey: number }) => {
+      if (lastActiveSessionRef.current === null) {
+        lastActiveSessionRef.current = ctx.sessionKey;
+        return;
+      }
       if (lastActiveSessionRef.current !== ctx.sessionKey) {
         lastActiveSessionRef.current = ctx.sessionKey;
-        if (ctx.persisted || ctx.template) setLegacyNotice("");
+        setLegacyOpenError("");
       }
     },
     [],
@@ -153,7 +166,7 @@ export function WtsStrategyEditorPage() {
   const handleOpenLegacy = (item: StoredStrategy) => {
     try {
       const yaml = buildYamlString(item.state);
-      setLegacyNotice("");
+      setLegacyOpenError("");
       setExternalOpen({
         key: ++externalOpenSeqRef.current,
         yaml,
@@ -161,7 +174,15 @@ export function WtsStrategyEditorPage() {
         asNewCopy: true,
       });
     } catch (err) {
-      setLegacyNotice(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${humanizeServerValidationError(err)}`);
+      const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").trim();
+      const ko = humanizeYamlBuildError(err);
+      const detail =
+        ko !== "입력 중인 조건 값을 확인해 주세요."
+          ? raw && !/[가-힣]/.test(raw) && raw.includes(":")
+            ? `${ko} (${raw})`
+            : ko
+          : raw || "전략 형식을 확인해 주세요.";
+      setLegacyOpenError(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${detail}`);
     }
   };
 
@@ -187,7 +208,7 @@ export function WtsStrategyEditorPage() {
   };
 
   const legacySlot =
-    legacyItems.length > 0 || legacyNotice ? (
+    legacyItems.length > 0 || legacyNotice || legacyOpenError ? (
       <section className="ds-card ds-stack" style={{ padding: 16, marginTop: 8 }} aria-label="기존 보관함 전략">
         {legacyItems.length > 0 && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -205,6 +226,7 @@ export function WtsStrategyEditorPage() {
           </div>
         )}
         {legacyNotice && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyNotice}</p>}
+        {legacyOpenError && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyOpenError}</p>}
         {legacyOpen && (
           <div className="ds-stack" style={{ gap: 10 }}>
             {legacyItems.map((item) => (
