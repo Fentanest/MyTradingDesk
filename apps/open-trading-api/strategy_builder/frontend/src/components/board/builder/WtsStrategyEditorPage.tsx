@@ -42,6 +42,20 @@ function rethrowWithFirstErrorDetail(err: unknown, fallback: string): never {
   throw err;
 }
 
+function formatLegacyOpenError(itemName: string, err: unknown): string {
+  const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").trim();
+  const ko = humanizeYamlBuildError(err);
+  const detail =
+    ko !== "입력 중인 조건 값을 확인해 주세요."
+      ? raw && !/[가-힣]/.test(raw) && raw.includes(":")
+        ? `${ko} (${raw})`
+        : ko
+      : /[가-힣]/.test(raw)
+        ? raw
+        : "손상된 전략 데이터 형식입니다. 조건이나 설정값을 읽을 수 없습니다.";
+  return `'${itemName}' 기존 보관함 전략을 열지 못했습니다: ${detail}`;
+}
+
 export function WtsStrategyEditorPage() {
   const [theme, toggleTheme] = useDsTheme();
   const [legacyItems, setLegacyItems] = useState<StoredStrategy[]>([]);
@@ -49,7 +63,7 @@ export function WtsStrategyEditorPage() {
   const [preview, setPreview] = useState<{ id: string; yaml: string } | null>(null);
   const [deletingId, setDeletingId] = useState("");
   const [legacyNotice, setLegacyNotice] = useState("");
-  const [legacyOpenError, setLegacyOpenError] = useState("");
+  const [legacyOpenError, setLegacyOpenError] = useState<{ id: string; message: string } | null>(null);
   const externalOpenSeqRef = useRef(0);
   const [externalOpen, setExternalOpen] = useState<{
     key: number;
@@ -157,7 +171,7 @@ export function WtsStrategyEditorPage() {
       }
       if (lastActiveSessionRef.current !== ctx.sessionKey) {
         lastActiveSessionRef.current = ctx.sessionKey;
-        setLegacyOpenError("");
+        setLegacyOpenError(null);
       }
     },
     [],
@@ -166,7 +180,7 @@ export function WtsStrategyEditorPage() {
   const handleOpenLegacy = (item: StoredStrategy) => {
     try {
       const yaml = buildYamlString(item.state);
-      setLegacyOpenError("");
+      setLegacyOpenError(null);
       setExternalOpen({
         key: ++externalOpenSeqRef.current,
         yaml,
@@ -174,17 +188,7 @@ export function WtsStrategyEditorPage() {
         asNewCopy: true,
       });
     } catch (err) {
-      const raw = (err instanceof Error ? err.message : typeof err === "string" ? err : "").trim();
-      const ko = humanizeYamlBuildError(err);
-      const detail =
-        ko !== "입력 중인 조건 값을 확인해 주세요."
-          ? raw && !/[가-힣]/.test(raw) && raw.includes(":")
-            ? `${ko} (${raw})`
-            : ko
-          : /[가-힣]/.test(raw)
-            ? raw
-            : "손상된 전략 데이터 형식입니다. 조건이나 설정값을 읽을 수 없습니다.";
-      setLegacyOpenError(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${detail}`);
+      setLegacyOpenError({ id: item.id, message: formatLegacyOpenError(item.name, err) });
     }
   };
 
@@ -200,7 +204,7 @@ export function WtsStrategyEditorPage() {
       if (result.status === "deleted") {
         setLegacyItems(result.items);
         if (preview?.id === item.id) setPreview(null);
-        setLegacyOpenError("");
+        setLegacyOpenError((prev) => (prev?.id === item.id ? null : prev));
         setLegacyNotice(result.notice);
       } else if (result.status === "failed") {
         setLegacyNotice(result.message);
@@ -229,7 +233,7 @@ export function WtsStrategyEditorPage() {
           </div>
         )}
         {legacyNotice && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyNotice}</p>}
-        {legacyOpenError && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyOpenError}</p>}
+        {legacyOpenError && <p role="status" style={{ margin: 0, fontSize: 12 }}>{legacyOpenError.message}</p>}
         {legacyOpen && (
           <div className="ds-stack" style={{ gap: 10 }}>
             {legacyItems.map((item) => (
@@ -241,8 +245,16 @@ export function WtsStrategyEditorPage() {
                   locked={Boolean(deletingId)}
                   itemBusy={deletingId === item.id}
                   onTogglePreview={() => {
-                    if (preview?.id === item.id) setPreview(null);
-                    else setPreview({ id: item.id, yaml: strategyYamlPreview(item.state) });
+                    if (preview?.id === item.id) {
+                      setPreview(null);
+                      return;
+                    }
+                    try {
+                      setPreview({ id: item.id, yaml: strategyYamlPreview(item.state) });
+                      setLegacyOpenError((prev) => (prev?.id === item.id ? null : prev));
+                    } catch (err) {
+                      setLegacyOpenError({ id: item.id, message: formatLegacyOpenError(item.name, err) });
+                    }
                   }}
                   onDelete={() => void handleDeleteLegacy(item)}
                 />

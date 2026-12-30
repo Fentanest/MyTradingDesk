@@ -45,7 +45,7 @@ export function ImportedStrategyCard({
         ))}
       </div>
     </div>
-    <p style={{ margin: 0 }}>{item.state.metadata.description}</p>
+    <p style={{ margin: 0 }}>{item.state?.metadata?.description ?? ""}</p>
     <div className="ds-builder-import-actions">
       <button type="button" className="ds-btn ds-btn--secondary ds-btn--sm" aria-expanded={previewOpen} disabled={itemBusy} onClick={onTogglePreview}>
         {previewOpen ? <EyeOff className="ds-icon ds-icon--sm" aria-hidden="true" /> : <FileText className="ds-icon ds-icon--sm" aria-hidden="true" />}

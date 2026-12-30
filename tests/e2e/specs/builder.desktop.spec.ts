@@ -3787,3 +3787,390 @@ watch_bot:
   await expect(yamlDlg.getByTestId("yaml-dialog-error")).toHaveCount(0);
   await yamlDlg.getByRole("button", { name: "닫기", exact: true }).click();
 });
+
+test("R17 (WTS): R16-MINOR-1 저장 후 이동 CAS 첫 시도 200 복원·참고 1/4 이력 창 오류 보존/병기·참고 2 손상 보관함 크래시 방지·참고 5 대상별 오류 해제", async ({ page }) => {
+  test.setTimeout(90_000);
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  const makeYaml = (id: string, name: string, value: number) => `version: "1.2"
+metadata:
+  name: ${name}
+  description: R17 WTS ${id}
+  tags: []
+strategy:
+  id: ${id}
+  category: trend
+  builder_mode: stage_builder
+  indicators:
+    - id: sma
+      alias: sma_fast
+      params: { period: 5, source: close }
+      output: value
+  entry:
+    logic: AND
+    conditions:
+      - indicator: sma_fast
+        operator: greater_than
+        value: ${value}
+  exit:
+    logic: OR
+    conditions: []
+watch_bot:
+  signal_timeframe: 1d
+`;
+  const stratAInitial = makeYaml("wts_r17_a", "WTS R17A", 100);
+  const stratARestored = makeYaml("wts_r17_a", "WTS R17A 복원본", 777);
+  const stratBInitial = makeYaml("wts_r17_b", "WTS R17B", 200);
+  const store = new Map<string, string>([
+    ["wts_r17_a", stratAInitial],
+    ["wts_r17_b", stratBInitial],
+  ]);
+
+  const validLegacyState = parseYamlToBuilderState(makeYaml("legacy_r17_ok", "R17 정상 보관함", 150)).state;
+  const legacyNormal: StoredStrategy = {
+    id: "custom_legacy_r17_ok",
+    name: "R17 정상 보관함",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: validLegacyState,
+  };
+  const legacyEmpty: StoredStrategy = {
+    id: "custom_legacy_r17_empty",
+    name: "R17 빈객체 손상",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: {} as unknown as StoredStrategy["state"],
+  };
+  const legacyNullMeta: StoredStrategy = {
+    id: "custom_legacy_r17_null_meta",
+    name: "R17 메타누락 손상",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: {
+      ...validLegacyState,
+      metadata: null as unknown as StoredStrategy["state"]["metadata"],
+    },
+  };
+  const legacyNullAlgo: StoredStrategy = {
+    id: "custom_legacy_r17_null_algo",
+    name: "R17 알고누락 손상",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: {
+      ...validLegacyState,
+      algorithm: null as unknown as StoredStrategy["state"]["algorithm"],
+    },
+  };
+  const legacyNullGraph: StoredStrategy = {
+    id: "custom_legacy_r17_null_graph",
+    name: "R17 그래프누락 손상",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: {
+      ...validLegacyState,
+      algorithm: { graph: null } as unknown as StoredStrategy["state"]["algorithm"],
+    },
+  };
+  let legacyStore: StoredStrategy[] = [
+    legacyEmpty,
+    legacyNullMeta,
+    legacyNullAlgo,
+    legacyNullGraph,
+    legacyNormal,
+  ];
+
+  const putLog: Array<{ id: string; status: number; expectedSha?: string | null; savedSha?: string }> = [];
+  const restoreLog: Array<{ id: string; status: number; expectedSha?: string | null }> = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  // Barrier for holding restoreVersion on A (참고 1)
+  let holdRestoreId: string | null = null;
+  let restoreArrivedId: string | null = null;
+  let releaseRestoreResolve: (() => void) | null = null;
+  let holdRestorePromise: Promise<void> | null = null;
+  const armHoldRestore = (id: string) => {
+    holdRestoreId = id;
+    restoreArrivedId = null;
+    holdRestorePromise = new Promise<void>((r) => { releaseRestoreResolve = r; });
+  };
+  const releaseHoldRestore = () => {
+    releaseRestoreResolve?.();
+    holdRestoreId = null;
+    releaseRestoreResolve = null;
+    holdRestorePromise = null;
+  };
+
+  // Barrier for holding listVersions 503 (참고 4)
+  let holdVersions503 = false;
+  let versionsArrivedCount = 0;
+  let releaseVersionsResolve: (() => void) | null = null;
+  let holdVersionsPromise: Promise<void> | null = null;
+  const armHoldVersions503 = () => {
+    holdVersions503 = true;
+    versionsArrivedCount = 0;
+    holdVersionsPromise = new Promise<void>((r) => { releaseVersionsResolve = r; });
+  };
+  const releaseHoldVersions503 = () => {
+    releaseVersionsResolve?.();
+    holdVersions503 = false;
+    releaseVersionsResolve = null;
+    holdVersionsPromise = null;
+  };
+
+  const waitWithTimeout = (p: Promise<void> | null, ms: number) =>
+    p ? Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))]) : Promise.resolve();
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [...store.entries()].map(([id, yamlText]) => strategyInfoFromYaml(id, yamlText)),
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }),
+  );
+  await page.route("**/api/strategies/*/versions/*/restore", async (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3] ?? "");
+    const body = (route.request().postDataJSON() ?? {}) as { expected_sha256?: string | null };
+    if (holdRestoreId === id && holdRestorePromise) {
+      restoreArrivedId = id;
+      await waitWithTimeout(holdRestorePromise, 8000);
+    }
+    const current = store.get(id);
+    if (current && (!body.expected_sha256 || body.expected_sha256 !== sha(current))) {
+      restoreLog.push({ id, status: 409, expectedSha: body.expected_sha256 ?? null });
+      return route.fulfill({
+        status: 409,
+        json: { success: false, message: "다른 곳에서 바뀐 전략입니다. 다시 불러온 뒤 복원해 주세요." },
+      });
+    }
+    const restoredYaml = id === "wts_r17_a" ? stratARestored : makeYaml(id, `${id} 복원본`, 888);
+    store.set(id, restoredYaml);
+    restoreLog.push({ id, status: 200, expectedSha: body.expected_sha256 ?? null });
+    const info = strategyInfoFromYaml(id, restoredYaml);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id,
+          storage_id: id,
+          name: info.name,
+          yaml: restoredYaml,
+          source_sha256: sha(restoredYaml),
+          readonly: false,
+          template: false,
+        },
+      },
+    });
+  });
+  await page.route("**/api/strategies/*/versions", async (route) => {
+    if (holdVersions503 && holdVersionsPromise) {
+      versionsArrivedCount += 1;
+      await waitWithTimeout(holdVersionsPromise, 8000);
+      return route.fulfill({ status: 503, json: { success: false, message: "버전 이력 조회 일시 오류 (503)" } });
+    }
+    return route.fulfill({
+      json: {
+        success: true,
+        data: {
+          versions: [
+            { version_id: "v_wts_r17_1", saved_at: "2026-12-30 11:00 (WTS R17 버전)", sha256: "b".repeat(64) },
+          ],
+        },
+      },
+    });
+  });
+  await page.route("**/api/strategies/*/yaml", async (route) => {
+    const method = route.request().method();
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)!);
+    if (method === "PUT") {
+      const body = route.request().postDataJSON() as { yaml_content: string; expected_sha256?: string | null };
+      const current = store.get(id);
+      if (current && body.expected_sha256 && body.expected_sha256 !== sha(current)) {
+        putLog.push({ id, status: 409, expectedSha: body.expected_sha256 });
+        return route.fulfill({ status: 409, json: { success: false, message: "CAS 충돌 (409)" } });
+      }
+      store.set(id, body.yaml_content);
+      const savedSha = sha(body.yaml_content);
+      putLog.push({ id, status: 200, expectedSha: body.expected_sha256 ?? null, savedSha });
+      const info = strategyInfoFromYaml(id, body.yaml_content);
+      return route.fulfill({
+        status: 200,
+        json: {
+          success: true,
+          data: { id, storage_id: id, name: info.name, yaml: body.yaml_content, source_sha256: savedSha, readonly: false, template: false },
+        },
+      });
+    }
+    const yamlText = store.get(id) ?? "";
+    const info = strategyInfoFromYaml(id, yamlText);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: { id, storage_id: id, name: info.name, yaml: yamlText, source_sha256: sha(yamlText), readonly: false, template: false },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies/import", (route) => {
+    const payload = route.request().postDataJSON() as { delete_id?: string };
+    if (payload.delete_id) {
+      legacyStore = legacyStore.filter((item) => item.id !== payload.delete_id);
+    }
+    return route.fulfill({
+      status: 200,
+      json: { status: "success", data: { user: "w6", mode: "prod", count: legacyStore.length, strategies: legacyStore } },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies", (route) =>
+    route.fulfill({
+      status: 200,
+      json: { status: "success", data: { user: "w6", mode: "prod", count: legacyStore.length, strategies: legacyStore } },
+    }),
+  );
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+
+  const switcher = page.getByTestId("strategy-quick-switcher");
+  const nameInput = page.getByLabel("전략 이름");
+  const openYamlBtn = page.getByRole("button", { name: /YAML · 이력/ });
+  const yamlDlg = page.locator("dialog[open]");
+  const dirtyDlg = page.getByTestId("unsaved-changes-dialog");
+  const legacySection = page.locator('section[aria-label="기존 보관함 전략"]');
+
+  // --- ① R16-MINOR-1: Strict CAS — edit saved strategy -> 이 버전 복원 -> 저장 후 이동 -> PUT 200 + restore 200 on first try (0 409s) ---
+  await switcher.selectOption("wts_r17_a");
+  await expect(nameInput).toHaveValue("WTS R17A");
+  await nameInput.fill("WTS R17A 저장후복원 수정");
+  await expect(page.getByText("저장 필요", { exact: true })).toBeVisible();
+
+  await openYamlBtn.click();
+  await expect(yamlDlg).toBeVisible();
+  await expect(yamlDlg).toContainText("WTS R17 버전");
+  await yamlDlg.getByRole("button", { name: "이 버전 복원", exact: true }).click();
+  await expect(dirtyDlg).toBeVisible();
+  await dirtyDlg.getByRole("button", { name: "저장 후 이동", exact: true }).click();
+
+  await expect.poll(() => putLog.length).toBe(1);
+  await expect.poll(() => restoreLog.length).toBe(1);
+  expect(putLog[0].status).toBe(200);
+  expect(restoreLog[0].status).toBe(200);
+  expect(restoreLog[0].expectedSha).toBe(putLog[0].savedSha);
+  expect(restoreLog.filter((r) => r.status === 409)).toHaveLength(0);
+  await expect(nameInput).toHaveValue("WTS R17A 복원본");
+  await expect(page.getByTestId("entry-formula-preview")).toContainText("777");
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+  // --- ② 참고 1: Hold A restore -> close -> switch to B -> trigger B yaml-dialog-error -> release A restore 200 -> B's yaml-dialog-error preserved ---
+  armHoldRestore("wts_r17_a");
+  const restoresBefore2 = restoreLog.length;
+  await openYamlBtn.click();
+  await expect(yamlDlg).toBeVisible();
+  await yamlDlg.getByRole("button", { name: "이 버전 복원", exact: true }).click();
+  await expect.poll(() => restoreArrivedId).toBe("wts_r17_a");
+  await yamlDlg.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+  await switcher.selectOption("wts_r17_b");
+  await expect(nameInput).toHaveValue("WTS R17B");
+  await openYamlBtn.click();
+  await expect(yamlDlg).toBeVisible();
+  await yamlDlg.getByLabel("전략 YAML").fill('version: "1.2"\nstrategy:\n  id: [broken');
+  await yamlDlg.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toBeVisible();
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toContainText("YAML 문법 오류");
+
+  releaseHoldRestore();
+  await expect.poll(() => restoreLog.length).toBe(restoresBefore2 + 1);
+  expect(restoreLog.at(-1)?.status).toBe(200);
+  await page.waitForTimeout(150);
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toBeVisible();
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toContainText("YAML 문법 오류");
+  await yamlDlg.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+  // --- ③ 참고 4: Delayed listVersions 503 appends to existing YAML apply error without overwriting ---
+  armHoldVersions503();
+  await openYamlBtn.click();
+  await expect(yamlDlg).toBeVisible();
+  await expect.poll(() => versionsArrivedCount).toBe(1);
+  await yamlDlg.getByLabel("전략 YAML").fill('version: "1.2"\nstrategy:\n  id: [broken');
+  await yamlDlg.getByRole("button", { name: "흐름도에 반영", exact: true }).click();
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toContainText("YAML 문법 오류");
+
+  releaseHoldVersions503();
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toContainText("버전 이력 조회 일시 오류 (503)");
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toContainText("YAML 문법 오류");
+  await yamlDlg.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+  // --- ④ 참고 2: Corrupted legacy items ({}, metadata: null, algorithm: null, algorithm: { graph: null }) expand with 0 crashes ---
+  await legacySection.getByRole("button", { name: /기존 보관함 전략/ }).click();
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+  expect(pageErrors).toHaveLength(0);
+
+  for (const brokenId of [
+    "custom_legacy_r17_empty",
+    "custom_legacy_r17_null_meta",
+    "custom_legacy_r17_null_algo",
+    "custom_legacy_r17_null_graph",
+  ]) {
+    const card = legacySection.getByTestId(`imported-strategy-${brokenId}`);
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("검증 필요");
+  }
+  await expect(legacySection.getByTestId("imported-strategy-custom_legacy_r17_ok")).toContainText("검증됨");
+
+  // Click YAML 미리보기 on corrupted {} item -> Korean guidance, no crash, no raw TypeError
+  await legacySection
+    .getByTestId("imported-strategy-custom_legacy_r17_empty")
+    .getByRole("button", { name: "YAML 미리보기", exact: true })
+    .click();
+  const previewErrStatus = legacySection.getByRole("status").filter({ hasText: "기존 보관함 전략을 열지 못했습니다" });
+  await expect(previewErrStatus).toBeVisible();
+  await expect(previewErrStatus).toContainText("R17 빈객체 손상");
+  await expect(previewErrStatus).toContainText("손상된 전략 데이터 형식입니다");
+  await expect(previewErrStatus).not.toContainText("TypeError");
+  await expect(previewErrStatus).not.toContainText("Cannot read properties");
+  expect(pageErrors).toHaveLength(0);
+
+  // Click 편집기로 열기 on corrupted algorithm: { graph: null } item -> Korean guidance, no raw TypeError
+  await legacySection
+    .getByTestId("imported-strategy-custom_legacy_r17_null_graph")
+    .locator("..")
+    .getByRole("button", { name: /편집기로 열기/ })
+    .click();
+  const openErrStatus = legacySection.getByRole("status").filter({ hasText: "기존 보관함 전략을 열지 못했습니다" });
+  await expect(openErrStatus).toBeVisible();
+  await expect(openErrStatus).toContainText("R17 그래프누락 손상");
+  await expect(openErrStatus).toContainText("손상된 전략 데이터 형식입니다");
+  await expect(openErrStatus).not.toContainText("TypeError");
+  await expect(openErrStatus).not.toContainText("Cannot read properties");
+  await expect(openErrStatus).not.toContainText("서버 검증에서 거절되었습니다");
+  expect(pageErrors).toHaveLength(0);
+
+  // --- ⑤ 참고 5: Delete another normal legacy strategy -> broken strategy's open failure notice stays; then delete the broken strategy -> notice clears ---
+  page.once("dialog", (dialog) => void dialog.accept());
+  await legacySection
+    .getByTestId("imported-strategy-custom_legacy_r17_ok")
+    .getByRole("button", { name: "삭제", exact: true })
+    .click();
+  await expect(legacySection.getByRole("status").filter({ hasText: "'R17 정상 보관함' 전략을 삭제했습니다." })).toBeVisible();
+  await expect(openErrStatus).toBeVisible();
+  await expect(openErrStatus).toContainText("R17 그래프누락 손상");
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await legacySection
+    .getByTestId("imported-strategy-custom_legacy_r17_null_graph")
+    .getByRole("button", { name: "삭제", exact: true })
+    .click();
+  await expect(legacySection.getByRole("status").filter({ hasText: "'R17 그래프누락 손상' 전략을 삭제했습니다." })).toBeVisible();
+  await expect(legacySection.getByRole("status").filter({ hasText: "기존 보관함 전략을 열지 못했습니다" })).toHaveCount(0);
+  expect(pageErrors).toHaveLength(0);
+});
