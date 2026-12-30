@@ -3584,3 +3584,206 @@ watch_bot:
   await page.locator("dialog[open]").getByRole("button", { name: /처음부터 직접 만들기/ }).click();
   await expect(openErrStatus).toHaveCount(0);
 });
+
+test("R16 (WTS): 참고 1 보관함 삭제 시 열기 실패 안내 해제·참고 2 손상된 보관함 한국어화·참고 3 이력 창 내부 복원 422/503 오류 표시 및 닫기/재오픈 동작", async ({ page }) => {
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  const stratYaml = `version: "1.2"
+metadata:
+  name: WTS R16 전략
+  description: R16 WTS 테스트
+  tags: []
+strategy:
+  id: wts_r16_a
+  category: trend
+  builder_mode: stage_builder
+  indicators:
+    - id: sma
+      alias: sma_fast
+      params: { period: 5, source: close }
+      output: value
+  entry:
+    logic: AND
+    conditions:
+      - indicator: sma_fast
+        operator: greater_than
+        value: 100
+  exit:
+    logic: OR
+    conditions: []
+watch_bot:
+  signal_timeframe: 1d
+`;
+  const brokenLegacyBase = parseYamlToBuilderState(stratYaml.replace("wts_r16_a", "legacy_r16_bad").replace("WTS R16 전략", "R16 손상 보관함")).state;
+  const brokenLegacy: StoredStrategy = {
+    id: "custom_legacy_r16_broken",
+    name: "R16 손상 보관함",
+    createdAt: "2026-12-20T00:00:00Z",
+    updatedAt: "2026-12-20T00:00:00Z",
+    state: {
+      ...brokenLegacyBase,
+      entry: null as unknown as StoredStrategy["state"]["entry"],
+    },
+  };
+  let legacyStore: StoredStrategy[] = [brokenLegacy];
+  let restoreMode: "422" | "503" = "422";
+
+  await page.route("**/api/strategies", (route) =>
+    route.fulfill({
+      json: {
+        strategies: [strategyInfoFromYaml("wts_r16_a", stratYaml)],
+      },
+    }),
+  );
+  await page.route("**/api/files/templates", (route) =>
+    route.fulfill({ json: { success: true, data: [], total: 0, templates: [] } }),
+  );
+  await page.route("**/api/strategies/validate", (route) =>
+    route.fulfill({ json: { status: "success", report: { valid: true, errors: [], warnings: [] } } }),
+  );
+  await page.route("**/api/strategies/*/versions/*/restore", (route) => {
+    if (restoreMode === "422") {
+      return route.fulfill({
+        status: 422,
+        json: {
+          success: false,
+          message: "버전 복원에 실패했습니다.",
+          error_code: "STRATEGY_DOCUMENT_INVALID",
+          first_error: {
+            code: "STRATEGY_DOCUMENT_INVALID",
+            path: "strategy",
+            message:
+              "EXPRESSION_INVALID: strategy.graph.nodes[0] (expr_1).data.expression: UNKNOWN_POSITION_FIELD: position.profit",
+          },
+        },
+      });
+    }
+    return route.fulfill({
+      status: 503,
+      json: {
+        success: false,
+        message: "복원 저장소 일시 오류 (503)",
+      },
+    });
+  });
+  await page.route("**/api/strategies/*/versions", (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: {
+          versions: [
+            { version_id: "v_wts_r16_1", saved_at: "2026-12-30 10:00 (WTS R16 버전)", sha256: "f".repeat(64) },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/api/strategies/*/yaml", (route) => {
+    const info = strategyInfoFromYaml("wts_r16_a", stratYaml);
+    return route.fulfill({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          id: "wts_r16_a",
+          storage_id: "wts_r16_a",
+          name: info.name,
+          yaml: stratYaml,
+          source_sha256: sha(stratYaml),
+          readonly: false,
+          template: false,
+        },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies/import", (route) => {
+    const payload = route.request().postDataJSON() as { delete_id?: string };
+    if (payload.delete_id) {
+      legacyStore = legacyStore.filter((item) => item.id !== payload.delete_id);
+    }
+    return route.fulfill({
+      status: 200,
+      json: {
+        status: "success",
+        data: {
+          user: "w6",
+          mode: "prod",
+          count: legacyStore.length,
+          strategies: legacyStore,
+        },
+      },
+    });
+  });
+  await page.route("**/api/workspace/strategy-builder/custom-strategies", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        status: "success",
+        data: {
+          user: "w6",
+          mode: "prod",
+          count: legacyStore.length,
+          strategies: legacyStore,
+        },
+      },
+    }),
+  );
+
+  await page.goto("/trading/builder", { waitUntil: "networkidle" });
+  await expect(page.getByTestId("strategy-flow-editor")).toBeVisible();
+
+  const legacySection = page.locator('section[aria-label="기존 보관함 전략"]');
+
+  // ② 참고 2: Broken legacy (entry: null) -> Korean guidance without raw JS TypeError or server-validation wording
+  await legacySection.getByRole("button", { name: /기존 보관함 전략/ }).click();
+  await legacySection.getByRole("button", { name: /편집기로 열기/ }).click();
+  const openErrStatus = legacySection.getByRole("status").filter({ hasText: "기존 보관함 전략을 열지 못했습니다" });
+  await expect(openErrStatus).toBeVisible();
+  await expect(openErrStatus).toContainText("손상된 전략 데이터 형식입니다");
+  await expect(openErrStatus).not.toContainText("Cannot read properties");
+  await expect(openErrStatus).not.toContainText("서버 검증에서 거절되었습니다");
+
+  // ① 참고 1: Delete broken legacy strategy (accept window.confirm) -> deletion notice shown & open error cleared
+  page.once("dialog", (dialog) => void dialog.accept());
+  await legacySection
+    .getByTestId("imported-strategy-custom_legacy_r16_broken")
+    .getByRole("button", { name: "삭제", exact: true })
+    .click();
+  await expect(legacySection.getByRole("status").filter({ hasText: "'R16 손상 보관함' 전략을 삭제했습니다." })).toBeVisible();
+  await expect(legacySection.getByRole("status").filter({ hasText: "기존 보관함 전략을 열지 못했습니다" })).toHaveCount(0);
+
+  // ③ 참고 3: restoreVersion 422 & 503 shown inside open [YAML · 이력] dialog, retained in main banner after close, cleared on reopen
+  await page.getByTestId("strategy-quick-switcher").selectOption("wts_r16_a");
+  await expect(page.getByLabel("전략 이름")).toHaveValue("WTS R16 전략");
+
+  const openYamlBtn = page.getByRole("button", { name: /YAML · 이력/ });
+  const yamlDlg = page.locator("dialog[open]");
+  await openYamlBtn.click();
+  await expect(yamlDlg).toBeVisible();
+  await expect(yamlDlg).toContainText("WTS R16 버전");
+
+  // 422 failure inside dialog
+  restoreMode = "422";
+  await yamlDlg.getByRole("button", { name: "이 버전 복원", exact: true }).click();
+  await expect(yamlDlg).toBeVisible();
+  const dlgErr = yamlDlg.getByTestId("yaml-dialog-error");
+  await expect(dlgErr).toBeVisible();
+  await expect(dlgErr).toContainText("지원하지 않는 포지션 항목(position.profit)");
+  await expect(dlgErr).toContainText("position.profit");
+
+  // 503 failure updates yaml-dialog-error inside dialog
+  restoreMode = "503";
+  await yamlDlg.getByRole("button", { name: "이 버전 복원", exact: true }).click();
+  await expect(yamlDlg).toBeVisible();
+  await expect(dlgErr).toContainText("복원 저장소 일시 오류 (503)");
+  await expect(dlgErr).not.toContainText("position.profit");
+
+  // Close dialog -> main banner keeps error; reopen -> yaml-dialog-error cleared
+  await yamlDlg.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "복원 저장소 일시 오류 (503)" })).toBeVisible();
+
+  await openYamlBtn.click();
+  await expect(yamlDlg).toBeVisible();
+  await expect(yamlDlg.getByTestId("yaml-dialog-error")).toHaveCount(0);
+  await yamlDlg.getByRole("button", { name: "닫기", exact: true }).click();
+});

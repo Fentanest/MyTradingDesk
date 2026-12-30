@@ -181,7 +181,9 @@ export function WtsStrategyEditorPage() {
           ? raw && !/[가-힣]/.test(raw) && raw.includes(":")
             ? `${ko} (${raw})`
             : ko
-          : raw || "전략 형식을 확인해 주세요.";
+          : /[가-힣]/.test(raw)
+            ? raw
+            : "손상된 전략 데이터 형식입니다. 조건이나 설정값을 읽을 수 없습니다.";
       setLegacyOpenError(`'${item.name}' 기존 보관함 전략을 열지 못했습니다: ${detail}`);
     }
   };
@@ -198,6 +200,7 @@ export function WtsStrategyEditorPage() {
       if (result.status === "deleted") {
         setLegacyItems(result.items);
         if (preview?.id === item.id) setPreview(null);
+        setLegacyOpenError("");
         setLegacyNotice(result.notice);
       } else if (result.status === "failed") {
         setLegacyNotice(result.message);
