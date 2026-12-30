@@ -485,7 +485,9 @@ test("R5: R4-MAJOR-2 HH:MM 자동 정규화·빈칸 생략 저장 및 R4-MINOR-3
   await expect(dirtyDlg).toBeVisible();
   const box = await dirtyDlg.boundingBox();
   expect(box).not.toBeNull();
-  expect(box!.x).toBeGreaterThan(100);
+  const vp = page.viewportSize()!;
+  expect(box!.x).toBeGreaterThanOrEqual(8);
+  expect(Math.abs(box!.x + box!.width / 2 - vp.width / 2)).toBeLessThanOrEqual(8);
   expect(box!.y).toBeGreaterThan(50);
   const fontFamily = await dirtyDlg.evaluate((el) => getComputedStyle(el).fontFamily);
   expect(fontFamily).toContain("Pretendard");
